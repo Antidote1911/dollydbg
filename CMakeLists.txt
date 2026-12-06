@@ -169,8 +169,10 @@ if(UNIX AND NOT APPLE)
         install(TARGETS cmspeed LIBRARY DESTINATION lib/dollydbg)
     endif()
     install(FILES LICENSE DESTINATION share/licenses/dollydbg)
-    install(FILES resources/dollydbg.desktop DESTINATION share/applications)
-    install(FILES resources/dollydbg.metainfo.xml DESTINATION share/metainfo RENAME dollydbg.appdata.xml)
+    # Identifiant AppStream : nom du .desktop et des métadonnées (exigé par appimagetool).
+    install(FILES resources/io.github.antidote1911.dollydbg.desktop DESTINATION share/applications)
+    install(FILES resources/io.github.antidote1911.dollydbg.metainfo.xml DESTINATION share/metainfo
+            RENAME io.github.antidote1911.dollydbg.appdata.xml)
     install(FILES resources/icons/dollydbg.svg DESTINATION share/icons/hicolor/scalable/apps)
 else()
     install(DIRECTORY ${CMAKE_BINARY_DIR}/stubs/ DESTINATION bin/stubs USE_SOURCE_PERMISSIONS)

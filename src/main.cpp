@@ -68,7 +68,7 @@ int main(int argc, char** argv)
     QApplication::setApplicationVersion(QStringLiteral(DOLLYDBG_VERSION));
     migrateOldName();
     QApplication::setWindowIcon(QIcon(QStringLiteral(":/icons/dollydbg.svg")));
-    QGuiApplication::setDesktopFileName(QStringLiteral("dollydbg")); // icône sous Wayland
+    QGuiApplication::setDesktopFileName(QStringLiteral("io.github.antidote1911.dollydbg")); // icône sous Wayland
 
     const cm::Lang lang = pickLanguage(argc, argv);
     cm::setLanguage(lang);
