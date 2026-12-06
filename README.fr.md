@@ -1,0 +1,169 @@
+<p align="center">
+  <img src="resources/icons/dollydbg.svg" width="96" alt="Icône de DollyDbg">
+</p>
+
+<h1 align="center">DollyDbg</h1>
+
+<p align="center"><a href="README.md">English</a> · <b>Français</b></p>
+
+<p align="center">
+  <b>Débogueur x86 / x64 pour Linux et Windows</b>, avec recherche de valeurs et outils de triche intégrés.<br>
+  Dans l'esprit d'edb, avec une interface en panneaux ancrables.
+</p>
+
+<p align="center">
+  <a href="https://github.com/Antidote1911/dollydbg/actions/workflows/build.yml"><img src="https://github.com/Antidote1911/dollydbg/actions/workflows/build.yml/badge.svg" alt="Build"></a>
+  <a href="https://github.com/Antidote1911/dollydbg/releases/latest"><img src="https://img.shields.io/github/v/release/Antidote1911/dollydbg?include_prereleases&label=release" alt="Release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/licence-GPL--3.0-orange" alt="Licence GPL-3.0"></a>
+  <img src="https://img.shields.io/badge/C%2B%2B20-Qt%206-blue" alt="C++20 / Qt 6">
+</p>
+
+![DollyDbg arrêté sur un point d'arrêt dans Game::update de Chenille Néon](docs/screenshot.webp)
+
+*DollyDbg arrêté dans la boucle d'un jeu (à droite), au moment où la partie démarre : l'instruction qui
+change l'état du jeu, les cas du switch annotés, les registres et la pile.*
+
+## Points forts
+
+**Débogage**
+- Lancer un programme sous le débogueur (arrêt au point d'entrée) ou s'attacher à un processus en cours,
+  sans l'arrêter.
+- Continuer, pause, pas à pas détaillé, principal et sortant, exécuter jusqu'au curseur.
+- Points d'arrêt logiciels, matériels, conditionnels, sur les données, « modifier les registres ici », trace.
+- Signaux et exceptions (SIGSEGV, violation d'accès…) avec l'adresse fautive, réglables un par un.
+- Registres, pile, pile d'appels reconstruite sans informations de débogage, threads, modules, carte mémoire.
+- Session par programme : commentaires, étiquettes, marque-pages, points d'arrêt et patchs enregistrés,
+  valables malgré l'ASLR.
+
+**Analyse**
+- Analyse statique du module en une fraction de seconde : fonctions, chaînes, références croisées.
+- Désassembleur annoté : flèches de saut, switchs et leurs cas, constantes flottantes, références entrantes,
+  lignes de code source.
+- « Accès au même champ (+0x190) » : toutes les lectures et écritures d'un champ de structure.
+- Graphe de fonction : blocs de base, branches prises ou non, boucles.
+- Symboles ELF, lignes DWARF, symboles et lignes **PDB** ; noms Rust et C++ lisibles.
+
+![Page Analyse : liste des fonctions et graphe d'une fonction](docs/screenshot-analysis.webp)
+
+**Triche**
+- Recherche de valeurs : entiers, flottants, textes, signatures d'octets ; scans successifs et annulation.
+- Table de triche : gel des valeurs, groupes, scripts façon Auto Assembler (`.cmt`, import `.ct`).
+- Scan de pointeurs, dissection de structures, historique des valeurs, « qu'est-ce qui écrit ici ? ».
+- Modèles de patch : NOP, inverser ou rediriger un saut, injection de code, capture d'un registre dans un
+  pointeur, signature unique générée automatiquement.
+- Speedhack (jeux Linux 64 bits) et générateur de **trainers autonomes** Linux et Windows.
+
+**Programmes Windows**
+- Sous Windows, débogage natif (Debug API).
+- Sous Linux, un `.exe` se lance directement : DollyDbg passe par Wine et s'arrête au point d'entrée du
+  programme. Les `.exe` 32 bits sont suivis jusque dans le processus que Wine crée pour eux.
+
+**Et aussi**
+- Console **Lua** : mémoire, symboles, désassemblage, table de triche, débogueur, analyse.
+- **Greffons** Qt qui ajoutent leurs propres panneaux.
+- Pages Débogage, Mémoire, Triche et Analyse, chacune avec sa disposition ; chaque outil est un panneau
+  utilisable sur n'importe quelle page.
+- Interface en **français** ou en **anglais**.
+
+## Télécharger
+
+Les versions compilées sont sur la page [Releases](https://github.com/Antidote1911/dollydbg/releases) :
+
+| Système | Fichier | Utilisation |
+|---|---|---|
+| Linux x86-64 | `DollyDbg-<version>-x86_64.AppImage` | `chmod +x DollyDbg-*.AppImage`, puis l'exécuter |
+| Windows x64 | `DollyDbg-<version>-windows-x64.zip` | Décompresser, puis lancer `dollydbg.exe` |
+
+Les compilations de chaque commit sont aussi disponibles dans l'onglet
+[Actions](https://github.com/Antidote1911/dollydbg/actions), en artefacts.
+
+**Linux : droits de débogage.** Lancer un programme depuis DollyDbg (Ctrl+L) fonctionne tel quel.
+S'attacher à un processus déjà lancé demande `kernel.yama.ptrace_scope = 0`
+(`sudo sysctl kernel.yama.ptrace_scope=0`) ou la capacité `CAP_SYS_PTRACE`.
+
+## Prise en main
+
+| Action | Raccourci |
+|---|---|
+| Ouvrir un processus / lancer un programme | Ctrl+O / Ctrl+L |
+| Continuer / continuer sans le signal / pause | F9 / Maj+F9 / F12 |
+| Pas à pas détaillé / principal / sortant | F7 / F8 / Maj+F8 |
+| Exécuter jusqu'au curseur / point d'arrêt | F4 / F5 |
+| Références croisées / graphe / commentaire / étiquette (dans le CPU) | X / G / ; / N |
+| Analyser un autre module | Ctrl+Maj+A |
+
+En ligne de commande : `dollydbg --run <programme>`, `--attach <pid>`, `--table <fichier.cmt>`,
+`--lang fr|en|auto`, `--no-plugins`.
+
+Le guide [docs/infos.html](docs/infos.html), à ouvrir dans un navigateur, refait pas à pas et captures à
+l'appui une table de triche complète pour un jeu dont on n'a pas le code source : vies infinies,
+invulnérabilité, score.
+
+## Construire
+
+**Arch Linux**
+
+```sh
+sudo pacman -S --needed base-devel cmake ninja git qt6-base qt6-svg capstone
+# facultatifs : lua (sinon Lua 5.4 est téléchargé), elfutils (lignes DWARF),
+#               mingw-w64-gcc (trainers Windows), clang lld wine (test PDB)
+cmake -S . -B build -G Ninja
+cmake --build build
+./build/dollydbg
+ctest --test-dir build
+```
+
+**Debian / Ubuntu** : paquets `build-essential cmake ninja-build git qt6-base-dev libqt6svg6-dev
+libcapstone-dev`, et `libdw-dev` en option. Le projet est testé avec Qt 6.8 et Qt 6.12.
+
+**Windows** (MSYS2, environnement UCRT64) :
+
+```sh
+pacman -S --needed git mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,pkgconf,qt6-base,qt6-svg,capstone}
+cmake -S . -B build -G Ninja -DDOLLYDBG_BUNDLED_LUA=ON
+cmake --build build
+```
+
+Options CMake : `DOLLYDBG_BUILD_TESTS`, `DOLLYDBG_WINDOWS_STUB` (trainers Windows depuis Linux avec MinGW),
+`DOLLYDBG_BUNDLED_LUA` (Lua 5.4 compilé avec le projet), `DOLLYDBG_BUILD_EXAMPLE_PLUGINS`.
+
+Le [workflow](.github/workflows/build.yml) compile Windows et Linux à chaque push. Une étiquette `v*`
+(`git tag v0.3.0 && git push origin v0.3.0`) publie en plus une release avec l'AppImage et l'archive Windows.
+
+## Architecture
+
+```
+src/engine     moteur sans Qt : processus, débogueur, symboles (ELF, DWARF, PDB), désassembleur,
+               analyse statique, assembleur, recherche de valeurs et de pointeurs, scripts, trainers
+src/app        Workspace : processus, débogueur, symboles, table de triche, session, console Lua
+src/ui         fenêtre (panneaux ADS, pages, menus), thème, registre des outils
+src/views      vues : désassembleur, hexa, registres, pile, table, scan, pointeurs…
+src/tools      outils déclarés dans builtins.cpp (un outil = une entrée de menu = un panneau)
+src/plugin     interface des greffons (dollydbgplugin.h)
+src/speedhack  bibliothèque chargée dans le jeu (speedhack)
+src/trainer    modèle de trainer autonome (X11 / Win32, musique libxm)
+examples       jeu d'exemple et greffon d'exemple
+tests          tests du moteur et des symboles PDB
+```
+
+**Ajouter un outil** : écrire une fonction `QWidget* (Workspace&)` et l'enregistrer dans
+`src/tools/builtins.cpp`. Il apparaît dans le menu Affichage et peut être placé sur n'importe quelle page.
+
+**Greffons** : une bibliothèque Qt qui implémente `DollyDbgPlugin` (`src/plugin/dollydbgplugin.h`) et déclare
+ses outils avec `tools::add()`. Elle doit être construite avec les mêmes en-têtes et la même version de Qt
+que DollyDbg (exemple : `examples/plugins/calculator`). Dossiers cherchés : `$DOLLYDBG_PLUGIN_PATH`,
+`~/.local/share/DollyDbg/DollyDbg/plugins`, `<dossier de dollydbg>/plugins`, `<préfixe>/lib/dollydbg/plugins`.
+
+La suite du travail est dans [todo.md](todo.md).
+
+## Licence et crédits
+
+DollyDbg est distribué sous licence [GPL-3.0](LICENSE).
+
+Le moteur, la recherche de valeurs et les trainers viennent de [CheatMagic](https://github.com/Antidote1911/cheatmagic)
+(MIT), intégré au projet. Le thème vient de [Hydra64](https://github.com/Antidote1911/Hydra64). DollyDbg
+utilise Qt, Qt Advanced Docking System, Capstone, Lua, elfutils, raw_pdb et libxm : voir
+[THIRD-PARTY.md](THIRD-PARTY.md). edb-debugger a servi de référence de lecture ; aucun code n'en est repris.
+
+> Le logiciel s'appelait auparavant *Dollydebug* : au premier lancement, ses réglages et ses sessions
+> (`~/.config/Dollydebug`, `~/.local/share/Dollydebug`) sont repris sous le nouveau nom.

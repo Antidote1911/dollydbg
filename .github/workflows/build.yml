@@ -47,7 +47,7 @@ jobs:
         run: |
           dist=dist/DollyDbg
           mkdir -p "$dist"
-          cp build/dollydbg.exe LICENSE README.md THIRD-PARTY.md "$dist/"
+          cp build/dollydbg.exe LICENSE README.md README.fr.md THIRD-PARTY.md "$dist/"
           cp -r build/stubs "$dist/stubs"
           cp -r build/plugins "$dist/plugins"
           # Sans les traductions de windeployqt (il lui faut lconvert) : seuls les boutons standard de Qt
