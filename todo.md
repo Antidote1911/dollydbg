@@ -41,7 +41,10 @@ Ce qui reste de la feuille de route et des manques relevés en construisant la t
       Désassemblage 32 ou 64 bits selon le module (Process::codeIs64), registres et pile en 32 bits.
 - [ ] **WoW64, suite** : arrêté dans le code 64 bits de Wine (ntdll.so, wow64), les registres restent affichés en
       32 bits et la pile d'appels ne traverse pas la frontière 32/64 bits. Ancien WoW64 (wine32 séparé) non essayé.
-- [ ] **Greffons sous Windows** : construits et liés à la bibliothèque d'importation de l'exécutable, pas encore essayés.
+- [x] **Greffons sous Windows** : essayés avec l'archive Windows de la release v0.2.0 lancée sous Wine — le greffon
+      d'exemple est chargé (Aide › Greffons) et son panneau fonctionne. Même essai pour le moteur de débogage Windows
+      (Debug API) : lancement de testgame.exe, symboles et lignes PDB, point d'arrêt, pile d'appels. Reste à essayer
+      sur un vrai Windows.
 - [x] **Graphe** : clic droit sur une instruction (modifier F2, NOP, restaurer, patch du saut, point d'arrêt F5,
       exécuter jusqu'ici F4, afficher dans le CPU) ; code modifié en rouge / orange comme dans le CPU ; à l'arrêt,
       bloc courant encadré en vert, triangle sur rip, « Suivre rip » d'une fonction à l'autre ; le graphe reste
