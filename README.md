@@ -7,7 +7,7 @@ Dollydebug intègre tout CheatMagic (moteur, recherche de valeurs, table de tric
 des outils parmi d'autres, chacun dans un panneau utilisable sur n'importe quelle page. Le projet est
 autonome : il ne dépend pas des sources de CheatMagic.
 
-## État : étapes 1 à 5 de la feuille de route (PDB et code 32 bits sous Wine restent à faire)
+## État : étapes 1 à 5 de la feuille de route (le code 32 bits sous Wine reste à faire)
 
 - Ouvrir un processus (Ctrl+O), le **lancer sous le débogueur** (Ctrl+L, arrêt au point d'entrée),
   attacher / détacher le débogueur sans arrêter le programme.
@@ -54,6 +54,13 @@ autonome : il ne dépend pas des sources de CheatMagic.
   analyse (`functions`, `xrefs`, `fieldUses`), minuteurs (`every`). `help()` liste l'API.
 - **Lignes de code source** (DWARF, avec elfutils) dans le CPU : `testgame.cpp:54  switch (kind) {`, y compris
   depuis un fichier de débogage séparé (`/usr/lib/debug/.build-id`).
+- **Symboles PDB** des programmes Windows, natifs ou sous Wine (lecture avec *raw_pdb*) : fonctions avec leur
+  taille et lignes de code source dans le CPU. Le PDB est trouvé par l'enregistrement CodeView du module
+  (identifiant vérifié) : chemin d'origine (converti en chemin Linux sous Wine), dossier du module, dossiers de
+  Analyse › Dossiers de symboles PDB et `_NT_SYMBOL_PATH`, à plat ou au format symstore. Le journal indique
+  le PDB chargé.
+- Un programme qui en lance un autre en se remplaçant (script `exec wine jeu.exe`, wine lui-même) reste
+  débogué : Dollydebug suit le nouveau programme (nom, modules, symboles, analyse).
 - Expressions : un nom de module avec des tirets s'écrit sans guillemets (`chenille-neon+13EE78`) ; une
   fonction se désigne par son nom lisible (`tally`, `Game::update+10`).
 - **Greffons** : bibliothèques Qt qui ajoutent des outils (voir plus bas) ; Aide › Greffons les liste.
@@ -71,7 +78,8 @@ sudo pacman -S --needed qt6-base qt6-svg capstone cmake ninja git
 cmake -S . -B build -G Ninja
 cmake --build build
 ./build/dollydebug
-ctest --test-dir build      # tests du moteur sur le jeu d'exemple (build/testgame)
+ctest --test-dir build      # tests du moteur sur le jeu d'exemple (build/testgame) ; test PDB si clang,
+                            # lld et MinGW sont installés (sous Wine si wine est présent)
 ```
 
 La construction produit aussi `libcmspeed.so` (speedhack) et les modèles de trainers dans `build/stubs`
@@ -80,7 +88,8 @@ La construction produit aussi `libcmspeed.so` (speedhack) et les modèles de tra
 projet), `DOLLYDEBUG_BUILD_EXAMPLE_PLUGINS`.
 
 Sous Linux, s'attacher à un processus déjà lancé demande `ptrace_scope = 0` ou les droits `CAP_SYS_PTRACE` ;
-lancer le programme depuis Dollydebug (Ctrl+L) fonctionne sans réglage.
+lancer le programme depuis Dollydebug (Ctrl+L) fonctionne sans réglage. Pour un programme Windows, lancer
+un petit script : `#!/bin/sh` puis `exec wine /chemin/jeu.exe`.
 
 ## Architecture
 
@@ -116,7 +125,7 @@ placé dans `build/plugins`). Dossiers cherchés : `$DOLLYDEBUG_PLUGIN_PATH`, `~
 2. ~~Parité avec edb : pile d'appels, signaux et exceptions, session de projet.~~
 3. ~~Analyse statique : fonctions, références croisées, accès aux champs, switchs, chaînes, blocs de base, graphe.~~
 4. ~~Outils de triche : recherche de valeurs, pointeurs, structures, scripts, speedhack, trainer, historique.~~
-5. ~~Lignes DWARF, console Lua, greffons, interface anglaise.~~ Restent : PDB (*raw_pdb*), code 32 bits sous
-   Wine (nouveau WoW64). Détails dans [todo.md](todo.md).
+5. ~~Lignes DWARF, symboles PDB, console Lua, greffons, interface anglaise.~~ Reste : code 32 bits sous Wine
+   (nouveau WoW64). Détails dans [todo.md](todo.md).
 
 Voir [THIRD-PARTY.md](THIRD-PARTY.md) pour les composants tiers et leurs licences.

@@ -1,6 +1,7 @@
 #include "workspace.h"
 
 #include "expression.hpp"
+#include "pdb.hpp"
 
 #include "analysis.hpp"
 #include "cheattable.h"
@@ -30,6 +31,12 @@ Workspace::Workspace(QObject* parent)
       table_(new CheatTableModel(*proc_, this))
 {
     connect(table_, &CheatTableModel::errorOccurred, this, &Workspace::error);
+    // Dossiers de symboles PDB réglés par l'utilisateur.
+    {
+        std::vector<std::string> dirs;
+        for (const QString& d : QSettings().value(QStringLiteral("symbols/pdbPath")).toStringList()) dirs.push_back(d.toStdString());
+        setPdbSearchPath(std::move(dirs));
+    }
     // « Aller à », points d'arrêt, Lua… : une fonction se désigne aussi par son nom lisible (tally, Game::update).
     setNameResolver([this](const std::string& name) -> std::optional<uint64_t> {
         return proc_->isOpen() ? symbols_->addressOf(name) : std::nullopt;
@@ -44,6 +51,19 @@ Workspace::Workspace(QObject* parent)
         table_->refresh();
     });
     freeze->start(100);
+
+    // Programme remplacé (execve) : script qui lance le vrai programme, wine qui charge le .exe…
+    auto* identity = new QTimer(this);
+    connect(identity, &QTimer::timeout, this, [this] {
+        if (!proc_->isOpen() || !proc_->refreshIdentity()) return;
+        symbols_->clear();
+        sources_->clear();
+        log(tr("Le processus exécute maintenant %1.").arg(processLabel()));
+        reportDebugInfo();
+        emit processChanged();
+        if (auto m = proc_->findModule(proc_->name())) analyze(m->base);
+    });
+    identity->start(1000);
 
     auto* t = new QTimer(this);
     connect(t, &QTimer::timeout, this, [this] {
@@ -117,6 +137,7 @@ bool Workspace::openProcess(uint32_t pid, bool debug, QString* error)
     table_->processChanged();
     if (table_->processName.isEmpty()) table_->processName = QString::fromStdString(proc_->name());
     log(tr("Processus ouvert : %1").arg(processLabel()));
+    reportDebugInfo();
     loadSession();
     emit processChanged();
     analyze(defaultCodeAddress());
@@ -434,4 +455,27 @@ void Workspace::cancelAnalyses()
 void Workspace::showResults(const QString& title, const QList<ResultRow>& rows)
 {
     emit resultsReady(title, rows);
+}
+
+void Workspace::reloadSymbols()
+{
+    symbols_->clear();
+    sources_->clear();
+    emit labelsChanged();
+}
+
+void Workspace::reportDebugInfo()
+{
+    if (!proc_->isOpen()) return;
+    auto mod = proc_->findModule(proc_->name());
+    if (!mod) return;
+    auto cv = readCodeView(*proc_, mod->base);
+    if (!cv) return; // pas un module PE, ou compilé sans informations de débogage
+    const QString name = QString::fromStdString(mod->name);
+    if (auto pdb = pdbForModule(*proc_, mod->base, mod->path))
+        log(tr("Symboles PDB de %1 : %2 (%n fonction(s), %3 ligne(s) de code)", nullptr, int(pdb->functions.size()))
+                .arg(name, QString::fromStdString(pdb->path))
+                .arg(pdb->lines.size()));
+    else
+        log(tr("PDB introuvable pour %1 : %2 (Analyse › Dossiers de symboles PDB…)").arg(name, QString::fromStdString(cv->path)));
 }

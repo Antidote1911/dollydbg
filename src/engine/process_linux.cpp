@@ -130,6 +130,19 @@ std::vector<ProcessInfo> Process::enumerate()
     return out;
 }
 
+namespace {
+// /proc/pid/mem désigne la mémoire du programme au moment de l'ouverture : après un execve (script qui lance
+// le vrai programme, wine…), il faut le rouvrir.
+bool reopenMem(int& memfd, uint32_t pid)
+{
+    if (memfd >= 0) ::close(memfd);
+    const std::string path = "/proc/" + std::to_string(pid) + "/mem";
+    memfd = ::open(path.c_str(), O_RDWR | O_CLOEXEC);
+    if (memfd < 0) memfd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    return memfd >= 0;
+}
+} // namespace
+
 bool Process::open(uint32_t pid)
 {
     close();
@@ -169,6 +182,26 @@ bool Process::open(uint32_t pid)
         return false;
     }
 
+    detectWineBitness();
+    return true;
+}
+
+bool Process::refreshIdentity()
+{
+    if (!d->opened) return false;
+    std::string name, path;
+    processName(d->pid, name, path);
+    if (name.empty() || (name == d->name && path == d->path)) return false;
+    d->name = name;
+    d->path = path;
+    reopenMem(d->memfd, d->pid);
+    modules(true);
+    detectWineBitness();
+    return true;
+}
+
+void Process::detectWineBitness()
+{
     // Jeu Windows sous Wine : regarde l'en-tête PE du .exe principal (32 ou 64 bits).
     if (d->name.size() > 4 && iequals(std::string_view(d->name).substr(d->name.size() - 4), ".exe")) {
         if (auto m = findModule(d->name)) {
@@ -180,7 +213,6 @@ bool Process::open(uint32_t pid)
             }
         }
     }
-    return true;
 }
 
 void Process::close()
@@ -205,6 +237,7 @@ bool Process::isAlive() const
     return true;
 }
 
+
 size_t Process::readRaw(uint64_t address, void* buffer, size_t size) const
 {
     if (!d->opened || size == 0) return 0;
@@ -216,6 +249,10 @@ size_t Process::readRaw(uint64_t address, void* buffer, size_t size) const
     if (d->memfd >= 0) {
         ssize_t r = ::pread(d->memfd, buffer, size, static_cast<off_t>(address));
         if (r > 0) return static_cast<size_t>(r);
+        if (r == 0 && reopenMem(d->memfd, d->pid)) { // fin de fichier : ancienne mémoire, avant un execve
+            r = ::pread(d->memfd, buffer, size, static_cast<off_t>(address));
+            if (r > 0) return static_cast<size_t>(r);
+        }
     }
     return 0;
 }
@@ -231,6 +268,10 @@ bool Process::writeRaw(uint64_t address, const void* buffer, size_t size)
     if (d->memfd >= 0) {
         ssize_t r = ::pwrite(d->memfd, buffer, size, static_cast<off_t>(address));
         if (r == static_cast<ssize_t>(size)) return true;
+        if (r <= 0 && reopenMem(d->memfd, d->pid)) { // ancienne mémoire, avant un execve
+            r = ::pwrite(d->memfd, buffer, size, static_cast<off_t>(address));
+            if (r == static_cast<ssize_t>(size)) return true;
+        }
     }
     d->setError(std::string(T("Écriture impossible : ")) + std::strerror(errno));
     return false;

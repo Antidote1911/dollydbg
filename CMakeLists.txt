@@ -178,5 +178,31 @@ if(DOLLYDEBUG_BUILD_TESTS)
         enable_testing()
         add_test(NAME engine COMMAND core_test $<TARGET_FILE:testgame>)
         set_tests_properties(engine PROPERTIES TIMEOUT 90)
+
+        # PDB : testgame.exe compilé par clang + lld (format CodeView), si la cible MinGW est disponible.
+        find_program(DD_CLANGXX clang++)
+        find_program(DD_LLD ld.lld)
+        find_program(DD_WINE wine)
+        find_program(DD_MINGW_CXX x86_64-w64-mingw32-g++) # en-têtes et bibliothèques MinGW utilisés par clang
+        if(DD_CLANGXX AND DD_LLD AND DD_MINGW_CXX)
+            set(PDB_EXE ${CMAKE_BINARY_DIR}/pdbtest/testgame.exe)
+            set(PDB_PDB ${CMAKE_BINARY_DIR}/pdbtest/testgame.pdb)
+            add_custom_command(OUTPUT ${PDB_EXE} ${PDB_PDB}
+                COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/pdbtest
+                COMMAND ${DD_CLANGXX} --target=x86_64-w64-windows-gnu -O1 -g -gcodeview -fuse-ld=lld
+                        -Wl,--pdb=${PDB_PDB} -static ${CMAKE_SOURCE_DIR}/examples/testgame.cpp -o ${PDB_EXE}
+                        -Wl,-Bstatic -lpthread
+                DEPENDS examples/testgame.cpp VERBATIM)
+            add_custom_target(testgame_pdb ALL DEPENDS ${PDB_EXE} ${PDB_PDB})
+            add_executable(pdb_test tests/pdb_test.cpp)
+            target_link_libraries(pdb_test PRIVATE cmcore cmdisasm)
+            add_dependencies(pdb_test testgame_pdb)
+            if(DD_WINE)
+                add_test(NAME pdb COMMAND pdb_test ${PDB_EXE} ${PDB_PDB} wine)
+            else()
+                add_test(NAME pdb COMMAND pdb_test ${PDB_EXE} ${PDB_PDB})
+            endif()
+            set_tests_properties(pdb PROPERTIES TIMEOUT 120)
+        endif()
     endif()
 endif()

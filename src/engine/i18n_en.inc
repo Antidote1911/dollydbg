@@ -908,3 +908,10 @@
 {"ce n'est pas un greffon Dollydebug", "not a Dollydebug plugin"},
 {"interface %1, Dollydebug attend %2", "interface %1, Dollydebug expects %2"},
 {"Ne charge aucun greffon.", "Do not load any plugin."},
+// ---- PDB
+{"Le processus exécute maintenant %1.", "The process now runs %1."},
+{"Symboles PDB de %1 : %2 (%n fonction(s), %3 ligne(s) de code)", "PDB symbols for %1: %2 (%n function(s), %3 source line(s))"},
+{"PDB introuvable pour %1 : %2 (Analyse › Dossiers de symboles PDB…)", "PDB not found for %1: %2 (Analysis › PDB symbol folders…)"},
+{"Dossiers de symboles PDB…", "PDB symbol folders…"},
+{"Dossiers de symboles PDB", "PDB symbol folders"},
+{"Un dossier par ligne. Le PDB d'un module y est cherché à plat (nom.pdb) ou au format symstore (nom.pdb/GUID/nom.pdb), après son chemin d'origine et le dossier du module. _NT_SYMBOL_PATH est aussi lu.", "One folder per line. A module's PDB is looked up there flat (name.pdb) or in symstore layout (name.pdb/GUID/name.pdb), after its original path and the module's folder. _NT_SYMBOL_PATH is read too."},

@@ -51,6 +51,10 @@ public:
     bool attached() const;
     bool stopped() const;
     QString processLabel() const;
+    // Symboles et lignes relus (dossiers de symboles changés, PDB ajouté) ; les vues se redessinent.
+    void reloadSymbols();
+    // Indique au journal d'où viennent les symboles du programme principal (PDB trouvé ou non).
+    void reportDebugInfo();
 
     // Ouvre un processus (sans l'arrêter) ; 'debug' : y attache aussi le débogueur.
     bool openProcess(uint32_t pid, bool debug, QString* error);

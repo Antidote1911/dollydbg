@@ -18,9 +18,20 @@ add_library(cmcore STATIC
     ${ENGINE_DIR}/speedhack.cpp
     ${ENGINE_DIR}/trainer.cpp
     ${ENGINE_DIR}/watcher.cpp
+    ${ENGINE_DIR}/pdb.cpp
 )
+# Lecture des fichiers PDB (raw_pdb, BSD-2, copie non modifiée).
+file(GLOB RAW_PDB_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/third_party/raw_pdb/*.cpp)
+add_library(raw_pdb STATIC ${RAW_PDB_SOURCES})
+target_include_directories(raw_pdb PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/third_party/raw_pdb)
+set_target_properties(raw_pdb PROPERTIES POSITION_INDEPENDENT_CODE ON)
+if(MSVC)
+    target_compile_options(raw_pdb PRIVATE /w)
+else()
+    target_compile_options(raw_pdb PRIVATE -w)
+endif()
 target_include_directories(cmcore PUBLIC ${ENGINE_DIR})
-target_link_libraries(cmcore PUBLIC Threads::Threads)
+target_link_libraries(cmcore PUBLIC Threads::Threads PRIVATE raw_pdb)
 if(MSVC)
     target_compile_options(cmcore PRIVATE /W4 /utf-8)
     target_compile_definitions(cmcore PUBLIC NOMINMAX _CRT_SECURE_NO_WARNINGS)

@@ -11,6 +11,7 @@
 #include "process.hpp"
 #include "processdialog.h"
 #include "signalsdialog.h"
+#include "pdb.hpp"
 #include "pluginloader.h"
 #include "theme.h"
 #include "toolregistry.h"
@@ -264,6 +265,26 @@ void MainWindow::createActions()
     });
     anMenu->addAction(theme::icon("string"), tr("Chaînes"), this, [this] { showDock("strings"); });
     anMenu->addAction(theme::icon("results"), tr("Résultats"), this, [this] { showDock("results"); });
+    anMenu->addSeparator();
+    anMenu->addAction(theme::icon("open"), tr("Dossiers de symboles PDB…"), this, [this] {
+        bool ok = false;
+        const QString text = QInputDialog::getMultiLineText(
+            this, tr("Dossiers de symboles PDB"),
+            tr("Un dossier par ligne. Le PDB d'un module y est cherché à plat (nom.pdb) ou au format symstore "
+               "(nom.pdb/GUID/nom.pdb), après son chemin d'origine et le dossier du module. _NT_SYMBOL_PATH est "
+               "aussi lu."),
+            QSettings().value(QStringLiteral("symbols/pdbPath")).toStringList().join(QLatin1Char('\n')), &ok);
+        if (!ok) return;
+        QStringList dirs;
+        for (const QString& line : text.split(QLatin1Char('\n')))
+            if (!line.trimmed().isEmpty()) dirs << line.trimmed();
+        QSettings().setValue(QStringLiteral("symbols/pdbPath"), dirs);
+        std::vector<std::string> list;
+        for (const QString& d : dirs) list.push_back(d.toStdString());
+        cm::setPdbSearchPath(std::move(list));
+        ws_->reloadSymbols();
+        ws_->reportDebugInfo();
+    });
 
     auto* cheatMenu = menuBar()->addMenu(tr("&Triche"));
     cheatMenu->addAction(theme::icon("new"), tr("Nouvelle table"), this, &MainWindow::newTable);

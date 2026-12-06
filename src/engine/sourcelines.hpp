@@ -1,6 +1,7 @@
-// Dollydebug - lignes de code source (DWARF .debug_line) des modules qui ont des informations de
-// débogage : dans le fichier lui-même, ou dans un fichier séparé trouvé par son identifiant de build
-// (/usr/lib/debug/.build-id/xx/yyyy.debug). Linux, avec libdw (elfutils) ; ailleurs, rien n'est trouvé.
+// Dollydebug - lignes de code source des modules qui ont des informations de débogage :
+//   ELF : DWARF .debug_line, dans le fichier ou dans un fichier séparé trouvé par son identifiant de build
+//         (/usr/lib/debug/.build-id/xx/yyyy.debug). Linux, avec libdw (elfutils).
+//   PE  : fichier PDB (voir pdb.hpp), sous Windows et pour les programmes lancés sous Wine.
 #pragma once
 
 #include "process.hpp"
@@ -27,7 +28,7 @@ public:
     explicit SourceLines(const Process& proc);
     ~SourceLines();
 
-    // Vrai si Dollydebug a été compilé avec la lecture DWARF.
+    // Vrai si Dollydebug a été compilé avec la lecture DWARF (les PDB sont toujours lus).
     static bool available();
     // Ligne qui contient 'address' (chargement paresseux du module).
     std::optional<SourceLine> lineAt(uint64_t address);

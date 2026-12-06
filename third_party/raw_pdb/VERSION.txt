@@ -1,0 +1,3 @@
+raw_pdb — https://github.com/MolecularMatters/raw_pdb
+Commit 43cc59b7037238ad84e1d5abe10711a06d998fa0 (2026-06-24), dossier src/ sans les exemples, non modifié.
+Licence BSD-2-Clause (LICENSE).

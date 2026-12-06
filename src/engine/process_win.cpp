@@ -292,6 +292,10 @@ bool Process::resume()
     return true;
 }
 
+// Sous Windows, un processus garde son programme (pas d'execve).
+bool Process::refreshIdentity() { return false; }
+void Process::detectWineBitness() {}
+
 } // namespace cm
 
 #endif

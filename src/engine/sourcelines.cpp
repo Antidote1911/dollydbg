@@ -1,5 +1,7 @@
 #include "sourcelines.hpp"
 
+#include "pdb.hpp"
+
 #include <algorithm>
 #include <fstream>
 
@@ -147,9 +149,21 @@ SourceLines::ModuleLines* SourceLines::moduleFor(uint64_t address)
         auto m = std::make_unique<ModuleLines>();
         m->base = mod->base;
         m->size = mod->size;
+        uint8_t magic[2] = {};
+        proc_.read(mod->base, magic, 2);
+        if (magic[0] == 'M' && magic[1] == 'Z') {
+            // Programme Windows (natif ou sous Wine) : lignes du fichier PDB.
+            if (auto pdb = pdbForModule(proc_, mod->base, mod->path)) {
+                m->files = pdb->files;
+                m->rows.reserve(pdb->lines.size());
+                for (const auto& l : pdb->lines) m->rows.push_back({l.rva, l.file, l.line, l.line != 0});
+            }
+        }
 #ifdef DD_HAVE_LIBDW
-        loadLines(mod->path, *m);
-        std::stable_sort(m->rows.begin(), m->rows.end(), [](const auto& a, const auto& b) { return a.offset < b.offset; });
+        else {
+            loadLines(mod->path, *m);
+            std::stable_sort(m->rows.begin(), m->rows.end(), [](const auto& a, const auto& b) { return a.offset < b.offset; });
+        }
 #endif
         it = modules_.emplace(key, std::move(m)).first;
     }
@@ -182,7 +196,11 @@ std::optional<std::string> SourceLines::sourceText(const SourceLine& line)
     if (it == files_.end()) {
         std::vector<std::string> lines;
         std::ifstream f(line.file);
-        for (std::string s; f && std::getline(f, s);) lines.push_back(std::move(s));
+        if (!f) f.open(hostPath(proc_, line.file)); // chemin Windows d'un PDB, programme sous Wine
+        for (std::string s; f && std::getline(f, s);) {
+            if (!s.empty() && s.back() == '\r') s.pop_back();
+            lines.push_back(std::move(s));
+        }
         it = files_.emplace(line.file, std::move(lines)).first;
     }
     if (line.line == 0 || line.line > it->second.size()) return std::nullopt;

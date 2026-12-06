@@ -1,5 +1,6 @@
 #include "symbols.hpp"
 
+#include "pdb.hpp"
 #include "process.hpp"
 
 #include <algorithm>
@@ -642,7 +643,12 @@ SymbolTable::Module* SymbolTable::moduleFor(uint64_t address)
     m->end = mod->end();
     uint8_t magic[4] = {};
     proc_.read(mod->base, magic, 4);
-    if (magic[0] == 'M' && magic[1] == 'Z') loadPe(proc_, *m);
+    if (magic[0] == 'M' && magic[1] == 'Z') {
+        loadPe(proc_, *m);
+        // Fichier PDB : toutes les fonctions, avec leur taille (les exports n'en donnent qu'une partie).
+        if (auto pdb = pdbForModule(proc_, mod->base, mod->path))
+            for (const auto& f : pdb->functions) m->syms.push_back({mod->base + f.rva, f.size, f.name, {}, {}});
+    }
     else if (std::memcmp(magic, "\x7f" "ELF", 4) == 0) {
         FileReader f(mod->path);
 #ifndef _WIN32

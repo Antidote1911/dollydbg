@@ -59,6 +59,9 @@ public:
     const std::string& name() const;
     const std::string& path() const;
     bool is64Bit() const;
+    // Relit le nom et le programme exécuté (après un execve : script qui lance le programme, wine…).
+    // Vrai si le processus exécute désormais un autre programme.
+    bool refreshIdentity();
     size_t pointerSize() const { return is64Bit() ? 8 : 4; }
 
     // Retourne le nombre d'octets effectivement lus (lecture partielle possible).
@@ -110,6 +113,7 @@ public:
 
 private:
     std::vector<ModuleInfo> platformModules() const;
+    void detectWineBitness();
     std::unique_ptr<Impl> d;
 };
 
