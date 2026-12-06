@@ -4,6 +4,7 @@
 #include "hexeditor.h"
 #include "hexpattern.hpp"
 #include "hextools.h"
+#include "i18n.hpp"
 #include "icons.h"
 #include "process.hpp"
 #include "style.h"
@@ -255,6 +256,43 @@ struct Header {
 Header header @ 0;
 )";
 
+// Modèles fournis, dans la langue de l'interface : les commentaires (« // … » et comment("…")) passent par la
+// table de traduction ; le code du modèle ne change pas. scripts/check_i18n.py vérifie qu'ils sont traduits.
+QString localizeTemplate(const char* text, bool english = cm::language() == cm::Lang::English)
+{
+    const QString src = QString::fromUtf8(text);
+    if (!english) return src;
+    auto tr8 = [](const QString& fr) {
+        const QByteArray u = fr.toUtf8();
+        const char* en = cm::englishFor(std::string_view(u.constData(), static_cast<size_t>(u.size())));
+        return en ? QString::fromUtf8(en) : fr;
+    };
+    static const QRegularExpression lineCmt(QStringLiteral(R"re(//\s?(.*)$)re"));
+    static const QRegularExpression attrCmt(QStringLiteral(R"re(comment\("([^"]*)"\))re"));
+    QStringList lines = src.split(QLatin1Char('\n'));
+    for (QString& line : lines) {
+        // Attributs d'abord : un commentaire de ligne peut citer comment("…").
+        const int slash = line.indexOf(QStringLiteral("//"));
+        QString code = slash >= 0 ? line.left(slash) : line;
+        QString tail = slash >= 0 ? line.mid(slash) : QString();
+        for (auto it = attrCmt.globalMatch(code); it.hasNext();) {
+            const auto m = it.next();
+            code.replace(m.capturedStart(1), m.capturedLength(1), tr8(m.captured(1)));
+            break; // un seul attribut comment par ligne dans les modèles fournis
+        }
+        if (!tail.isEmpty()) {
+            const auto m = lineCmt.match(tail);
+            if (m.hasMatch() && !m.captured(1).trimmed().isEmpty())
+                tail = tail.left(m.capturedStart(1)) + tr8(m.captured(1));
+        }
+        line = code + tail;
+    }
+    return lines.join(QLatin1Char('\n'));
+}
+
+// Modèle par défaut en anglais, quelle que soit la langue courante (pour reconnaître un texte non modifié).
+QString defaultInEnglish() { return localizeTemplate(kDefaultTemplate, true); }
+
 // Coloration syntaxique du langage de modèles.
 class TemplateHighlighter : public QSyntaxHighlighter {
 public:
@@ -370,7 +408,10 @@ public:
         code_->setLineWrapMode(QPlainTextEdit::NoWrap);
         code_->setTabStopDistance(4 * code_->fontMetrics().horizontalAdvance(' '));
         new TemplateHighlighter(code_->document());
-        code_->setPlainText(QSettings().value("hex/templateText", QString::fromUtf8(kDefaultTemplate)).toString());
+        // Texte jamais modifié (modèle par défaut d'une langue ou de l'autre) : celui de la langue courante.
+        QString text = QSettings().value("hex/templateText").toString();
+        if (text.isEmpty() || text == QString::fromUtf8(kDefaultTemplate) || text == defaultInEnglish()) text = localizeTemplate(kDefaultTemplate);
+        code_->setPlainText(text);
         split->addWidget(code_);
         auto* bottom = new QWidget;
         auto* bl = new QVBoxLayout(bottom);
@@ -417,7 +458,7 @@ public:
             if (i <= 0) return;
             int count = 0;
             const Example* ex = examples(count);
-            code_->setPlainText(QString::fromUtf8(ex[i - 1].text));
+            code_->setPlainText(localizeTemplate(ex[i - 1].text));
             examples_->setCurrentIndex(0);
             run();
         });

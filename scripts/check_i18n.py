@@ -24,6 +24,19 @@ for path in sorted(glob.glob("src/engine/*.cpp") + glob.glob("src/hex/*.cpp")):
         text = '"' + "".join(p[1:-1] for p in re.findall(LIT, m.group(1))) + '"'
         if text not in keys:
             missing.append((path, text))
+# Commentaires des modèles fournis (templatetool.cpp), traduits au chargement par localizeTemplate().
+tpl = open("src/hex/templatetool.cpp", encoding="utf-8").read().split("QString localizeTemplate(")[0]
+for raw in re.findall(r'R"\((.*?)\)"', tpl, re.S):
+    for line in raw.split("\n"):
+        code, _, tail = line.partition("//")
+        found = re.findall(r'comment\("([^"]*)"\)', code)[:1]
+        if _:
+            found.append(re.match(r"\s?(.*)$", tail).group(1))
+        for t in found:
+            if t.strip() and re.search(r"[A-Za-zÀ-ÿ]", t):
+                key = '"' + t.replace("\\", "\\\\").replace('"', '\\"') + '"'
+                if key not in keys:
+                    missing.append(("src/hex/templatetool.cpp (modèle)", key))
 for path, text in missing:
     print(f"{path}: pas de traduction pour {text}")
 print(f"{len(keys)} entrées, {len(missing)} chaîne(s) sans traduction")
