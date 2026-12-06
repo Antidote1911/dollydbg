@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.antidote1911.dollydbg</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-only</project_license>
+  <name>DollyDbg</name>
+  <summary>x86 / x64 debugger with memory scanner and cheat tools</summary>
+  <summary xml:lang="fr">Débogueur x86 / x64 avec recherche de valeurs et outils de triche</summary>
+  <description>
+    <p>DollyDbg is an x86 / x64 debugger for Linux and Windows in the spirit of edb, with dockable panels:
+      breakpoints, stepping, registers, stack, call stack, static analysis, function graphs, DWARF and PDB
+      symbols, a memory scanner, cheat tables, a Lua console and plugins.</p>
+    <p xml:lang="fr">DollyDbg est un débogueur x86 / x64 pour Linux et Windows dans l'esprit d'edb, en panneaux
+      ancrables : points d'arrêt, pas à pas, registres, pile, pile d'appels, analyse statique, graphe des
+      fonctions, symboles DWARF et PDB, recherche de valeurs, tables de triche, console Lua et greffons.</p>
+  </description>
+  <launchable type="desktop-id">dollydbg.desktop</launchable>
+  <url type="homepage">https://github.com/Antidote1911/dollydbg</url>
+  <url type="bugtracker">https://github.com/Antidote1911/dollydbg/issues</url>
+  <developer id="io.github.antidote1911">
+    <name>Antidote1911</name>
+  </developer>
+  <screenshots>
+    <screenshot type="default">
+      <image>https://raw.githubusercontent.com/Antidote1911/dollydbg/main/docs/screenshot.webp</image>
+    </screenshot>
+  </screenshots>
+  <categories>
+    <category>Development</category>
+    <category>Debugger</category>
+  </categories>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.2.0" date="2026-12-06"/>
+  </releases>
+</component>
