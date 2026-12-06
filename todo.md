@@ -55,3 +55,5 @@ Ce qui reste de la feuille de route et des manques relevés en construisant la t
       devant le CPU à l'arrêt quand il est affiché.
 - [x] **Lua** : complétion (Tab, Ctrl+Espace) des globales, champs de tables, méthodes (`s:`) et mots-clés ;
       scripts de démarrage (dossier `autorun`, option `--script`, menu « Démarrage » de la console).
+- [ ] **Lua en anglais** : le texte de help() et les messages d'erreur de l'API Lua ne passent pas encore par la
+      table de traduction.
