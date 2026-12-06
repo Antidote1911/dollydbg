@@ -1,0 +1,136 @@
+// Désassembleur (repris de CheatMagic, licence MIT) : flèches de saut, symboles, commentaires
+// calculés, patchs et scripts de la table, points d'arrêt et instruction courante du débogueur.
+#pragma once
+
+#include "disasm.hpp"
+#include "types.hpp"
+#include "watcher.hpp"
+
+#include <QAbstractScrollArea>
+
+#include <functional>
+#include <map>
+#include <memory>
+#include <optional>
+#include <vector>
+
+namespace cm {
+class DebugSession;
+class ModuleAnalysis;
+class Process;
+class SymbolTable;
+} // namespace cm
+class CheatTableModel;
+// Patchs manuels : adresse -> octets d'origine de la zone modifiée.
+using PatchMap = std::map<uint64_t, std::vector<uint8_t>>;
+
+class DisasmView : public QAbstractScrollArea {
+    Q_OBJECT
+public:
+    DisasmView(cm::Process& proc, cm::SymbolTable* symbols, QWidget* parent = nullptr);
+    ~DisasmView() override;
+    void setAddress(uint64_t address);
+    uint64_t selection() const { return sel_; }
+    // Table de triche : commentaires et marque-pages y sont enregistrés.
+    void setTable(CheatTableModel* table);
+    // Patchs partagés (session) ; par défaut, propres à la vue.
+    void setPatchMap(PatchMap* patches) { patched_ = patches ? patches : &ownPatches_; }
+    // Registres vus au dernier passage sur une instruction (adresse visée affichée en commentaire).
+    void setLastRegisters(uint64_t ip, const cm::CpuRegisters& regs);
+    cm::SymbolTable* symbols() const { return symbols_; }
+    void setDebugger(cm::DebugSession* session) { debugger_ = session; }
+    // Analyse statique du module qui contient une adresse (nulle si pas encore faite) : fonctions sans
+    // symbole, cas des switchs, nombre de références.
+    using AnalysisProvider = std::function<std::shared_ptr<const cm::ModuleAnalysis>(uint64_t)>;
+    void setAnalysisProvider(AnalysisProvider provider) { analysis_ = std::move(provider); }
+    // Ligne de code source qui commence à cette adresse (« fichier:ligne  texte »), vide sinon.
+    using SourceProvider = std::function<QString(uint64_t)>;
+    void setSourceProvider(SourceProvider provider) { source_ = std::move(provider); }
+    // Montre 'address' (instruction courante) : sélection, défilement seulement si elle est hors de vue.
+    void reveal(uint64_t address);
+    // Retour à l'adresse précédente (après « suivre »).
+    void back();
+    // Nom complet de la fonction qui contient 'address' (vide si inconnue).
+    QString functionName(uint64_t address) const;
+
+signals:
+    void addScript(const QString& description, const QString& script);
+    void watch(uint64_t address, int size, cm::WatchKind kind);
+    void followInHex(uint64_t address);
+    void selectionChanged(uint64_t address);
+    void findReferences(uint64_t address);
+    void searchInstructions(uint64_t address, const QString& text);
+    void accessList(const cm::Instruction& ins);
+    void toggleBreakpoint(uint64_t address);
+    void conditionalBreakpoint(uint64_t address);
+    void hardwareBreakpoint(uint64_t address);
+    void changeRegisters(uint64_t address);
+    void runToCursor(uint64_t address);
+    void setInstructionPointer(uint64_t address);
+    void patchesChanged();
+    void labelRequested(uint64_t address);
+    // Analyse : instructions qui accèdent au même champ [reg + disp] ; recherche dans la fonction.
+    void fieldAccesses(uint64_t address, int64_t disp, uint8_t size);
+    void searchInFunction(uint64_t address, const QString& text);
+    void analyzeRequested(uint64_t address);
+    void graphRequested(uint64_t address); // graphe de la fonction qui contient cette adresse
+
+protected:
+    void paintEvent(QPaintEvent*) override;
+    void keyPressEvent(QKeyEvent*) override;
+    void mousePressEvent(QMouseEvent*) override;
+    void mouseDoubleClickEvent(QMouseEvent*) override;
+    void wheelEvent(QWheelEvent*) override;
+    void contextMenuEvent(QContextMenuEvent*) override;
+
+private:
+    int visibleRows() const;
+    void scrollLines(int n);
+    void select(uint64_t address);
+    void follow(uint64_t target);
+    std::optional<uint64_t> branchTarget(const cm::Instruction& i) const;
+    void nopSelected();
+    void editSelected();
+    void restoreSelected();
+    void makeSignature();
+    void makeInjection(const QString& captureRegister = {});
+    void patchJump(int kind, bool asScript); // cm::JumpPatch
+    void nopScript();
+    void editComment();
+    void addBookmark();
+    void searchDialog();
+    // Écrit 'bytes' à 'at' en mémorisant les octets d'origine (pour « Restaurer le code d'origine »).
+    bool writePatch(uint64_t at, const std::vector<uint8_t>& bytes);
+    bool isPatched(uint64_t address) const;
+    // Instruction [address, address+size) modifiée à la main dans cette vue.
+    bool overlapsManualPatch(uint64_t address, size_t size) const;
+    // Script actif de la table qui modifie [address, address+size) : sa ligne, -1 sinon.
+    int scriptPatchAt(uint64_t address, size_t size) const;
+    QString addressLabel(uint64_t address, bool* functionStart) const;
+    QString addressLabelText(uint64_t address) const
+    {
+        bool start = false;
+        return addressLabel(address, &start);
+    }
+    QString autoComment(const cm::Instruction& ins) const;
+    QString targetName(uint64_t target) const;
+    QString addressExpression(uint64_t address) const;
+    std::map<uint64_t, QString> resolveNotes(bool bookmarks) const;
+    void drawArrows(QPainter& p, int left, int right);
+    cm::Process& proc_;
+    cm::SymbolTable* symbols_;
+    cm::DebugSession* debugger_ = nullptr;
+    AnalysisProvider analysis_;
+    SourceProvider source_;
+    std::shared_ptr<const cm::ModuleAnalysis> analysisAt(uint64_t address) const;
+    CheatTableModel* table_ = nullptr;
+    uint64_t top_ = 0, sel_ = 0;
+    std::vector<cm::Instruction> lines_;
+    std::vector<uint64_t> history_;
+    PatchMap ownPatches_;
+    PatchMap* patched_ = &ownPatches_; // octets d'origine des zones modifiées à la main
+    std::map<uint64_t, cm::CpuRegisters> lastRegs_;
+    int highlightReg_ = -1; // famille de registre surlignée (clic sur un registre)
+    int charW_ = 8, lineH_ = 16;
+    int arrowsW_ = 0, addrX_ = 0, bytesX_ = 0, mnemX_ = 0, opX_ = 0;
+};

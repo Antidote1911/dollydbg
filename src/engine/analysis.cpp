@@ -1,0 +1,626 @@
+#include "analysis.hpp"
+
+#include "i18n.hpp"
+#include "symbols.hpp"
+#include "types.hpp"
+
+#include <algorithm>
+#include <charconv>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <deque>
+#include <set>
+#include <unordered_map>
+
+namespace cm {
+
+const char* refKindName(RefKind kind)
+{
+    switch (kind) {
+    case RefKind::Call: return T("appel");
+    case RefKind::Jump: return T("saut");
+    case RefKind::Branch: return T("saut conditionnel");
+    case RefKind::Read: return T("lecture");
+    case RefKind::Write: return T("écriture");
+    case RefKind::Address: return T("adresse");
+    case RefKind::Case: return T("cas de switch");
+    }
+    return "";
+}
+
+std::string AnalyzedFunction::displayName() const
+{
+    if (named()) return shortName;
+    char buf[32];
+    std::snprintf(buf, sizeof buf, "sub_%llX", static_cast<unsigned long long>(start));
+    return buf;
+}
+
+const AnalyzedFunction* ModuleAnalysis::functionAt(uint64_t address) const
+{
+    auto it = std::upper_bound(functions.begin(), functions.end(), address,
+                               [](uint64_t a, const AnalyzedFunction& f) { return a < f.start; });
+    if (it == functions.begin()) return nullptr;
+    --it;
+    // Les fonctions sans taille s'étendent jusqu'à la suivante (bornée à 1 Mio).
+    if (it->size ? address < it->start + it->size : address - it->start < 0x100000) return &*it;
+    return nullptr;
+}
+
+std::vector<CodeRef> ModuleAnalysis::refsTo(uint64_t address) const
+{
+    auto [lo, hi] = std::equal_range(refs.begin(), refs.end(), CodeRef{0, address, RefKind::Jump},
+                                     [](const CodeRef& a, const CodeRef& b) { return a.to < b.to; });
+    return {lo, hi};
+}
+
+size_t ModuleAnalysis::refCount(uint64_t address) const
+{
+    auto [lo, hi] = std::equal_range(refs.begin(), refs.end(), CodeRef{0, address, RefKind::Jump},
+                                     [](const CodeRef& a, const CodeRef& b) { return a.to < b.to; });
+    return static_cast<size_t>(hi - lo);
+}
+
+std::vector<FieldUse> ModuleAnalysis::fieldUses(int64_t disp) const
+{
+    FieldUse key;
+    key.disp = disp;
+    auto [lo, hi] = std::equal_range(fields.begin(), fields.end(), key,
+                                     [](const FieldUse& a, const FieldUse& b) { return a.disp < b.disp; });
+    return {lo, hi};
+}
+
+const JumpTable* ModuleAnalysis::jumpTableAt(uint64_t jump) const
+{
+    auto it = std::lower_bound(jumpTables.begin(), jumpTables.end(), jump,
+                               [](const JumpTable& t, uint64_t a) { return t.jump < a; });
+    return it != jumpTables.end() && it->jump == jump ? &*it : nullptr;
+}
+
+std::vector<std::pair<uint64_t, std::vector<int>>> ModuleAnalysis::casesAt(uint64_t target) const
+{
+    std::vector<std::pair<uint64_t, std::vector<int>>> out;
+    auto [lo, hi] = cases_.equal_range(target);
+    for (auto it = lo; it != hi; ++it) {
+        auto& [jump, index] = it->second;
+        auto found = std::find_if(out.begin(), out.end(), [&](auto& p) { return p.first == jump; });
+        if (found == out.end()) out.push_back({jump, {index}});
+        else found->second.push_back(index);
+    }
+    return out;
+}
+
+const FoundString* ModuleAnalysis::stringAt(uint64_t address) const
+{
+    auto it = std::lower_bound(strings.begin(), strings.end(), address,
+                               [](const FoundString& s, uint64_t a) { return s.address < a; });
+    return it != strings.end() && it->address == address ? &*it : nullptr;
+}
+
+const BasicBlock* FunctionGraph::blockAt(uint64_t address) const
+{
+    auto it = std::upper_bound(blocks.begin(), blocks.end(), address, [](uint64_t a, const BasicBlock& b) { return a < b.start; });
+    if (it == blocks.begin()) return nullptr;
+    --it;
+    return address < it->end ? &*it : nullptr;
+}
+
+std::optional<FunctionGraph> buildFunctionGraph(const Process& proc, const ModuleAnalysis* analysis, uint64_t entry,
+                                                std::string* error, size_t maxInstructions)
+{
+    FunctionGraph g;
+    g.entry = entry;
+    // Limites de la fonction : sa taille connue, sinon tout ce qui est atteignable dans 1 Mio.
+    uint64_t lo = entry, hi = entry + 0x100000;
+    if (analysis)
+        if (const AnalyzedFunction* f = analysis->functionAt(entry); f && f->start == entry && f->size) hi = entry + f->size;
+    auto inside = [&](uint64_t a) { return a >= lo && a < hi; };
+
+    std::map<uint64_t, Instruction> code;
+    std::set<uint64_t> leaders{entry};
+    std::vector<uint64_t> work{entry};
+    while (!work.empty()) {
+        uint64_t a = work.back();
+        work.pop_back();
+        while (inside(a) && !code.count(a)) {
+            if (code.size() >= maxInstructions) {
+                g.truncated = true;
+                break;
+            }
+            auto ins = disassembleOne(proc, a);
+            if (!ins || ins->mnemonic == "db" || ins->bytes.empty()) break;
+            const Instruction& i = code.emplace(a, std::move(*ins)).first->second;
+            const uint64_t next = i.end();
+            auto branch = [&](uint64_t t) {
+                if (!inside(t)) return;
+                leaders.insert(t);
+                work.push_back(t);
+            };
+            if (i.isRet || i.mnemonic == "hlt" || i.mnemonic == "ud2" || i.mnemonic == "int3") break;
+            if (i.isJump && !i.isCall) {
+                if (i.conditional) {
+                    if (i.target) branch(*i.target);
+                    leaders.insert(next);
+                    a = next;
+                    continue;
+                }
+                if (i.target) branch(*i.target);
+                else if (analysis)
+                    if (const JumpTable* jt = analysis->jumpTableAt(i.address))
+                        for (uint64_t t : jt->targets) branch(t);
+                break;
+            }
+            a = next;
+        }
+    }
+    if (code.empty()) {
+        if (error) *error = T("Code illisible ou invalide à cette adresse.");
+        return std::nullopt;
+    }
+    // Découpage : un bloc commence à chaque étiquette et après chaque saut.
+    BasicBlock cur;
+    auto flush = [&] {
+        if (!cur.instructions.empty()) g.blocks.push_back(std::move(cur));
+        cur = BasicBlock{};
+    };
+    uint64_t expected = 0;
+    for (auto& [a, ins] : code) {
+        if (cur.instructions.empty() || a != expected || leaders.count(a)) {
+            if (!cur.instructions.empty() && a == expected) cur.successors.push_back({a, EdgeKind::Fallthrough});
+            flush();
+            cur.start = a;
+        }
+        cur.instructions.push_back(ins);
+        cur.end = ins.end();
+        expected = ins.end();
+        const bool terminator = ins.isRet || (ins.isJump && !ins.isCall) || ins.mnemonic == "hlt" || ins.mnemonic == "ud2" || ins.mnemonic == "int3";
+        if (!terminator) continue;
+        if (ins.isJump && !ins.isCall) {
+            if (ins.conditional) {
+                if (ins.target && inside(*ins.target)) cur.successors.push_back({*ins.target, EdgeKind::Taken});
+                cur.successors.push_back({ins.end(), EdgeKind::NotTaken});
+            } else if (ins.target) {
+                if (inside(*ins.target)) cur.successors.push_back({*ins.target, EdgeKind::Jump});
+                else cur.exits = true; // saut terminal vers une autre fonction
+            } else if (const JumpTable* jt = analysis ? analysis->jumpTableAt(ins.address) : nullptr) {
+                std::set<uint64_t> seen;
+                for (uint64_t t : jt->targets)
+                    if (inside(t) && seen.insert(t).second) cur.successors.push_back({t, EdgeKind::Case});
+            } else {
+                cur.exits = true; // jmp indirect inconnu
+            }
+        } else {
+            cur.exits = true;
+        }
+        flush();
+        expected = 0;
+    }
+    if (!cur.instructions.empty()) {
+        // Dernier bloc coupé par la limite : pas de successeur connu.
+        if (!cur.instructions.back().isRet) cur.exits = true;
+        flush();
+    }
+    // Les arêtes doivent viser un début de bloc (une destination au milieu d'une instruction est ignorée).
+    for (auto& b : g.blocks)
+        std::erase_if(b.successors, [&](const BlockEdge& e) {
+            const BasicBlock* t = g.blockAt(e.to);
+            return !t || t->start != e.to;
+        });
+    return g;
+}
+
+std::optional<std::string> plausibleFloat(uint64_t bits, int size)
+{
+    double v = 0;
+    if (size == 4) {
+        const uint32_t b = static_cast<uint32_t>(bits);
+        if (b == 0 || b == 0x80000000u) return std::nullopt;
+        const int exp = static_cast<int>((b >> 23) & 0xFF);
+        // Exposant raisonnable (1e-6 à 1e9) et mantisse courte : 2.5, 0.016, 1000…
+        if (exp < 107 || exp > 157 || (b & 0x3FF) != 0) return std::nullopt;
+        float f;
+        std::memcpy(&f, &b, 4);
+        v = f;
+    } else if (size == 8) {
+        if (bits == 0 || bits == 0x8000000000000000ull) return std::nullopt;
+        const int exp = static_cast<int>((bits >> 52) & 0x7FF);
+        if (exp < 1003 || exp > 1053 || (bits & 0xFFFFFFFull) != 0) return std::nullopt;
+        std::memcpy(&v, &bits, 8);
+    } else {
+        return std::nullopt;
+    }
+    if (!std::isfinite(v)) return std::nullopt;
+    // to_chars : indépendant de la locale (snprintf écrirait « 0,5 » en français).
+    char buf[48];
+    auto res = size == 4 ? std::to_chars(buf, buf + sizeof buf, static_cast<float>(v), std::chars_format::general, 7)
+                         : std::to_chars(buf, buf + sizeof buf, v, std::chars_format::general, 10);
+    std::string s(buf, res.ptr);
+    if (s.find_first_of(".e") == std::string::npos) s += ".0";
+    return s;
+}
+
+namespace {
+
+// Longueur d'un caractère UTF-8 imprimable à 'p' (0 s'il ne l'est pas).
+size_t printableUtf8(const uint8_t* p, size_t avail)
+{
+    const uint8_t c = p[0];
+    if (c == '\t' || c == '\n' || c == '\r' || (c >= 0x20 && c < 0x7F)) return 1;
+    size_t n = c >= 0xF0 && c < 0xF5 ? 4 : c >= 0xE0 ? 3 : c >= 0xC2 && c < 0xE0 ? 2 : 0;
+    if (!n || n > avail) return 0;
+    for (size_t k = 1; k < n; ++k)
+        if ((p[k] & 0xC0) != 0x80) return 0;
+    return n;
+}
+
+std::string utf16ToUtf8(const uint16_t* w, size_t n)
+{
+    std::string out;
+    for (size_t i = 0; i < n; ++i) {
+        uint32_t c = w[i];
+        if (c < 0x80) out += static_cast<char>(c);
+        else if (c < 0x800) {
+            out += static_cast<char>(0xC0 | (c >> 6));
+            out += static_cast<char>(0x80 | (c & 0x3F));
+        } else {
+            out += static_cast<char>(0xE0 | (c >> 12));
+            out += static_cast<char>(0x80 | ((c >> 6) & 0x3F));
+            out += static_cast<char>(0x80 | (c & 0x3F));
+        }
+    }
+    return out;
+}
+
+// Opérandes « a, b » → premier / second.
+std::pair<std::string, std::string> splitOperands(const std::string& ops)
+{
+    auto comma = ops.find(',');
+    if (comma == std::string::npos) return {ops, {}};
+    auto trim = [](std::string s) {
+        while (!s.empty() && s.front() == ' ') s.erase(s.begin());
+        while (!s.empty() && s.back() == ' ') s.pop_back();
+        return s;
+    };
+    return {trim(ops.substr(0, comma)), trim(ops.substr(comma + 1))};
+}
+
+struct TableCandidate {
+    uint64_t jump = 0, table = 0;
+    uint8_t entrySize = 4;
+    bool relative = true;
+    int bound = 0; // 0 : inconnu
+};
+
+// Reconnaît le « jmp » indirect d'un switch à partir des instructions qui le précèdent.
+std::optional<TableCandidate> matchJumpTable(const std::deque<Instruction>& prev, const Instruction& jmp, bool is64)
+{
+    TableCandidate c;
+    c.jump = jmp.address;
+    int indexReg = -1;
+    auto regOf = [](const std::string& s) { return registerFamily(s); };
+    if (!jmp.mem.present) {
+        // jmp rax ← add rax, rcx ← movsxd rax, dword ptr [rcx + rdx*4] ← lea rcx, [rip + T]
+        const int target = regOf(jmp.operands);
+        if (target < 0) return std::nullopt;
+        int baseReg = -1;
+        size_t k = prev.size();
+        for (; k-- > 0;) {
+            const auto& i = prev[k];
+            auto [a, b] = splitOperands(i.operands);
+            if (i.mnemonic == "add" && regOf(a) == target && regOf(b) >= 0) {
+                baseReg = regOf(b);
+                break;
+            }
+        }
+        if (baseReg < 0) return std::nullopt;
+        for (; k-- > 0;) {
+            const auto& i = prev[k];
+            auto [a, b] = splitOperands(i.operands);
+            if ((i.mnemonic == "movsxd" || i.mnemonic == "mov") && regOf(a) == target && i.mem.present &&
+                i.mem.base == baseReg && i.mem.index != kNoReg && i.mem.scale == 4 && i.mem.disp == 0) {
+                indexReg = i.mem.index;
+                break;
+            }
+        }
+        if (indexReg < 0) return std::nullopt;
+        for (; k-- > 0;) {
+            const auto& i = prev[k];
+            auto [a, b] = splitOperands(i.operands);
+            if (i.mnemonic == "lea" && regOf(a) == baseReg && i.ripTarget()) {
+                c.table = *i.ripTarget();
+                break;
+            }
+        }
+        if (!c.table) return std::nullopt;
+    } else {
+        // jmp qword ptr [rdx*8 + T]  ou  jmp qword ptr [rcx + rdx*8] ← lea rcx, [rip + T]
+        const auto& m = jmp.mem;
+        const uint8_t ptr = is64 ? 8 : 4;
+        if (m.index == kNoReg || m.scale != ptr || m.segment) return std::nullopt;
+        indexReg = m.index;
+        c.relative = false;
+        c.entrySize = ptr;
+        if (m.base == kNoReg) {
+            c.table = static_cast<uint64_t>(m.disp);
+        } else {
+            for (size_t k = prev.size(); k-- > 0;) {
+                auto [a, b] = splitOperands(prev[k].operands);
+                if (prev[k].mnemonic == "lea" && regOf(a) == m.base && prev[k].ripTarget()) {
+                    c.table = *prev[k].ripTarget() + static_cast<uint64_t>(m.disp);
+                    break;
+                }
+            }
+            if (!c.table) return std::nullopt;
+        }
+    }
+    // Nombre de cas : « cmp index, N » suivi de « ja » (N + 1 cas) ou « jae » (N cas).
+    for (size_t k = prev.size(); k-- > 1;) {
+        const auto& j = prev[k];
+        const auto& cmp = prev[k - 1];
+        if (!(j.mnemonic == "ja" || j.mnemonic == "jae" || j.mnemonic == "jnb" || j.mnemonic == "jnbe")) continue;
+        auto [a, b] = splitOperands(cmp.operands);
+        if (cmp.mnemonic == "cmp" && regOf(a) >= 0 && cmp.imm && *cmp.imm >= 0 && *cmp.imm < 4096) {
+            c.bound = static_cast<int>(*cmp.imm) + (j.mnemonic == "ja" || j.mnemonic == "jnbe" ? 1 : 0);
+            break;
+        }
+    }
+    return c;
+}
+
+} // namespace
+
+std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* symbols, const ModuleInfo& module,
+                                              const SweepOptions& options)
+{
+    auto a = std::make_shared<ModuleAnalysis>();
+    a->module = module;
+    const bool is64 = proc.is64Bit();
+
+    // Zones exécutables et zones de données du module.
+    std::vector<std::pair<uint64_t, uint64_t>> code, data;
+    for (auto& r : proc.regions()) {
+        if (!r.readable || r.end() <= module.base || r.base >= module.end()) continue;
+        auto span = std::make_pair(std::max(r.base, module.base), std::min(r.end(), module.end()));
+        (r.executable ? code : data).push_back(span);
+    }
+    auto inCode = [&](uint64_t x) {
+        return std::any_of(code.begin(), code.end(), [x](auto& s) { return x >= s.first && x < s.second; });
+    };
+    auto inData = [&](uint64_t x) {
+        return std::any_of(data.begin(), data.end(), [x](auto& s) { return x >= s.first && x < s.second; });
+    };
+
+    std::vector<TableCandidate> tables;
+    std::set<uint64_t> callTargets;
+    struct StringHint {
+        uint64_t address = 0;
+        uint64_t lea = 0;
+        uint32_t length = 0;
+        int lookahead = 0;
+        uint8_t reg = kNoReg;
+    };
+    std::vector<StringHint> hints, pendingHints;
+    std::deque<Instruction> prev;
+    bool cancelled = false;
+
+    sweepCode(proc, module.name, options, [&](const Instruction& i) {
+        if (options.cancel && *options.cancel) {
+            cancelled = true;
+            return false;
+        }
+        if (i.address < module.base || i.address >= module.end()) return true;
+        ++a->instructions;
+        // Longueur d'une chaîne Rust : « lea rdi, [rip+chaîne] » puis « mov esi, longueur ».
+        for (auto& h : pendingHints) {
+            if (h.lookahead-- <= 0) continue;
+            auto [dst, src] = splitOperands(i.operands);
+            // rax exclu : « mov eax, N » avant un appel variadique (printf) compte les registres flottants.
+            if (i.mnemonic == "mov" && !i.mem.present && i.imm && *i.imm > 0 && *i.imm <= 4096 && registerFamily(dst) > 0 &&
+                registerFamily(dst) != h.reg) {
+                h.length = static_cast<uint32_t>(*i.imm);
+                h.lookahead = 0;
+            }
+        }
+        while (!pendingHints.empty() && pendingHints.front().lookahead <= 0) {
+            hints.push_back(pendingHints.front());
+            pendingHints.erase(pendingHints.begin());
+        }
+        if (i.target) {
+            RefKind k = i.isCall ? RefKind::Call : i.conditional ? RefKind::Branch : RefKind::Jump;
+            a->refs.push_back({i.address, *i.target, k});
+            if (i.isCall && inCode(*i.target)) callTargets.insert(*i.target);
+        }
+        if (auto t = i.ripTarget()) {
+            const RefKind k = i.mnemonic == "lea" ? RefKind::Address : i.mem.write ? RefKind::Write : RefKind::Read;
+            a->refs.push_back({i.address, *t, k});
+            if (k == RefKind::Address && inData(*t)) {
+                auto [dst, src] = splitOperands(i.operands);
+                pendingHints.push_back({*t, i.address, 0, 3, static_cast<uint8_t>(std::max(0, registerFamily(dst)))});
+            }
+        } else if (!is64 && i.mem.present && i.mem.base == kNoReg && i.mem.index == kNoReg && inData(static_cast<uint64_t>(i.mem.disp))) {
+            // 32 bits : adresses absolues.
+            a->refs.push_back({i.address, static_cast<uint64_t>(i.mem.disp), i.mem.write ? RefKind::Write : RefKind::Read});
+        }
+        if (i.mem.present && !i.mem.segment && i.mem.base != kNoReg && i.mem.base != kRegRip && i.mem.base != 7 /* rsp */ &&
+            i.mem.disp != 0 && i.mem.disp > -0x10000 && i.mem.disp < 0x100000 && i.mnemonic != "nop") {
+            a->fields.push_back({i.address, i.mem.disp, i.mem.base, i.mem.size, i.mem.write});
+        }
+        if (i.isJump && !i.target && !i.isCall)
+            if (auto c = matchJumpTable(prev, i, is64)) tables.push_back(*c);
+        prev.push_back(i);
+        if (prev.size() > 12) prev.pop_front();
+        return true;
+    });
+    if (cancelled) return nullptr;
+    for (auto& h : pendingHints) hints.push_back(h);
+
+    // Fonctions : symboles du module, puis destinations d'appels qui n'en ont pas.
+    if (symbols)
+        for (auto& s : symbols->moduleFunctions(module.base)) {
+            if (s.start < module.base || s.start >= module.end() || !inCode(s.start)) continue;
+            a->functions.push_back({s.start, s.size, s.name, s.shortName, 0});
+        }
+    std::sort(a->functions.begin(), a->functions.end(), [](auto& x, auto& y) { return x.start < y.start; });
+    {
+        std::vector<AnalyzedFunction> extra;
+        for (uint64_t t : callTargets) {
+            auto f = a->functionAt(t);
+            if (f && (f->start == t || f->size)) continue; // déjà connue, ou à l'intérieur d'une fonction de taille connue
+            extra.push_back({t, 0, {}, {}, 0});
+        }
+        a->functions.insert(a->functions.end(), extra.begin(), extra.end());
+        std::sort(a->functions.begin(), a->functions.end(), [](auto& x, auto& y) { return x.start < y.start; });
+        a->functions.erase(std::unique(a->functions.begin(), a->functions.end(),
+                                       [](auto& x, auto& y) { return x.start == y.start; }),
+                           a->functions.end());
+        // Taille des fonctions sans taille : jusqu'à la suivante.
+        for (size_t k = 0; k < a->functions.size(); ++k) {
+            auto& f = a->functions[k];
+            if (f.size) continue;
+            uint64_t next = k + 1 < a->functions.size() ? a->functions[k + 1].start : module.end();
+            for (auto& s : code)
+                if (f.start >= s.first && f.start < s.second) next = std::min(next, s.second);
+            f.size = next - f.start;
+        }
+    }
+
+    // Tables de sauts : lecture des entrées tant qu'elles mènent dans la fonction du jmp.
+    for (auto& c : tables) {
+        const AnalyzedFunction* fn = a->functionAt(c.jump);
+        const int limit = c.bound ? c.bound : 512;
+        if (limit <= 0 || limit > 4096) continue;
+        std::vector<uint8_t> raw(static_cast<size_t>(limit) * c.entrySize);
+        const size_t got = proc.read(c.table, raw.data(), raw.size());
+        JumpTable t;
+        t.jump = c.jump;
+        t.table = c.table;
+        t.entrySize = c.entrySize;
+        t.bounded = c.bound > 0;
+        for (size_t n = 0; (n + 1) * c.entrySize <= got; ++n) {
+            uint64_t target;
+            if (c.relative) {
+                int32_t rel;
+                std::memcpy(&rel, &raw[n * 4], 4);
+                target = c.table + static_cast<uint64_t>(static_cast<int64_t>(rel));
+            } else if (c.entrySize == 8) {
+                std::memcpy(&target, &raw[n * 8], 8);
+            } else {
+                uint32_t v;
+                std::memcpy(&v, &raw[n * 4], 4);
+                target = v;
+            }
+            const bool ok = inCode(target) && (!fn || fn->contains(target));
+            if (!ok) {
+                if (t.bounded) target = 0; // table bornée : entrée illisible gardée comme trou
+                else break;
+            }
+            t.targets.push_back(target);
+        }
+        while (!t.targets.empty() && !t.targets.back()) t.targets.pop_back();
+        if (t.targets.size() < 2) continue;
+        for (size_t n = 0; n < t.targets.size(); ++n) {
+            if (!t.targets[n]) continue;
+            a->refs.push_back({t.jump, t.targets[n], RefKind::Case});
+            a->cases_.emplace(t.targets[n], std::make_pair(t.jump, static_cast<int>(n)));
+        }
+        a->jumpTables.push_back(std::move(t));
+    }
+    std::sort(a->jumpTables.begin(), a->jumpTables.end(), [](auto& x, auto& y) { return x.jump < y.jump; });
+    a->jumpTables.erase(std::unique(a->jumpTables.begin(), a->jumpTables.end(), [](auto& x, auto& y) { return x.jump == y.jump; }),
+                        a->jumpTables.end());
+
+    std::sort(a->refs.begin(), a->refs.end(), [](const CodeRef& x, const CodeRef& y) {
+        return x.to != y.to ? x.to < y.to : x.from < y.from;
+    });
+    a->refs.erase(std::unique(a->refs.begin(), a->refs.end(), [](auto& x, auto& y) {
+                      return x.to == y.to && x.from == y.from && x.kind == y.kind;
+                  }),
+                  a->refs.end());
+    for (auto& f : a->functions) {
+        for (auto& r : a->refsTo(f.start))
+            if (r.kind == RefKind::Call) ++f.callers;
+    }
+    std::sort(a->fields.begin(), a->fields.end(), [](const FieldUse& x, const FieldUse& y) {
+        return x.disp != y.disp ? x.disp < y.disp : x.at < y.at;
+    });
+
+    // Chaînes désignées par le code.
+    std::map<uint64_t, FoundString> strings;
+    for (auto& h : hints) {
+        if (strings.count(h.address)) continue;
+        uint8_t buf[512];
+        const size_t got = proc.read(h.address, buf, sizeof buf);
+        size_t n = 0;
+        while (n < got) {
+            size_t c = buf[n] ? printableUtf8(buf + n, got - n) : 0;
+            if (!c) break;
+            n += c;
+        }
+        // Longueur passée au code (Rust) si elle est cohérente ; sinon chaîne C terminée par un zéro.
+        size_t len = 0, stored = 0;
+        if (h.length && h.length <= n) len = stored = h.length;
+        else if (n >= 4 && n < got && buf[n] == 0) len = n, stored = n + 1;
+        if (!len) continue;
+        strings[h.address] = {h.address, std::string(reinterpret_cast<char*>(buf), len), false, static_cast<uint32_t>(stored)};
+    }
+    // Chaînes terminées par un zéro dans les données du module (C, C++, UTF-16 de Windows).
+    for (auto [lo, hi] : data) {
+        std::vector<uint8_t> buf(static_cast<size_t>(std::min<uint64_t>(hi - lo, 64ull << 20)));
+        const size_t got = proc.read(lo, buf.data(), buf.size());
+        size_t k = 0;
+        while (k < got) {
+            size_t n = 0;
+            while (k + n < got && buf[k + n]) {
+                size_t c = printableUtf8(&buf[k + n], got - k - n);
+                if (!c) break;
+                n += c;
+            }
+            if (n >= 5 && k + n < got && buf[k + n] == 0) {
+                const uint64_t at = lo + k;
+                // Littéraux Rust collés sans séparateur : on s'arrête à la prochaine chaîne désignée par
+                // le code ; un bloc encore très long n'est pas une chaîne C.
+                if (auto next = strings.upper_bound(at); next != strings.end() && next->first < at + n) {
+                    const size_t cut = static_cast<size_t>(next->first - at);
+                    if (cut >= 5 && cut <= 1024 && !strings.count(at))
+                        strings[at] = {at, std::string(reinterpret_cast<char*>(&buf[k]), cut), false, static_cast<uint32_t>(cut)};
+                    k += cut;
+                    continue;
+                }
+                if (n > 1024) {
+                    k += n + 1;
+                    continue;
+                }
+                // Une chaîne Rust désignée par le code peut commencer au milieu : on garde la plus précise.
+                auto it = strings.upper_bound(at);
+                bool covered = false;
+                if (it != strings.begin()) {
+                    auto p = std::prev(it);
+                    covered = at < p->first + p->second.length;
+                }
+                if (!covered) strings[at] = {at, std::string(reinterpret_cast<char*>(&buf[k]), n), false, static_cast<uint32_t>(n + 1)};
+                k += n + 1;
+                continue;
+            }
+            // UTF-16 (ASCII étendu) : au moins 5 caractères puis 00 00.
+            if ((k & 1) == 0 && k + 1 < got && buf[k] >= 0x20 && buf[k] < 0x7F && buf[k + 1] == 0) {
+                size_t m = 0;
+                while (k + 2 * m + 1 < got && buf[k + 2 * m + 1] == 0 && buf[k + 2 * m] >= 0x20 && buf[k + 2 * m] < 0x7F) ++m;
+                if (m >= 5 && k + 2 * m + 1 < got && buf[k + 2 * m] == 0 && buf[k + 2 * m + 1] == 0) {
+                    std::vector<uint16_t> w(m);
+                    for (size_t q = 0; q < m; ++q) w[q] = buf[k + 2 * q];
+                    const uint64_t at = lo + k;
+                    if (!strings.count(at)) strings[at] = {at, utf16ToUtf8(w.data(), m), true, static_cast<uint32_t>(2 * m + 2)};
+                    k += 2 * m + 2;
+                    continue;
+                }
+            }
+            k += std::max<size_t>(n, 1);
+        }
+    }
+    a->strings.reserve(strings.size());
+    for (auto& [at, s] : strings) a->strings.push_back(std::move(s));
+    return a;
+}
+
+} // namespace cm

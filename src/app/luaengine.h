@@ -1,0 +1,46 @@
+// Moteur Lua de Dollydebug : un interpréteur par console, avec une API pour lire et écrire la mémoire,
+// résoudre des adresses, piloter la table de triche et le débogueur, interroger l'analyse et lancer des
+// minuteurs. Toute l'API s'exécute dans le fil de l'interface.
+#pragma once
+
+#include <QObject>
+#include <QString>
+
+#include <functional>
+#include <map>
+
+struct lua_State;
+class QTimer;
+class Workspace;
+
+class LuaEngine : public QObject {
+public:
+    explicit LuaEngine(Workspace& ws, QObject* parent = nullptr);
+    ~LuaEngine() override;
+
+    // Exécute un morceau de code. Une expression seule affiche sa valeur (« 1+1 », « readInteger(…) »).
+    // Renvoie faux en cas d'erreur (le message passe par 'output').
+    bool run(const QString& code, const QString& chunkName = QStringLiteral("console"));
+    // Arrête les minuteurs et recrée l'interpréteur.
+    void reset();
+    // Texte produit par print(), les résultats et les erreurs (error : vrai pour un message d'erreur).
+    std::function<void(const QString& text, bool error)> output;
+    int timerCount() const { return int(timers_.size()); }
+
+    // Utilisés par les fonctions de l'API.
+    Workspace& workspace() { return ws_; }
+    void emitOutput(const QString& text, bool error = false)
+    {
+        if (output) output(text, error);
+    }
+    int addTimer(int ms, int callbackRef);
+    bool stopTimer(int id);
+
+private:
+    void open();
+    void close();
+    Workspace& ws_;
+    lua_State* L_ = nullptr;
+    std::map<int, std::pair<QTimer*, int>> timers_; // id -> (minuteur, référence de la fonction)
+    int nextTimer_ = 1;
+};

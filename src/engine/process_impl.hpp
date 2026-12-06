@@ -1,0 +1,58 @@
+#pragma once
+
+#include <array>
+#include <optional>
+
+#include "process.hpp"
+
+#include <chrono>
+#include <mutex>
+
+namespace cm {
+
+#ifndef _WIN32
+// Outils ptrace partagés avec le débogueur (Linux).
+namespace ptraceutil {
+// Adresse d'une instruction « syscall » (0F 05) exécutable dans le processus (0 : aucune).
+uint64_t findSyscallGadget(uint32_t pid);
+// Fait exécuter un appel système à un thread déjà arrêté (ptrace-stop) et restaure ses registres ;
+// un signal reçu entre-temps est rangé dans *pending.
+std::optional<uint64_t> syscallOnStoppedThread(int tid, uint64_t gadget, long nr, const std::array<uint64_t, 6>& args,
+                                               long* pending);
+} // namespace ptraceutil
+#endif
+
+struct Process::Impl {
+    uint32_t pid = 0;
+    std::string name;
+    std::string path;
+    bool is64 = true;
+    bool suspended = false;
+    bool opened = false;
+    // lastError peut être écrit (gel, scripts) pendant qu'un autre fil le lit.
+    mutable std::mutex errMtx;
+    mutable std::string lastError;
+    void setError(std::string e) const
+    {
+        std::lock_guard lock(errMtx);
+        lastError = std::move(e);
+    }
+
+    mutable std::mutex mtx;
+    mutable std::vector<ModuleInfo> modCache;
+    mutable std::chrono::steady_clock::time_point modTime{};
+    std::unordered_map<std::string, uint64_t> symbols;
+
+#ifdef _WIN32
+    void* handle = nullptr;
+#else
+    int memfd = -1;
+#endif
+};
+
+// Adresses candidates pour une allocation de 'size' octets : début (aligné sur 'granularity') de
+// trous libres entre les régions, triées par distance à 'nearAddress' et à moins de 2 Gio de lui.
+std::vector<uint64_t> allocationCandidates(const std::vector<MemoryRegion>& regions, uint64_t size, uint64_t nearAddress,
+                                           uint64_t granularity, uint64_t lowest, uint64_t highest);
+
+} // namespace cm

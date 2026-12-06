@@ -1,0 +1,182 @@
+cmake_minimum_required(VERSION 3.24)
+project(Dollydebug VERSION 0.2.0 LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
+endif()
+
+option(DOLLYDEBUG_BUILD_GUI "Construire l'interface Qt 6" ON)
+option(DOLLYDEBUG_BUILD_TESTS "Construire les tests et le jeu d'exemple" ON)
+option(DOLLYDEBUG_WINDOWS_STUB "Sous Linux : construire aussi le stub de trainer Windows avec MinGW" ON)
+
+find_package(Threads REQUIRED)
+
+include(cmake/engine.cmake)
+include(cmake/trainer.cmake)
+
+if(NOT DOLLYDEBUG_BUILD_GUI)
+    return()
+endif()
+
+find_package(Qt6 REQUIRED COMPONENTS Widgets Svg Concurrent)
+qt_standard_project_setup()
+
+# ---------------------------------------------------------------- Qt Advanced Docking System
+include(FetchContent)
+set(QT_VERSION_MAJOR 6)
+set(BUILD_STATIC ON CACHE BOOL "" FORCE)
+set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(FETCHCONTENT_UPDATES_DISCONNECTED ON)
+FetchContent_Declare(qtads
+    GIT_REPOSITORY https://github.com/githubuser0xFFFF/Qt-Advanced-Docking-System.git
+    GIT_TAG        v5.1.1
+    GIT_SHALLOW    TRUE
+    SYSTEM
+    EXCLUDE_FROM_ALL
+    # Fenêtres flottantes sans parent (fenêtres natives orphelines avec Qt 6.12) : voir le script
+    PATCH_COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/patch-qtads.cmake
+)
+FetchContent_MakeAvailable(qtads)
+target_compile_options(qtadvanceddocking-qt6 PRIVATE -w)
+
+# ---------------------------------------------------------------- Lua (console de scripts)
+# Lua 5.4 ou 5.5 du système si pkg-config le trouve, sinon les sources officielles (licence MIT),
+# compilées en bibliothèque statique (Windows, systèmes sans paquet de développement Lua).
+option(DOLLYDEBUG_BUNDLED_LUA "Compiler Lua depuis ses sources au lieu de celui du système" OFF)
+if(NOT DOLLYDEBUG_BUNDLED_LUA)
+    find_package(PkgConfig QUIET)
+    if(PkgConfig_FOUND)
+        pkg_check_modules(LUA QUIET IMPORTED_TARGET lua>=5.4)
+    endif()
+endif()
+if(TARGET PkgConfig::LUA)
+    add_library(dd_lua INTERFACE)
+    target_link_libraries(dd_lua INTERFACE PkgConfig::LUA)
+    message(STATUS "Lua du système : ${LUA_VERSION}")
+else()
+    FetchContent_Declare(lua
+        URL      https://www.lua.org/ftp/lua-5.4.7.tar.gz
+        URL_HASH SHA256=9fbf5e28ef86c69858f6d3d34eccc32e911c1a28b4120ff3e84aaa70cfbf1e30
+    )
+    FetchContent_MakeAvailable(lua)
+    file(GLOB LUA_SOURCES ${lua_SOURCE_DIR}/src/*.c)
+    list(FILTER LUA_SOURCES EXCLUDE REGEX "/(lua|luac)\\.c$")
+    add_library(dd_lua STATIC ${LUA_SOURCES})
+    target_include_directories(dd_lua SYSTEM PUBLIC ${lua_SOURCE_DIR}/src)
+    if(UNIX)
+        target_compile_definitions(dd_lua PRIVATE LUA_USE_POSIX)
+        target_link_libraries(dd_lua PUBLIC m)
+    endif()
+    set_target_properties(dd_lua PROPERTIES C_STANDARD 99 POSITION_INDEPENDENT_CODE ON)
+    message(STATUS "Lua compilé depuis ses sources (5.4.7)")
+endif()
+
+# ---------------------------------------------------------------- application
+qt_add_executable(dollydebug WIN32
+    src/main.cpp
+    src/app/workspace.cpp src/app/workspace.h src/app/session.cpp
+    src/ui/signalsdialog.cpp src/ui/signalsdialog.h
+    src/tools/cheattools.cpp src/tools/cheattools.h
+    src/ui/theme.cpp src/ui/theme.h
+    src/ui/mainwindow.cpp src/ui/mainwindow.h
+    src/ui/processdialog.cpp src/ui/processdialog.h
+    src/ui/toolregistry.cpp src/ui/toolregistry.h
+    src/ui/pluginloader.cpp src/ui/pluginloader.h src/plugin/dollydebugplugin.h
+    src/views/disasmview.cpp src/views/disasmview.h
+    src/views/hexview.cpp src/views/hexview.h
+    src/views/debuggerpanels.cpp src/views/debuggerpanels.h
+    src/views/disasmtools.cpp src/views/disasmtools.h
+    src/views/patchdialog.cpp src/views/patchdialog.h
+    src/views/style.h src/views/icons.h
+    src/views/cheattable.cpp src/views/cheattable.h
+    src/views/scanresultsmodel.cpp src/views/scanresultsmodel.h
+    src/views/pointerscandialog.cpp src/views/pointerscandialog.h
+    src/views/trainerdialog.cpp src/views/trainerdialog.h
+    src/views/scripteditor.cpp src/views/scripteditor.h
+    src/views/watchdialog.cpp src/views/watchdialog.h
+    src/views/datatools.cpp src/views/datatools.h
+    src/tools/builtins.cpp
+    src/tools/codetools.cpp src/tools/codetools.h
+    src/tools/analysistools.cpp src/tools/analysistools.h
+    src/tools/historytool.cpp src/tools/historytool.h
+    src/tools/graphtool.cpp src/tools/graphtool.h
+    src/tools/consoletool.cpp src/tools/consoletool.h
+    src/app/luaengine.cpp src/app/luaengine.h
+    src/tools/debugtools.cpp src/tools/debugtools.h
+    src/tools/processtools.cpp src/tools/processtools.h
+)
+# Icônes du thème (coche, chevrons) lues par la feuille de style.
+qt_add_resources(dollydebug style PREFIX /style BASE resources/style FILES
+    resources/style/check.svg resources/style/check-disabled.svg resources/style/partial.svg resources/style/chevron-down.svg
+    resources/style/chevron-down-hover.svg resources/style/chevron-down-disabled.svg)
+target_include_directories(dollydebug PRIVATE src/app src/ui src/views src/tools src/plugin)
+target_link_libraries(dollydebug PRIVATE Qt6::Widgets Qt6::Svg Qt6::Concurrent ads::qtadvanceddocking-qt6 cmcore cmdisasm dd_lua)
+target_compile_definitions(dollydebug PRIVATE DOLLYDEBUG_VERSION="${PROJECT_VERSION}")
+if(NOT MSVC)
+    target_compile_options(dollydebug PRIVATE -Wall -Wextra)
+endif()
+add_dependencies(dollydebug trainer-stub)
+# Greffons : ils appellent directement les fonctions de l'application (symboles exportés).
+set_target_properties(dollydebug PROPERTIES ENABLE_EXPORTS ON)
+if(MSVC)
+    set_target_properties(dollydebug PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
+elseif(MINGW)
+    target_link_options(dollydebug PRIVATE -Wl,--export-all-symbols)
+endif()
+
+# dollydebug_add_plugin(<nom> <sources…>) : greffon construit avec Dollydebug, placé dans build/plugins.
+function(dollydebug_add_plugin name)
+    add_library(${name} MODULE ${ARGN})
+    set_target_properties(${name} PROPERTIES AUTOMOC ON LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/plugins
+                          RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/plugins PREFIX "")
+    target_include_directories(${name} PRIVATE ${CMAKE_SOURCE_DIR}/src/plugin ${CMAKE_SOURCE_DIR}/src/app
+                               ${CMAKE_SOURCE_DIR}/src/ui ${CMAKE_SOURCE_DIR}/src/views ${CMAKE_SOURCE_DIR}/src/tools
+                               ${CMAKE_SOURCE_DIR}/src/engine)
+    target_link_libraries(${name} PRIVATE Qt6::Widgets)
+    if(WIN32)
+        target_link_libraries(${name} PRIVATE dollydebug) # bibliothèque d'importation de l'exécutable
+    endif()
+    install(TARGETS ${name} LIBRARY DESTINATION lib/dollydebug/plugins RUNTIME DESTINATION bin/plugins)
+endfunction()
+
+option(DOLLYDEBUG_BUILD_EXAMPLE_PLUGINS "Construire les greffons d'exemple (calculatrice)" ON)
+if(DOLLYDEBUG_BUILD_EXAMPLE_PLUGINS)
+    dollydebug_add_plugin(dd_calculator examples/plugins/calculator/calculator.cpp)
+    add_dependencies(dollydebug dd_calculator)
+endif()
+if(TARGET cmspeed)
+    add_dependencies(dollydebug cmspeed)
+endif()
+if(TARGET windows-stub)
+    add_dependencies(dollydebug windows-stub)
+endif()
+
+install(TARGETS dollydebug RUNTIME DESTINATION bin)
+if(UNIX AND NOT APPLE)
+    install(DIRECTORY ${CMAKE_BINARY_DIR}/stubs/ DESTINATION lib/dollydebug/stubs USE_SOURCE_PERMISSIONS)
+    if(TARGET cmspeed)
+        install(TARGETS cmspeed LIBRARY DESTINATION lib/dollydebug)
+    endif()
+    install(FILES LICENSE DESTINATION share/licenses/dollydebug)
+else()
+    install(DIRECTORY ${CMAKE_BINARY_DIR}/stubs/ DESTINATION bin/stubs USE_SOURCE_PERMISSIONS)
+endif()
+
+# ---------------------------------------------------------------- jeu d'exemple et tests
+if(DOLLYDEBUG_BUILD_TESTS)
+    add_executable(testgame examples/testgame.cpp)
+    if(NOT MSVC)
+        target_compile_options(testgame PRIVATE -g) # lignes DWARF pour les tests
+    endif()
+    if(NOT WIN32)
+        add_executable(core_test tests/core_test.cpp)
+        target_link_libraries(core_test PRIVATE cmcore cmdisasm)
+        enable_testing()
+        add_test(NAME engine COMMAND core_test $<TARGET_FILE:testgame>)
+        set_tests_properties(engine PROPERTIES TIMEOUT 90)
+    endif()
+endif()

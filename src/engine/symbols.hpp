@@ -1,0 +1,70 @@
+// CheatMagic - noms de fonctions des modules : symboles ELF (.symtab / .dynsym, lus dans le
+// fichier), exports PE (lus en mémoire, donc aussi sous Wine/Proton), emplacements GOT / IAT des
+// fonctions importées, et décodage des noms Rust (v0 et ancien format) et C++.
+#pragma once
+
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace cm {
+
+class Process;
+
+struct SymbolHit {
+    std::string name;      // nom complet décodé : <chenille_neon::game::Game>::update
+    std::string shortName; // nom court : Game::update
+    uint64_t start = 0;    // adresse du début de la fonction
+    uint64_t offset = 0;   // décalage de l'adresse demandée dans la fonction
+};
+
+// Fonction nommée d'un module (symbole), pour les listes.
+struct FunctionSymbol {
+    uint64_t start = 0, size = 0; // taille 0 : inconnue (exports PE)
+    std::string name, shortName;
+};
+
+class SymbolTable {
+public:
+    explicit SymbolTable(const Process& proc);
+    ~SymbolTable();
+
+    // Fonction qui contient 'address' (chargement paresseux des symboles du module).
+    std::optional<SymbolHit> lookup(uint64_t address);
+    // Toutes les fonctions nommées du module qui contient 'address', triées par adresse.
+    std::vector<FunctionSymbol> moduleFunctions(uint64_t address);
+    // Fonction importée dont l'adresse est rangée à 'slot' (entrée GOT ou IAT).
+    std::optional<std::string> importAt(uint64_t slot);
+    // Adresse d'une fonction par son nom : étiquette, nom brut (_ZN…), nom décodé complet ou nom court
+    // (Game::update, tally), puis sans tenir compte de la casse. Le programme principal est cherché
+    // en premier, puis les bibliothèques.
+    std::optional<uint64_t> addressOf(std::string_view name);
+    // Oublie tout (processus changé, modules rechargés). Les étiquettes de l'utilisateur sont conservées.
+    void clear();
+    // Étiquettes de l'utilisateur (adresse -> nom) : prioritaires sur les symboles du module, elles
+    // nomment le code qui les suit jusqu'au prochain symbole ou à la prochaine étiquette.
+    void setUserLabels(std::map<uint64_t, std::string> labels);
+    std::optional<std::string> userLabelAt(uint64_t address);
+
+    struct Module;
+
+private:
+    Module* moduleFor(uint64_t address);
+    const Process& proc_;
+    std::mutex mtx_;
+    std::map<std::string, std::unique_ptr<Module>> modules_; // clé : chemin + base
+    std::map<uint64_t, std::string> labels_;
+};
+
+// Nom lisible d'un symbole décoré (Rust v0 « _R… », Rust ancien « _ZN…17h…E », C++ Itanium).
+// Retourne le nom tel quel s'il n'est pas décoré ou pas reconnu.
+std::string demangle(std::string_view name);
+// Nom court pour l'affichage : sans paramètres génériques ni chemin de crate, deux derniers éléments.
+std::string shortSymbolName(std::string_view demangled);
+
+} // namespace cm

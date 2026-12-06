@@ -1,0 +1,839 @@
+#include "mainwindow.h"
+
+#include "cheattable.h"
+#include "cheattools.h"
+#include "datatools.h"
+#include "debugger.hpp"
+#include "pointerscandialog.h"
+#include "trainerdialog.h"
+#include "watchdialog.h"
+#include "debuggerpanels.h"
+#include "process.hpp"
+#include "processdialog.h"
+#include "signalsdialog.h"
+#include "pluginloader.h"
+#include "theme.h"
+#include "toolregistry.h"
+#include "workspace.h"
+
+#include <DockAreaWidget.h>
+#include <DockManager.h>
+#include <DockSplitter.h>
+#include <DockWidget.h>
+#include <FloatingDockContainer.h>
+
+#include <QActionGroup>
+#include <QApplication>
+#include <QButtonGroup>
+#include <QCloseEvent>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QHBoxLayout>
+#include <QInputDialog>
+#include <QLabel>
+#include <QMenuBar>
+#include <QMessageBox>
+#include <QPointer>
+#include <QSettings>
+#include <QSplitter>
+#include <QStatusBar>
+#include <QTimer>
+#include <QToolBar>
+#include <QToolButton>
+
+using namespace cm;
+
+namespace {
+constexpr int LayoutVersion = 5; // format des dispositions enregistrées : l'incrémenter les efface toutes
+
+// Tailles des zones partagées par le séparateur qui contient 'area' dans le sens donné.
+void setSplitSizes(ads::CDockAreaWidget* area, Qt::Orientation o, const QList<int>& sizes)
+{
+    if (!area) return;
+    for (QWidget* w = area->parentWidget(); w; w = w->parentWidget())
+        if (auto* s = qobject_cast<QSplitter*>(w); s && s->orientation() == o) {
+            // ADS garde parfois des zones vides cachées dans le séparateur : les tailles vont aux zones visibles.
+            QList<int> all;
+            int k = 0;
+            for (int i = 0; i < s->count(); ++i) {
+                const bool shown = !s->widget(i)->isHidden();
+                all << (shown && k < sizes.size() ? sizes[k] : 0);
+                k += shown;
+            }
+            if (k == sizes.size()) s->setSizes(all);
+            return;
+        }
+}
+
+// Le moteur joint déjà le conseil sur les droits à certaines erreurs : il n'est ajouté qu'une fois.
+QString withPermissionHint(const QString& err)
+{
+    const QString hint = QString::fromStdString(cm::permissionHint());
+    return hint.isEmpty() || err.contains(hint.trimmed()) ? err : err + QStringLiteral("\n\n") + hint;
+}
+
+QString pageKey(int page) { return QStringLiteral("layout/page%1").arg(page); }
+} // namespace
+
+MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), ws_(new Workspace(this))
+{
+    setWindowTitle(QStringLiteral("Dollydebug"));
+    setWindowIcon(theme::appIcon());
+    resize(1500, 920);
+
+    // Qt Advanced Docking System : configuration globale, avant le gestionnaire (comme Hydra64).
+    using DM = ads::CDockManager;
+    DM::setConfigFlags(DM::DefaultOpaqueConfig);
+    DM::setConfigFlag(DM::DockAreaHasUndockButton, false);
+    DM::setConfigFlag(DM::ActiveTabHasCloseButton, false);
+    DM::setConfigFlag(DM::DockAreaDynamicTabsMenuButtonVisibility, true);
+    DM::setConfigFlag(DM::FloatingContainerHasWidgetTitle, true);
+    DM::setConfigFlag(DM::FocusHighlighting, false);
+    DM::setConfigFlag(DM::DockAreaHideDisabledButtons, true);
+    // Sous X11, une fenêtre flottante déplacée par la barre du gestionnaire de fenêtres ne montre pas les
+    // repères d'ancrage : la barre dessinée par ADS gère elle-même le déplacement.
+    if (QGuiApplication::platformName() == QLatin1String("xcb")) DM::setConfigFlag(DM::FloatingContainerForceQWidgetTitleBar, true);
+    DM::setAutoHideConfigFlags(DM::DefaultAutoHideConfig);
+    dm_ = new DM(this);
+    dm_->setStyleSheet(dm_->styleSheet() + theme::dockStyleSheet());
+
+    createDocks();
+    createActions();
+
+    // Barre des pages sous toute la fenêtre (au-dessus de la barre d'état).
+    auto* pageToolbar = new QToolBar(tr("Pages"));
+    pageToolbar->setObjectName("pageBar");
+    pageToolbar->setMovable(false);
+    pageToolbar->setFloatable(false);
+    pageToolbar->setContextMenuPolicy(Qt::PreventContextMenu);
+    pageToolbar->setStyleSheet(QStringLiteral("QToolBar { padding: 0; border: none; }"));
+    pageToolbar->addWidget(createPageBar());
+    addToolBar(Qt::BottomToolBarArea, pageToolbar);
+
+    statusBar()->setSizeGripEnabled(false);
+    processLabel_ = new QLabel;
+    statusBar()->addPermanentWidget(processLabel_);
+
+    connect(ws_, &Workspace::processChanged, this, &MainWindow::updateActions);
+    connect(ws_, &Workspace::errorOccurred, this, [this](const QString& m) { QMessageBox::warning(this, QStringLiteral("Dollydebug"), m); });
+    connect(ws_, &Workspace::entryAdded, this, [this] { showDock("cheattable"); });
+    connect(ws_, &Workspace::watchRequested, this, &MainWindow::openWatch);
+    connect(ws_, &Workspace::dissectRequested, this, &MainWindow::openStructure);
+    connect(ws_, &Workspace::pointerScanRequested, this, &MainWindow::openPointerScan);
+    connect(ws_->table(), &CheatTableModel::modified, this, [this] {
+        tableModified_ = true;
+        updateActions();
+    });
+    connect(ws_, &Workspace::debugStateChanged, this, &MainWindow::updateActions);
+    connect(ws_, &Workspace::codeRequested, this, [this] { showDock("cpu"); });
+    connect(ws_, &Workspace::dataRequested, this, [this] { showDock("hex"); });
+    connect(ws_, &Workspace::resultsReady, this, [this] { showDock("results"); });
+    connect(ws_, &Workspace::historyRequested, this, [this] { showDock("history"); });
+    connect(ws_, &Workspace::graphRequested, this, [this] { showDock("graph"); });
+    connect(ws_, &Workspace::analysisStarted, this, [this](const QString& m) { statusBar()->showMessage(tr("Analyse de %1…").arg(m)); });
+    connect(ws_, &Workspace::logMessage, this, [this](const QString& m) { statusBar()->showMessage(m.section(QStringLiteral("  "), 1), 6000); });
+    connect(ws_, &Workspace::debugEvent, this, [this](const StopEvent& e) {
+        if (e.reason == StopReason::Trace) {
+            auto* dlg = new TraceDialog(ws_->process(), ws_->symbols(), ws_->debugger()->traceLog(), this);
+            dlg->setAttribute(Qt::WA_DeleteOnClose);
+            connect(dlg, &TraceDialog::showDisassembly, ws_, &Workspace::codeRequested);
+            dlg->show();
+        }
+        if (e.reason == StopReason::Breakpoint || e.reason == StopReason::Step || e.reason == StopReason::Pause ||
+            e.reason == StopReason::Signal) {
+            showDock("cpu");
+            raise();
+        }
+    });
+
+    // Dispositions enregistrées.
+    QSettings s;
+    restoreGeometry(s.value("window/geometry").toByteArray());
+    if (s.value("layout/version").toInt() == LayoutVersion)
+        for (int p = 0; p < PageCount; ++p) pageStates_[p] = s.value(pageKey(p)).toByteArray();
+    const int page = std::clamp(s.value("layout/page", int(PageDebug)).toInt(), 0, PageCount - 1);
+    pageButtons_->button(page)->setChecked(true);
+    setPage(Page(page));
+    updateActions();
+    ws_->log(tr("Dollydebug prêt. Fichier › Ouvrir un processus (Ctrl+O) ou Lancer un programme (Ctrl+L)."));
+}
+
+MainWindow::~MainWindow()
+{
+    // Les panneaux sont détruits après la fenêtre et l'annoncent : plus rien de la fenêtre ne doit être appelé.
+    if (const auto* manager = findChild<ads::CDockManager*>())
+        for (ads::CDockWidget* d : manager->dockWidgetsMap()) disconnect(d, nullptr, this, nullptr);
+}
+
+void MainWindow::createDocks()
+{
+    tools::registerBuiltins();
+    plugins::loadAll();
+    for (const ToolInfo& t : tools::all()) {
+        QWidget* content = t.create(*ws_);
+        content->setAttribute(Qt::WA_StyledBackground);
+        content->setMinimumSize(std::max(content->minimumWidth(), 180), std::max(content->minimumHeight(), 90));
+        auto* d = new ads::CDockWidget(dm_, t.title.toUpper());
+        d->setObjectName(t.id);
+        d->setIcon(theme::icon(t.icon));
+        d->setWidget(content, ads::CDockWidget::ForceNoScrollArea);
+        d->setMinimumSizeHintMode(ads::CDockWidget::MinimumSizeHintFromContentMinimumSize);
+        docks_.insert(t.id, d);
+    }
+    // ADS ne restaure que les panneaux déjà ajoutés : une disposition est posée avant tout restoreState().
+    applyDefaultLayout(PageDebug);
+}
+
+void MainWindow::createActions()
+{
+    auto* fileMenu = menuBar()->addMenu(tr("&Fichier"));
+    openAct_ = fileMenu->addAction(theme::icon("process"), tr("Ouvrir un processus…"), QKeySequence(tr("Ctrl+O")), this, &MainWindow::chooseProcess);
+    launchAct_ = fileMenu->addAction(theme::icon("launch"), tr("Lancer un programme…"), QKeySequence(tr("Ctrl+L")), this, &MainWindow::launchProgram);
+    launchAct_->setToolTip(tr("Démarre un programme sous le débogueur, arrêté à son point d'entrée."));
+    closeAct_ = fileMenu->addAction(theme::icon("close"), tr("Fermer le processus"), this, [this] { ws_->closeProcess(); });
+    fileMenu->addSeparator();
+    fileMenu->addAction(tr("Quitter"), QKeySequence::Quit, this, &QWidget::close);
+
+    auto* dbgMenu = menuBar()->addMenu(tr("&Débogage"));
+    attachAct_ = dbgMenu->addAction(theme::icon("bug"), tr("Attacher le débogueur"), QKeySequence(tr("Ctrl+D")), this, &MainWindow::toggleAttach);
+    dbgMenu->addSeparator();
+    auto add = [&](const char* ic, const QString& text, const QKeySequence& key, const QString& tip, auto fn) {
+        auto* a = dbgMenu->addAction(theme::icon(ic), text, this, fn);
+        a->setShortcut(key);
+        a->setShortcutContext(Qt::WindowShortcut);
+        a->setToolTip(QStringLiteral("%1 (%2)\n%3").arg(text, key.toString(QKeySequence::NativeText), tip));
+        return a;
+    };
+    runAct_ = add("run", tr("Continuer"), QKeySequence(Qt::Key_F9), tr("Reprend l'exécution jusqu'au prochain point d'arrêt."), [this] {
+        ws_->debugger()->resume();
+        updateActions();
+    });
+    passSigAct_ = add("run", tr("Continuer sans le signal"), QKeySequence(Qt::SHIFT | Qt::Key_F9),
+                      tr("Arrêté sur un signal ou une exception : reprend sans le transmettre au programme."), [this] {
+                          ws_->debugger()->discardSignal();
+                          ws_->debugger()->resume();
+                          updateActions();
+                      });
+    pauseAct_ = add("pause", tr("Pause"), QKeySequence(Qt::Key_F12), tr("Arrête tous les threads."), [this] { ws_->debugger()->pause(); });
+    stepIntoAct_ = add("stepInto", tr("Pas à pas détaillé"), QKeySequence(Qt::Key_F7), tr("Exécute une instruction, en entrant dans les call."), [this] {
+        ws_->debugger()->stepInto();
+        updateActions();
+    });
+    stepOverAct_ = add("stepOver", tr("Pas à pas principal"), QKeySequence(Qt::Key_F8), tr("Exécute une instruction ; un call est exécuté en entier."), [this] {
+        ws_->debugger()->stepOver();
+        updateActions();
+    });
+    stepOutAct_ = add("stepOut", tr("Pas à pas sortant"), QKeySequence(Qt::SHIFT | Qt::Key_F8), tr("Continue jusqu'au retour de la fonction en cours."), [this] {
+        ws_->debugger()->stepOut();
+        updateActions();
+    });
+    runToAct_ = add("runToCursor", tr("Exécuter jusqu'au curseur"), QKeySequence(Qt::Key_F4), tr("Continue jusqu'à l'instruction sélectionnée dans le CPU."), [this] {
+        if (ws_->stopped()) ws_->debugger()->runTo(ws_->codeCursor());
+        updateActions();
+    });
+    dbgMenu->addSeparator();
+    bpAct_ = add("breakpoint", tr("Point d'arrêt"), QKeySequence(Qt::Key_F5), tr("Pose ou retire un point d'arrêt sur l'instruction sélectionnée."),
+                 [this] { ws_->toggleBreakpoint(ws_->codeCursor()); });
+    traceAct_ = add("trace", tr("Tracer…"), QKeySequence(), tr("Exécute N instructions pas à pas en enregistrant les registres de chacune."),
+                    &MainWindow::startTrace);
+    dbgMenu->addSeparator();
+#ifdef _WIN32
+    const QString sigTitle = tr("Exceptions…");
+#else
+    const QString sigTitle = tr("Signaux…");
+#endif
+    dbgMenu->addAction(theme::icon("signal"), sigTitle, this, [this] {
+        SignalsDialog dlg(this);
+        if (dlg.exec() == QDialog::Accepted) ws_->applySignalPolicies();
+    });
+
+    auto* anMenu = menuBar()->addMenu(tr("A&nalyse"));
+    anMenu->addAction(theme::icon("analyze"), tr("Analyser le module du CPU"), QKeySequence(tr("Ctrl+Shift+A")), this, [this] {
+        if (!requireProcess()) return;
+        ws_->analyze(ws_->codeCursor() ? ws_->codeCursor() : ws_->defaultCodeAddress());
+    });
+    anMenu->addAction(theme::icon("refresh"), tr("Réanalyser (code modifié, module rechargé)"), this, [this] {
+        if (!requireProcess()) return;
+        ws_->analyze(ws_->codeCursor() ? ws_->codeCursor() : ws_->defaultCodeAddress(), true);
+    });
+    anMenu->addSeparator();
+    anMenu->addAction(theme::icon("function"), tr("Fonctions"), QKeySequence(tr("Ctrl+Shift+F")), this, [this] { showDock("functions"); });
+    anMenu->addAction(theme::icon("graph"), tr("Graphe de la fonction"), QKeySequence(tr("Ctrl+Shift+G")), this, [this] {
+        if (ws_->isOpen() && ws_->codeCursor()) emit ws_->graphRequested(ws_->codeCursor());
+        else showDock("graph");
+    });
+    anMenu->addAction(theme::icon("string"), tr("Chaînes"), this, [this] { showDock("strings"); });
+    anMenu->addAction(theme::icon("results"), tr("Résultats"), this, [this] { showDock("results"); });
+
+    auto* cheatMenu = menuBar()->addMenu(tr("&Triche"));
+    cheatMenu->addAction(theme::icon("new"), tr("Nouvelle table"), this, &MainWindow::newTable);
+    cheatMenu->addAction(theme::icon("open"), tr("Ouvrir une table…"), QKeySequence(tr("Ctrl+Shift+O")), this, &MainWindow::loadTableDialog);
+    cheatMenu->addAction(theme::icon("save"), tr("Enregistrer la table"), QKeySequence::Save, this, [this] { saveTable(false); });
+    cheatMenu->addAction(tr("Enregistrer la table sous…"), QKeySequence::SaveAs, this, [this] { saveTable(true); });
+    cheatMenu->addSeparator();
+    cheatMenu->addAction(theme::icon("add"), tr("Ajouter une adresse…"), this, [this] {
+        if (requireProcess()) CheatTableTool::addAddressDialog(*ws_, this);
+    });
+    cheatMenu->addAction(theme::icon("script"), tr("Nouveau script…"), this, [this] { CheatTableTool::newScriptDialog(*ws_, this); });
+    cheatMenu->addSeparator();
+    cheatMenu->addAction(theme::icon("pointer"), tr("Scan de pointeurs…"), this, [this] { openPointerScan(0); });
+    cheatMenu->addAction(theme::icon("struct"), tr("Dissection de structures…"), QKeySequence(tr("Ctrl+Shift+D")), this,
+                         [this] { openStructure(QString()); });
+    cheatMenu->addAction(theme::icon("memory"), tr("Régions mémoire…"), this, &MainWindow::openRegions);
+    cheatMenu->addSeparator();
+    cheatMenu->addAction(theme::icon("trainer"), tr("Générer un trainer autonome…"), QKeySequence(tr("Ctrl+T")), this,
+                         &MainWindow::generateTrainer);
+
+    // Affichage : chaque outil, par rubrique, et la disposition de la page.
+    auto* viewMenu = menuBar()->addMenu(tr("&Affichage"));
+    QString group;
+    for (const ToolInfo& t : tools::all()) {
+        if (t.group != group) {
+            viewMenu->addSection(t.group);
+            group = t.group;
+        }
+        QAction* a = docks_.value(t.id)->toggleViewAction();
+        a->setIcon(theme::icon(t.icon));
+        a->setText(t.title);
+        viewMenu->addAction(a);
+    }
+    viewMenu->addSeparator();
+    viewMenu->addAction(theme::icon("layout"), tr("Disposition par défaut de la page"), this, [this] {
+        flushFloatingContainers();
+        applyDefaultLayout(page_);
+    });
+    // Langue de l'interface : prise en compte au prochain démarrage.
+    auto* langMenu = viewMenu->addMenu(tr("Langue"));
+    auto* langGroup = new QActionGroup(langMenu);
+    const QString current = QSettings().value(QStringLiteral("language"), QStringLiteral("auto")).toString();
+    for (auto [code, label] : {std::pair{"auto", QT_TR_NOOP("Automatique (système)")}, std::pair{"fr", "Français"}, std::pair{"en", "English"}}) {
+        QAction* a = langMenu->addAction(code == QLatin1String("auto") ? tr(label) : QString::fromUtf8(label));
+        a->setCheckable(true);
+        a->setChecked(current == QLatin1String(code));
+        langGroup->addAction(a);
+        connect(a, &QAction::triggered, this, [this, code = QString::fromLatin1(code)] {
+            QSettings().setValue(QStringLiteral("language"), code);
+            QMessageBox::information(this, tr("Langue"), tr("Le changement de langue sera appliqué au prochain démarrage de Dollydebug."));
+        });
+    }
+
+    auto* help = menuBar()->addMenu(tr("&Aide"));
+    help->addAction(theme::icon("modules"), tr("Greffons…"), this, [this] { showPluginsDialog(); });
+    help->addAction(tr("À propos de Dollydebug"), this, [this] {
+        QMessageBox::about(this, tr("À propos de Dollydebug"),
+                           tr("<h3>Dollydebug %1</h3><p>Débogueur x86 / x64 pour Linux et Windows.</p>"
+                              "<p>Licence GPL-3. Moteur, recherche de valeurs et trainers issus de CheatMagic ; interface ancrable "
+                              "(Qt Advanced Docking System) au thème de Hydra64.</p>")
+                               .arg(QStringLiteral(DOLLYDEBUG_VERSION)));
+    });
+
+    // Barre du débogueur.
+    auto* tb = addToolBar(tr("Débogueur"));
+    tb->setObjectName("debugToolbar");
+    tb->setMovable(false);
+    tb->setIconSize(QSize(20, 20));
+    tb->addAction(openAct_);
+    tb->addAction(launchAct_);
+    tb->addAction(attachAct_);
+    if (auto* b = qobject_cast<QToolButton*>(tb->widgetForAction(attachAct_))) b->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    tb->addSeparator();
+    for (QAction* a : {runAct_, pauseAct_, stepIntoAct_, stepOverAct_, stepOutAct_, runToAct_}) tb->addAction(a);
+    tb->addSeparator();
+    tb->addAction(bpAct_);
+    tb->addAction(traceAct_);
+    tb->addSeparator();
+    debugState_ = new QLabel;
+    debugState_->setObjectName("DebugState");
+    tb->addWidget(debugState_);
+}
+
+QWidget* MainWindow::createPageBar()
+{
+    auto* bar = new QWidget;
+    bar->setObjectName("PageBar");
+    bar->setAttribute(Qt::WA_StyledBackground);
+    bar->setFixedHeight(54);
+    auto* l = new QHBoxLayout(bar);
+    l->setContentsMargins(16, 0, 16, 0);
+    l->setSpacing(0);
+
+    auto* left = new QWidget;
+    left->setFixedWidth(230);
+    auto* ll = new QHBoxLayout(left);
+    ll->setContentsMargins(0, 0, 0, 0);
+    ll->setSpacing(0);
+    auto* a = new QLabel(QStringLiteral("DOLLY"));
+    a->setObjectName("Brand");
+    auto* b = new QLabel(QStringLiteral("DEBUG"));
+    b->setObjectName("BrandAccent");
+    ll->addWidget(a);
+    ll->addWidget(b);
+    ll->addStretch(1);
+    l->addWidget(left);
+    l->addStretch(1);
+
+    pageButtons_ = new QButtonGroup(this);
+    pageButtons_->setExclusive(true);
+    const std::tuple<Page, QString, QString, QString> pages[] = {
+        {PageDebug, "bug", tr("Débogage"), QStringLiteral("Shift+1")},
+        {PageMemory, "memory", tr("Mémoire"), QStringLiteral("Shift+2")},
+        {PageCheat, "search", tr("Triche"), QStringLiteral("Shift+3")},
+        {PageAnalysis, "analysis", tr("Analyse"), QStringLiteral("Shift+4")},
+    };
+    for (const auto& [page, icon, label, key] : pages) {
+        auto* btn = new QToolButton;
+        btn->setCheckable(true);
+        btn->setIcon(theme::icon(icon));
+        btn->setIconSize(QSize(22, 22));
+        btn->setText(label);
+        btn->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
+        btn->setToolTip(QStringLiteral("%1 (%2)").arg(label, key));
+        btn->setShortcut(QKeySequence(key));
+        pageButtons_->addButton(btn, page);
+        l->addWidget(btn);
+    }
+    l->addStretch(1);
+    auto* right = new QWidget; // même largeur que la marque, pour centrer les pages
+    right->setFixedWidth(230);
+    l->addWidget(right);
+    connect(pageButtons_, &QButtonGroup::idClicked, this, [this](int id) { setPage(Page(id)); });
+    return bar;
+}
+
+void MainWindow::setPage(Page page)
+{
+    flushFloatingContainers();
+    if (pageShown_ && page != page_) pageStates_[page_] = dm_->saveState(LayoutVersion);
+    page_ = page;
+    pageShown_ = true;
+    if (pageButtons_ && pageButtons_->button(page)) pageButtons_->button(page)->setChecked(true);
+    if (pageStates_[page].isEmpty() || !dm_->restoreState(pageStates_[page], LayoutVersion)) applyDefaultLayout(page);
+}
+
+void MainWindow::applyDefaultLayout(Page page)
+{
+    // addDockWidget() déplace un panneau déjà ancré. Les panneaux sont rouverts avant d'être déplacés :
+    // déplacé alors qu'il est fermé, un panneau laisserait un onglet caché dans sa nouvelle zone.
+    for (ads::CDockWidget* d : std::as_const(docks_)) {
+        if (d->isAutoHide()) d->setAutoHide(false);
+        d->toggleView(true);
+    }
+    auto tabs = [&](ads::CDockAreaWidget* area, std::initializer_list<const char*> ids) {
+        for (const char* id : ids) dm_->addDockWidgetTabToArea(dock(id), area);
+    };
+    QStringList visible;
+    switch (page) {
+    case PageDebug: {
+        // À gauche le CPU au-dessus de l'hexa ; à droite les registres au-dessus de la pile ;
+        // en bas à droite points d'arrêt, threads et journal.
+        ads::CDockAreaWidget* cpu = dm_->addDockWidget(ads::LeftDockWidgetArea, dock("cpu"));
+        ads::CDockAreaWidget* regs = dm_->addDockWidget(ads::RightDockWidgetArea, dock("registers"));
+        ads::CDockAreaWidget* stack = dm_->addDockWidget(ads::BottomDockWidgetArea, dock("stack"), regs);
+        tabs(stack, {"callstack", "notes"});
+        ads::CDockAreaWidget* hex = dm_->addDockWidget(ads::BottomDockWidgetArea, dock("hex"), cpu);
+        ads::CDockAreaWidget* bps = dm_->addDockWidget(ads::RightDockWidgetArea, dock("breakpoints"), hex);
+        tabs(bps, {"threads", "log", "console"});
+        tabs(hex, {"memorymap", "modules", "patches"});
+        visible = {"cpu", "registers", "stack", "callstack", "hex", "breakpoints", "threads", "notes", "patches", "log", "console"};
+        break;
+    }
+    case PageMemory: {
+        // À gauche la carte mémoire et les modules au-dessus du journal ; à droite l'hexa au-dessus du CPU.
+        ads::CDockAreaWidget* map = dm_->addDockWidget(ads::LeftDockWidgetArea, dock("memorymap"));
+        tabs(map, {"modules"});
+        ads::CDockAreaWidget* hex = dm_->addDockWidget(ads::RightDockWidgetArea, dock("hex"));
+        dm_->addDockWidget(ads::BottomDockWidgetArea, dock("cpu"), hex);
+        ads::CDockAreaWidget* log = dm_->addDockWidget(ads::BottomDockWidgetArea, dock("log"), map);
+        tabs(log, {"console", "patches", "notes", "registers", "stack", "breakpoints", "threads"});
+        visible = {"memorymap", "modules", "hex", "cpu", "log", "console", "patches", "notes"};
+        break;
+    }
+    case PageCheat: {
+        // En haut la recherche de valeurs ; en bas la table de triche ; à droite l'hexa au-dessus du CPU.
+        ads::CDockAreaWidget* scan = dm_->addDockWidget(ads::LeftDockWidgetArea, dock("scanner"));
+        ads::CDockAreaWidget* hex = dm_->addDockWidget(ads::RightDockWidgetArea, dock("hex"));
+        tabs(hex, {"memorymap"});
+        ads::CDockAreaWidget* cpu = dm_->addDockWidget(ads::BottomDockWidgetArea, dock("cpu"), hex);
+        tabs(cpu, {"history", "speedhack", "log", "console"});
+        ads::CDockAreaWidget* table = dm_->addDockWidget(ads::BottomDockWidgetArea, dock("cheattable"), scan);
+        tabs(table, {"registers", "stack", "breakpoints", "threads", "modules"});
+        visible = {"scanner", "cheattable", "hex", "memorymap", "cpu", "history", "speedhack", "log", "console"};
+        break;
+    }
+    case PageAnalysis: {
+        // À gauche les fonctions (et les chaînes) ; à droite le CPU, toute la largeur pour les commentaires,
+        // au-dessus des résultats, de l'hexa et du journal.
+        ads::CDockAreaWidget* fns = dm_->addDockWidget(ads::LeftDockWidgetArea, dock("functions"));
+        tabs(fns, {"strings"});
+        ads::CDockAreaWidget* cpu = dm_->addDockWidget(ads::RightDockWidgetArea, dock("cpu"), fns);
+        tabs(cpu, {"graph"});
+        ads::CDockAreaWidget* res = dm_->addDockWidget(ads::BottomDockWidgetArea, dock("results"), cpu);
+        tabs(res, {"hex", "log", "console", "notes"});
+        visible = {"functions", "strings", "cpu", "graph", "results", "hex", "log", "console", "notes"};
+        break;
+    }
+    default: break;
+    }
+    // Panneaux absents de cette page : ancrés (fermés) avec le CPU. Laissés hors de toute zone, ADS les
+    // mettrait dans une fenêtre flottante cachée, supprimée au prochain restoreState() avec les panneaux
+    // qu'elle contient : la fenêtre garderait des pointeurs vers des panneaux détruits.
+    if (ads::CDockAreaWidget* home = dock("cpu")->dockAreaWidget())
+        for (ads::CDockWidget* d : std::as_const(docks_))
+            if (!d->dockAreaWidget() || !d->dockContainer() || d->dockContainer()->isFloating())
+                dm_->addDockWidgetTabToArea(d, home);
+    // Visibilité explicite : un panneau fermé sur une autre page resterait fermé.
+    for (auto it = docks_.cbegin(); it != docks_.cend(); ++it) it.value()->toggleView(visible.contains(it.key()));
+    dock("cpu")->setAsCurrentTab();
+    dock("hex")->setAsCurrentTab();
+    dock("memorymap")->setAsCurrentTab();
+    dock("breakpoints")->setAsCurrentTab();
+    dock("stack")->setAsCurrentTab();
+    if (page == PageMemory) dock("log")->setAsCurrentTab();
+    dock("cheattable")->setAsCurrentTab();
+    dock("functions")->setAsCurrentTab();
+    dock("results")->setAsCurrentTab();
+    if (page == PageAnalysis) dock("results")->setAsCurrentTab();
+
+    // Proportions posées une fois la géométrie calculée ; les zones sont relues à ce moment.
+    const int generation = ++layoutGeneration_;
+    QTimer::singleShot(0, this, [this, page, generation] {
+        if (generation != layoutGeneration_ || page != page_) return;
+        const int w = dm_->width(), h = dm_->height();
+        if (page == PageDebug) {
+            const int right = std::max(380, int(w * 0.28));
+            setSplitSizes(dock("cpu")->dockAreaWidget(), Qt::Horizontal, {w - right, right});
+            setSplitSizes(dock("cpu")->dockAreaWidget(), Qt::Vertical, {int(h * 0.64), h - int(h * 0.64)});
+            setSplitSizes(dock("registers")->dockAreaWidget(), Qt::Vertical, {int(h * 0.5), h - int(h * 0.5)});
+            setSplitSizes(dock("hex")->dockAreaWidget(), Qt::Horizontal, {int((w - right) * 0.5), (w - right) - int((w - right) * 0.5)});
+        } else if (page == PageMemory) {
+            const int left = std::max(420, int(w * 0.36));
+            setSplitSizes(dock("memorymap")->dockAreaWidget(), Qt::Horizontal, {left, w - left});
+            setSplitSizes(dock("memorymap")->dockAreaWidget(), Qt::Vertical, {int(h * 0.7), h - int(h * 0.7)});
+            setSplitSizes(dock("hex")->dockAreaWidget(), Qt::Vertical, {int(h * 0.6), h - int(h * 0.6)});
+        } else if (page == PageAnalysis) {
+            const int left = std::max(380, int(w * 0.27));
+            setSplitSizes(dock("functions")->dockAreaWidget(), Qt::Horizontal, {left, w - left});
+            setSplitSizes(dock("cpu")->dockAreaWidget(), Qt::Vertical, {int(h * 0.62), h - int(h * 0.62)});
+        } else if (page == PageCheat) {
+            const int left = std::max(700, int(w * 0.58));
+            setSplitSizes(dock("scanner")->dockAreaWidget(), Qt::Horizontal, {left, w - left});
+            setSplitSizes(dock("scanner")->dockAreaWidget(), Qt::Vertical, {int(h * 0.55), h - int(h * 0.55)});
+            setSplitSizes(dock("hex")->dockAreaWidget(), Qt::Vertical, {int(h * 0.5), h - int(h * 0.5)});
+        }
+    });
+}
+
+void MainWindow::flushFloatingContainers()
+{
+    // ADS supprime ses fenêtres flottantes devenues inutiles en différé (deleteLater) : enregistrer ou
+    // restaurer une disposition à ce moment pourrait y placer des panneaux, détruits ensuite avec elle.
+    QList<QPointer<QWidget>> floating;
+    for (QWidget* w : QApplication::topLevelWidgets())
+        if (qobject_cast<ads::CFloatingDockContainer*>(w)) floating << w;
+    for (const QPointer<QWidget>& f : std::as_const(floating))
+        if (f) QCoreApplication::sendPostedEvents(f, QEvent::DeferredDelete);
+}
+
+void MainWindow::showDock(const QString& id)
+{
+    ads::CDockWidget* d = dock(id);
+    if (!d) return;
+    // Panneau absent de la page courante mais qui a sa page : y aller plutôt que de l'ajouter ici.
+    static const QHash<QString, Page> home{{"scanner", PageCheat},   {"cheattable", PageCheat}, {"history", PageCheat},
+                                           {"speedhack", PageCheat}, {"functions", PageAnalysis}, {"strings", PageAnalysis},
+                                           {"results", PageAnalysis}, {"graph", PageAnalysis}};
+    if (d->isClosed())
+        if (auto it = home.find(id); it != home.end() && *it != page_) {
+            setPage(*it);
+            d = dock(id);
+        }
+    if (d->isClosed()) d->toggleView(true);
+    d->setAsCurrentTab();
+    d->raise();
+}
+
+void MainWindow::updateActions()
+{
+    const bool open = ws_->isOpen(), attached = ws_->attached(), stopped = ws_->stopped();
+    closeAct_->setEnabled(open);
+    attachAct_->setEnabled(open);
+    attachAct_->setText(attached ? tr("Détacher le débogueur") : tr("Attacher le débogueur"));
+    attachAct_->setIcon(theme::icon(attached ? "detach" : "bug"));
+    pauseAct_->setEnabled(attached && !stopped);
+    for (QAction* a : {runAct_, stepIntoAct_, stepOverAct_, stepOutAct_, runToAct_, traceAct_}) a->setEnabled(stopped);
+    passSigAct_->setEnabled(stopped && ws_->debugger()->signalPending());
+    bpAct_->setEnabled(open);
+
+    QString state;
+    if (!open) state = tr("Aucun processus");
+    else if (!attached) state = tr("Débogueur non attaché");
+    else if (!stopped) state = tr("<span style='color:%1'>● En cours d'exécution</span>").arg(theme::Good.name());
+    else {
+        QString why = tr("pause");
+        if (auto e = ws_->debugger()->lastStop())
+            why = e->reason == StopReason::Breakpoint ? tr("point d'arrêt") : e->reason == StopReason::Step ? tr("pas")
+                : e->reason == StopReason::Trace      ? tr("trace terminée")
+                : e->reason == StopReason::Signal
+                    ? QStringLiteral("<span style='color:%1'>%2</span>")
+                          .arg(theme::Bad.name(), QString::fromStdString(DebugSession::signalName(e->signal)).section(QStringLiteral(" — "), 0, 0))
+                    : tr("pause");
+        state = tr("<span style='color:%1'>■ Arrêté</span> : %2 · thread %3").arg(theme::Accent.name(), why).arg(ws_->debugger()->currentThread());
+    }
+    debugState_->setText(state);
+    processLabel_->setText(ws_->processLabel());
+    QString title = QStringLiteral("Dollydebug");
+    if (!tablePath_.isEmpty()) title += QStringLiteral(" — ") + QFileInfo(tablePath_).fileName();
+    if (tableModified_ && ws_->table()->rowCount() > 0) title += QStringLiteral(" *");
+    if (open) title += QStringLiteral(" — ") + QString::fromStdString(ws_->process().name());
+    setWindowTitle(title);
+}
+
+void MainWindow::chooseProcess()
+{
+    ProcessDialog dlg(this);
+    if (dlg.exec() != QDialog::Accepted || !dlg.selectedPid()) return;
+    QString err;
+    if (!ws_->openProcess(dlg.selectedPid(), dlg.attachDebugger(), &err)) {
+        QMessageBox::warning(this, tr("Ouvrir un processus"), withPermissionHint(err));
+    }
+}
+
+void MainWindow::attachTo(uint32_t pid)
+{
+    QString err;
+    if (!ws_->openProcess(pid, true, &err))
+        QMessageBox::warning(this, tr("Ouvrir un processus"), withPermissionHint(err));
+}
+
+void MainWindow::run(const QString& path)
+{
+    QString err;
+    if (!ws_->launch(path, &err)) QMessageBox::warning(this, tr("Lancer un programme"), err);
+}
+
+void MainWindow::launchProgram()
+{
+    const QString path = QFileDialog::getOpenFileName(this, tr("Lancer un programme sous le débogueur"),
+                                                      QSettings().value("lastLaunchDir").toString());
+    if (path.isEmpty()) return;
+    QSettings().setValue("lastLaunchDir", QFileInfo(path).absolutePath());
+    QString err;
+    if (!ws_->launch(path, &err)) QMessageBox::warning(this, tr("Lancer un programme"), err);
+}
+
+void MainWindow::toggleAttach()
+{
+    if (ws_->attached()) {
+        ws_->detach();
+        return;
+    }
+    QString err;
+    if (!ws_->attach(&err)) QMessageBox::warning(this, tr("Débogueur"), err);
+}
+
+void MainWindow::startTrace()
+{
+    if (!ws_->stopped()) return;
+    bool ok = false;
+    const int count = QInputDialog::getInt(this, tr("Tracer"), tr("Nombre d'instructions à enregistrer :"), 1000, 1, 100000, 100, &ok);
+    if (!ok) return;
+    const QStringList modes = {tr("Passer par-dessus les appels (call)"), tr("Entrer dans les appels")};
+    const QString mode = QInputDialog::getItem(this, tr("Tracer"), tr("Appels :"), modes, 0, false, &ok);
+    if (!ok) return;
+    ws_->debugger()->trace(count, mode == modes.front());
+    updateActions();
+}
+
+void MainWindow::closeEvent(QCloseEvent* e)
+{
+    if (!maybeSave()) {
+        e->ignore();
+        return;
+    }
+    flushFloatingContainers();
+    pageStates_[page_] = dm_->saveState(LayoutVersion);
+    QSettings s;
+    s.setValue("window/geometry", saveGeometry());
+    s.setValue("layout/version", LayoutVersion);
+    s.setValue("layout/page", int(page_));
+    for (int p = 0; p < PageCount; ++p) s.setValue(pageKey(p), pageStates_[p]);
+    ws_->closeProcess(); // détache proprement le débogueur : le programme continue
+    QMainWindow::closeEvent(e);
+}
+
+// ------------------------------------------------------------------ triche
+
+bool MainWindow::requireProcess()
+{
+    if (ws_->isOpen()) return true;
+    QMessageBox::information(this, QStringLiteral("Dollydebug"), tr("Ouvrez d'abord un processus."));
+    return false;
+}
+
+void MainWindow::newTable()
+{
+    if (!maybeSave()) return;
+    auto* table = ws_->table();
+    QList<int> all;
+    for (int i = 0; i < table->rowCount(); ++i) all << i;
+    table->removeEntries(all);
+    table->processName = ws_->isOpen() ? QString::fromStdString(ws_->process().name()) : QString();
+    tablePath_.clear();
+    tableModified_ = false;
+    updateActions();
+}
+
+void MainWindow::loadTableDialog()
+{
+    if (!maybeSave()) return;
+    const QString path = QFileDialog::getOpenFileName(this, tr("Ouvrir une table"), QSettings().value("lastTableDir").toString(),
+                                                      tr("Tables (*.cmt *.ct);;Table CheatMagic (*.cmt);;Table Cheat Engine (*.ct)"));
+    if (!path.isEmpty()) openTable(path);
+}
+
+bool MainWindow::openTable(const QString& path)
+{
+    auto* table = ws_->table();
+    QString err;
+    if (!table->load(path, &err)) {
+        QMessageBox::warning(this, tr("Ouvrir une table"), err);
+        return false;
+    }
+    QSettings().setValue("lastTableDir", QFileInfo(path).absolutePath());
+    const bool imported = path.endsWith(".ct", Qt::CaseInsensitive); // table Cheat Engine : à enregistrer en .cmt
+    tablePath_ = imported ? QString() : path;
+    tableModified_ = imported;
+    showDock("cheattable");
+    ws_->log(tr("%1 entrée(s) chargée(s).").arg(table->rowCount()));
+    if (!ws_->isOpen() && !table->processName.isEmpty())
+        if (auto pid = Process::findByName(table->processName.toStdString()))
+            if (QMessageBox::question(this, tr("Table"), tr("Le processus « %1 » est en cours d'exécution. S'y attacher ?").arg(table->processName)) ==
+                QMessageBox::Yes) {
+                QString e;
+                if (!ws_->openProcess(*pid, false, &e)) QMessageBox::warning(this, tr("Ouvrir un processus"), e);
+            }
+    updateActions();
+    return true;
+}
+
+bool MainWindow::saveTable(bool saveAs)
+{
+    auto* table = ws_->table();
+    QString path = tablePath_;
+    if (saveAs || path.isEmpty()) {
+        const QString suggested = QSettings().value("lastTableDir").toString() + "/" +
+                                  (table->processName.isEmpty() ? QStringLiteral("table") : QFileInfo(table->processName).baseName()) + ".cmt";
+        path = QFileDialog::getSaveFileName(this, tr("Enregistrer la table"), suggested, tr("Table CheatMagic (*.cmt)"));
+        if (path.isEmpty()) return false;
+        if (!path.endsWith(".cmt")) path += ".cmt";
+    }
+    QString err;
+    if (!table->save(path, &err)) {
+        QMessageBox::warning(this, tr("Enregistrer la table"), err);
+        return false;
+    }
+    QSettings().setValue("lastTableDir", QFileInfo(path).absolutePath());
+    tablePath_ = path;
+    tableModified_ = false;
+    ws_->log(tr("Table enregistrée : %1").arg(path));
+    updateActions();
+    return true;
+}
+
+bool MainWindow::maybeSave()
+{
+    if (!tableModified_ || ws_->table()->rowCount() == 0) return true;
+    const auto r = QMessageBox::question(this, tr("Table modifiée"), tr("Enregistrer les modifications de la table ?"),
+                                         QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel);
+    if (r == QMessageBox::Cancel) return false;
+    if (r == QMessageBox::Save) return saveTable(false);
+    return true;
+}
+
+void MainWindow::openPointerScan(uint64_t target)
+{
+    if (!requireProcess()) return;
+    if (!pointerDlg_) {
+        pointerDlg_ = new PointerScanDialog(ws_->process(), this);
+        pointerDlg_->setAttribute(Qt::WA_DeleteOnClose);
+        connect(pointerDlg_, &PointerScanDialog::addToTable, this,
+                [this](const QString& d, const QString& expr) { ws_->addEntry(d, expr, ValueType::Int32); });
+    }
+    if (target) pointerDlg_->setTarget(target);
+    pointerDlg_->show();
+    pointerDlg_->raise();
+}
+
+void MainWindow::openWatch(uint64_t address, int size, WatchKind kind)
+{
+    if (!requireProcess()) return;
+    auto* dlg = new WatchDialog(ws_->process(), address, size, kind, this);
+    dlg->setAttribute(Qt::WA_DeleteOnClose);
+    connect(dlg, &WatchDialog::showDisassembly, ws_, &Workspace::codeRequested);
+    connect(dlg, &WatchDialog::addScript, ws_, &Workspace::addScript);
+    connect(dlg, &WatchDialog::registersSeen, ws_, &Workspace::registersSeen);
+    connect(ws_, &Workspace::aboutToCloseProcess, dlg, &QWidget::close);
+    dlg->show();
+}
+
+void MainWindow::openStructure(const QString& expression)
+{
+    if (!requireProcess()) return;
+    auto* dlg = new StructureDialog(ws_->process(), expression, this);
+    dlg->setAttribute(Qt::WA_DeleteOnClose);
+    connect(dlg, &StructureDialog::addToTable, ws_,
+            [this](const QString& d, const QString& e, ValueType t, int len) { ws_->addEntry(d, e, t, len); });
+    connect(dlg, &StructureDialog::showInHex, ws_, &Workspace::dataRequested);
+    connect(dlg, &StructureDialog::showInDisassembler, ws_, &Workspace::codeRequested);
+    connect(ws_, &Workspace::aboutToCloseProcess, dlg, &QWidget::close);
+    dlg->show();
+}
+
+void MainWindow::openRegions()
+{
+    if (!requireProcess()) return;
+    auto* dlg = new RegionsDialog(ws_->process(), this);
+    dlg->setAttribute(Qt::WA_DeleteOnClose);
+    connect(dlg, &RegionsDialog::showInHex, ws_, &Workspace::dataRequested);
+    connect(dlg, &RegionsDialog::showInDisassembler, ws_, &Workspace::codeRequested);
+    connect(dlg, &RegionsDialog::dissect, this, [this](uint64_t a) { openStructure(QString::fromStdString(hexAddress(a))); });
+    connect(ws_, &Workspace::aboutToCloseProcess, dlg, &QWidget::close);
+    dlg->show();
+}
+
+void MainWindow::generateTrainer()
+{
+    auto* table = ws_->table();
+    if (table->rowCount() == 0) {
+        QMessageBox::information(this, tr("Trainer"),
+                                 tr("La table est vide : ajoutez d'abord des adresses (idéalement des pointeurs "
+                                    "statiques ou des scripts AOB, qui restent valides après un redémarrage du jeu)."));
+        return;
+    }
+    table->refresh();
+    const QString name = ws_->isOpen() ? QString::fromStdString(ws_->process().name()) : table->processName;
+    TrainerDialog dlg(table->entries(), name, this);
+    dlg.exec();
+}
+
+void MainWindow::showPluginsDialog()
+{
+    QString html = tr("<p>Dossiers cherchés :</p><ul>");
+    for (const QString& d : plugins::searchPaths()) html += QStringLiteral("<li><code>%1</code></li>").arg(d.toHtmlEscaped());
+    html += QStringLiteral("</ul>");
+    if (plugins::loaded().isEmpty()) html += tr("<p>Aucun greffon trouvé.</p>");
+    for (const PluginRecord& r : plugins::loaded()) {
+        if (r.error.isEmpty())
+            html += tr("<p><b>%1</b> %2 — %3<br>Outils : %4<br><small><code>%5</code></small></p>")
+                        .arg(r.name.toHtmlEscaped(), r.version.toHtmlEscaped(), r.description.toHtmlEscaped(),
+                             r.tools.isEmpty() ? tr("aucun") : r.tools.join(QStringLiteral(", ")), r.file.toHtmlEscaped());
+        else
+            html += tr("<p><span style='color:%1'>Non chargé</span> : <code>%2</code><br>%3</p>")
+                        .arg(theme::Bad.name(), r.file.toHtmlEscaped(), r.error.toHtmlEscaped());
+    }
+    QMessageBox box(this);
+    box.setWindowTitle(tr("Greffons"));
+    box.setTextFormat(Qt::RichText);
+    box.setText(html);
+    box.exec();
+}

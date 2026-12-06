@@ -1,0 +1,169 @@
+#include "processtools.h"
+
+#include "process.hpp"
+#include "theme.h"
+#include "types.hpp"
+#include "workspace.h"
+
+#include <QHeaderView>
+#include <QLineEdit>
+#include <QMenu>
+#include <QPlainTextEdit>
+#include <QTableWidget>
+#include <QToolButton>
+#include <QVBoxLayout>
+
+using namespace cm;
+
+namespace {
+QTableWidget* makeTable(const QStringList& headers)
+{
+    auto* t = new QTableWidget(0, headers.size());
+    t->setHorizontalHeaderLabels(headers);
+    t->verticalHeader()->hide();
+    t->verticalHeader()->setDefaultSectionSize(20);
+    t->horizontalHeader()->setStretchLastSection(true);
+    t->setSelectionBehavior(QAbstractItemView::SelectRows);
+    t->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    t->setAlternatingRowColors(true);
+    t->setSortingEnabled(true);
+    t->setContextMenuPolicy(Qt::CustomContextMenu);
+    return t;
+}
+
+QTableWidgetItem* addrItem(uint64_t a)
+{
+    auto* it = new QTableWidgetItem(QString::fromStdString(hexAddress(a)).rightJustified(12, '0'));
+    it->setData(Qt::UserRole, QVariant::fromValue<qulonglong>(a));
+    it->setFont(theme::monospaceFont());
+    return it;
+}
+
+QString sizeText(uint64_t size)
+{
+    if (size >= (1ull << 20)) return QStringLiteral("%1 Mio").arg(double(size) / (1 << 20), 0, 'f', 1);
+    return QStringLiteral("%1 Kio").arg(size / 1024);
+}
+
+// Filtre au-dessus d'une table : masque les lignes qui ne contiennent pas le texte.
+QWidget* withFilter(QTableWidget* t, const QString& placeholder)
+{
+    auto* w = new QWidget;
+    auto* l = new QVBoxLayout(w);
+    l->setContentsMargins(0, 0, 0, 0);
+    l->setSpacing(0);
+    auto* bar = new QWidget;
+    bar->setObjectName("ToolBarStrip");
+    bar->setAttribute(Qt::WA_StyledBackground);
+    auto* bl = new QVBoxLayout(bar);
+    bl->setContentsMargins(6, 4, 6, 4);
+    auto* f = new QLineEdit;
+    f->setPlaceholderText(placeholder);
+    f->setClearButtonEnabled(true);
+    bl->addWidget(f);
+    l->addWidget(bar);
+    l->addWidget(t, 1);
+    QObject::connect(f, &QLineEdit::textChanged, t, [t](const QString& text) {
+        for (int r = 0; r < t->rowCount(); ++r) {
+            bool match = text.isEmpty();
+            for (int c = 0; c < t->columnCount() && !match; ++c)
+                if (auto* it = t->item(r, c)) match = it->text().contains(text, Qt::CaseInsensitive);
+            t->setRowHidden(r, !match);
+        }
+    });
+    return w;
+}
+} // namespace
+
+QWidget* createModulesTool(Workspace& ws)
+{
+    auto* t = makeTable({QObject::tr("Base"), QObject::tr("Fin"), QObject::tr("Taille"), QObject::tr("Nom"), QObject::tr("Chemin")});
+    t->horizontalHeader()->resizeSection(0, 130);
+    t->horizontalHeader()->resizeSection(1, 130);
+    t->horizontalHeader()->resizeSection(3, 200);
+    auto fill = [t, &ws] {
+        t->setSortingEnabled(false);
+        t->setRowCount(0);
+        if (ws.isOpen())
+            for (auto& m : ws.process().modules(true)) {
+                const int row = t->rowCount();
+                t->insertRow(row);
+                t->setItem(row, 0, addrItem(m.base));
+                t->setItem(row, 1, addrItem(m.end()));
+                t->setItem(row, 2, new QTableWidgetItem(sizeText(m.size)));
+                t->setItem(row, 3, new QTableWidgetItem(QString::fromStdString(m.name)));
+                t->setItem(row, 4, new QTableWidgetItem(QString::fromStdString(m.path)));
+            }
+        t->setSortingEnabled(true);
+    };
+    QObject::connect(&ws, &Workspace::processChanged, t, fill);
+    auto base = [t](int row) { return t->item(row, 0)->data(Qt::UserRole).toULongLong(); };
+    QObject::connect(t, &QTableWidget::cellDoubleClicked, t, [&ws, base](int row, int) { emit ws.codeRequested(base(row)); });
+    QObject::connect(t, &QTableWidget::customContextMenuRequested, t, [t, &ws, base, fill](const QPoint& pos) {
+        QMenu m;
+        const int row = t->rowAt(pos.y());
+        if (row >= 0) {
+            const uint64_t a = base(row);
+            m.addAction(theme::icon("cpu"), QObject::tr("Désassembler"), &ws, [&ws, a] { emit ws.codeRequested(a); });
+            m.addAction(theme::icon("hex"), QObject::tr("Afficher en hexa"), &ws, [&ws, a] { emit ws.dataRequested(a); });
+            m.addSeparator();
+        }
+        m.addAction(theme::icon("refresh"), QObject::tr("Rafraîchir"), t, fill);
+        m.exec(t->viewport()->mapToGlobal(pos));
+    });
+    return withFilter(t, QObject::tr("Filtrer les modules…"));
+}
+
+QWidget* createMemoryMapTool(Workspace& ws)
+{
+    auto* t = makeTable({QObject::tr("Début"), QObject::tr("Fin"), QObject::tr("Taille"), QObject::tr("Droits"), QObject::tr("Contenu")});
+    t->horizontalHeader()->resizeSection(0, 130);
+    t->horizontalHeader()->resizeSection(1, 130);
+    t->horizontalHeader()->resizeSection(3, 70);
+    auto fill = [t, &ws] {
+        t->setSortingEnabled(false);
+        t->setRowCount(0);
+        if (ws.isOpen())
+            for (auto& r : ws.process().regions()) {
+                const int row = t->rowCount();
+                t->insertRow(row);
+                t->setItem(row, 0, addrItem(r.base));
+                t->setItem(row, 1, addrItem(r.end()));
+                t->setItem(row, 2, new QTableWidgetItem(sizeText(r.size)));
+                auto* rights = new QTableWidgetItem(QStringLiteral("%1%2%3%4")
+                                                        .arg(r.readable ? "r" : "-", r.writable ? "w" : "-", r.executable ? "x" : "-",
+                                                             r.shared ? "s" : "p"));
+                rights->setFont(theme::monospaceFont());
+                if (r.executable) rights->setForeground(theme::code::Jump);
+                t->setItem(row, 3, rights);
+                t->setItem(row, 4, new QTableWidgetItem(QString::fromStdString(r.file)));
+            }
+        t->setSortingEnabled(true);
+    };
+    QObject::connect(&ws, &Workspace::processChanged, t, fill);
+    auto base = [t](int row) { return t->item(row, 0)->data(Qt::UserRole).toULongLong(); };
+    QObject::connect(t, &QTableWidget::cellDoubleClicked, t, [&ws, base](int row, int) { emit ws.dataRequested(base(row)); });
+    QObject::connect(t, &QTableWidget::customContextMenuRequested, t, [t, &ws, base, fill](const QPoint& pos) {
+        QMenu m;
+        const int row = t->rowAt(pos.y());
+        if (row >= 0) {
+            const uint64_t a = base(row);
+            m.addAction(theme::icon("hex"), QObject::tr("Afficher en hexa"), &ws, [&ws, a] { emit ws.dataRequested(a); });
+            m.addAction(theme::icon("cpu"), QObject::tr("Désassembler"), &ws, [&ws, a] { emit ws.codeRequested(a); });
+            m.addSeparator();
+        }
+        m.addAction(theme::icon("refresh"), QObject::tr("Rafraîchir"), t, fill);
+        m.exec(t->viewport()->mapToGlobal(pos));
+    });
+    return withFilter(t, QObject::tr("Filtrer : adresse, droits (rwx), fichier…"));
+}
+
+QWidget* createLogTool(Workspace& ws)
+{
+    auto* log = new QPlainTextEdit;
+    log->setReadOnly(true);
+    log->setFont(theme::monospaceFont());
+    log->setMaximumBlockCount(5000);
+    QObject::connect(&ws, &Workspace::logMessage, log, &QPlainTextEdit::appendPlainText);
+    return log;
+}

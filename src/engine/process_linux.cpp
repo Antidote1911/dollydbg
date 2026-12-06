@@ -1,0 +1,552 @@
+// Implémentation Linux de Process : /proc, process_vm_readv/writev, /proc/pid/mem.
+#ifndef _WIN32
+
+#include "i18n.hpp"
+#include "process_impl.hpp"
+#include "watcher.hpp"
+#include "types.hpp"
+
+#include <dirent.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <sys/ptrace.h>
+#include <sys/uio.h>
+#include <sys/user.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include <array>
+#include <cerrno>
+#include <cstring>
+#include <fstream>
+#include <sstream>
+
+namespace cm {
+
+namespace {
+
+std::string readFileStr(const std::string& path)
+{
+    std::ifstream f(path, std::ios::binary);
+    if (!f) return {};
+    std::ostringstream ss;
+    ss << f.rdbuf();
+    return ss.str();
+}
+
+std::string readLink(const std::string& path)
+{
+    char buf[4096];
+    ssize_t n = ::readlink(path.c_str(), buf, sizeof(buf) - 1);
+    if (n <= 0) return {};
+    buf[n] = 0;
+    std::string s(buf);
+    const std::string del = " (deleted)";
+    if (s.size() > del.size() && s.compare(s.size() - del.size(), del.size(), del) == 0)
+        s.resize(s.size() - del.size());
+    return s;
+}
+
+std::string baseName(const std::string& p)
+{
+    auto pos = p.find_last_of("/\\");
+    return pos == std::string::npos ? p : p.substr(pos + 1);
+}
+
+// Nom "humain" du processus ; pour Wine/Proton on utilise argv[0] (le .exe Windows).
+void processName(uint32_t pid, std::string& name, std::string& path)
+{
+    std::string dir = "/proc/" + std::to_string(pid);
+    path = readLink(dir + "/exe");
+    std::string exeBase = baseName(path);
+    std::string cmd = readFileStr(dir + "/cmdline");
+    std::string argv0 = cmd.substr(0, cmd.find('\0'));
+    if (!exeBase.empty() && exeBase.rfind("wine", 0) != 0) {
+        name = exeBase;
+        return;
+    }
+    if (!argv0.empty()) {
+        name = baseName(argv0);
+        if (!exeBase.empty() && exeBase.rfind("wine", 0) == 0) path = argv0;
+        return;
+    }
+    name = trim(readFileStr(dir + "/comm"));
+}
+
+struct MapLine {
+    uint64_t start = 0, end = 0;
+    char perms[5] = {};
+    std::string path;
+};
+
+std::vector<MapLine> readMaps(uint32_t pid)
+{
+    std::vector<MapLine> out;
+    std::ifstream f("/proc/" + std::to_string(pid) + "/maps");
+    std::string line;
+    while (std::getline(f, line)) {
+        MapLine m;
+        unsigned long long s = 0, e = 0;
+        char perms[5] = {};
+        int pathPos = 0;
+        if (std::sscanf(line.c_str(), "%llx-%llx %4s %*s %*s %*s %n", &s, &e, perms, &pathPos) < 3) continue;
+        m.start = s;
+        m.end = e;
+        std::memcpy(m.perms, perms, 5);
+        if (pathPos > 0 && static_cast<size_t>(pathPos) < line.size()) m.path = trim(line.substr(pathPos));
+        out.push_back(std::move(m));
+    }
+    return out;
+}
+
+} // namespace
+
+std::string permissionHint()
+{
+    return T("Accès refusé à la mémoire du processus.\n"
+           "Solutions :\n"
+           "  • lancer Dollydebug avec sudo ;\n"
+           "  • ou donner la capacité : sudo setcap cap_sys_ptrace=eip ./dollydebug ;\n"
+           "  • ou autoriser ptrace : echo 0 | sudo tee /proc/sys/kernel/yama/ptrace_scope ;\n"
+           "  • ou lancer le jeu depuis Dollydebug (Fichier > Lancer un programme).");
+}
+
+std::vector<ProcessInfo> Process::enumerate()
+{
+    std::vector<ProcessInfo> out;
+    DIR* dir = ::opendir("/proc");
+    if (!dir) return out;
+    while (auto* ent = ::readdir(dir)) {
+        char* endp = nullptr;
+        unsigned long pid = std::strtoul(ent->d_name, &endp, 10);
+        if (!endp || *endp || pid == 0) continue;
+        ProcessInfo pi;
+        pi.pid = static_cast<uint32_t>(pid);
+        processName(pi.pid, pi.name, pi.path);
+        if (pi.name.empty()) continue;
+        out.push_back(std::move(pi));
+    }
+    ::closedir(dir);
+    return out;
+}
+
+bool Process::open(uint32_t pid)
+{
+    close();
+    std::string dir = "/proc/" + std::to_string(pid);
+    if (::access(dir.c_str(), F_OK) != 0) {
+        d->setError(T("Processus introuvable."));
+        return false;
+    }
+    d->pid = pid;
+    processName(pid, d->name, d->path);
+    d->memfd = ::open((dir + "/mem").c_str(), O_RDWR | O_CLOEXEC);
+    if (d->memfd < 0) d->memfd = ::open((dir + "/mem").c_str(), O_RDONLY | O_CLOEXEC);
+
+    // Architecture : classe ELF de l'exécutable.
+    d->is64 = true;
+    {
+        std::ifstream f(dir + "/exe", std::ios::binary);
+        char hdr[5] = {};
+        if (f.read(hdr, 5) && std::memcmp(hdr, "\x7f" "ELF", 4) == 0) d->is64 = (hdr[4] == 2);
+    }
+    d->opened = true;
+
+    // Test d'accès réel.
+    bool ok = false;
+    for (auto& r : regions()) {
+        uint8_t b;
+        if (r.readable && read(r.base, &b, 1) == 1) {
+            ok = true;
+            break;
+        }
+    }
+    if (!ok) {
+        d->opened = false;
+        if (d->memfd >= 0) ::close(d->memfd);
+        d->memfd = -1;
+        d->setError(permissionHint());
+        return false;
+    }
+
+    // Jeu Windows sous Wine : regarde l'en-tête PE du .exe principal (32 ou 64 bits).
+    if (d->name.size() > 4 && iequals(std::string_view(d->name).substr(d->name.size() - 4), ".exe")) {
+        if (auto m = findModule(d->name)) {
+            auto lfanew = readValue<uint32_t>(m->base + 0x3C);
+            if (lfanew) {
+                auto machine = readValue<uint16_t>(m->base + *lfanew + 4);
+                if (machine && *machine == 0x14c) d->is64 = false;
+                if (machine && *machine == 0x8664) d->is64 = true;
+            }
+        }
+    }
+    return true;
+}
+
+void Process::close()
+{
+    if (d->suspended) resume();
+    if (d->memfd >= 0) ::close(d->memfd);
+    d->memfd = -1;
+    d->opened = false;
+    d->pid = 0;
+    std::lock_guard lock(d->mtx);
+    d->modCache.clear();
+    d->symbols.clear();
+}
+
+bool Process::isAlive() const
+{
+    if (!d->opened) return false;
+    std::string stat = readFileStr("/proc/" + std::to_string(d->pid) + "/stat");
+    if (stat.empty()) return false;
+    auto p = stat.rfind(')');
+    if (p != std::string::npos && p + 2 < stat.size() && (stat[p + 2] == 'Z' || stat[p + 2] == 'X')) return false;
+    return true;
+}
+
+size_t Process::readRaw(uint64_t address, void* buffer, size_t size) const
+{
+    if (!d->opened || size == 0) return 0;
+    iovec local{buffer, size};
+    iovec remote{reinterpret_cast<void*>(address), size};
+    ssize_t n = ::process_vm_readv(static_cast<pid_t>(d->pid), &local, 1, &remote, 1, 0);
+    if (n > 0) return static_cast<size_t>(n);
+    if (n < 0 && errno == EFAULT) return 0;
+    if (d->memfd >= 0) {
+        ssize_t r = ::pread(d->memfd, buffer, size, static_cast<off_t>(address));
+        if (r > 0) return static_cast<size_t>(r);
+    }
+    return 0;
+}
+
+bool Process::writeRaw(uint64_t address, const void* buffer, size_t size)
+{
+    if (!d->opened || size == 0) return false;
+    iovec local{const_cast<void*>(buffer), size};
+    iovec remote{reinterpret_cast<void*>(address), size};
+    ssize_t n = ::process_vm_writev(static_cast<pid_t>(d->pid), &local, 1, &remote, 1, 0);
+    if (n == static_cast<ssize_t>(size)) return true;
+    // Pages en lecture seule (code) : /proc/pid/mem force l'écriture.
+    if (d->memfd >= 0) {
+        ssize_t r = ::pwrite(d->memfd, buffer, size, static_cast<off_t>(address));
+        if (r == static_cast<ssize_t>(size)) return true;
+    }
+    d->setError(std::string(T("Écriture impossible : ")) + std::strerror(errno));
+    return false;
+}
+
+std::vector<MemoryRegion> Process::regions() const
+{
+    std::vector<MemoryRegion> out;
+    if (!d->pid) return out;
+    for (auto& m : readMaps(d->pid)) {
+        if (m.path == "[vvar]" || m.path == "[vsyscall]" || m.path == "[vvar_vclock]") continue;
+        MemoryRegion r;
+        r.base = m.start;
+        r.size = m.end - m.start;
+        r.readable = m.perms[0] == 'r';
+        r.writable = m.perms[1] == 'w';
+        r.executable = m.perms[2] == 'x';
+        r.shared = m.perms[3] == 's';
+        r.file = m.path;
+        r.image = !m.path.empty() && m.path[0] == '/';
+        out.push_back(std::move(r));
+    }
+    return out;
+}
+
+std::vector<ModuleInfo> Process::platformModules() const
+{
+    std::vector<ModuleInfo> mods;
+    if (!d->pid) return mods;
+    std::unordered_map<std::string, size_t> index;
+    long last = -1;
+    for (auto& m : readMaps(d->pid)) {
+        bool isFile = !m.path.empty() && m.path[0] == '/' && m.path.rfind("/dev/", 0) != 0;
+        if (isFile) {
+            auto it = index.find(m.path);
+            if (it == index.end()) {
+                ModuleInfo mi;
+                mi.path = m.path;
+                mi.name = baseName(m.path);
+                mi.base = m.start;
+                mi.size = m.end - m.start;
+                index[m.path] = mods.size();
+                last = static_cast<long>(mods.size());
+                mods.push_back(std::move(mi));
+            } else {
+                auto& mi = mods[it->second];
+                if (m.end > mi.end()) mi.size = m.end - mi.base;
+                last = static_cast<long>(it->second);
+            }
+        } else if (m.path.empty() && last >= 0 && mods[last].end() == m.start) {
+            // .bss anonyme qui suit directement le module : fait partie de ses données statiques.
+            mods[last].size = m.end - mods[last].base;
+        } else {
+            last = -1;
+        }
+    }
+    return mods;
+}
+
+namespace ptraceutil {
+
+uint64_t findSyscallGadget(uint32_t pid)
+{
+    std::vector<uint8_t> buf;
+    for (auto& m : readMaps(pid)) {
+        if (m.perms[0] != 'r' || m.perms[2] != 'x' || m.path == "[vsyscall]") continue;
+        buf.resize(static_cast<size_t>(std::min<uint64_t>(m.end - m.start, 1 << 20)));
+        iovec local{buf.data(), buf.size()}, remote{reinterpret_cast<void*>(m.start), buf.size()};
+        ssize_t n = ::process_vm_readv(static_cast<pid_t>(pid), &local, 1, &remote, 1, 0);
+        for (ssize_t i = 0; i + 1 < n; ++i)
+            if (buf[static_cast<size_t>(i)] == 0x0F && buf[static_cast<size_t>(i) + 1] == 0x05)
+                return m.start + static_cast<uint64_t>(i);
+    }
+    return 0;
+}
+
+std::optional<uint64_t> syscallOnStoppedThread(pid_t tid, uint64_t gadget, long nr, const std::array<uint64_t, 6>& args,
+                                               long* pending)
+{
+    user_regs_struct saved{}, r{};
+    if (::ptrace(PTRACE_GETREGS, tid, nullptr, &saved) != 0) return std::nullopt;
+    r = saved;
+    r.rip = gadget;
+    r.cs = 0x33;    // mode 64 bits, même si le thread exécutait du code 32 bits (Wine WoW64)
+    r.orig_rax = static_cast<unsigned long long>(-1); // pas de relance d'un appel système interrompu
+    r.rax = static_cast<unsigned long long>(nr);
+    r.rdi = args[0];
+    r.rsi = args[1];
+    r.rdx = args[2];
+    r.r10 = args[3];
+    r.r8 = args[4];
+    r.r9 = args[5];
+    std::optional<uint64_t> result;
+    int st = 0;
+    if (::ptrace(PTRACE_SETREGS, tid, nullptr, &r) == 0 && ::ptrace(PTRACE_SINGLESTEP, tid, nullptr, nullptr) == 0) {
+        for (;;) {
+            if (::waitpid(tid, &st, __WALL) != tid || !WIFSTOPPED(st)) break;
+            user_regs_struct after{};
+            ::ptrace(PTRACE_GETREGS, tid, nullptr, &after);
+            if (WSTOPSIG(st) == SIGTRAP && after.rip == gadget + 2) {
+                result = after.rax;
+                break;
+            }
+            if (WSTOPSIG(st) != SIGTRAP && (st >> 16) == 0) *pending = WSTOPSIG(st);
+            if (after.rip != gadget || ::ptrace(PTRACE_SINGLESTEP, tid, nullptr, nullptr) != 0) break;
+        }
+    }
+    ::ptrace(PTRACE_SETREGS, tid, nullptr, &saved);
+    return result;
+}
+
+} // namespace ptraceutil
+
+namespace {
+
+// Exécute un appel système dans le processus (thread principal) : ses registres sont sauvegardés,
+// rip pointe sur une instruction « syscall » existante, un pas unique l'exécute, puis tout est
+// restauré. Le thread reprend ensuite normalement (un appel système interrompu est relancé).
+std::optional<uint64_t> remoteSyscall(pid_t pid, long nr, const std::array<uint64_t, 6>& args, std::string* error)
+{
+    const uint64_t gadget = ptraceutil::findSyscallGadget(static_cast<uint32_t>(pid));
+    if (!gadget) {
+        *error = T("aucune instruction syscall trouvée dans le processus");
+        return std::nullopt;
+    }
+    if (::ptrace(PTRACE_SEIZE, pid, nullptr, nullptr) != 0) {
+        *error = std::string(T("ptrace impossible : ")) + std::strerror(errno) +
+                 T(" (une surveillance « Qu'est-ce qui écrit » est-elle active ?)");
+        return std::nullopt;
+    }
+    int st = 0;
+    long pending = 0; // signal reçu pendant l'opération, renvoyé au détachement
+    ::ptrace(PTRACE_INTERRUPT, pid, nullptr, nullptr);
+    for (;;) {
+        if (::waitpid(pid, &st, __WALL) != pid || !WIFSTOPPED(st)) {
+            *error = T("le processus ne s'est pas arrêté");
+            ::ptrace(PTRACE_DETACH, pid, nullptr, nullptr);
+            return std::nullopt;
+        }
+        if ((st >> 16) == PTRACE_EVENT_STOP) break;
+        pending = WSTOPSIG(st);
+        ::ptrace(PTRACE_CONT, pid, nullptr, nullptr); // l'arrêt demandé arrive ensuite
+    }
+    auto result = ptraceutil::syscallOnStoppedThread(pid, gadget, nr, args, &pending);
+    ::ptrace(PTRACE_DETACH, pid, nullptr, reinterpret_cast<void*>(pending));
+    if (!result) *error = T("échec de l'appel système dans le processus");
+    return result;
+}
+
+// Débogueur attaché : c'est lui qui trace le processus, l'appel passe par lui.
+std::optional<uint64_t> syscallIn(uint32_t pid, long nr, const std::array<uint64_t, 6>& args, std::string* error)
+{
+    if (auto* hooks = debugHooksFor(pid)) return hooks->remoteSyscall(nr, args, error);
+    return remoteSyscall(static_cast<pid_t>(pid), nr, args, error);
+}
+
+bool exeIs64(uint32_t pid)
+{
+    std::ifstream f("/proc/" + std::to_string(pid) + "/exe", std::ios::binary);
+    char hdr[5] = {};
+    return f.read(hdr, 5) && std::memcmp(hdr, "\x7f" "ELF", 4) == 0 && hdr[4] == 2;
+}
+
+} // namespace
+
+std::optional<uint64_t> Process::allocate(size_t size, uint64_t nearAddress)
+{
+    if (!d->opened || size == 0) return std::nullopt;
+    if (!exeIs64(d->pid)) {
+        d->setError(T("Allocation impossible : processus Linux 32 bits non pris en charge."));
+        return std::nullopt;
+    }
+    const uint64_t len = (size + 0xFFF) & ~0xFFFull;
+    std::vector<MemoryRegion> used;
+    for (auto& m : readMaps(d->pid)) {
+        MemoryRegion r;
+        r.base = m.start;
+        r.size = m.end - m.start;
+        used.push_back(r);
+    }
+    const uint64_t highest = d->is64 ? 0x7FFFFFFF0000ull : 0xFFFF0000ull;
+    auto candidates = nearAddress ? allocationCandidates(used, len, nearAddress, 0x10000, 0x10000, highest) : std::vector<uint64_t>{};
+    candidates.push_back(0); // en dernier recours : n'importe où
+    constexpr long kMmap = 9;
+    constexpr uint64_t kProt = 7;          // PROT_READ | PROT_WRITE | PROT_EXEC
+    constexpr uint64_t kFlags = 0x22;      // MAP_PRIVATE | MAP_ANONYMOUS
+    constexpr uint64_t kNoReplace = 0x100000; // MAP_FIXED_NOREPLACE
+    std::string err;
+    for (uint64_t c : candidates) {
+        uint64_t flags = kFlags | (c ? kNoReplace : 0) | (!c && !d->is64 ? 0x40 /* MAP_32BIT */ : 0);
+        auto r = syscallIn(d->pid, kMmap, {c, len, kProt, flags, ~0ull, 0}, &err);
+        if (!r) break; // ptrace refusé : inutile d'essayer d'autres adresses
+        if (static_cast<int64_t>(*r) < 0 && static_cast<int64_t>(*r) > -4096) continue;
+        if (c && *r != c) { // noyau ancien sans MAP_FIXED_NOREPLACE : adresse prise comme simple indice
+            if ((*r > nearAddress ? *r - nearAddress : nearAddress - *r) > 0x7FF00000ull) {
+                syscallIn(d->pid, 11, {*r, len, 0, 0, 0, 0}, &err);
+                continue;
+            }
+        }
+        return *r;
+    }
+    d->setError(err.empty() ? std::string(T("Allocation impossible dans le processus.")) : err);
+    return std::nullopt;
+}
+
+std::optional<uint64_t> Process::callFunction(uint64_t function, const std::array<uint64_t, 6>& args,
+                                              std::string* error)
+{
+    auto fail = [&](const std::string& e) -> std::optional<uint64_t> {
+        if (error) *error = e;
+        return std::nullopt;
+    };
+    if (!d->opened) return fail(T("Aucun processus ouvert."));
+    if (!d->is64) return fail(T("Appel de fonction à distance : jeux 64 bits uniquement."));
+    if (debugHooksFor(d->pid)) return fail(T("Détachez d'abord le débogueur intégré."));
+    const pid_t pid = static_cast<pid_t>(d->pid);
+    if (::ptrace(PTRACE_SEIZE, pid, nullptr, nullptr) != 0)
+        return fail(std::string(T("ptrace impossible : ")) + std::strerror(errno) +
+                    T(" (une surveillance « Qu'est-ce qui écrit » est-elle active ?)"));
+    int st = 0;
+    long pending = 0;
+    ::ptrace(PTRACE_INTERRUPT, pid, nullptr, nullptr);
+    for (;;) {
+        if (::waitpid(pid, &st, __WALL) != pid || !WIFSTOPPED(st)) {
+            ::ptrace(PTRACE_DETACH, pid, nullptr, nullptr);
+            return fail(T("le processus ne s'est pas arrêté"));
+        }
+        if ((st >> 16) == PTRACE_EVENT_STOP) break;
+        pending = WSTOPSIG(st);
+        ::ptrace(PTRACE_CONT, pid, nullptr, nullptr);
+    }
+    user_regs_struct saved{}, r{};
+    ::ptrace(PTRACE_GETREGS, pid, nullptr, &saved);
+    r = saved;
+    // Pile : sous la zone rouge, alignée sur 16 ; adresse de retour 0 (le retour provoque un SIGSEGV attendu).
+    uint64_t sp = ((saved.rsp - 0x800) & ~0xFull) - 8;
+    ::ptrace(PTRACE_POKEDATA, pid, reinterpret_cast<void*>(sp), nullptr);
+    r.rsp = sp;
+    r.rip = function;
+    r.rax = 0;
+    r.orig_rax = static_cast<unsigned long long>(-1); // pas de relance d'un appel système interrompu
+    r.rdi = args[0];
+    r.rsi = args[1];
+    r.rdx = args[2];
+    r.rcx = args[3];
+    r.r8 = args[4];
+    r.r9 = args[5];
+    std::optional<uint64_t> result;
+    std::string err = T("la fonction n'est pas revenue");
+    if (::ptrace(PTRACE_SETREGS, pid, nullptr, &r) == 0 && ::ptrace(PTRACE_CONT, pid, nullptr, nullptr) == 0) {
+        for (int tries = 0; tries < 1000;) {
+            const pid_t w = ::waitpid(pid, &st, __WALL | WNOHANG);
+            if (w == 0) {
+                ::usleep(10000);
+                ++tries;
+                continue;
+            }
+            if (w != pid || !WIFSTOPPED(st)) {
+                err = T("le processus s'est terminé pendant l'appel");
+                break;
+            }
+            const int sig = WSTOPSIG(st), ev = st >> 16;
+            user_regs_struct now{};
+            ::ptrace(PTRACE_GETREGS, pid, nullptr, &now);
+            if (ev == 0 && sig == SIGSEGV && now.rip == 0) {
+                result = now.rax;
+                break;
+            }
+            if (ev == 0 && sig == SIGSEGV) {
+                err = T("la fonction a planté (SIGSEGV)");
+                break;
+            }
+            if (ev == 0 && sig != SIGSTOP && sig != SIGTRAP) pending = sig; // remis au détachement
+            ::ptrace(PTRACE_CONT, pid, nullptr, nullptr);
+        }
+    }
+    if (!result) {
+        // Pas revenue à temps : on l'interrompt avant de restaurer les registres.
+        ::ptrace(PTRACE_INTERRUPT, pid, nullptr, nullptr);
+        for (int i = 0; i < 100 && ::waitpid(pid, &st, __WALL | WNOHANG) == 0; ++i) ::usleep(10000);
+    }
+    ::ptrace(PTRACE_SETREGS, pid, nullptr, &saved);
+    ::ptrace(PTRACE_DETACH, pid, nullptr, reinterpret_cast<void*>(pending));
+    if (!result) return fail(err);
+    return result;
+}
+
+bool Process::release(uint64_t address, size_t size)
+{
+    if (!d->opened || !address) return false;
+    std::string err;
+    const uint64_t len = (size + 0xFFF) & ~0xFFFull;
+    auto r = syscallIn(d->pid, 11 /* munmap */, {address, len, 0, 0, 0, 0}, &err);
+    if (!r || *r != 0) {
+        d->setError(err.empty() ? std::string(T("Libération impossible.")) : err);
+        return false;
+    }
+    return true;
+}
+
+bool Process::suspend()
+{
+    if (!d->opened) return false;
+    if (::kill(static_cast<pid_t>(d->pid), SIGSTOP) != 0) return false;
+    d->suspended = true;
+    return true;
+}
+
+bool Process::resume()
+{
+    if (!d->pid) return false;
+    if (::kill(static_cast<pid_t>(d->pid), SIGCONT) != 0) return false;
+    d->suspended = false;
+    return true;
+}
+
+} // namespace cm
+
+#endif

@@ -1,0 +1,14 @@
+# Composants tiers
+
+| Composant | Licence | Utilisation |
+|---|---|---|
+| [Qt 6](https://www.qt.io/) | LGPL-3.0 | Interface |
+| [Qt Advanced Docking System](https://github.com/githubuser0xFFFF/Qt-Advanced-Docking-System) 5.1.1 | LGPL-2.1 | Panneaux ancrables (lié statiquement ; sources publiques, relinkable) |
+| [Capstone](https://www.capstone-engine.org/) | BSD-3-Clause | Désassemblage x86 / x64 |
+| [CheatMagic](https://github.com/Antidote1911/cheatmagic) | MIT | Moteur (`src/engine`), speedhack (`src/speedhack`), modèle de trainer (`src/trainer`), vues et fenêtres (`src/views`, `src/ui/processdialog.*`), outils de triche (`src/tools/cheattools.*`), jeu d'exemple et tests. Copie intégrée, indépendante du projet d'origine |
+| [Lua](https://www.lua.org/) 5.4 / 5.5 | MIT | Console de scripts (bibliothèque du système, ou 5.4.7 téléchargé et compilé avec `DOLLYDEBUG_BUNDLED_LUA`) |
+| [elfutils](https://sourceware.org/elfutils/) libdw / libelf | LGPL-3.0-or-later ou GPL-2.0-or-later | Lignes de code source DWARF (facultatif, lié dynamiquement) |
+| [libxm](https://github.com/Artefact2/libxm) | WTFPL v2 | Musique des trainers (`third_party/libxm`) |
+| Thème de [Hydra64](../hydra64) | GPL-3.0 | Palette, feuille de style, icônes (`src/ui/theme.*`, `resources/style`) |
+
+edb-debugger (GPL-2.0) sert de **référence de lecture uniquement** : aucun code n'en est repris.

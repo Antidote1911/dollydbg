@@ -1,0 +1,346 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dollydebug — une table de triche pour Chenille Néon, pas à pas</title>
+<style>
+  :root {
+    --window: #18181a; --panel: #212124; --panel-alt: #262629; --header: #2a2a2e; --raised: #333338;
+    --border: #0e0e10; --border-soft: #36363b;
+    --text: #d6d6da; --dim: #8e8e96; --faint: #5c5c64;
+    --accent: #e68a35; --accent-soft: rgba(230,138,53,.18);
+    --good: #5cb87e; --bad: #e05a50; --comment: #86b095; --call: #6fa8dc; --patch: #c07cd8;
+    --mono: "JetBrains Mono", "DejaVu Sans Mono", ui-monospace, monospace;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body { margin: 0; background: var(--window); color: var(--text);
+         font: 15px/1.6 "Inter", "Noto Sans", system-ui, sans-serif; }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+
+  header { background: var(--panel); border-bottom: 1px solid var(--border); }
+  .bar { max-width: 1100px; margin: 0 auto; padding: 18px 24px; display: flex; align-items: baseline; gap: 18px; }
+  .logo { font-weight: 600; letter-spacing: .22em; font-size: 15px; color: var(--text); }
+  .logo b { color: var(--accent); font-weight: 600; }
+  .bar span { color: var(--dim); font-size: 13px; }
+
+  .layout { max-width: 1100px; margin: 0 auto; padding: 0 24px; display: grid; grid-template-columns: 220px 1fr; gap: 40px; }
+  nav { position: sticky; top: 0; align-self: start; padding: 32px 0; font-size: 13px; }
+  nav p { color: var(--faint); text-transform: uppercase; letter-spacing: .12em; font-size: 11px; margin: 0 0 10px; }
+  nav a { display: block; color: var(--dim); padding: 4px 0 4px 12px; border-left: 2px solid var(--border-soft); }
+  nav a:hover { color: var(--text); text-decoration: none; border-left-color: var(--accent); }
+  main { padding: 32px 0 80px; min-width: 0; }
+
+  h1 { font-size: 30px; line-height: 1.25; margin: 0 0 12px; font-weight: 600; }
+  h2 { font-size: 21px; margin: 56px 0 12px; font-weight: 600; display: flex; align-items: center; gap: 12px; }
+  h2 .n { display: inline-grid; place-items: center; width: 30px; height: 30px; border-radius: 6px;
+          background: var(--accent-soft); color: var(--accent); font-size: 15px; }
+  h3 { font-size: 16px; margin: 28px 0 8px; color: var(--text); font-weight: 600; }
+  .lead { color: var(--dim); font-size: 16px; max-width: 760px; }
+  p, li { max-width: 780px; }
+  ol, ul { padding-left: 22px; }
+  li { margin: 4px 0; }
+  li::marker { color: var(--accent); }
+
+  code, kbd { font-family: var(--mono); font-size: 13px; }
+  code { background: var(--panel-alt); border: 1px solid var(--border-soft); border-radius: 4px; padding: 1px 5px; color: var(--text); }
+  kbd { background: var(--raised); border: 1px solid var(--border-soft); border-bottom-width: 2px; border-radius: 4px; padding: 0 6px; }
+  .ui { color: var(--accent); white-space: nowrap; }
+  pre { background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 14px 16px; overflow-x: auto;
+        font: 13px/1.55 var(--mono); max-width: 820px; }
+  pre .c { color: var(--comment); font-style: italic; }
+  pre .k { color: var(--call); }
+  pre .l { color: var(--good); }
+
+  figure { margin: 18px 0 22px; max-width: 100%; }
+  figure a { display: inline-block; cursor: zoom-in; }
+  figure img { display: block; max-width: 100%; border: 1px solid var(--border); border-radius: 6px; box-shadow: 0 8px 28px rgba(0,0,0,.35); }
+  figcaption { color: var(--dim); font-size: 13px; margin-top: 8px; max-width: 780px; }
+
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 16px 20px; margin: 18px 0; max-width: 820px; }
+  .card.tip { border-left: 3px solid var(--good); }
+  .card.warn { border-left: 3px solid var(--accent); }
+  .card h4 { margin: 0 0 6px; font-size: 13px; text-transform: uppercase; letter-spacing: .1em; color: var(--dim); }
+  .card p:last-child, .card ul:last-child { margin-bottom: 0; }
+
+  table { border-collapse: collapse; width: 100%; max-width: 820px; font-size: 14px; margin: 14px 0; }
+  th { text-align: left; background: var(--header); color: var(--dim); font-weight: 500; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; }
+  th, td { padding: 7px 12px; border-bottom: 1px solid var(--border-soft); vertical-align: top; }
+  td code { white-space: nowrap; }
+  tr:hover td { background: var(--panel); }
+
+  .summary { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; margin: 22px 0; max-width: 820px; }
+  .summary div { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; }
+  .summary b { display: block; color: var(--accent); font-weight: 600; margin-bottom: 2px; }
+  .summary span { color: var(--dim); font-size: 13px; }
+
+  footer { border-top: 1px solid var(--border); color: var(--faint); font-size: 12px; text-align: center; padding: 20px; }
+  @media (max-width: 860px) { .layout { grid-template-columns: 1fr; } nav { display: none; } }
+</style>
+</head>
+<body>
+<header>
+  <div class="bar"><div class="logo">DOLLY<b>DEBUG</b></div><span>Pas à pas · table de triche pour Chenille Néon</span></div>
+</header>
+
+<div class="layout">
+<nav>
+  <p>Étapes</p>
+  <a href="#but">Ce qu'on va obtenir</a>
+  <a href="#lancer">1 · Lancer le jeu</a>
+  <a href="#vies">2 · Trouver les vies</a>
+  <a href="#infinies">3 · Vies infinies</a>
+  <a href="#pointeur">4 · Pointeur vers la partie</a>
+  <a href="#valeurs">5 · Les valeurs</a>
+  <a href="#invuln">6 · Invulnérabilité</a>
+  <a href="#score">7 · Score ×10</a>
+  <a href="#finir">8 · Ranger, tester, partager</a>
+  <a href="#methode">La méthode en bref</a>
+  <a href="#lua">Bonus : en Lua</a>
+</nav>
+
+<main>
+<h1>Une table de triche complète pour Chenille Néon</h1>
+<p class="lead">Ce guide reproduit dans Dollydebug la table <code>chenille-neon-claude.cmt</code>, construite sans lire le code
+source du jeu : uniquement en observant la mémoire et le code machine. Chaque étape montre où cliquer et pourquoi.</p>
+
+<h2 id="but">Ce qu'on va obtenir</h2>
+<div class="summary">
+  <div><b>Vies infinies</b><span>Le compteur ne baisse plus à la mort.</span></div>
+  <div><b>Invulnérabilité</b><span>Ni la chenille ni les spores ne tuent le chat.</span></div>
+  <div><b>Score ×10</b><span>Chaque point gagné compte dix fois.</span></div>
+  <div><b>Pointeur vers la partie</b><span>Donne accès aux valeurs du jeu.</span></div>
+  <div><b>9 valeurs</b><span>Score, vies, record, niveau, état, minuteurs, combo…</span></div>
+</div>
+<p>Les scripts reposent sur des <strong>signatures</strong> (AOB) : ils retrouvent leur code à chaque lancement, même quand
+le jeu est chargé à une autre adresse (ASLR).</p>
+<div class="card warn"><h4>Les adresses de ce guide</h4>
+<p>Les décalages comme <code>chenille-neon+13EE78</code> ou <code>Game::update+3808</code> correspondent à la version du jeu
+utilisée pour ce guide. Si votre binaire est différent, ils changent : suivez la démarche, les captures montrent quoi chercher.</p></div>
+
+<h2 id="lancer"><span class="n">1</span>Lancer le jeu sous Dollydebug</h2>
+<ol>
+  <li><span class="ui">Fichier › Lancer un programme…</span> (<kbd>Ctrl</kbd>+<kbd>L</kbd>) et choisir <code>chenille-neon</code>.
+      En ligne de commande : <code>dollydebug --run ./chenille-neon</code>.</li>
+  <li>Le jeu s'arrête sur son point d'entrée. Pendant ce temps, Dollydebug <strong>analyse le module</strong> :
+      fonctions, appels, accès aux champs, switchs, chaînes (une fraction de seconde).</li>
+  <li>Appuyer sur <kbd>F9</kbd> (Continuer) : le jeu démarre.</li>
+</ol>
+<div class="card tip"><h4>Pourquoi lancer plutôt qu'attacher ?</h4>
+<p>Sous Linux, <code>ptrace_scope</code> vaut souvent 1 : on ne peut s'attacher qu'à ses propres processus enfants.
+Lancer le jeu depuis Dollydebug évite ce blocage. Pour un jeu déjà ouvert, <span class="ui">Fichier › Ouvrir un processus…</span>
+(<kbd>Ctrl</kbd>+<kbd>O</kbd>) fonctionne si <code>ptrace_scope</code> vaut 0 ou si Dollydebug a la capacité <code>cap_sys_ptrace</code>.</p></div>
+<p>Les quatre pages sont en bas de la fenêtre : <span class="ui">Débogage</span>, <span class="ui">Mémoire</span>,
+<span class="ui">Triche</span> et <span class="ui">Analyse</span> (<kbd>Maj</kbd>+<kbd>1</kbd> à <kbd>4</kbd>).</p>
+
+<h2 id="vies"><span class="n">2</span>Trouver les vies</h2>
+<h3>Par la recherche de valeurs</h3>
+<ol>
+  <li>Page <span class="ui">Triche</span>. Le jeu commence avec <strong>3 vies</strong> : saisir <code>3</code>, type <span class="ui">4 octets</span>,
+      puis <span class="ui">Premier scan</span>.</li>
+  <li>Perdre une vie dans le jeu, saisir <code>2</code>, puis <span class="ui">Scan suivant</span>. Recommencer jusqu'à ce qu'il ne reste qu'une adresse.</li>
+  <li>Clic droit sur le résultat › <span class="ui">Qu'est-ce qui écrit à cette adresse ?</span> puis perdre encore une vie :
+      la fenêtre affiche <code>mov dword ptr [r13 + 0x190], eax</code> dans <code>Game::update</code>.</li>
+</ol>
+<p>On sait maintenant deux choses : les vies sont au <strong>décalage <code>+0x190</code></strong> d'une structure, et
+<code>r13</code> pointe sur cette structure (la partie en cours, <code>Game</code>).</p>
+
+<h3>Tous les accès à ce champ</h3>
+<p>Dans le CPU, clic droit sur l'instruction › <span class="ui">Accès au même champ (+0x190)</span>. Dollydebug liste
+toutes les lectures et écritures de ce champ dans le module, sans rien exécuter :</p>
+<figure><a href="infos/a_champ.webp" target="_blank"><img src="infos/a_champ.webp" alt="Page Analyse : la liste des accès au champ +0x190"></a>
+<figcaption>Cinq accès : la perte d'une vie (<code>Game::update+3808</code> à <code>+3817</code>), la vie bonus
+(<code>inc</code> dans <code>Game::add_score</code>), l'affichage (<code>Gfx::draw</code>)… Le reste est un faux ami : un autre
+<code>+0x190</code> dans le moteur de rendu.</figcaption></figure>
+<p>Double-cliquer sur la première ligne : le CPU affiche le code qui retire une vie.</p>
+<pre>Game::update+3808   mov   eax, dword ptr [r13 + 0x190]   <span class="c">; vies</span>
+Game::update+380F   xor   ecx, ecx
+Game::update+3811   sub   eax, 1                         <span class="c">; une vie de moins</span>
+Game::update+3814   cmovb eax, ecx                       <span class="c">; pas en dessous de 0</span>
+Game::update+3817   mov   dword ptr [r13 + 0x190], eax</pre>
+
+<h2 id="infinies"><span class="n">3</span>Vies infinies</h2>
+<ol>
+  <li>Sélectionner <code>sub eax, 1</code> et appuyer sur <kbd>F2</kbd> (<span class="ui">Modifier l'instruction…</span>).</li>
+  <li>Saisir <code>sub eax, 0</code>. Dollydebug assemble l'instruction et vérifie qu'elle a la même taille que l'originale.</li>
+  <li>Cliquer sur <span class="ui">Créer un script</span> plutôt que sur <span class="ui">Appliquer</span> : le patch devient une
+      entrée de la table, avec une signature qui le retrouve à chaque lancement.</li>
+</ol>
+<figure><a href="infos/h_f2.webp" target="_blank"><img src="infos/h_f2.webp" alt="Dialogue Modifier l'instruction : sub eax, 0"></a></figure>
+<p>Le script ressemble à ceci (la table de référence l'écrit à la main, plus court, mais c'est le même patch) :</p>
+<pre>[ENABLE]
+<span class="k">aobscanmodule</span>(CN_VIES, chenille-neon, 41 8B 85 90 01 00 00 31 C9 83 E8 01 0F 42 C1)
+<span class="k">registersymbol</span>(CN_VIES)
+<span class="l">CN_VIES+9:</span>
+  db 83 E8 00          <span class="c">// sub eax, 0</span>
+[DISABLE]
+<span class="l">CN_VIES+9:</span>
+  db 83 E8 01          <span class="c">// sub eax, 1 d'origine</span>
+<span class="k">unregistersymbol</span>(CN_VIES)</pre>
+<p>Une fois la case cochée, le CPU marque l'instruction modifiée et rappelle le nom du script :</p>
+<figure><a href="infos/g_vies.webp" target="_blank"><img src="infos/g_vies.webp" alt="Instruction modifiée par un script, surlignée dans le CPU"></a>
+<figcaption>La barre violette dans la marge et le commentaire <code>[Vies infinies]</code> signalent le code modifié par la table.</figcaption></figure>
+
+<h2 id="pointeur"><span class="n">4</span>Un pointeur vers la partie</h2>
+<p>Les valeurs du jeu (score, vies…) sont dans une structure allouée dynamiquement : son adresse change à chaque partie.
+Il faut un <strong>pointeur</strong> qui la suit. Le plus simple : copier le registre qui pointe dessus, à un endroit exécuté à
+chaque image.</p>
+<h3>Choisir l'endroit</h3>
+<p>Le code des vies ne s'exécute qu'à la mort : il ne convient pas. Au début de <code>Game::update</code>, la boucle principale
+lit l'état de la partie et saute selon sa valeur. Dollydebug reconnaît ce <strong>switch</strong> et l'annote :</p>
+<figure><a href="infos/i_switch.webp" target="_blank"><img src="infos/i_switch.webp" alt="Le switch sur l'état de la partie, annoté"></a>
+<figcaption><code>movzx eax, byte ptr [r13 + 0x201]</code> lit l'état ; le <code>jmp rax</code> est annoté « switch : 6 cas »,
+et chaque destination « cas N ». Cette instruction s'exécute à chaque image.</figcaption></figure>
+<h3>Générer le script</h3>
+<ol>
+  <li>Clic droit sur <code>movzx eax, byte ptr [r13 + 0x201]</code> › <span class="ui">Script pour la table</span> ›
+      <span class="ui">Capturer r13 dans un pointeur</span>.</li>
+  <li>Le script s'ouvre déjà rempli ; cliquer sur <span class="ui">OK</span>. Il est ajouté à la table.</li>
+</ol>
+<figure><a href="infos/b_menu.webp" target="_blank"><img src="infos/b_menu.webp" alt="Menu Script pour la table"></a><figcaption>Le sous-menu propose aussi le NOP,
+l'injection de code et la capture d'un autre registre.</figcaption></figure>
+<figure><a href="infos/c_script.webp" target="_blank"><img src="infos/c_script.webp" alt="Script de capture généré"></a>
+<figcaption>Le code injecté copie <code>r13</code> dans <code>p_13BFBD</code> puis exécute l'instruction d'origine.
+Le symbole est enregistré : les valeurs s'écrivent <code>[p_13BFBD]+décalage</code>.</figcaption></figure>
+<div class="card tip"><h4>Variante de la table de référence</h4>
+<p>La table d'origine capture <code>rdi</code> à l'entrée de <code>Game::update(self, dt)</code>, sous le nom
+<code>pgame</code>. Le résultat est le même : un pointeur mis à jour à chaque image. Dans la suite, remplacez
+<code>pgame</code> par le nom de votre symbole.</p></div>
+
+<h2 id="valeurs"><span class="n">5</span>Les valeurs</h2>
+<p>Activer le script du pointeur, puis <span class="ui">Triche › Ajouter une adresse…</span> pour chaque valeur.
+Pour les afficher sous le script, glissez-les dessus dans la table.</p>
+<table>
+  <tr><th>Valeur</th><th>Adresse</th><th>Type</th><th>Comment on la trouve</th></tr>
+  <tr><td>Score</td><td><code>[pgame]+18C</code></td><td>4 octets</td><td><code>Game::add_score</code> : <code>add esi, [rdi+0x18c]</code></td></tr>
+  <tr><td>Vies</td><td><code>[pgame]+190</code></td><td>4 octets</td><td>Étape 2</td></tr>
+  <tr><td>Prochaine vie bonus</td><td><code>[pgame]+194</code></td><td>4 octets</td><td>Comparée au score dans <code>add_score</code>, juste avant le <code>inc [+190]</code></td></tr>
+  <tr><td>Record</td><td><code>[pgame]+198</code></td><td>4 octets</td><td>Mis à jour dans <code>add_score</code> quand le score le dépasse ; passé à <code>Game::save_record</code></td></tr>
+  <tr><td>Niveau</td><td><code>[pgame]+188</code></td><td>4 octets</td><td>Lu par <code>Game::start_level</code></td></tr>
+  <tr><td>État</td><td><code>[pgame]+201</code></td><td>Octet</td><td>Le switch de l'étape 4 : 1 prêt, 2 jeu, 3 mort, 4 niveau fini, 5 perdu</td></tr>
+  <tr><td>Minuteur d'invincibilité</td><td><code>[pgame]+1CC</code></td><td>Flottant</td><td>Comparé à 0 avant la mort (étape 6)</td></tr>
+  <tr><td>Chenille assommée</td><td><code>[pgame]+B4</code></td><td>Flottant</td><td>Mis à <code>2.5f</code> quand la chenille touche un chat invincible</td></tr>
+  <tr><td>Multiplicateur de combo</td><td><code>[pgame]+1D4</code></td><td>4 octets</td><td>Incrémenté à chaque prise, plafonné à 4</td></tr>
+</table>
+<div class="card tip"><h4>Trouver un champ à partir du code</h4>
+<p>Le panneau <span class="ui">Fonctions</span> (page Analyse, <kbd>Ctrl</kbd>+<kbd>Maj</kbd>+<kbd>F</kbd>) liste les 1534 fonctions
+du jeu ; tapez <code>Game::</code> pour filtrer. Les noms Rust y sont lisibles (<code>Game::add_score</code>,
+<code>Game::save_record</code>…). Dans le CPU, les constantes sont décodées (<code>40200000 = 2.5f</code>) et les sauts
+qui arrivent sur une instruction sont comptés (« ← 4 réf. »).</p></div>
+
+<h2 id="invuln"><span class="n">6</span>Invulnérabilité</h2>
+<p>Au lieu de chercher ce qui tue le chat, on cherche <strong>comment le jeu entre dans l'état « mort »</strong> (état 3).</p>
+<h3>Trouver les chemins vers la mort</h3>
+<ol>
+  <li>Clic droit sur l'écriture de l'état › <span class="ui">Accès au même champ (+0x201)</span>. Parmi les écritures,
+      <code>mov byte ptr [r14 + 0x201], 3</code> passe l'état à 3.</li>
+  <li>Double-cliquer dessus. Le début du bloc est annoté « ← 2 réf. ». Le sélectionner et appuyer sur <kbd>X</kbd>
+      (<span class="ui">Références à cette adresse…</span>).</li>
+</ol>
+<figure><a href="infos/j_refs.webp" target="_blank"><img src="infos/j_refs.webp" alt="Les deux sauts qui mènent à l'état mort"></a>
+<figcaption>Deux sauts conditionnels seulement mènent à la mort : <code>Game::update+7844</code> et <code>Game::update+7B73</code>.</figcaption></figure>
+
+<h3>Contact avec la chenille</h3>
+<p>Double-cliquer sur la première référence. Juste avant, le jeu compare le minuteur d'invincibilité
+(<code>[r14 + 0x1cc]</code>) à 0 ; le <code>jbe</code> va vers la mort s'il est écoulé. Sinon, le jeu assomme la chenille
+pendant 2,5 s.</p>
+<ol>
+  <li>Clic droit sur le <code>jbe</code> › <span class="ui">Script pour la table</span> › <span class="ui">Ne jamais sauter</span>.</li>
+</ol>
+<figure><a href="infos/e_tete.webp" target="_blank"><img src="infos/e_tete.webp" alt="Le saut vers la mort remplacé par des NOP"></a>
+<figcaption>Une fois le script actif : six <code>nop</code> à la place du <code>jbe</code>. Le jeu prend toujours le chemin
+« invincible » (on voit juste après <code>mov [r14 + 0xb4], 2.5f</code>, la chenille assommée).</figcaption></figure>
+
+<h3>Contact avec une spore</h3>
+<p>Seconde référence : un <code>jne</code> vers la mort, juste après un <code>jbe</code> qui saute vers
+« pas de collision ». Ici, « ne jamais sauter » ne suffit pas : le code qui suit traite un autre cas. On
+<strong>redirige</strong> le <code>jne</code> vers la même destination que le <code>jbe</code>.</p>
+<ol>
+  <li>Sélectionner le <code>jbe</code> au-dessus et noter sa destination (ou clic droit › <span class="ui">Suivre le saut</span>, puis <kbd>←</kbd>).</li>
+  <li>Sélectionner le <code>jne</code>, <kbd>F2</kbd>, saisir <code>jne</code> suivi de cette adresse, puis <span class="ui">Créer un script</span>.</li>
+</ol>
+<figure><a href="infos/d_spore.webp" target="_blank"><img src="infos/d_spore.webp" alt="Le jne redirigé vers la destination du jbe"></a>
+<figcaption>Après le patch, le <code>jne</code> et le <code>jbe</code> mènent au même endroit : le contact avec une spore
+est ignoré.</figcaption></figure>
+<p>Les deux patchs peuvent vivre dans un seul script, comme dans la table de référence :</p>
+<pre>[ENABLE]
+<span class="k">aobscanmodule</span>(CN_TETE, chenille-neon, F3 41 0F 10 86 CC 01 00 00 0F 57 C9 0F 2E C1 0F 86)
+<span class="k">aobscanmodule</span>(CN_SPORE, chenille-neon, 0F 86 ?? ?? ?? ?? 42 80 3C 30 01 0F 85 ?? ?? ?? ?? 48 8B 54 24 08 8B 82 D4 01 00 00)
+<span class="k">registersymbol</span>(CN_TETE)
+<span class="k">registersymbol</span>(CN_SPORE)
+<span class="l">CN_TETE+F:</span>
+  nop 6                     <span class="c">// jbe mort supprimé</span>
+<span class="l">CN_SPORE+B:</span>
+  jne CN_SPORE-118          <span class="c">// même destination que le jbe</span>
+[DISABLE]
+<span class="l">CN_TETE+F:</span>
+  db 0F 86 0B 05 00 00
+<span class="l">CN_SPORE+B:</span>
+  db 0F 85 DC 01 00 00
+<span class="k">unregistersymbol</span>(CN_TETE)
+<span class="k">unregistersymbol</span>(CN_SPORE)</pre>
+<div class="card tip"><h4>Les jokers</h4>
+<p>Les <code>??</code> remplacent les décalages des sauts : ils changent dès que le code est recompilé. Clic droit ›
+<span class="ui">Créer une signature AOB…</span> les place automatiquement et vérifie que la signature est unique.</p></div>
+
+<h2 id="score"><span class="n">7</span>Score ×10</h2>
+<ol>
+  <li>Page Analyse, panneau <span class="ui">Fonctions</span> : filtrer <code>add_score</code>, double-cliquer sur <code>Game::add_score</code>.</li>
+  <li>Le début de la fonction ajoute les points (<code>esi</code>) au score :
+<pre>mov  r14, rdi
+add  esi, dword ptr [rdi + 0x18c]
+mov  dword ptr [rdi + 0x18c], esi</pre></li>
+  <li>Clic droit sur <code>mov r14, rdi</code> › <span class="ui">Script pour la table</span> › <span class="ui">Injection de code…</span>.
+      Le modèle déplace les instructions écrasées dans une zone allouée et revient ensuite.</li>
+  <li>Dans la zone injectée, ajouter deux lignes <strong>avant</strong> le code recopié : esi × 5, puis × 2.</li>
+</ol>
+<pre><span class="l">cn_score_hook:</span>
+  lea  esi, [rsi+rsi*4]     <span class="c">// points × 5</span>
+  add  esi, esi             <span class="c">// × 2</span>
+  mov  r14, rdi             <span class="c">// code d'origine</span>
+  add  esi, [rdi+18C]
+  jmp  cn_score_ret</pre>
+
+<h2 id="finir"><span class="n">8</span>Ranger, tester, partager</h2>
+<ol>
+  <li>Glisser les scripts dans un groupe (<span class="ui">Nouveau groupe…</span>) et les valeurs sous le pointeur.</li>
+  <li>Cocher les scripts : la colonne Valeur affiche <code>&lt;script actif&gt;</code> et les valeurs se mettent à jour en direct.</li>
+  <li><span class="ui">Triche › Enregistrer la table</span> (<kbd>Ctrl</kbd>+<kbd>S</kbd>) : un fichier <code>.cmt</code>.
+      Pour l'ouvrir plus tard : <span class="ui">Triche › Ouvrir une table…</span> (<kbd>Ctrl</kbd>+<kbd>Maj</kbd>+<kbd>O</kbd>)
+      ou <code>dollydebug --run ./chenille-neon --table chenille-neon.cmt</code>.</li>
+  <li>Pour un joueur sans Dollydebug : <span class="ui">Triche › Générer un trainer autonome…</span> (<kbd>Ctrl</kbd>+<kbd>T</kbd>).</li>
+</ol>
+<figure><a href="infos/f_table.webp" target="_blank"><img src="infos/f_table.webp" alt="La table complète, scripts actifs et valeurs lues en direct"></a>
+<figcaption>La table terminée, en cours de partie : scripts actifs, 3 vies, prochaine vie bonus à 10 000, état 2 (en jeu).</figcaption></figure>
+
+<h2 id="methode">La méthode en bref</h2>
+<table>
+  <tr><th>Question</th><th>Outil de Dollydebug</th></tr>
+  <tr><td>Où est cette valeur ?</td><td>Recherche de valeurs (page Triche)</td></tr>
+  <tr><td>Quel code la modifie ?</td><td>Clic droit › Qu'est-ce qui écrit à cette adresse ?</td></tr>
+  <tr><td>Qui d'autre touche ce champ ?</td><td>Clic droit › Accès au même champ (+X)</td></tr>
+  <tr><td>Qui saute ici ?</td><td><kbd>X</kbd> · Références à cette adresse</td></tr>
+  <tr><td>Que fait cette fonction ?</td><td>Panneau Fonctions, noms Rust et C++ décodés, switchs et constantes annotés</td></tr>
+  <tr><td>Comment le patcher durablement ?</td><td><kbd>F2</kbd> › Créer un script, ou Script pour la table (NOP, sauts, injection, pointeur)</td></tr>
+  <tr><td>Par où passe cette fonction ?</td><td><kbd>G</kbd> · Graphe de la fonction (branches prises en vert, non prises en rouge)</td></tr>
+  <tr><td>Comment évolue cette valeur ?</td><td>Clic droit sur une valeur de la table › Historique de la valeur</td></tr>
+  <tr><td>Et sans cliquer ?</td><td>Console Lua : <code>getValue("Vies")</code>, <code>dbg.onBreak(function(r) … return true end)</code></td></tr>
+</table>
+
+<h2 id="lua">Bonus : la même chose en Lua</h2>
+<p>Dans la <span class="ui">Console Lua</span> (page Triche), une fois le script « Pointeur vers la partie » coché :</p>
+<pre>setActive(5)                           <span class="c">-- active le 5ᵉ élément de la table (le pointeur)</span>
+getValue("Vies")                       <span class="c">--> 3</span>
+setValue("Vies", 9)
+hits = 0
+dbg.onBreak(function(r) hits = hits + 1; partie = r.r13; return true end)  <span class="c">-- true : reprendre sans s'arrêter</span>
+dbg.breakpoint("chenille-neon+13BFBD")
+dbg.removeBreakpoint("chenille-neon+13BFBD")
+hex(partie), readInteger(partie + 0x190)  <span class="c">--> adresse de la partie, vies</span></pre>
+</main>
+</div>
+<footer>Dollydebug — GPL-3 · captures réalisées sur chenille-neon (build release) sous Linux x86-64</footer>
+</body>
+</html>

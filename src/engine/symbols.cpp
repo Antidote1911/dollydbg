@@ -1,0 +1,774 @@
+#include "symbols.hpp"
+
+#include "process.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <stdexcept>
+
+#if __has_include(<cxxabi.h>)
+#include <cxxabi.h>
+#define CM_HAVE_CXXABI 1
+#endif
+
+namespace cm {
+
+// ====================================================================== décodage des noms
+
+namespace {
+
+struct DemangleError : std::runtime_error {
+    DemangleError() : std::runtime_error("demangle") {}
+};
+
+// Rust v0 (RFC 2603). Couvre chemins, impl, génériques, types courants et renvois (backrefs).
+class RustV0 {
+public:
+    explicit RustV0(std::string_view s) : s_(s) {}
+
+    std::string run()
+    {
+        if (s_.substr(0, 2) != "_R") throw DemangleError();
+        base_ = 2;
+        pos_ = 2;
+        if (pos_ < s_.size() && isDigit(s_[pos_])) decimal(); // version d'encodage
+        std::string out = path(false);
+        return out; // la crate d'instanciation éventuelle qui suit est ignorée
+    }
+
+private:
+    static bool isDigit(char c) { return c >= '0' && c <= '9'; }
+    static bool isLower(char c) { return c >= 'a' && c <= 'z'; }
+    static bool isUpper(char c) { return c >= 'A' && c <= 'Z'; }
+
+    char peek() const { return pos_ < s_.size() ? s_[pos_] : '\0'; }
+    char next()
+    {
+        if (pos_ >= s_.size()) throw DemangleError();
+        return s_[pos_++];
+    }
+    bool eat(char c)
+    {
+        if (peek() != c) return false;
+        ++pos_;
+        return true;
+    }
+    void enter()
+    {
+        if (++depth_ > 200) throw DemangleError();
+    }
+
+    uint64_t decimal()
+    {
+        if (!isDigit(peek())) throw DemangleError();
+        if (peek() == '0') {
+            ++pos_;
+            return 0;
+        }
+        uint64_t v = 0;
+        while (isDigit(peek())) {
+            v = v * 10 + static_cast<uint64_t>(next() - '0');
+            if (v > (1ull << 32)) throw DemangleError();
+        }
+        return v;
+    }
+    uint64_t base62()
+    {
+        if (eat('_')) return 0;
+        uint64_t v = 0;
+        for (;;) {
+            char c = next();
+            if (c == '_') return v + 1;
+            int d;
+            if (isDigit(c)) d = c - '0';
+            else if (isLower(c)) d = c - 'a' + 10;
+            else if (isUpper(c)) d = c - 'A' + 36;
+            else throw DemangleError();
+            v = v * 62 + static_cast<uint64_t>(d); // les empreintes de crate débordent : sans importance
+        }
+    }
+    uint64_t disambiguator() { return eat('s') ? base62() + 1 : 0; }
+
+    std::string identifier()
+    {
+        disambiguator();
+        return undisambiguated();
+    }
+    std::string undisambiguated()
+    {
+        eat('u'); // punycode : affiché tel quel
+        uint64_t len = decimal();
+        eat('_');
+        if (pos_ + len > s_.size()) throw DemangleError();
+        std::string id(s_.substr(pos_, static_cast<size_t>(len)));
+        pos_ += static_cast<size_t>(len);
+        return id;
+    }
+
+    template <class F> std::string backref(F&& parse)
+    {
+        uint64_t target = base62();
+        size_t at = base_ + static_cast<size_t>(target);
+        if (at >= pos_) throw DemangleError();
+        size_t saved = pos_;
+        pos_ = at;
+        std::string out = parse();
+        pos_ = saved;
+        return out;
+    }
+
+    std::string path(bool inType)
+    {
+        enter();
+        std::string out;
+        const size_t start = pos_;
+        char c = next();
+        switch (c) {
+        case 'C': out = identifier(); break;
+        case 'M': {
+            disambiguator();
+            path(false); // module de l'impl : non affiché
+            out = "<" + type() + ">";
+            break;
+        }
+        case 'X': {
+            disambiguator();
+            path(false);
+            std::string t = type();
+            out = "<" + t + " as " + path(true) + ">";
+            break;
+        }
+        case 'Y': {
+            std::string t = type();
+            out = "<" + t + " as " + path(true) + ">";
+            break;
+        }
+        case 'N': {
+            char ns = next();
+            std::string parent = path(inType);
+            uint64_t dis = disambiguator();
+            std::string id = undisambiguated();
+            if (isLower(ns)) out = id.empty() ? parent : parent + "::" + id;
+            else if (ns == 'C') out = parent + "::{closure" + (id.empty() ? "" : ":" + id) + "#" + std::to_string(dis) + "}";
+            else if (ns == 'S') out = parent + "::{shim" + (id.empty() ? "" : ":" + id) + "#" + std::to_string(dis) + "}";
+            else out = parent + "::{" + std::string(1, ns) + (id.empty() ? "" : ":" + id) + "#" + std::to_string(dis) + "}";
+            break;
+        }
+        case 'I': {
+            std::string p = path(inType);
+            std::string args;
+            while (!eat('E')) {
+                if (!args.empty()) args += ", ";
+                args += genericArg();
+            }
+            out = p + (inType ? "<" : "::<") + args + ">";
+            break;
+        }
+        case 'B': out = backref([&] { return path(inType); }); break;
+        default: throw DemangleError();
+        }
+        (void)start;
+        --depth_;
+        return out;
+    }
+
+    std::string genericArg()
+    {
+        if (eat('L')) {
+            base62();
+            return "'_";
+        }
+        if (eat('K')) return constant();
+        return type();
+    }
+
+    std::string constant()
+    {
+        if (eat('p')) return "_";
+        if (eat('B')) return backref([&] { return constant(); });
+        std::string t = type();
+        bool neg = eat('n');
+        std::string hex;
+        while (peek() != '_') hex += next();
+        next();
+        uint64_t v = 0;
+        for (char h : hex) {
+            int d = isDigit(h) ? h - '0' : (h >= 'a' && h <= 'f') ? h - 'a' + 10 : -1;
+            if (d < 0) throw DemangleError();
+            v = v * 16 + static_cast<uint64_t>(d);
+        }
+        if (t == "bool") return v ? "true" : "false";
+        return (neg ? "-" : "") + std::to_string(v);
+    }
+
+    std::string type()
+    {
+        enter();
+        std::string out;
+        char c = peek();
+        static const char* const basic[26] = {"i8",  "bool", "char", "f64", "str", "f32", nullptr, "u8",  "isize",
+                                              "usize", nullptr, "i32", "u32", "i128", "u128", "_",   nullptr, nullptr,
+                                              "i16", "u16",  "()",   "...", nullptr, "i64", "u64", "!"};
+        if (isLower(c) && basic[c - 'a']) {
+            ++pos_;
+            out = basic[c - 'a'];
+        } else if (eat('A')) {
+            std::string t = type();
+            out = "[" + t + "; " + constant() + "]";
+        } else if (eat('S')) {
+            out = "[" + type() + "]";
+        } else if (eat('T')) {
+            std::string items;
+            int n = 0;
+            while (!eat('E')) {
+                if (n++) items += ", ";
+                items += type();
+            }
+            out = "(" + items + (n == 1 ? ",)" : ")");
+        } else if (eat('R') || eat('Q')) {
+            const bool mut = s_[pos_ - 1] == 'Q';
+            if (eat('L')) base62();
+            out = std::string(mut ? "&mut " : "&") + type();
+        } else if (eat('P')) {
+            out = "*const " + type();
+        } else if (eat('O')) {
+            out = "*mut " + type();
+        } else if (eat('F')) {
+            if (eat('G')) base62();
+            std::string prefix = eat('U') ? "unsafe " : "";
+            if (eat('K')) {
+                if (eat('C')) prefix += "extern \"C\" ";
+                else prefix += "extern \"" + undisambiguated() + "\" ";
+            }
+            std::string args;
+            int n = 0;
+            while (!eat('E')) {
+                if (n++) args += ", ";
+                args += type();
+            }
+            std::string ret = type();
+            out = prefix + "fn(" + args + ")" + (ret == "()" ? "" : " -> " + ret);
+        } else if (eat('D')) {
+            if (eat('G')) base62();
+            std::string bounds;
+            while (!eat('E')) {
+                if (!bounds.empty()) bounds += " + ";
+                std::string p = path(true);
+                std::string assoc;
+                while (eat('p')) {
+                    std::string name = undisambiguated();
+                    if (!assoc.empty()) assoc += ", ";
+                    assoc += name + " = " + type();
+                }
+                if (!assoc.empty()) {
+                    if (!p.empty() && p.back() == '>') p = p.substr(0, p.size() - 1) + ", " + assoc + ">";
+                    else p += "<" + assoc + ">";
+                }
+                bounds += p;
+            }
+            if (!eat('L')) throw DemangleError();
+            base62();
+            out = "dyn " + bounds;
+        } else if (eat('B')) {
+            out = backref([&] { return type(); });
+        } else {
+            out = path(true);
+        }
+        --depth_;
+        return out;
+    }
+
+    std::string_view s_;
+    size_t pos_ = 0, base_ = 0;
+    int depth_ = 0;
+};
+
+// Rust ancien format : _ZN 6chenille 4game 4Game 6update 17h0123456789abcdefE
+std::optional<std::string> rustLegacy(std::string_view s)
+{
+    if (s.substr(0, 3) != "_ZN" || s.back() != 'E') return std::nullopt;
+    size_t pos = 3;
+    std::vector<std::string> parts;
+    while (pos < s.size() && s[pos] != 'E') {
+        size_t len = 0;
+        if (s[pos] < '0' || s[pos] > '9') return std::nullopt;
+        while (pos < s.size() && s[pos] >= '0' && s[pos] <= '9') len = len * 10 + static_cast<size_t>(s[pos++] - '0');
+        if (pos + len > s.size()) return std::nullopt;
+        parts.emplace_back(s.substr(pos, len));
+        pos += len;
+    }
+    if (parts.empty()) return std::nullopt;
+    const std::string& last = parts.back();
+    auto isHash = last.size() == 17 && last[0] == 'h' &&
+                  std::all_of(last.begin() + 1, last.end(), [](char c) { return std::isxdigit(static_cast<unsigned char>(c)); });
+    if (!isHash) return std::nullopt; // probablement du C++ : laissé à __cxa_demangle
+    parts.pop_back();
+    static const struct {
+        const char* esc;
+        const char* text;
+    } escapes[] = {{"$SP$", "@"}, {"$BP$", "*"},  {"$RF$", "&"},  {"$LT$", "<"},  {"$GT$", ">"},  {"$LP$", "("},
+                   {"$RP$", ")"}, {"$C$", ","},   {"$u7e$", "~"}, {"$u20$", " "}, {"$u27$", "'"}, {"$u5b$", "["},
+                   {"$u5d$", "]"}, {"$u7b$", "{"}, {"$u7d$", "}"}, {"$u3b$", ";"}, {"$u2b$", "+"}, {"$u22$", "\""}};
+    std::string out;
+    for (auto& p : parts) {
+        if (!out.empty()) out += "::";
+        std::string q = p;
+        if (q.rfind("_$", 0) == 0) q.erase(0, 1);
+        for (size_t i = 0; i < q.size();) {
+            bool done = false;
+            if (q[i] == '$')
+                for (auto& e : escapes)
+                    if (q.compare(i, std::strlen(e.esc), e.esc) == 0) {
+                        out += e.text;
+                        i += std::strlen(e.esc);
+                        done = true;
+                        break;
+                    }
+            if (done) continue;
+            if (q.compare(i, 2, "..") == 0) {
+                out += "::";
+                i += 2;
+            } else out += q[i++];
+        }
+    }
+    return out;
+}
+
+// Retire les groupes équilibrés ouverts par 'open' (et le "::" qui les précède).
+std::string stripGroups(const std::string& s, char open, char close)
+{
+    std::string out;
+    int depth = 0;
+    for (size_t i = 0; i < s.size(); ++i) {
+        char c = s[i];
+        if (c == open) {
+            if (depth++ == 0 && out.size() >= 2 && out.compare(out.size() - 2, 2, "::") == 0) out.resize(out.size() - 2);
+            continue;
+        }
+        if (c == close && depth > 0) {
+            --depth;
+            continue;
+        }
+        if (depth == 0) out += c;
+    }
+    return out;
+}
+
+} // namespace
+
+std::string demangle(std::string_view name)
+{
+    if (name.rfind("_R", 0) == 0) {
+        try {
+            return RustV0(name).run();
+        } catch (const DemangleError&) {
+            return std::string(name);
+        }
+    }
+    if (auto r = rustLegacy(name)) return *r;
+#ifdef CM_HAVE_CXXABI
+    if (name.rfind("_Z", 0) == 0) {
+        int status = 0;
+        std::string n(name);
+        char* d = abi::__cxa_demangle(n.c_str(), nullptr, nullptr, &status);
+        if (d && status == 0) {
+            std::string out = d;
+            std::free(d);
+            return out;
+        }
+        std::free(d);
+    }
+#endif
+    return std::string(name);
+}
+
+std::string shortSymbolName(std::string_view demangled)
+{
+    std::string s(demangled);
+    // <T as Trait>::f → T::f ; <T>::f → T::f
+    if (!s.empty() && s[0] == '<') {
+        int depth = 0;
+        size_t close = std::string::npos;
+        for (size_t i = 0; i < s.size(); ++i) {
+            if (s[i] == '<') ++depth;
+            else if (s[i] == '>' && --depth == 0) {
+                close = i;
+                break;
+            }
+        }
+        if (close != std::string::npos) {
+            std::string inner = s.substr(1, close - 1);
+            int d = 0;
+            for (size_t i = 0; i + 4 <= inner.size(); ++i) {
+                if (inner[i] == '<') ++d;
+                else if (inner[i] == '>') --d;
+                else if (d == 0 && inner.compare(i, 4, " as ") == 0) {
+                    inner.resize(i);
+                    break;
+                }
+            }
+            s = inner + s.substr(close + 1);
+        }
+    }
+    s = stripGroups(s, '<', '>');
+    s = stripGroups(s, '(', ')'); // paramètres C++
+    // Les deux derniers éléments du chemin (en sautant les fermetures).
+    std::vector<std::string> parts;
+    size_t start = 0;
+    for (size_t i = 0; i + 1 < s.size(); ++i)
+        if (s[i] == ':' && s[i + 1] == ':') {
+            parts.push_back(s.substr(start, i - start));
+            start = i + 2;
+            ++i;
+        }
+    parts.push_back(s.substr(start));
+    size_t keep = 2;
+    if (parts.size() >= 3 && parts.back().rfind("{", 0) == 0) keep = 3;
+    std::string out;
+    for (size_t i = parts.size() > keep ? parts.size() - keep : 0; i < parts.size(); ++i) {
+        if (!out.empty()) out += "::";
+        out += parts[i];
+    }
+    return out.empty() ? std::string(demangled) : out;
+}
+
+// ====================================================================== tables de symboles
+
+struct SymbolTable::Module {
+    uint64_t base = 0, end = 0;
+    struct Sym {
+        uint64_t start, size;
+        std::string raw;
+        mutable std::string name, shortName; // décodés à la demande
+    };
+    std::vector<Sym> syms;                     // triés par adresse
+    std::map<uint64_t, std::string> imports;   // emplacement GOT / IAT → fonction
+};
+
+namespace {
+
+uint64_t le(const uint8_t* p, int n)
+{
+    uint64_t v = 0;
+    for (int i = n; i-- > 0;) v = (v << 8) | p[i];
+    return v;
+}
+
+class FileReader {
+public:
+    explicit FileReader(const std::string& path) : f_(path, std::ios::binary) {}
+    bool ok() const { return static_cast<bool>(f_); }
+    bool read(uint64_t off, void* dst, size_t n)
+    {
+        f_.clear();
+        f_.seekg(static_cast<std::streamoff>(off));
+        f_.read(static_cast<char*>(dst), static_cast<std::streamsize>(n));
+        return static_cast<size_t>(f_.gcount()) == n;
+    }
+    std::vector<uint8_t> block(uint64_t off, uint64_t n)
+    {
+        if (n > (256ull << 20)) return {};
+        std::vector<uint8_t> b(static_cast<size_t>(n));
+        if (!read(off, b.data(), b.size())) return {};
+        return b;
+    }
+
+private:
+    std::ifstream f_;
+};
+
+std::string cstr(const std::vector<uint8_t>& tab, uint64_t off)
+{
+    if (off >= tab.size()) return {};
+    const char* p = reinterpret_cast<const char*>(tab.data() + off);
+    return std::string(p, strnlen(p, tab.size() - static_cast<size_t>(off)));
+}
+
+void loadElf(FileReader& f, SymbolTable::Module& m)
+{
+    uint8_t eh[64];
+    if (!f.read(0, eh, sizeof(eh)) || std::memcmp(eh, "\x7f" "ELF", 4) != 0 || eh[5] != 1) return;
+    const bool b64 = eh[4] == 2;
+    const uint64_t phoff = b64 ? le(eh + 32, 8) : le(eh + 28, 4);
+    const uint64_t shoff = b64 ? le(eh + 40, 8) : le(eh + 32, 4);
+    const unsigned phent = static_cast<unsigned>(le(eh + (b64 ? 54 : 42), 2)), phnum = static_cast<unsigned>(le(eh + (b64 ? 56 : 44), 2));
+    const unsigned shent = static_cast<unsigned>(le(eh + (b64 ? 58 : 46), 2)), shnum = static_cast<unsigned>(le(eh + (b64 ? 60 : 48), 2));
+    // Adresse de chargement : le premier PT_LOAD (aligné sur la page) correspond à la base du module.
+    uint64_t minVaddr = ~0ull;
+    auto ph = f.block(phoff, uint64_t(phent) * phnum);
+    for (unsigned i = 0; i < phnum && !ph.empty(); ++i) {
+        const uint8_t* p = ph.data() + size_t(i) * phent;
+        if (le(p, 4) == 1) minVaddr = std::min(minVaddr, b64 ? le(p + 16, 8) : le(p + 8, 4));
+    }
+    if (minVaddr == ~0ull) return;
+    minVaddr &= ~0xFFFull;
+    auto toAddr = [&](uint64_t vaddr) { return m.base + (vaddr - minVaddr); };
+
+    auto sh = f.block(shoff, uint64_t(shent) * shnum);
+    if (sh.empty()) return;
+    struct Sec {
+        uint32_t type, link;
+        uint64_t offset, size, entsize;
+    };
+    std::vector<Sec> secs;
+    for (unsigned i = 0; i < shnum; ++i) {
+        const uint8_t* s = sh.data() + size_t(i) * shent;
+        if (b64)
+            secs.push_back({static_cast<uint32_t>(le(s + 4, 4)), static_cast<uint32_t>(le(s + 40, 4)), le(s + 24, 8),
+                            le(s + 32, 8), le(s + 56, 8)});
+        else
+            secs.push_back({static_cast<uint32_t>(le(s + 4, 4)), static_cast<uint32_t>(le(s + 24, 4)), le(s + 16, 4),
+                            le(s + 20, 4), le(s + 36, 4)});
+    }
+    const size_t symSize = b64 ? 24 : 16;
+    std::map<uint64_t, std::vector<std::string>> dynNames; // section de symboles → noms par index
+    auto readSymbols = [&](size_t idx, bool keepFuncs) -> std::vector<std::string>& {
+        auto& names = dynNames[idx];
+        if (!names.empty()) return names;
+        const Sec& s = secs[idx];
+        if (s.link >= secs.size()) return names;
+        auto data = f.block(s.offset, s.size);
+        auto strs = f.block(secs[s.link].offset, secs[s.link].size);
+        const size_t count = data.size() / symSize;
+        names.resize(count);
+        for (size_t k = 0; k < count; ++k) {
+            const uint8_t* e = data.data() + k * symSize;
+            const uint64_t nameOff = le(e, 4);
+            const uint8_t info = b64 ? e[4] : e[12];
+            const uint64_t shndx = b64 ? le(e + 6, 2) : le(e + 14, 2);
+            const uint64_t value = b64 ? le(e + 8, 8) : le(e + 4, 4);
+            const uint64_t size = b64 ? le(e + 16, 8) : le(e + 8, 4);
+            names[k] = cstr(strs, nameOff);
+            const int type = info & 0xF;
+            if (keepFuncs && (type == 2 || type == 10) && shndx != 0 && value && !names[k].empty())
+                m.syms.push_back({toAddr(value), size, names[k], {}, {}});
+        }
+        return names;
+    };
+    for (size_t i = 0; i < secs.size(); ++i)
+        if (secs[i].type == 2 || secs[i].type == 11) readSymbols(i, true); // SHT_SYMTAB, SHT_DYNSYM
+    // Relocations GLOB_DAT / JUMP_SLOT : emplacement GOT → fonction importée.
+    for (auto& s : secs) {
+        if (s.type != 4 && s.type != 9) continue; // SHT_RELA, SHT_REL
+        if (s.link >= secs.size()) continue;
+        auto& names = readSymbols(s.link, false);
+        const size_t ent = s.entsize ? static_cast<size_t>(s.entsize) : (b64 ? 24 : (s.type == 4 ? 12 : 8));
+        auto data = f.block(s.offset, s.size);
+        for (size_t k = 0; k + ent <= data.size(); k += ent) {
+            const uint8_t* r = data.data() + k;
+            const uint64_t off = b64 ? le(r, 8) : le(r, 4);
+            const uint64_t info = b64 ? le(r + 8, 8) : le(r + 4, 4);
+            const uint64_t sym = b64 ? info >> 32 : info >> 8;
+            const uint64_t type = b64 ? info & 0xFFFFFFFF : info & 0xFF;
+            if ((type == 6 || type == 7) && sym && sym < names.size() && !names[sym].empty())
+                m.imports[toAddr(off)] = names[sym];
+        }
+    }
+}
+
+void loadPe(const Process& proc, SymbolTable::Module& m)
+{
+    auto u = [&](uint64_t a, int n) -> uint64_t {
+        uint8_t b[8] = {};
+        if (!proc.readExact(a, b, static_cast<size_t>(n))) throw std::runtime_error("pe");
+        return le(b, n);
+    };
+    auto str = [&](uint64_t a) {
+        char buf[257] = {};
+        size_t got = proc.read(a, buf, 256);
+        return std::string(buf, strnlen(buf, got));
+    };
+    try {
+        const uint64_t b = m.base;
+        if (u(b, 2) != 0x5A4D) return;
+        const uint64_t nt = b + u(b + 0x3C, 4);
+        if (u(nt, 4) != 0x4550) return;
+        const uint64_t opt = nt + 24;
+        const bool pe64 = u(opt, 2) == 0x20B;
+        const uint64_t dirs = opt + (pe64 ? 112 : 96);
+        const int ptr = pe64 ? 8 : 4;
+        const uint64_t expRva = u(dirs, 4), expSize = u(dirs + 4, 4);
+        if (expRva) {
+            const uint64_t ed = b + expRva;
+            const uint64_t nNames = std::min<uint64_t>(u(ed + 24, 4), 200000);
+            const uint64_t funcs = b + u(ed + 28, 4), names = b + u(ed + 32, 4), ords = b + u(ed + 36, 4);
+            for (uint64_t i = 0; i < nNames; ++i) {
+                const uint64_t ord = u(ords + i * 2, 2);
+                const uint64_t rva = u(funcs + ord * 4, 4);
+                if (rva >= expRva && rva < expRva + expSize) continue; // export redirigé
+                m.syms.push_back({b + rva, 0, str(b + u(names + i * 4, 4)), {}, {}});
+            }
+        }
+        const uint64_t impRva = u(dirs + 8, 4);
+        if (impRva)
+            for (uint64_t d = b + impRva;; d += 20) {
+                const uint64_t names = u(d, 4), iat = u(d + 16, 4);
+                if (!names && !iat) break;
+                if (!names) continue;
+                for (uint64_t k = 0; k < 100000; ++k) {
+                    const uint64_t t = u(b + names + k * static_cast<uint64_t>(ptr), ptr);
+                    if (!t) break;
+                    if (t >> (ptr * 8 - 1)) continue; // import par numéro
+                    m.imports[b + iat + k * static_cast<uint64_t>(ptr)] = str(b + (t & 0x7FFFFFFF) + 2);
+                }
+            }
+    } catch (const std::runtime_error&) {
+    }
+}
+
+} // namespace
+
+SymbolTable::SymbolTable(const Process& proc) : proc_(proc) {}
+SymbolTable::~SymbolTable() = default;
+
+void SymbolTable::clear()
+{
+    std::lock_guard lock(mtx_);
+    modules_.clear();
+}
+
+SymbolTable::Module* SymbolTable::moduleFor(uint64_t address)
+{
+    auto mod = proc_.moduleAt(address);
+    if (!mod) return nullptr;
+    const std::string key = mod->path + "@" + std::to_string(mod->base);
+    auto it = modules_.find(key);
+    if (it != modules_.end()) return it->second.get();
+    auto m = std::make_unique<Module>();
+    m->base = mod->base;
+    m->end = mod->end();
+    uint8_t magic[4] = {};
+    proc_.read(mod->base, magic, 4);
+    if (magic[0] == 'M' && magic[1] == 'Z') loadPe(proc_, *m);
+    else if (std::memcmp(magic, "\x7f" "ELF", 4) == 0) {
+        FileReader f(mod->path);
+#ifndef _WIN32
+        FileReader viaRoot("/proc/" + std::to_string(proc_.pid()) + "/root" + mod->path);
+        loadElf(f.ok() ? f : viaRoot, *m);
+#else
+        loadElf(f, *m);
+#endif
+    }
+    std::sort(m->syms.begin(), m->syms.end(), [](const Module::Sym& a, const Module::Sym& b) {
+        return a.start != b.start ? a.start < b.start : a.size > b.size;
+    });
+    // Doublons (.symtab et .dynsym) : un seul nom par adresse.
+    m->syms.erase(std::unique(m->syms.begin(), m->syms.end(),
+                              [](const Module::Sym& a, const Module::Sym& b) { return a.start == b.start; }),
+                  m->syms.end());
+    return modules_.emplace(key, std::move(m)).first->second.get();
+}
+
+std::optional<SymbolHit> SymbolTable::lookup(uint64_t address)
+{
+    std::lock_guard lock(mtx_);
+    std::optional<SymbolHit> hit;
+    Module* m = moduleFor(address);
+    if (m && !m->syms.empty()) {
+        auto it = std::upper_bound(m->syms.begin(), m->syms.end(), address,
+                                   [](uint64_t a, const Module::Sym& s) { return a < s.start; });
+        if (it != m->syms.begin()) {
+            const auto& s = *--it;
+            const uint64_t off = address - s.start;
+            // Taille connue : l'adresse doit être dedans. Inconnue (exports PE) : jusqu'au symbole suivant.
+            if (!(s.size ? off >= s.size : off >= 0x100000)) {
+                if (s.name.empty()) {
+                    s.name = demangle(s.raw);
+                    s.shortName = shortSymbolName(s.name);
+                }
+                hit = SymbolHit{s.name, s.shortName, s.start, off};
+            }
+        }
+    }
+    // Étiquette de l'utilisateur plus proche que le symbole (et à moins de 64 Kio sans symbole).
+    if (auto l = labels_.upper_bound(address); l != labels_.begin()) {
+        --l;
+        const uint64_t off = address - l->first;
+        if (hit ? l->first >= hit->start : off < 0x10000) hit = SymbolHit{l->second, l->second, l->first, off};
+    }
+    return hit;
+}
+
+std::optional<uint64_t> SymbolTable::addressOf(std::string_view name)
+{
+    if (name.empty()) return std::nullopt;
+    std::lock_guard lock(mtx_);
+    for (const auto& [a, n] : labels_)
+        if (n == name) return a;
+    auto mods = proc_.modules();
+    std::sort(mods.begin(), mods.end(), [](const ModuleInfo& a, const ModuleInfo& b) { return a.base < b.base; });
+    auto lower = [](std::string_view s) {
+        std::string r(s);
+        for (char& c : r) c = char(std::tolower(static_cast<unsigned char>(c)));
+        return r;
+    };
+    const std::string low = lower(name);
+    // Dernier élément d'un chemin « a::b::c » (nom de fonction seul).
+    auto last = [](std::string_view s) {
+        const size_t p = s.rfind("::");
+        return p == std::string_view::npos ? s : s.substr(p + 2);
+    };
+    std::optional<uint64_t> loose;
+    for (const auto& mi : mods) {
+        Module* m = moduleFor(mi.base);
+        if (!m) continue;
+        for (const auto& s : m->syms) {
+            if (s.raw == name) return s.start;
+            if (s.name.empty()) {
+                s.name = demangle(s.raw);
+                s.shortName = shortSymbolName(s.name);
+            }
+            if (s.name == name || s.shortName == name) return s.start;
+            if (!loose && (lower(s.shortName) == low || lower(last(s.shortName)) == low)) loose = s.start;
+        }
+        // Une correspondance approchée dans le programme principal passe avant les bibliothèques.
+        if (loose) return loose;
+    }
+    return loose;
+}
+
+std::vector<FunctionSymbol> SymbolTable::moduleFunctions(uint64_t address)
+{
+    std::lock_guard lock(mtx_);
+    std::vector<FunctionSymbol> out;
+    Module* m = moduleFor(address);
+    if (!m) return out;
+    out.reserve(m->syms.size());
+    for (const auto& s : m->syms) {
+        if (s.name.empty()) {
+            s.name = demangle(s.raw);
+            s.shortName = shortSymbolName(s.name);
+        }
+        out.push_back({s.start, s.size, s.name, s.shortName});
+    }
+    return out;
+}
+
+void SymbolTable::setUserLabels(std::map<uint64_t, std::string> labels)
+{
+    std::lock_guard lock(mtx_);
+    labels_ = std::move(labels);
+}
+
+std::optional<std::string> SymbolTable::userLabelAt(uint64_t address)
+{
+    std::lock_guard lock(mtx_);
+    auto it = labels_.find(address);
+    if (it == labels_.end()) return std::nullopt;
+    return it->second;
+}
+
+std::optional<std::string> SymbolTable::importAt(uint64_t slot)
+{
+    std::lock_guard lock(mtx_);
+    Module* m = moduleFor(slot);
+    if (!m) return std::nullopt;
+    auto it = m->imports.find(slot);
+    if (it == m->imports.end()) return std::nullopt;
+    return shortSymbolName(demangle(it->second));
+}
+
+} // namespace cm

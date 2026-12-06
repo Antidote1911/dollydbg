@@ -1,0 +1,437 @@
+#include "workspace.h"
+
+#include "expression.hpp"
+
+#include "analysis.hpp"
+#include "cheattable.h"
+#include "process.hpp"
+#include "symbols.hpp"
+#include "types.hpp"
+
+#include <QApplication>
+#include <QDateTime>
+#include <QElapsedTimer>
+#include <QPointer>
+#include <QDir>
+#include <QFileInfo>
+#include <QMetaObject>
+#include <QSettings>
+#include <QTimer>
+#include <QtConcurrent>
+
+#ifndef _WIN32
+#include <sys/wait.h>
+#endif
+
+using namespace cm;
+
+Workspace::Workspace(QObject* parent)
+    : QObject(parent), proc_(std::make_unique<Process>()), symbols_(std::make_unique<SymbolTable>(*proc_)), sources_(std::make_unique<SourceLines>(*proc_)),
+      table_(new CheatTableModel(*proc_, this))
+{
+    connect(table_, &CheatTableModel::errorOccurred, this, &Workspace::error);
+    // « Aller à », points d'arrêt, Lua… : une fonction se désigne aussi par son nom lisible (tally, Game::update).
+    setNameResolver([this](const std::string& name) -> std::optional<uint64_t> {
+        return proc_->isOpen() ? symbols_->addressOf(name) : std::nullopt;
+    });
+    // Gels et valeurs de la table ; fin du processus détectée même sans débogueur.
+    auto* freeze = new QTimer(this);
+    connect(freeze, &QTimer::timeout, this, [this] {
+        if (proc_->isOpen() && !proc_->isAlive()) {
+            closeProcess(tr("Le processus s'est terminé."));
+            return;
+        }
+        table_->refresh();
+    });
+    freeze->start(100);
+
+    auto* t = new QTimer(this);
+    connect(t, &QTimer::timeout, this, [this] {
+        const bool a = attached(), s = stopped();
+        if (a == seenAttached_ && s == seenStopped_) return;
+        seenAttached_ = a;
+        seenStopped_ = s;
+        emit debugStateChanged();
+    });
+    t->start(100);
+
+    // Relevé régulier de la session (modules, points d'arrêt) : le processus peut se terminer à tout moment.
+    auto* snap = new QTimer(this);
+    connect(snap, &QTimer::timeout, this, [this] {
+        snapshotModules();
+        snapshotBreakpoints();
+    });
+    snap->start(2000);
+    connect(this, &Workspace::breakpointsChanged, this, [this] { snapshotBreakpoints(); });
+    // Une étiquette renomme du code affiché partout (pile, registres, threads) : l'état est relu.
+    connect(this, &Workspace::labelsChanged, this, [this] {
+        if (stopped()) refreshStopState();
+    });
+}
+
+Workspace::~Workspace()
+{
+    setNameResolver({});
+    cancelAnalyses();
+    if (debugger_) {
+        debugger_->setListener({});
+        debugger_->detach();
+    }
+}
+
+DebugSession* Workspace::debugger()
+{
+    if (!debugger_) {
+        debugger_ = std::make_unique<DebugSession>(*proc_);
+        // Les événements arrivent du fil du débogueur : relayés dans le fil de l'interface.
+        debugger_->setListener([this](const StopEvent& e) {
+            QMetaObject::invokeMethod(this, [this, e] { onEvent(e); }, Qt::QueuedConnection);
+        });
+        applySignalPolicies();
+    }
+    return debugger_.get();
+}
+
+bool Workspace::isOpen() const { return proc_->isOpen(); }
+bool Workspace::attached() const { return debugger_ && debugger_->attached(); }
+bool Workspace::stopped() const { return attached() && debugger_->stopped(); }
+
+QString Workspace::processLabel() const
+{
+    if (!proc_->isOpen()) return tr("Aucun processus");
+    return tr("%1 — PID %2 — %3 bits")
+        .arg(QString::fromStdString(proc_->name()))
+        .arg(proc_->pid())
+        .arg(proc_->is64Bit() ? 64 : 32);
+}
+
+bool Workspace::openProcess(uint32_t pid, bool debug, QString* error)
+{
+    closeProcess();
+    if (!proc_->open(pid)) {
+        if (error) *error = QString::fromStdString(proc_->lastError());
+        return false;
+    }
+    symbols_->clear();
+    sources_->clear();
+    table_->processChanged();
+    if (table_->processName.isEmpty()) table_->processName = QString::fromStdString(proc_->name());
+    log(tr("Processus ouvert : %1").arg(processLabel()));
+    loadSession();
+    emit processChanged();
+    analyze(defaultCodeAddress());
+    if (debug) return attach(error);
+    return true;
+}
+
+bool Workspace::launch(const QString& path, QString* error)
+{
+    closeProcess();
+    std::string err;
+    const uint32_t pid = debugger()->launch(QDir::toNativeSeparators(path).toStdString(),
+                                            QFileInfo(path).absolutePath().toStdString(), &err);
+    if (!pid) {
+        if (error) *error = QString::fromStdString(err);
+        return false;
+    }
+    launchedPid_ = pid;
+    if (!proc_->open(pid)) {
+        if (error) *error = QString::fromStdString(proc_->lastError());
+        debugger_->detach();
+        return false;
+    }
+    symbols_->clear();
+    sources_->clear();
+    table_->processChanged();
+    if (table_->processName.isEmpty()) table_->processName = QString::fromStdString(proc_->name());
+    log(tr("Programme lancé sous le débogueur : %1").arg(processLabel()));
+    loadSession();
+    emit processChanged();
+    emit debugStateChanged();
+    if (auto m = proc_->findModule(proc_->name())) analyze(m->base);
+    debugger_->runToEntry(); // l'arrêt au point d'entrée est signalé par un événement
+    return true;
+}
+
+bool Workspace::attach(QString* error)
+{
+    if (!proc_->isOpen()) {
+        if (error) *error = tr("Ouvrez d'abord un processus.");
+        return false;
+    }
+    if (attached()) return true;
+    std::string err;
+    if (!debugger()->attach(&err)) {
+        if (error) *error = QString::fromStdString(err);
+        return false;
+    }
+    log(tr("Débogueur attaché à %1.").arg(processLabel()));
+    restoreBreakpoints();
+    emit debugStateChanged();
+    return true;
+}
+
+void Workspace::detach()
+{
+    if (!attached()) return;
+    debugger_->detach();
+    log(tr("Débogueur détaché : le programme continue."));
+    emit debugStateChanged();
+    emit breakpointsChanged();
+}
+
+void Workspace::closeProcess(const QString& reason)
+{
+    if (!proc_->isOpen()) return;
+    emit aboutToCloseProcess();
+    cancelAnalyses();
+    QString sessionError;
+    if (!saveSession(&sessionError)) log(sessionError);
+    if (attached()) debugger_->detach();
+    // Scripts actifs désactivés proprement si le processus vit encore.
+    if (proc_->isAlive())
+        for (int r = 0; r < table_->rowCount(); ++r) {
+            auto& e = table_->entry(r);
+            if (e.kind == CheatEntry::Script && e.active) {
+                QString err;
+                table_->setActive(r, false, &err);
+            }
+        }
+    proc_->close();
+    symbols_->clear();
+    sources_->clear();
+    table_->processChanged();
+    sessionPath_.clear();
+    patches_.clear();
+    savedPatches_.clear();
+    labels_.clear();
+    breakpoints_.clear();
+    pendingBreakpoints_.clear();
+    modules_.clear();
+    symbols_->setUserLabels({});
+    emit patchesChanged();
+    emit labelsChanged();
+#ifndef _WIN32
+    // Enfant lancé ici : récupéré s'il est déjà terminé (sinon il resterait zombie).
+    if (launchedPid_) {
+        int st = 0;
+        ::waitpid(static_cast<pid_t>(launchedPid_), &st, WNOHANG);
+        launchedPid_ = 0;
+    }
+#endif
+    if (!reason.isEmpty()) log(reason);
+    emit debugStateChanged();
+    emit processChanged();
+}
+
+void Workspace::addEntry(const QString& description, const QString& address, ValueType type, int length, Sign sign)
+{
+    CheatEntry e;
+    e.description = description;
+    e.address = address;
+    e.type = type;
+    e.length = length;
+    e.sign = sign;
+    table_->addEntry(e);
+    emit entryAdded(table_->rowCount() - 1);
+}
+
+void Workspace::addScript(const QString& description, const QString& script)
+{
+    CheatEntry e;
+    e.kind = CheatEntry::Script;
+    e.description = description;
+    e.script = script;
+    table_->addEntry(e);
+    emit entryAdded(table_->rowCount() - 1);
+}
+
+uint64_t Workspace::defaultCodeAddress() const
+{
+    if (stopped())
+        if (auto r = debugger_->registers(debugger_->currentThread())) return r->rip;
+    if (!proc_->isOpen()) return 0;
+    if (auto m = proc_->findModule(proc_->name())) return m->base;
+    auto mods = proc_->modules();
+    return mods.empty() ? 0 : mods.front().base;
+}
+
+bool Workspace::toggleBreakpoint(uint64_t address)
+{
+    QString err;
+    if (!attach(&err)) {
+        log(tr("Point d'arrêt impossible : %1").arg(err));
+        return false;
+    }
+    if (int id = debugger_->breakpointAt(address)) {
+        debugger_->removeBreakpoint(id);
+        emit breakpointsChanged();
+        return true;
+    }
+    return addBreakpoint(address, WatchKind::Execute, 1, false);
+}
+
+bool Workspace::addBreakpoint(uint64_t address, WatchKind kind, int length, bool hardware)
+{
+    QString e;
+    if (!attach(&e)) {
+        log(tr("Point d'arrêt impossible : %1").arg(e));
+        return false;
+    }
+    std::string err;
+    const bool ok = debugger_->addBreakpoint(address, kind, length, hardware, &err) != 0;
+    if (!ok) log(tr("Point d'arrêt impossible en %1 : %2").arg(QString::fromStdString(hexAddress(address)), QString::fromStdString(err)));
+    emit breakpointsChanged();
+    return ok;
+}
+
+void Workspace::log(const QString& message)
+{
+    emit logMessage(QStringLiteral("%1  %2").arg(QTime::currentTime().toString(QStringLiteral("HH:mm:ss")), message));
+}
+
+void Workspace::setBreakHandler(const void* owner, BreakHandler handler)
+{
+    if (handler) breakHandlers_[owner] = std::move(handler);
+    else breakHandlers_.erase(owner);
+}
+
+void Workspace::onEvent(const StopEvent& e)
+{
+    if (e.reason == StopReason::Breakpoint && !breakHandlers_.empty() && debugger_) {
+        bool resume = false;
+        for (auto& [owner, h] : breakHandlers_) resume |= h(e);
+        if (resume) {
+            debugger_->resume();
+            return;
+        }
+    }
+    switch (e.reason) {
+    case StopReason::Exited:
+        emit debugEvent(e);
+        emit stopStateChanged(true);
+        closeProcess(tr("Le processus s'est terminé."));
+        return;
+    case StopReason::Detached:
+        log(tr("Débogueur détaché."));
+        break;
+    case StopReason::Breakpoint:
+        log(tr("Arrêt sur point d'arrêt en %1 (thread %2).").arg(QString::fromStdString(proc_->describeAddress(e.address))).arg(e.threadId));
+        break;
+    case StopReason::Trace: log(tr("Trace terminée.")); break;
+    case StopReason::Signal:
+        log(tr("Signal reçu par le thread %1 en %2 : %3")
+                .arg(e.threadId)
+                .arg(QString::fromStdString(proc_->describeAddress(e.address)), QString::fromStdString(e.message)) +
+            (e.faultAddress ? tr(" (adresse fautive %1)").arg(QString::fromStdString(hexAddress(e.faultAddress))) : QString()));
+        break;
+    case StopReason::Pause:
+    case StopReason::Step: break;
+    }
+    // Modules chargés depuis (dlopen) : points d'arrêt et étiquettes de la session en attente.
+    snapshotModules();
+    restoreBreakpoints();
+    if (!labels_.isEmpty()) applyLabels();
+    if (e.reason == StopReason::Signal) {
+        emit debugEvent(e);
+        emit stopStateChanged(true);
+        emit debugStateChanged();
+        return;
+    }
+    if (!e.message.empty()) log(QString::fromStdString(e.message));
+    // Pause demandée par un outil (scan) : pas de saut vers le CPU.
+    if (e.reason == StopReason::Pause && silentPauses_ > 0) --silentPauses_;
+    else emit debugEvent(e);
+    emit stopStateChanged(true);
+    emit debugStateChanged();
+}
+
+void Workspace::applySignalPolicies()
+{
+    if (!debugger_) return;
+    QSettings s;
+    s.beginGroup(QStringLiteral("signals"));
+    for (const SignalInfo& i : DebugSession::knownSignals()) {
+        const QString key = QString::number(i.code);
+        SignalPolicy p = i.defaults;
+        if (s.contains(key + "/stop")) p.stop = s.value(key + "/stop").toBool();
+        if (s.contains(key + "/pass")) p.pass = s.value(key + "/pass").toBool();
+        debugger_->setSignalPolicy(i.code, p);
+    }
+    debugger_->setOtherSignalsPolicy({s.value("other/stop", false).toBool(), s.value("other/pass", true).toBool()});
+}
+
+// ====================================================================== analyse statique
+
+std::shared_ptr<const ModuleAnalysis> Workspace::analysis(uint64_t address) const
+{
+    auto it = analyses_.upper_bound(address);
+    if (it == analyses_.begin()) return nullptr;
+    --it;
+    return it->second->contains(address) ? it->second : nullptr;
+}
+
+QList<std::shared_ptr<const ModuleAnalysis>> Workspace::analyses() const
+{
+    QList<std::shared_ptr<const ModuleAnalysis>> out;
+    for (auto& [base, a] : analyses_) out << a;
+    return out;
+}
+
+void Workspace::analyze(uint64_t address, bool force)
+{
+    if (!proc_->isOpen() || !address) return;
+    auto mod = proc_->moduleAt(address);
+    if (!mod) return;
+    if (analysisJobs_.contains(mod->base)) return;
+    if (!force && analyses_.count(mod->base)) return;
+    const QString name = QString::fromStdString(mod->name);
+    log(tr("Analyse de %1…").arg(name));
+    emit analysisStarted(name);
+    auto cancel = analysisCancel_;
+    Process* proc = proc_.get();
+    SymbolTable* syms = symbols_.get();
+    const ModuleInfo info = *mod;
+    QPointer<Workspace> self(this);
+    analysisJobs_[info.base] = QtConcurrent::run([=] {
+        QElapsedTimer t;
+        t.start();
+        SweepOptions opt;
+        opt.cancel = cancel.get();
+        auto result = analyzeModule(*proc, syms, info, opt);
+        const qint64 ms = t.elapsed();
+        QMetaObject::invokeMethod(qApp, [=] {
+            if (!self || *cancel) return;
+            self->analysisJobs_.remove(info.base);
+            if (result) {
+                self->analyses_[info.base] = result;
+                size_t named = 0;
+                for (auto& f : result->functions) named += f.named();
+                self->log(tr("Analyse de %1 : %2 fonctions (%3 nommées), %4 références, %5 switchs, %6 chaînes en %7 ms")
+                              .arg(name)
+                              .arg(result->functions.size())
+                              .arg(named)
+                              .arg(result->refs.size())
+                              .arg(result->jumpTables.size())
+                              .arg(result->strings.size())
+                              .arg(ms));
+            }
+            emit self->analysisFinished(info.base);
+        }, Qt::QueuedConnection);
+    });
+}
+
+void Workspace::cancelAnalyses()
+{
+    *analysisCancel_ = true;
+    for (auto& f : analysisJobs_) f.waitForFinished();
+    analysisJobs_.clear();
+    analyses_.clear();
+    // Les résultats encore en file d'attente voient l'ancien drapeau ; les analyses suivantes un nouveau.
+    analysisCancel_ = std::make_shared<std::atomic<bool>>(false);
+}
+
+void Workspace::showResults(const QString& title, const QList<ResultRow>& rows)
+{
+    emit resultsReady(title, rows);
+}

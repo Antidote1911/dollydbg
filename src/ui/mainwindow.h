@@ -1,0 +1,87 @@
+// Fenêtre principale : panneaux ancrables (Qt Advanced Docking System), pages en bas de l'écran comme
+// dans Hydra64, barre du débogueur en haut.
+#pragma once
+
+#include <QByteArray>
+#include <QHash>
+#include <QMainWindow>
+
+namespace ads {
+class CDockAreaWidget;
+class CDockManager;
+class CDockWidget;
+} // namespace ads
+#include "watcher.hpp"
+
+#include <QPointer>
+
+class PointerScanDialog;
+class QAction;
+class QButtonGroup;
+class QLabel;
+class Workspace;
+
+class MainWindow : public QMainWindow {
+    Q_OBJECT
+public:
+    explicit MainWindow(QWidget* parent = nullptr);
+    ~MainWindow() override;
+
+    enum Page { PageDebug, PageMemory, PageCheat, PageAnalysis, PageCount };
+
+    // Ligne de commande : --attach <pid>, --run <programme>, --table <fichier>.
+    void attachTo(uint32_t pid);
+    void run(const QString& path);
+    bool openTable(const QString& path);
+
+protected:
+    void closeEvent(QCloseEvent* e) override;
+
+private:
+    void createDocks();
+    void showPluginsDialog();
+    void createActions();
+    QWidget* createPageBar();
+    void setPage(Page page);
+    void applyDefaultLayout(Page page);
+    void flushFloatingContainers();
+    void updateActions();
+    void showDock(const QString& id);
+    ads::CDockWidget* dock(const QString& id) const { return docks_.value(id); }
+
+    void chooseProcess();
+    void launchProgram();
+    void toggleAttach();
+    void startTrace();
+
+    // Triche.
+    void newTable();
+    void loadTableDialog();
+    bool saveTable(bool saveAs);
+    bool maybeSave();
+    void openPointerScan(uint64_t target);
+    void openWatch(uint64_t address, int size, cm::WatchKind kind);
+    void openStructure(const QString& expression);
+    void openRegions();
+    void generateTrainer();
+    bool requireProcess();
+
+    Workspace* ws_;
+    ads::CDockManager* dm_ = nullptr;
+    QHash<QString, ads::CDockWidget*> docks_;
+    QButtonGroup* pageButtons_ = nullptr;
+    Page page_ = PageDebug;
+    bool pageShown_ = false;
+    QByteArray pageStates_[PageCount];
+    int layoutGeneration_ = 0;
+
+    QAction *openAct_ = nullptr, *launchAct_ = nullptr, *attachAct_ = nullptr, *closeAct_ = nullptr;
+    QAction* passSigAct_ = nullptr;
+    QAction *runAct_ = nullptr, *pauseAct_ = nullptr, *stepIntoAct_ = nullptr, *stepOverAct_ = nullptr,
+            *stepOutAct_ = nullptr, *runToAct_ = nullptr, *bpAct_ = nullptr, *traceAct_ = nullptr;
+    QLabel* debugState_ = nullptr;
+    QLabel* processLabel_ = nullptr;
+    QString tablePath_;
+    bool tableModified_ = false;
+    QPointer<PointerScanDialog> pointerDlg_;
+};

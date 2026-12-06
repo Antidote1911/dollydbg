@@ -1,0 +1,921 @@
+// Test de bout en bout du cœur sur le jeu d'exemple (lancé comme processus enfant).
+#include "analysis.hpp"
+#include "sourcelines.hpp"
+#include "assembler.hpp"
+#include "debugger.hpp"
+#include "speedhack.hpp"
+#include "disasm.hpp"
+#include "expression.hpp"
+#include "pointerscan.hpp"
+#include "process.hpp"
+#include "scanner.hpp"
+#include "script.hpp"
+#include "symbols.hpp"
+#include "trainer.hpp"
+#include "watcher.hpp"
+
+#include <signal.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <cstdio>
+#include <cstring>
+#include <iostream>
+#include <set>
+#include <thread>
+
+using namespace cm;
+
+static int failures = 0;
+#define CHECK(cond)                                                                                                    \
+    do {                                                                                                               \
+        if (cond)                                                                                                      \
+            std::cout << "  OK   " #cond "\n";                                                                         \
+        else {                                                                                                         \
+            std::cout << "  ÉCHEC " #cond "  (ligne " << __LINE__ << ")\n";                                            \
+            ++failures;                                                                                                \
+        }                                                                                                              \
+    } while (0)
+
+static void sleepMs(int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
+
+// Tests sans processus : analyseurs de texte et format des trainers.
+static void unitTests()
+{
+    std::cout << "== Unitaires : motifs, valeurs, expressions, trainer\n";
+    auto pat = parsePattern("48 8B ?? 05 4?");
+    CHECK(pat && pat->size() == 5 && pat->bytes[0] == 0x48 && pat->mask[2] == 0x00 && pat->mask[4] == 0xF0);
+    CHECK(parsePattern("488B??05") && parsePattern("488B??05")->size() == 4);
+    CHECK(!parsePattern("48 8G") && !parsePattern("") && !parsePattern("48 8B0"));
+    CHECK(parsePattern("4") && parsePattern("4")->bytes[0] == 0x04); // un seul chiffre = octet complété à gauche
+
+    CHECK(encodeValue(ValueType::Byte, "255") && encodeValue(ValueType::Byte, "-128"));
+    CHECK(!encodeValue(ValueType::Byte, "300") && !encodeValue(ValueType::Byte, "-129"));
+    CHECK(!encodeValue(ValueType::Int16, "70000") && encodeValue(ValueType::Int16, "FFFF", true));
+    CHECK(encodeValue(ValueType::Int32, "4294967295") && !encodeValue(ValueType::Int32, "4294967296"));
+    CHECK(!encodeValue(ValueType::Int32, "12abc") && !encodeValue(ValueType::Float, "x"));
+
+    std::string e;
+    CHECK(evaluateAddress(nullptr, "1F00+10", &e) == 0x1F10);
+    CHECK(evaluateAddress(nullptr, "#100+8", &e) == 108);
+    SymbolMap syms{{"base", 0x1000}};
+    CHECK(evaluateAddress(nullptr, "base+20", &e, &syms) == 0x1020);
+    CHECK(!evaluateAddress(nullptr, "", &e) && !evaluateAddress(nullptr, "[[", &e) && !evaluateAddress(nullptr, "1+", &e));
+
+    // Tampon d'instantané : RAM et fichier mappé se comportent pareil, le déplacement transfère la propriété.
+    for (bool disk : {false, true}) {
+        SnapBuf a;
+        CHECK(a.allocate(3 << 20, disk) && a.size() == (3u << 20) && (!disk || a.onDisk() || SnapBuf::spillDirectory().empty()));
+        for (size_t i = 0; i < a.size(); i += 4093) a.data()[i] = static_cast<uint8_t>(i * 7);
+        a.shrink(1 << 20);
+        SnapBuf b = std::move(a);
+        bool same = b.size() == (1u << 20) && a.size() == 0 && a.data() == nullptr;
+        for (size_t i = 0; i < b.size(); i += 4093) same &= b.data()[i] == static_cast<uint8_t>(i * 7);
+        CHECK(same);
+    }
+
+    // Charge utile de trainer : valeurs d'énumération forgées et troncatures refusées, jamais de plantage.
+    TrainerConfig tc;
+    tc.processName = "jeu";
+    tc.cheats.push_back({"Vie", HotKey::F1, TrainerAction::SetValue, "jeu+10", ValueType::Int32, "1", false, ""});
+    const auto good = serializeTrainer(tc);
+    CHECK(deserializeTrainer(good).has_value());
+    for (auto [needle, bad] : {std::pair<uint8_t, uint8_t>{1, 99}, {static_cast<uint8_t>(ValueType::Int32), 200}}) {
+        // l'action (1) et le type (2) suivent respectivement la touche et l'adresse
+        auto data = good;
+        size_t pos = needle == 1 ? good.size() - 9 - 8 - 4 - 1 - 4 - 1 - 1 - 4 - 6 - 1 : good.size() - 9 - 8 - 4 - 1 - 4 - 1 - 1;
+        CHECK(data[pos] == needle);
+        data[pos] = bad;
+        CHECK(!deserializeTrainer(data));
+    }
+    bool allRejected = true;
+    for (size_t n = 0; n < good.size(); ++n)
+        if (deserializeTrainer(std::vector<uint8_t>(good.begin(), good.begin() + static_cast<std::ptrdiff_t>(n)))) allRejected = false;
+    CHECK(allRejected);
+    {
+        // Exécutable dont la taille de charge utile annoncée est énorme : pas d'allocation géante.
+        const std::string path = "/tmp/cm_core_test_" + std::to_string(getpid());
+        std::vector<uint8_t> f(64, 0);
+        const uint64_t huge = ~0ull - 3;
+        std::memcpy(f.data() + 48, &huge, 8);
+        std::memcpy(f.data() + 56, "CMTRAIN1", 8);
+        if (FILE* fp = std::fopen(path.c_str(), "wb")) {
+            std::fwrite(f.data(), 1, f.size(), fp);
+            std::fclose(fp);
+        }
+        CHECK(!loadEmbeddedTrainer(path));
+        std::remove(path.c_str());
+    }
+}
+
+// Signe des entiers et raccourcis avec modificateurs.
+static void signAndHotkeyTests()
+{
+    std::cout << "== Unitaires : signe des entiers, modificateurs des raccourcis\n";
+    const uint8_t ff[8] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+    CHECK(formatValue(ValueType::Byte, ff, 1) == "255" && formatValue(ValueType::Byte, ff, 1, false, Sign::Signed) == "-1");
+    CHECK(formatValue(ValueType::Int16, ff, 2) == "-1" && formatValue(ValueType::Int16, ff, 2, false, Sign::Unsigned) == "65535");
+    CHECK(formatValue(ValueType::Int32, ff, 4) == "-1" && formatValue(ValueType::Int32, ff, 4, false, Sign::Unsigned) == "4294967295");
+    CHECK(formatValue(ValueType::Int64, ff, 8) == "-1" &&
+          formatValue(ValueType::Int64, ff, 8, false, Sign::Unsigned) == "18446744073709551615");
+    CHECK(formatValue(ValueType::Int32, ff, 4, true, Sign::Unsigned) == "FFFFFFFF");
+    CHECK(makeSign(ValueType::Byte, false) == Sign::Default && makeSign(ValueType::Byte, true) == Sign::Signed &&
+          makeSign(ValueType::Int32, true) == Sign::Default && makeSign(ValueType::Int32, false) == Sign::Unsigned);
+    CHECK(intInRange(ValueType::Byte, 255, false) && !intInRange(ValueType::Byte, 255, true) &&
+          intInRange(ValueType::Byte, -128, true) && !intInRange(ValueType::Byte, -1, false));
+
+    // Scan de notre propre mémoire : quatre cases dont une négative et une au-delà de 2^31.
+    static volatile int32_t cells[4] = {-5, 5, static_cast<int32_t>(3000000000u), 100};
+    Process self;
+    CHECK(self.open(static_cast<uint32_t>(getpid())));
+    auto count = [&](ScanType scan, Sign sign, const char* v1, const char* v2 = "", bool hex = false,
+                     bool invert = false) -> long {
+        Scanner sc(self);
+        ScanParams p;
+        p.invert = invert;
+        p.type = ValueType::Int32;
+        p.scan = scan;
+        p.sign = sign;
+        p.hex = hex;
+        p.value1 = v1;
+        p.value2 = v2;
+        p.start = reinterpret_cast<uint64_t>(&cells[0]);
+        p.end = p.start + sizeof(cells);
+        p.writable = -1;
+        std::string err;
+        return sc.firstScan(p, &err) ? static_cast<long>(sc.count()) : -1;
+    };
+    CHECK(count(ScanType::Greater, Sign::Default, "0") == 2);           // 5 et 100
+    CHECK(count(ScanType::Greater, Sign::Unsigned, "0") == 4);          // -5 se lit 4294967291
+    CHECK(count(ScanType::Greater, Sign::Unsigned, "2000000000") == 2); // 3000000000 et 4294967291
+    CHECK(count(ScanType::Less, Sign::Signed, "0") == 2);               // -5 et la case > 2^31, négative une fois signée
+    CHECK(count(ScanType::Less, Sign::Unsigned, "6") == 1);
+    CHECK(count(ScanType::Between, Sign::Unsigned, "2999999999", "3000000001") == 1);
+    CHECK(count(ScanType::Greater, Sign::Signed, "3000000000") == -1);  // borne hors du type signé : refusée
+    CHECK(count(ScanType::Less, Sign::Unsigned, "-1") == -1);
+    CHECK(count(ScanType::Exact, Sign::Signed, "3000000000") == 1);     // la valeur exacte reste un motif de bits
+    CHECK(count(ScanType::Exact, Sign::Unsigned, "-5") == 1);
+    CHECK(count(ScanType::Greater, Sign::Signed, "FFFFFFF0", "", true) == 3); // hexa : FFFFFFF0 = -16
+    CHECK(count(ScanType::Exact, Sign::Default, "100", "", false, true) == 3);        // « Pas » : tout sauf 100
+    CHECK(count(ScanType::Between, Sign::Default, "0", "10", false, true) == 3);      // hors de [0, 10]
+
+    const HotKey ctrlF1 = makeHotkey(HotKey::F1, kHotkeyCtrl);
+    CHECK(hotkeyBase(ctrlF1) == HotKey::F1 && hotkeyMods(ctrlF1) == kHotkeyCtrl && ctrlF1 != HotKey::F1);
+    CHECK(hotkeyName(ctrlF1) == "Ctrl+F1" && hotkeyName(HotKey::F1) == "F1");
+    CHECK(hotkeyName(makeHotkey(HotKey::KeyA, kHotkeyCtrl | kHotkeyAlt | kHotkeyShift)) == "Ctrl+Alt+Maj+A");
+    CHECK(makeHotkey(HotKey::None, kHotkeyCtrl) == HotKey::None);
+    CHECK(hotkeyValid(ctrlF1) && hotkeyValid(HotKey::None) && !hotkeyValid(static_cast<HotKey>(kHotkeyCtrl)) &&
+          !hotkeyValid(static_cast<HotKey>(13)) && !hotkeyValid(static_cast<HotKey>(0x801)));
+    TrainerConfig tc;
+    tc.processName = "jeu";
+    tc.cheats.push_back({"Or", makeHotkey(HotKey::KeyA, kHotkeyAlt | kHotkeyShift), TrainerAction::AddValue, "jeu+10",
+                         ValueType::Int32, "1000", true, "", Sign::Unsigned});
+    auto back = deserializeTrainer(serializeTrainer(tc));
+    CHECK(back && back->cheats.size() == 1 && back->cheats[0].key == tc.cheats[0].key && back->cheats[0].hex &&
+          back->cheats[0].sign == Sign::Unsigned);
+}
+
+// Mini-assembleur : octets attendus (vérifiés avec GNU as) et relecture par Capstone.
+static void assemblerTests()
+{
+    std::cout << "== Unitaires : assembleur\n";
+    auto bytes = [](const char* text, uint64_t at = 0x401000, bool is64 = true) {
+        auto b = assemble(text, at, is64);
+        return b ? toHex(b->data(), b->size()) : std::string("ERREUR");
+    };
+    CHECK(bytes("sub eax, 0") == "83 E8 00");
+    CHECK(bytes("mov dword ptr [r13 + 0x190], eax") == "41 89 85 90 01 00 00");
+    CHECK(bytes("inc dword ptr [r14 + 0x190]") == "41 FF 86 90 01 00 00");
+    CHECK(bytes("mov dword ptr [r14 + 0x190], #99") == "41 C7 86 90 01 00 00 63 00 00 00");
+    CHECK(bytes("sub eax, 10") == "83 E8 10"); // hexadécimal par défaut, comme les scripts
+    CHECK(bytes("mov eax, dword ptr [rip - 0x132bb4]") == "8B 05 4C D4 EC FF");
+    CHECK(bytes("mov eax, dword ptr [r12]") == "41 8B 04 24");
+    CHECK(bytes("mov eax, dword ptr [rbp]") == "8B 45 00");
+    CHECK(bytes("lea r10, [r11 + r12*8 - 0x80]") == "4F 8D 54 E3 80");
+    CHECK(bytes("mov rax, 0x123456789") == "48 B8 89 67 45 23 01 00 00 00");
+    CHECK(bytes("movss dword ptr [rsp + 0x10], xmm0") == "F3 0F 11 44 24 10");
+    CHECK(bytes("cvttsd2si rax, xmm1") == "F2 48 0F 2C C1");
+    CHECK(bytes("movzx eax, byte ptr [r13 + 0x1fe]") == "41 0F B6 85 FE 01 00 00");
+    CHECK(bytes("mov rax, qword ptr fs:[0x28]") == "64 48 8B 04 25 28 00 00 00");
+    CHECK(bytes("sub eax, 0; nop") == "83 E8 00 90");
+    // Sauts : cibles absolues, forme courte quand elle suffit.
+    CHECK(bytes("jmp 0x401010") == "EB 0E");
+    CHECK(bytes("jbe 0x404000") == "0F 86 FA 2F 00 00");
+    CHECK(bytes("call 0x401500") == "E8 FB 04 00 00");
+    CHECK(bytes("inc eax", 0x401000, false) == "40");
+    // Erreurs : taille ambiguë, tailles incohérentes, registre 64 bits en mode 32 bits, inconnu.
+    std::string err;
+    CHECK(!assemble("mov [rax], 5", 0, true, &err) && !err.empty());
+    CHECK(!assemble("add eax, rbx", 0, true) && !assemble("mov rax, 1", 0, false) && !assemble("foo eax", 0, true));
+    CHECK(!assemble("mov ah, sil", 0, true) && !assemble("mov al, 300", 0, true) && !assemble("", 0, true));
+    // Symboles : forme longue fixe (rel32, imm32, movabs) et [symbole] relatif à rip.
+    AsmResolver syms = [](std::string_view n) -> std::optional<uint64_t> {
+        if (n == "ret_here") return 0x401010;
+        if (n == "data") return 0x402000;
+        if (n == "\"jeu-x\"") return 0x400000;
+        return std::nullopt;
+    };
+    auto sbytes = [&](const char* text) {
+        auto b = assemble(text, 0x401000, true, nullptr, syms);
+        return b ? toHex(b->data(), b->size()) : std::string("ERREUR");
+    };
+    CHECK(sbytes("jmp ret_here") == "E9 0B 00 00 00");
+    CHECK(sbytes("je ret_here") == "0F 84 0A 00 00 00");
+    CHECK(sbytes("mov eax, dword ptr [data]") == "8B 05 FA 0F 00 00");
+    CHECK(sbytes("mov dword ptr [data], #5") == "C7 05 F6 0F 00 00 05 00 00 00");
+    CHECK(sbytes("mov rax, data") == "48 B8 00 20 40 00 00 00 00 00");
+    CHECK(sbytes("lea rcx, [\"jeu-x\"+2000]") == "48 8D 0D F9 0F 00 00");
+    CHECK(sbytes("jmp inconnu") == "ERREUR");
+    CHECK(demangle("_RNvMs1_NtCsj3DLSP6s0Ao_13chenille_neon4gameNtB5_4Game6update") ==
+          "<chenille_neon::game::Game>::update");
+    CHECK(shortSymbolName("<chenille_neon::game::Game>::update") == "Game::update");
+    CHECK(demangle("_ZN4core3ptr13drop_in_place17h0123456789abcdefE") == "core::ptr::drop_in_place");
+    CHECK(parseHexBytes("83 E8 00") == parseHexBytes("83e800") && parseHexBytes("0x83,0xE8,0")->size() == 3);
+    CHECK(!parseHexBytes("zz") && !parseHexBytes("123") && !parseHexBytes(""));
+    if (disassemblerAvailable())
+        for (const char* text : {"sub eax, 1", "cmovb eax, ecx", "imul rax, rdx, 0x1000", "ucomiss xmm0, xmm3",
+                                 "mov byte ptr [r13 + 0x201], 5", "shr rdx, cl", "push r12"}) {
+            auto b = assemble(text, 0x1000, true);
+            auto ins = b ? disassemble(b->data(), b->size(), 0x1000, true, 2) : std::vector<Instruction>{};
+            CHECK(ins.size() == 1 && ins[0].text() == text);
+        }
+}
+
+int main(int argc, char** argv)
+{
+    setenv("CHEATMAGIC_TMPDIR", "/var/tmp", 0); // ne pas écrire dans ~/.cache pendant les tests
+    unitTests();
+    assemblerTests();
+    signAndHotkeyTests();
+    if (argc < 2) {
+        std::cerr << "usage: core_test <testgame>\n";
+        return 2;
+    }
+    int pipefd[2];
+    if (pipe(pipefd) != 0) return 2;
+    pid_t child = fork();
+    if (child == 0) {
+        dup2(pipefd[1], 1);
+        close(pipefd[0]);
+        execl(argv[1], argv[1], "--fast", nullptr);
+        _exit(127);
+    }
+    close(pipefd[1]);
+    FILE* out = fdopen(pipefd[0], "r");
+    char line[256];
+    uint64_t healthAddr = 0;
+    while (fgets(line, sizeof(line), out)) {
+        if (auto* p = std::strstr(line, "adresse vie : ")) {
+            healthAddr = std::strtoull(p + 14, nullptr, 16);
+            break;
+        }
+    }
+    // Vide la sortie du jeu en tâche de fond.
+    std::thread drain([out] {
+        char b[256];
+        while (fgets(b, sizeof(b), out)) {}
+    });
+    drain.detach();
+
+    std::cout << "== Processus\n";
+    Process proc;
+    CHECK(healthAddr != 0);
+    CHECK(proc.open(static_cast<uint32_t>(child)));
+    CHECK(proc.is64Bit());
+    auto mod = proc.findModule("testgame");
+    CHECK(mod.has_value());
+
+    std::cout << "== Scan exact (vie, int32)\n";
+    Scanner sc(proc);
+    ScanParams p;
+    p.type = ValueType::Int32;
+    auto readHealth = [&] { return proc.readValue<int32_t>(healthAddr).value_or(-1); };
+    p.value1 = std::to_string(readHealth());
+    std::string err;
+    CHECK(sc.firstScan(p, &err));
+    std::cout << "     premier scan : " << sc.count() << " résultats\n";
+    for (int i = 0; i < 15 && sc.count() > 1; ++i) {
+        int before = readHealth();
+        for (int tries = 0; readHealth() == before && tries < 250; ++tries) sleepMs(20); // 5 s au plus
+        p.value1 = std::to_string(readHealth());
+        sc.nextScan(p, &err);
+        std::cout << "     scan suivant (" << p.value1 << ") : " << sc.count() << " résultats\n";
+    }
+    auto res = sc.results(0, 10);
+    bool found = false;
+    for (auto& h : res) found |= h.address == healthAddr;
+    CHECK(found);
+    CHECK(sc.canUndo());
+
+    std::cout << "== Valeur inconnue + augmenté (mana, float)\n";
+    Scanner sf(proc);
+    ScanParams pf;
+    pf.type = ValueType::Float;
+    pf.scan = ScanType::Unknown;
+    CHECK(sf.firstScan(pf, &err));
+    std::cout << "     inconnu : " << sf.count() << " candidats\n";
+    for (int i = 0; i < 6; ++i) {
+        sleepMs(130);
+        float m = proc.readValue<float>(healthAddr + 4).value_or(0);
+        pf.scan = (m > 1.0f) ? ScanType::Increased : ScanType::Changed;
+        sf.nextScan(pf, &err);
+        pf.scan = ScanType::Unchanged;
+        sf.nextScan(pf, &err);
+        std::cout << "     après itération " << i << " : " << sf.count() << "\n";
+    }
+    found = false;
+    for (auto& h : sf.results(0, 1000)) found |= h.address == healthAddr + 4;
+    CHECK(found);
+
+    std::cout << "== Valeur inconnue avec instantané sur disque\n";
+    if (SnapBuf::spillDirectory().empty()) {
+        std::cout << "  SAUTÉ : aucun dossier temporaire sur disque (" << "CHEATMAGIC_TMPDIR" << ")\n";
+    } else {
+        Scanner sd(proc);
+        ScanParams pd;
+        pd.type = ValueType::Float;
+        pd.scan = ScanType::Unknown;
+        pd.diskThreshold = 0; // force les fichiers mappés
+        CHECK(sd.firstScan(pd, &err));
+        CHECK(sd.count() > 0 && sd.snapshotBytes() > 0 && sd.snapshotBytesOnDisk() == sd.snapshotBytes());
+        const size_t all = sd.count();
+        sleepMs(200);
+        pd.scan = ScanType::Changed;
+        CHECK(sd.nextScan(pd, &err) && sd.count() > 0 && sd.count() < all);
+        found = false;
+        for (auto& h : sd.results(0, 100000)) found |= h.address == healthAddr + 4;
+        CHECK(found);
+        CHECK(sd.undo() && sd.count() == all && sd.snapshotBytesOnDisk() > 0);
+        pd.diskThreshold = ~0ull; // et le même scan entièrement en RAM
+        pd.scan = ScanType::Unknown;
+        CHECK(sd.firstScan(pd, &err) && sd.snapshotBytesOnDisk() == 0 && sd.snapshotBytes() > 0);
+    }
+
+    std::cout << "== Texte et AOB\n";
+    Scanner ss(proc);
+    ScanParams ps;
+    ps.type = ValueType::String;
+    ps.value1 = "heros";
+    ps.caseSensitive = false;
+    CHECK(ss.firstScan(ps, &err));
+    found = false;
+    for (auto& h : ss.results(0, 100)) found |= h.address == healthAddr - 16;
+    CHECK(found);
+
+    std::cout << "== Scan de pointeurs\n";
+    PointerScanner pscan;
+    PointerScanParams pp;
+    pp.target = healthAddr;
+    pp.maxLevel = 3;
+    pp.maxOffset = 0x100;
+    auto paths = pscan.scan(proc, pp, &err);
+    std::cout << "     " << paths.size() << " chemins, carte de " << pscan.mapSize << " pointeurs\n";
+    CHECK(!paths.empty());
+    bool good = false;
+    for (auto& path : paths) {
+        if (path.module.find("testgame") == std::string::npos) continue;
+        auto a = PointerScanner::resolve(proc, path);
+        auto e = evaluateAddress(&proc, path.toExpression(), &err);
+        if (a && *a == healthAddr && e && *e == healthAddr) {
+            std::cout << "     " << path.toString() << "   =>   " << path.toExpression() << "\n";
+            good = true;
+            break;
+        }
+    }
+    CHECK(good);
+
+    std::cout << "== Débogueur : qu'est-ce qui écrit la vie ?\n";
+    Watcher w;
+    CHECK(w.start(proc.pid(), healthAddr, 4, WatchKind::Write, &err));
+    if (!err.empty()) std::cout << "     " << err << "\n";
+    sleepMs(800);
+    w.stop();
+    auto hits = w.hits();
+    CHECK(!hits.empty());
+    uint64_t writer = 0;
+    for (auto& h : hits) {
+        auto prev = previousInstruction(proc, h.ip);
+        std::cout << "     " << proc.describeAddress(h.ip) << " x" << h.count << "  "
+                  << (prev ? prev->text() + " @ " + proc.describeAddress(prev->address) : "?") << "\n";
+        if (prev && prev->mnemonic.rfind("sub", 0) == 0) writer = prev->address;
+        if (!writer && prev) writer = prev->address;
+    }
+    CHECK(writer != 0);
+    // Le jeu tourne toujours après détachement ?
+    int h1 = readHealth();
+    sleepMs(700);
+    CHECK(readHealth() != h1);
+
+    std::cout << "== Symboles, opérande mémoire, adresses visées\n";
+    {
+        SymbolTable symtab(proc);
+        auto sym = symtab.lookup(writer);
+        CHECK(sym && sym->name.find("takeDamage") != std::string::npos);
+        if (sym) std::cout << "     " << sym->name << "+" << hexAddress(sym->offset) << "\n";
+        auto wi = disassembleOne(proc, writer);
+        CHECK(!disassemblerAvailable() || (wi && wi->mem.present));
+        if (wi && wi->mem.present) {
+            Watcher probe;
+            const Instruction insCopy = *wi;
+            probe.setAddressProbe([insCopy](const CpuRegisters& r) { return effectiveAddress(insCopy, r, true); });
+            CHECK(probe.start(proc.pid(), writer, 1, WatchKind::Execute, &err));
+            sleepMs(800);
+            probe.stop();
+            auto seen = probe.probed();
+            bool health = false;
+            for (auto& pa : seen) health |= pa.address == healthAddr;
+            CHECK(health);
+        }
+    }
+
+    std::cout << "== Allocation dans le processus\n";
+    {
+        auto mem = proc.allocate(0x1000, mod->base);
+        CHECK(mem.has_value());
+        if (!mem) std::cout << "     " << proc.lastError() << "\n";
+        if (mem) {
+            const uint64_t dist = *mem > mod->base ? *mem - mod->base : mod->base - *mem;
+            std::cout << "     " << hexAddress(*mem) << " (à " << hexAddress(dist) << " du module)\n";
+            CHECK(dist < 0x80000000ull);
+            uint32_t magic = 0xC0DECAFE;
+            CHECK(proc.write(*mem + 0x10, &magic, 4) && proc.readValue<uint32_t>(*mem + 0x10) == magic);
+            CHECK(proc.release(*mem, 0x1000));
+            CHECK(!proc.readValue<uint32_t>(*mem + 0x10).has_value());
+        }
+        int h1 = readHealth();
+        sleepMs(700);
+        CHECK(readHealth() != h1); // le jeu tourne toujours
+    }
+
+    std::cout << "== Script d'injection de code\n";
+    if (disassemblerAvailable()) {
+        auto tpl = injectionScript(proc, writer, &err);
+        CHECK(tpl.has_value());
+        if (tpl) {
+            CHECK(PatchScript::check(proc, *tpl, &err));
+            if (!err.empty()) std::cout << "     " << err << "\n";
+            // Zones modifiées : le saut posé sur l'instruction visée, pas le code injecté.
+            auto ranges = PatchScript::patchedRanges(proc, *tpl, &err);
+            CHECK(ranges.size() == 1 && ranges[0].first == writer && ranges[0].second >= 5);
+            // Modèle tel quel : le code d'origine s'exécute depuis la zone allouée, la vie baisse encore.
+            ScriptState st;
+            CHECK(PatchScript::run(proc, *tpl, true, st, &err));
+            if (!err.empty()) std::cout << "     " << err << "\n";
+            CHECK(proc.readValue<uint8_t>(writer) == 0xE9 && st.allocations.size() == 1);
+            int h1 = readHealth();
+            sleepMs(700);
+            CHECK(readHealth() != h1);
+            CHECK(PatchScript::run(proc, *tpl, false, st, &err));
+            CHECK(proc.readValue<uint8_t>(writer) != 0xE9 && st.allocations.empty());
+            // Avec « jmp return » en tête du code ajouté : l'écriture de la vie est sautée.
+            std::string skip = *tpl;
+            const std::string mark = "newmem:\n";
+            skip.insert(skip.find(mark) + mark.size(), "  jmp return\n");
+            ScriptState st2;
+            CHECK(PatchScript::run(proc, skip, true, st2, &err));
+            if (!err.empty()) std::cout << "     " << err << "\n";
+            int before = readHealth();
+            sleepMs(800);
+            CHECK(readHealth() == before);
+            CHECK(PatchScript::run(proc, skip, false, st2, &err));
+            sleepMs(800);
+            CHECK(readHealth() != before);
+        }
+    }
+
+    std::cout << "== Analyse statique du module\n";
+    if (disassemblerAvailable()) {
+        SymbolTable syms(proc);
+        auto an = analyzeModule(proc, &syms, *mod);
+        CHECK(an && an->instructions > 100 && !an->functions.empty());
+        auto wi = disassembleOne(proc, writer);
+        if (an) {
+            auto fnNamed = [&](const char* n) -> const AnalyzedFunction* {
+                for (auto& f : an->functions)
+                    if (f.shortName == n || f.name == n) return &f;
+                return nullptr;
+            };
+            // takeDamage peut être un clone de GCC (« [clone .constprop.0] ») : celle qui contient l'écriture.
+            const AnalyzedFunction* take = an->functionAt(writer);
+            const AnalyzedFunction* tally = fnNamed("tally");
+            CHECK(take && take->name.find("takeDamage") != std::string::npos);
+            // takeDamage est appelée depuis main : référence « appel ».
+            bool called = false;
+            if (take)
+                for (auto& r : an->refsTo(take->start)) called |= r.kind == RefKind::Call;
+            CHECK(called && take && take->callers >= 1);
+            // L'instruction qui écrit la vie apparaît dans les accès à son champ (Player::health = +0x10).
+            bool field = false;
+            if (wi && wi->mem.present)
+                for (auto& u : an->fieldUses(wi->mem.disp)) field |= u.at == writer && u.write;
+            CHECK(field);
+            // Le switch de tally() : une table bornée de 7 cas, chacun dans la fonction.
+            const JumpTable* jt = nullptr;
+            for (auto& t : an->jumpTables)
+                if (tally && tally->contains(t.jump)) jt = &t;
+            CHECK(jt && jt->targets.size() == 7 && jt->bounded);
+            if (jt) {
+                bool inside = true;
+                for (auto t : jt->targets) inside &= tally->contains(t);
+                CHECK(inside && !an->casesAt(jt->targets[3]).empty());
+                // Graphe de tally() : le bloc du switch a une arête « cas » par destination distincte,
+                // chaque cas est un bloc, et toutes les arêtes visent un début de bloc.
+                auto g = buildFunctionGraph(proc, an.get(), tally->start, &err);
+                CHECK(g.has_value());
+                if (g) {
+                    const BasicBlock* sw = g->blockAt(jt->jump);
+                    CHECK(sw && sw->end == jt->jump + disassembleOne(proc, jt->jump)->bytes.size());
+                    size_t cases = 0;
+                    for (auto& e : sw ? sw->successors : std::vector<BlockEdge>{}) cases += e.kind == EdgeKind::Case;
+                    std::set<uint64_t> distinct(jt->targets.begin(), jt->targets.end());
+                    CHECK(cases == distinct.size());
+                    bool edgesOk = !g->blocks.empty() && g->blocks.front().start == tally->start;
+                    bool exits = false;
+                    for (auto& b : g->blocks) {
+                        exits |= b.exits;
+                        for (auto& e : b.successors) edgesOk &= g->blockAt(e.to) && g->blockAt(e.to)->start == e.to;
+                    }
+                    CHECK(edgesOk && exits);
+                    std::cout << "     graphe de tally : " << g->blocks.size() << " blocs\n";
+                }
+                // Lignes DWARF (testgame est compilé avec -g) : l'entrée de tally() est dans testgame.cpp,
+                // au début de la fonction (signature ou « switch » selon l'optimisation), et le texte se lit.
+                // Nom lisible dans les expressions : « tally » désigne la fonction (_Z5tallyj).
+                {
+                    SymbolTable st(proc);
+                    setNameResolver([&st](const std::string& n) { return st.addressOf(n); });
+                    auto a = evaluateAddress(&proc, "tally+2");
+                    CHECK(a && *a == tally->start + 2);
+                    setNameResolver({});
+                }
+                if (SourceLines::available()) {
+                    SourceLines src(proc);
+                    auto line = src.lineAt(tally->start);
+                    CHECK(line && line->file.ends_with("testgame.cpp") && line->line > 0);
+                    auto text = line ? src.sourceText(*line) : std::nullopt;
+                    CHECK(text && (text->find("tally") != std::string::npos || text->find("switch") != std::string::npos ||
+                                   text->find('{') != std::string::npos));
+                    if (line) std::cout << "     tally() : " << line->file.substr(line->file.rfind('/') + 1) << ":" << line->line << "\n";
+                }
+            }
+            std::cout << "     " << an->functions.size() << " fonctions, " << an->refs.size() << " références, "
+                      << an->jumpTables.size() << " switch(s), " << an->strings.size() << " chaînes\n";
+            // Chaîne utilisée par printf : désignée par le code.
+            bool fmt = false;
+            for (auto& st : an->strings) fmt |= st.text.find("Vie: %d") != std::string::npos && an->refCount(st.address) > 0;
+            CHECK(fmt);
+        }
+        // Patchs de saut conditionnel (rel8 et rel32).
+        const uint8_t jz8[] = {0x74, 0x10}, jz32[] = {0x0F, 0x84, 0x00, 0x01, 0x00, 0x00};
+        auto i8 = disassemble(jz8, 2, 0x1000, true, 1), i32 = disassemble(jz32, 6, 0x2000, true, 1);
+        CHECK(jumpPatchBytes(i8[0], JumpPatch::Invert, &err) == std::vector<uint8_t>({0x75, 0x10}));
+        CHECK(jumpPatchBytes(i8[0], JumpPatch::Always, &err) == std::vector<uint8_t>({0xEB, 0x10}));
+        CHECK(jumpPatchBytes(i32[0], JumpPatch::Never, &err) == std::vector<uint8_t>(6, 0x90));
+        auto always = jumpPatchBytes(i32[0], JumpPatch::Always, &err);
+        auto j = always ? disassemble(always->data(), always->size(), 0x2000, true, 1) : std::vector<Instruction>{};
+        CHECK(!j.empty() && j[0].mnemonic == "jmp" && j[0].target == i32[0].target);
+        // Redirection : même condition, nouvelle destination ; un saut court ne va pas au-delà de ±127.
+        auto red = jumpPatchBytes(i32[0], JumpPatch::Redirect, &err, 0x1800);
+        auto r = red ? disassemble(red->data(), red->size(), 0x2000, true, 1) : std::vector<Instruction>{};
+        CHECK(!r.empty() && r[0].mnemonic == "je" && r[0].target == 0x1800);
+        CHECK(jumpPatchBytes(i8[0], JumpPatch::Redirect, &err, 0x1000 + 2 + 0x40) == std::vector<uint8_t>({0x74, 0x40}));
+        CHECK(!jumpPatchBytes(i8[0], JumpPatch::Redirect, &err, 0x5000));
+        // Capture d'un registre : le pointeur reçoit la base de la structure (Player*).
+        if (wi && wi->mem.present && wi->mem.base < 16) {
+            static const char* regs[] = {"rax", "rbx", "rcx", "rdx", "rsi", "rdi", "rbp", "rsp",
+                                         "r8",  "r9",  "r10", "r11", "r12", "r13", "r14", "r15"};
+            std::string ptr;
+            auto cap = injectionScript(proc, writer, &err, regs[wi->mem.base], &ptr);
+            CHECK(cap.has_value());
+            ScriptState cs;
+            if (cap && PatchScript::run(proc, *cap, true, cs, &err)) {
+                const int before = readHealth();
+                for (int t = 0; t < 200 && readHealth() == before; ++t) sleepMs(20);
+                auto healthViaPtr = evaluateAddress(&proc, "[" + ptr + "]+#" + std::to_string(wi->mem.disp), &err);
+                CHECK(healthViaPtr == healthAddr);
+                CHECK(PatchScript::run(proc, *cap, false, cs, &err));
+            } else {
+                CHECK(false);
+                std::cout << "     " << err << "\n";
+            }
+        }
+    }
+    CHECK(plausibleFloat(0x40200000, 4) == std::string("2.5") && plausibleFloat(0x3F800000, 4) == std::string("1.0"));
+    CHECK(!plausibleFloat(10000, 4) && !plausibleFloat(0, 4));
+
+    std::cout << "== Script : NOP de l'instruction d'écriture\n";
+    std::string sig, modName;
+    auto signature = makeSignature(proc, writer, &modName, &err);
+    if (disassemblerAvailable())
+        CHECK(signature.has_value());
+    else
+        std::cout << "  SAUTÉ signature AOB et script NOP : Capstone absent\n";
+    auto ins = disassembleOne(proc, writer);
+    if (signature && ins) {
+        std::cout << "     signature : " << *signature << " (" << modName << ")\n";
+        std::string script = "[ENABLE]\naobscanmodule(DMG, " + modName + ", " + *signature +
+                             ")\nregistersymbol(DMG)\nDMG:\n  nop " + std::to_string(ins->bytes.size()) +
+                             "\n[DISABLE]\nunregistersymbol(DMG)\n";
+        ScriptState st;
+        CHECK(PatchScript::run(proc, script, true, st, &err));
+        if (!err.empty()) std::cout << "     " << err << "\n";
+        CHECK(proc.symbol("DMG").has_value());
+        int before = readHealth();
+        sleepMs(800);
+        CHECK(readHealth() == before);
+        CHECK(PatchScript::run(proc, script, false, st, &err));
+        sleepMs(800);
+        CHECK(readHealth() != before);
+    }
+
+    std::cout << "== Débogueur intégré\n";
+    {
+        CpuRegisters cr;
+        cr.rax = 5;
+        cr.rdi = 0x10;
+        cr.r9 = 0x1234;
+        CHECK(DebugSession::evaluateCondition(nullptr, "rax == 5 && rdi > f", cr, nullptr) == true);
+        CHECK(DebugSession::evaluateCondition(nullptr, "eax == 6 || al == #5", cr, nullptr) == true);
+        CHECK(DebugSession::evaluateCondition(nullptr, "r9w != 1234", cr, nullptr) == false);
+        CHECK(DebugSession::evaluateCondition(nullptr, "rax", cr, nullptr) == true);
+        CHECK(!DebugSession::evaluateCondition(nullptr, "rax == ", cr, nullptr).has_value());
+    }
+    if (disassemblerAvailable() && writer) {
+        DebugSession dbg(proc);
+        std::mutex m;
+        std::condition_variable cv;
+        std::vector<StopEvent> events;
+        dbg.setListener([&](const StopEvent& e) {
+            std::lock_guard lock(m);
+            events.push_back(e);
+            cv.notify_all();
+        });
+        auto waitStop = [&](int ms) -> std::optional<StopEvent> {
+            std::unique_lock lock(m);
+            if (!cv.wait_for(lock, std::chrono::milliseconds(ms), [&] { return !events.empty(); })) return std::nullopt;
+            auto e = events.front();
+            events.erase(events.begin());
+            return e;
+        };
+        CHECK(dbg.attach(&err));
+        if (!err.empty()) std::cout << "     " << err << "\n";
+        CHECK(DebugSession::forPid(proc.pid()) == &dbg);
+        uint8_t orig = 0, raw = 0, masked = 0;
+        proc.readRaw(writer, &orig, 1);
+        const int bp = dbg.addBreakpoint(writer, WatchKind::Execute, 1, false, &err);
+        CHECK(bp != 0);
+        proc.readRaw(writer, &raw, 1);
+        proc.read(writer, &masked, 1);
+        CHECK(raw == 0xCC && masked == orig); // int3 invisible pour les lectures
+        auto e = waitStop(4000);
+        CHECK(e && e->reason == StopReason::Breakpoint && e->address == writer && e->breakpoint == bp);
+        CHECK(dbg.stopped());
+        auto regs = e ? dbg.registers(e->threadId) : std::nullopt;
+        CHECK(regs && regs->rip == writer);
+        int frozen = readHealth();
+        sleepMs(500);
+        CHECK(readHealth() == frozen); // jeu arrêté
+
+        std::cout << "  -- pas à pas détaillé\n";
+        auto wi = disassembleOne(proc, writer);
+        dbg.stepInto();
+        e = waitStop(3000);
+        CHECK(e && e->reason == StopReason::Step && wi && e->address == wi->end());
+        CHECK(regs && readHealth() == static_cast<int32_t>(regs->rax)); // l'écriture a eu lieu
+        proc.readRaw(writer, &raw, 1);
+        CHECK(raw == 0xCC); // int3 reposé après le pas
+
+        std::cout << "  -- condition, pause\n";
+        dbg.resume();
+        e = waitStop(4000);
+        CHECK(e && e->reason == StopReason::Breakpoint);
+        CHECK(dbg.setBreakpointCondition(bp, "rax == 12345678", &err));
+        CHECK(!dbg.setBreakpointCondition(bp, "rax ==", &err));
+        dbg.resume();
+        CHECK(!waitStop(1500)); // condition fausse : pas d'arrêt
+        dbg.pause();
+        e = waitStop(3000);
+        CHECK(e && e->reason == StopReason::Pause);
+        CHECK(dbg.removeBreakpoint(bp));
+        proc.readRaw(writer, &raw, 1);
+        CHECK(raw == orig);
+
+        std::cout << "  -- exécuter jusqu'à, pas à pas sortant, principal\n";
+        dbg.runTo(writer);
+        e = waitStop(4000);
+        CHECK(e && e->address == writer);
+        dbg.stepOut();
+        e = waitStop(4000);
+        auto call = e ? previousInstruction(proc, e->address) : std::nullopt;
+        CHECK(e && e->reason == StopReason::Step && call && call->isCall);
+        if (call) {
+            std::cout << "     retour en " << proc.describeAddress(e->address) << " après " << call->text() << "\n";
+            dbg.runTo(call->address);
+            e = waitStop(4000);
+            CHECK(e && e->address == call->address);
+            dbg.stepOver();
+            e = waitStop(4000);
+            CHECK(e && e->reason == StopReason::Step && e->address == call->end());
+        }
+
+        std::cout << "  -- trace\n";
+        dbg.runTo(writer);
+        waitStop(4000);
+        dbg.trace(12, false);
+        e = waitStop(4000);
+        auto log = dbg.traceLog();
+        CHECK(e && e->reason == StopReason::Trace && log.size() == 12 && log.front().address == writer);
+
+        std::cout << "  -- registres\n";
+        if (e) {
+            auto r = dbg.registers(e->threadId);
+            CHECK(r.has_value());
+            if (r) {
+                CpuRegisters changed = *r;
+                changed.rbx = 0x1122334455667788ull;
+                CHECK(dbg.setRegisters(e->threadId, changed, &err));
+                CHECK(dbg.registers(e->threadId)->rbx == 0x1122334455667788ull);
+                changed.rbx = r->rbx;
+                dbg.setRegisters(e->threadId, changed, &err);
+            }
+            CHECK(dbg.xmm(e->threadId).count == 16);
+        }
+
+        std::cout << "  -- point d'arrêt matériel en écriture\n";
+        const int hw = dbg.addBreakpoint(healthAddr, WatchKind::Write, 4, true, &err);
+        CHECK(hw != 0);
+        dbg.resume();
+        e = waitStop(4000);
+        CHECK(e && e->breakpoint == hw && wi && e->address == wi->end()); // arrêt après l'écriture
+        CHECK(dbg.removeBreakpoint(hw));
+
+        std::cout << "  -- surveillance et allocation à travers la session\n";
+        dbg.resume();
+        Watcher w;
+        CHECK(w.start(proc.pid(), healthAddr, 4, WatchKind::Write, &err));
+        sleepMs(1500);
+        auto hits = w.hits();
+        CHECK(!hits.empty() && wi && hits.front().ip == wi->end());
+        w.stop();
+        auto mem = proc.allocate(0x1000, writer);
+        CHECK(mem.has_value());
+        if (mem) CHECK(proc.release(*mem, 0x1000));
+        CHECK(!waitStop(200)); // aucun arrêt parasite
+
+        std::cout << "  -- détachement\n";
+        dbg.addBreakpoint(writer, WatchKind::Execute, 1, false, &err);
+        dbg.detach();
+        CHECK(!dbg.attached() && DebugSession::forPid(proc.pid()) == nullptr);
+        proc.readRaw(writer, &raw, 1);
+        CHECK(raw == orig);
+        int h0 = readHealth();
+        sleepMs(1000);
+        CHECK(readHealth() != h0); // le jeu tourne
+
+        std::cout << "  -- modifier les registres à cet endroit\n";
+        {
+            CpuRegisters t;
+            t.rax = 5;
+            t.rbx = 7;
+            CHECK(DebugSession::applyAssignments(nullptr, "rax = rbx; rbx = rax; ecx = #10; al = ff", t, nullptr));
+            CHECK(t.rax == 0xFF && t.rbx == 5 && t.rcx == 10); // valeurs lues avant affectation ; al ne touche que l'octet bas
+            std::string e2;
+            CHECK(!DebugSession::applyAssignments(nullptr, "zz = 1", t, &e2) && !e2.empty());
+            CHECK(dbg.attach(&err));
+            // « mov [rdi+10], eax » : eax = 9999 juste avant l'écriture → la vie devient 9999 à chaque coup.
+            const int sb = dbg.addBreakpoint(writer, WatchKind::Execute, 1, false, &err);
+            CHECK(sb && dbg.setBreakpointAssignments(sb, "eax = #9999", &err));
+            CHECK(!dbg.setBreakpointAssignments(sb, "eax = ", &err));
+            sleepMs(1500);
+            CHECK(readHealth() == 9999 || readHealth() == 9999 - 7);
+            CHECK(!dbg.stopped()); // le jeu n'a pas été arrêté
+            auto bl = dbg.breakpoints();
+            CHECK(bl.size() == 1 && bl[0].action == BreakpointAction::SetRegisters && bl[0].hits > 0);
+            dbg.detach();
+        }
+
+        std::cout << "  -- lancer sous le débogueur (arrêt au point d'entrée)\n";
+        {
+            Process lp;
+            DebugSession ld(lp);
+            std::vector<StopEvent> lev;
+            ld.setListener([&](const StopEvent& ev) {
+                std::lock_guard lock(m);
+                lev.push_back(ev);
+                cv.notify_all();
+            });
+            const uint32_t lpid = ld.launch(argv[1], {}, &err);
+            CHECK(lpid != 0);
+            if (lpid) {
+                CHECK(ld.attached() && ld.stopped());
+                CHECK(lp.open(lpid));
+                ld.runToEntry();
+                std::unique_lock lock(m);
+                cv.wait_for(lock, std::chrono::seconds(4), [&] { return !lev.empty(); });
+                auto le = lev.empty() ? std::nullopt : std::optional(lev.front());
+                lock.unlock();
+                auto lm = lp.findModule("testgame");
+                CHECK(le && le->reason == StopReason::Step && lm && le->address > lm->base);
+                if (le) std::cout << "     arrêt à " << std::hex << le->address - lm->base << std::dec << " : " << le->message << "\n";
+                auto ins = le ? disassembleOne(lp, le->address) : std::nullopt;
+                CHECK(ins && ins->bytes.size() && ins->bytes[0] != 0xCC); // int3 temporaire retiré / masqué
+                ld.detach();
+                ::kill(static_cast<pid_t>(lpid), SIGKILL);
+                int st = 0;
+                CHECK(::waitpid(static_cast<pid_t>(lpid), &st, 0) == static_cast<pid_t>(lpid)); // pas de zombie
+            }
+        }
+    } else {
+        std::cout << "  SAUTÉ débogueur : Capstone absent\n";
+    }
+
+    std::cout << "== Speedhack\n";
+    if (speedhackLibraryPath().empty()) {
+        std::cout << "  SAUTÉ : libcmspeed.so absente\n";
+    } else {
+        std::string serr;
+        CHECK(!speedhackLoaded(proc));
+        CHECK(speedhackSet(proc, 4.0, &serr));
+        if (!serr.empty()) std::cout << "     " << serr << "\n";
+        CHECK(speedhackLoaded(proc) && speedhackGet(proc) == 4.0);
+        // Temps vu par le jeu : clock_gettime(CLOCK_MONOTONIC) appelé dans le jeu lui-même.
+        std::optional<uint64_t> cg;
+        for (auto& m : proc.modules(true))
+            if (m.name.rfind("libc.so", 0) == 0) cg = findElfExport(m.path, m.base, "clock_gettime");
+        auto buf = proc.allocate(4096);
+        CHECK(cg && buf);
+        auto gameNow = [&]() -> double {
+            if (!cg || !buf || !proc.callFunction(*cg, {1 /* CLOCK_MONOTONIC */, *buf, 0, 0, 0, 0}, &serr)) return -1;
+            int64_t ts[2] = {};
+            proc.read(*buf, ts, sizeof ts);
+            return static_cast<double>(ts[0]) + static_cast<double>(ts[1]) * 1e-9;
+        };
+        const double t0 = gameNow();
+        sleepMs(500);
+        const double t1 = gameNow();
+        std::cout << "     ×4 : 0,5 s réelle → " << (t1 - t0) << " s pour le jeu\n";
+        CHECK(t0 > 0 && t1 - t0 > 1.6 && t1 - t0 < 2.6);
+        CHECK(speedhackSet(proc, 1.0, &serr));
+        const double t2 = gameNow();
+        sleepMs(500);
+        const double t3 = gameNow();
+        std::cout << "     ×1 : 0,5 s réelle → " << (t3 - t2) << " s pour le jeu\n";
+        CHECK(t2 >= t1 && t3 - t2 > 0.4 && t3 - t2 < 0.8); // temps continu, sans retour en arrière
+        if (buf) proc.release(*buf, 4096);
+        CHECK(readHealth() > 0); // le jeu tourne toujours
+    }
+
+    std::cout << "== Trainer (sérialisation)\n";
+    TrainerConfig tc;
+    tc.title = "Test";
+    tc.processName = "testgame";
+    tc.cheats.push_back({"Vie", HotKey::F1, TrainerAction::ToggleFreeze, "[[testgame+10]+28]+10", ValueType::Int32,
+                         "999", false, ""});
+    auto back = deserializeTrainer(serializeTrainer(tc));
+    CHECK(back && back->cheats.size() == 1 && back->cheats[0].address == tc.cheats[0].address);
+    tc.accent = 0xFF4FD8;
+    tc.music = {'X', 'M', 0, 1, 2, 255};
+    auto v2 = serializeTrainer(tc);
+    back = deserializeTrainer(v2);
+    CHECK(back && back->accent == 0xFF4FD8 && back->music == tc.music && back->cheats.size() == 1);
+    tc.bannerW = 3;
+    tc.bannerH = 2;
+    tc.banner.assign(3 * 2 * 4, 0x7F);
+    tc.icons.push_back({48, std::vector<uint8_t>(48 * 48 * 4, 0x11)});
+    tc.icons.push_back({16, std::vector<uint8_t>(16 * 16 * 4, 0x22)}); // seule la 48 px est embarquée
+    v2 = serializeTrainer(tc);
+    back = deserializeTrainer(v2);
+    CHECK(back && back->bannerW == 3 && back->bannerH == 2 && back->banner == tc.banner && back->music == tc.music);
+    CHECK(back && back->icons.size() == 1 && back->icons[0].size == 48 && back->icons[0].bgra == tc.icons[0].bgra);
+    {
+        std::vector<uint8_t> notPe(4096, 0); // un ELF ou un fichier quelconque n'est pas modifié
+        CHECK(patchPeIcons(notPe, tc.icons) == 0);
+    }
+    tc.banner.clear();
+    tc.bannerW = tc.bannerH = 0;
+    tc.icons.clear();
+    v2 = serializeTrainer(tc);
+    v2.pop_back(); // charge utile tronquée : refusée
+    CHECK(!deserializeTrainer(v2));
+    {
+        // Les trainers au format v1 (sans musique ni couleur) restent lisibles.
+        auto v1 = serializeTrainer(TrainerConfig{"Ancien", "jeu", "", tc.cheats});
+        v1.resize(v1.size() - 8 - 9); // retire les champs v3 (9 octets) puis v2 (8 octets)
+        v1[0] = 1;
+        back = deserializeTrainer(v1);
+        CHECK(back && back->title == "Ancien" && back->cheats.size() == 1 && back->music.empty());
+    }
+
+    std::cout << "== Écriture\n";
+    int32_t v = 4242;
+    CHECK(proc.write(healthAddr, &v, 4));
+    CHECK(readHealth() == 4242 || readHealth() == 4242 - 7);
+
+    kill(child, SIGKILL);
+    waitpid(child, nullptr, 0);
+    std::cout << (failures ? "\nÉCHECS : " + std::to_string(failures) + "\n" : "\nTous les tests sont passés.\n");
+    return failures ? 1 : 0;
+}

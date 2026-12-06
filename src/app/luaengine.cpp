@@ -1,0 +1,766 @@
+#include "luaengine.h"
+
+#include "analysis.hpp"
+#include "cheattable.h"
+#include "debugger.hpp"
+#include "disasm.hpp"
+#include "expression.hpp"
+#include "process.hpp"
+#include "symbols.hpp"
+#include "types.hpp"
+#include "workspace.h"
+
+#include <QElapsedTimer>
+#include <QStringList>
+#include <QTimer>
+
+#include <cstdio>
+#include <cstring>
+
+extern "C" {
+#include <lauxlib.h>
+#include <lua.h>
+#include <lualib.h>
+}
+
+using namespace cm;
+
+namespace {
+
+// Durée maximale d'un appel : au-delà, le script est interrompu (boucle infinie dans l'interface).
+constexpr qint64 MaxRunMs = 10000;
+const char* EngineKey = "dollydebug.engine";
+const char* DeadlineKey = "dollydebug.deadline";
+
+LuaEngine& engine(lua_State* L)
+{
+    lua_getfield(L, LUA_REGISTRYINDEX, EngineKey);
+    auto* e = static_cast<LuaEngine*>(lua_touserdata(L, -1));
+    lua_pop(L, 1);
+    return *e;
+}
+
+Workspace& ws(lua_State* L) { return engine(L).workspace(); }
+
+Process& openProcess(lua_State* L)
+{
+    if (!ws(L).isOpen()) luaL_error(L, "aucun processus ouvert");
+    return ws(L).process();
+}
+
+// Adresse : un entier, ou une expression (« chenille-neon+13EE78 », « [pgame]+18C », symbole…).
+uint64_t checkAddress(lua_State* L, int i)
+{
+    if (lua_isinteger(L, i)) return static_cast<uint64_t>(lua_tointeger(L, i));
+    const char* expr = luaL_checkstring(L, i);
+    std::string err;
+    auto a = evaluateAddress(&openProcess(L), expr, &err);
+    if (!a) luaL_error(L, "adresse invalide « %s » : %s", expr, err.c_str());
+    return *a;
+}
+
+template <class T>
+int readT(lua_State* L)
+{
+    T v{};
+    const uint64_t a = checkAddress(L, 1);
+    if (!openProcess(L).readExact(a, &v, sizeof v)) {
+        lua_pushnil(L);
+        return 1;
+    }
+    if constexpr (std::is_floating_point_v<T>) lua_pushnumber(L, static_cast<lua_Number>(v));
+    else lua_pushinteger(L, static_cast<lua_Integer>(v));
+    return 1;
+}
+
+template <class T>
+int writeT(lua_State* L)
+{
+    const uint64_t a = checkAddress(L, 1);
+    T v;
+    if constexpr (std::is_floating_point_v<T>) v = static_cast<T>(luaL_checknumber(L, 2));
+    else v = static_cast<T>(lua_isinteger(L, 2) ? lua_tointeger(L, 2) : static_cast<lua_Integer>(luaL_checknumber(L, 2)));
+    lua_pushboolean(L, openProcess(L).write(a, &v, sizeof v));
+    return 1;
+}
+
+int l_print(lua_State* L)
+{
+    QString line;
+    const int n = lua_gettop(L);
+    for (int i = 1; i <= n; ++i) {
+        if (i > 1) line += QLatin1Char('\t');
+        size_t len = 0;
+        const char* s = luaL_tolstring(L, i, &len);
+        line += QString::fromUtf8(s, qsizetype(len));
+        lua_pop(L, 1);
+    }
+    engine(L).emitOutput(line);
+    return 0;
+}
+
+int l_log(lua_State* L)
+{
+    ws(L).log(QString::fromUtf8(luaL_checkstring(L, 1)));
+    return 0;
+}
+
+int l_readString(lua_State* L)
+{
+    const uint64_t a = checkAddress(L, 1);
+    const auto max = static_cast<size_t>(luaL_optinteger(L, 2, 256));
+    std::string buf(max, '\0');
+    const size_t got = openProcess(L).read(a, buf.data(), max);
+    buf.resize(got);
+    if (auto z = buf.find('\0'); z != std::string::npos) buf.resize(z);
+    lua_pushlstring(L, buf.data(), buf.size());
+    return 1;
+}
+
+int l_writeString(lua_State* L)
+{
+    const uint64_t a = checkAddress(L, 1);
+    size_t len = 0;
+    const char* s = luaL_checklstring(L, 2, &len);
+    const bool zero = lua_isnone(L, 3) || lua_toboolean(L, 3);
+    std::vector<uint8_t> data(s, s + len);
+    if (zero) data.push_back(0);
+    lua_pushboolean(L, openProcess(L).write(a, data));
+    return 1;
+}
+
+int l_readBytes(lua_State* L)
+{
+    const uint64_t a = checkAddress(L, 1);
+    const auto n = static_cast<size_t>(luaL_checkinteger(L, 2));
+    if (n > (64u << 20)) return luaL_error(L, "lecture trop grande");
+    std::vector<uint8_t> buf(n);
+    const size_t got = openProcess(L).read(a, buf.data(), n);
+    lua_createtable(L, int(got), 0);
+    for (size_t i = 0; i < got; ++i) {
+        lua_pushinteger(L, buf[i]);
+        lua_rawseti(L, -2, lua_Integer(i + 1));
+    }
+    return 1;
+}
+
+int l_writeBytes(lua_State* L)
+{
+    const uint64_t a = checkAddress(L, 1);
+    std::vector<uint8_t> data;
+    if (lua_istable(L, 2)) {
+        const lua_Integer n = luaL_len(L, 2);
+        for (lua_Integer i = 1; i <= n; ++i) {
+            lua_rawgeti(L, 2, i);
+            data.push_back(static_cast<uint8_t>(luaL_checkinteger(L, -1)));
+            lua_pop(L, 1);
+        }
+    } else {
+        for (int i = 2; i <= lua_gettop(L); ++i) data.push_back(static_cast<uint8_t>(luaL_checkinteger(L, i)));
+    }
+    lua_pushboolean(L, openProcess(L).write(a, data));
+    return 1;
+}
+
+int l_address(lua_State* L)
+{
+    lua_pushinteger(L, static_cast<lua_Integer>(checkAddress(L, 1)));
+    return 1;
+}
+
+int l_describe(lua_State* L)
+{
+    const uint64_t a = checkAddress(L, 1);
+    std::string s = openProcess(L).describeAddress(a);
+    // Fonction qui contient l'adresse : « Game::update+3808 (chenille-neon+13EE78) ».
+    if (auto* sym = ws(L).symbols())
+        if (auto hit = sym->lookup(a)) {
+            char off[32];
+            std::snprintf(off, sizeof off, "+%llX", static_cast<unsigned long long>(hit->offset));
+            s = hit->shortName + (hit->offset ? off : "") + " (" + s + ")";
+        }
+    lua_pushstring(L, s.c_str());
+    return 1;
+}
+
+int l_hex(lua_State* L)
+{
+    lua_pushstring(L, hexAddress(static_cast<uint64_t>(luaL_checkinteger(L, 1))).c_str());
+    return 1;
+}
+
+int l_disassemble(lua_State* L)
+{
+    const uint64_t a = checkAddress(L, 1);
+    auto ins = disassembleOne(openProcess(L), a);
+    if (!ins) {
+        lua_pushnil(L);
+        return 1;
+    }
+    lua_pushstring(L, ins->text().c_str());
+    lua_pushinteger(L, lua_Integer(ins->bytes.size()));
+    return 2;
+}
+
+int l_process(lua_State* L)
+{
+    if (!ws(L).isOpen()) {
+        lua_pushnil(L);
+        return 1;
+    }
+    Process& p = ws(L).process();
+    lua_createtable(L, 0, 3);
+    lua_pushinteger(L, p.pid());
+    lua_setfield(L, -2, "pid");
+    lua_pushstring(L, p.name().c_str());
+    lua_setfield(L, -2, "name");
+    lua_pushboolean(L, p.is64Bit());
+    lua_setfield(L, -2, "is64");
+    return 1;
+}
+
+int l_modules(lua_State* L)
+{
+    auto mods = openProcess(L).modules();
+    lua_createtable(L, int(mods.size()), 0);
+    int i = 1;
+    for (const ModuleInfo& m : mods) {
+        lua_createtable(L, 0, 4);
+        lua_pushstring(L, m.name.c_str());
+        lua_setfield(L, -2, "name");
+        lua_pushstring(L, m.path.c_str());
+        lua_setfield(L, -2, "path");
+        lua_pushinteger(L, lua_Integer(m.base));
+        lua_setfield(L, -2, "base");
+        lua_pushinteger(L, lua_Integer(m.size));
+        lua_setfield(L, -2, "size");
+        lua_rawseti(L, -2, i++);
+    }
+    return 1;
+}
+
+// Entrée de la table : numéro de ligne (1…) ou description exacte.
+int checkEntry(lua_State* L, int i)
+{
+    auto* t = ws(L).table();
+    if (lua_isinteger(L, i)) {
+        const int row = int(lua_tointeger(L, i)) - 1;
+        if (row < 0 || row >= t->rowCount()) luaL_error(L, "pas de ligne %d dans la table", row + 1);
+        return row;
+    }
+    const QString d = QString::fromUtf8(luaL_checkstring(L, i));
+    for (int r = 0; r < t->rowCount(); ++r)
+        if (t->entry(r).description == d) return r;
+    luaL_error(L, "aucune entrée « %s » dans la table", d.toUtf8().constData());
+    return -1;
+}
+
+int l_tableEntries(lua_State* L)
+{
+    auto* t = ws(L).table();
+    lua_createtable(L, t->rowCount(), 0);
+    for (int r = 0; r < t->rowCount(); ++r) {
+        const CheatEntry& e = t->entry(r);
+        lua_createtable(L, 0, 5);
+        lua_pushstring(L, e.description.toUtf8().constData());
+        lua_setfield(L, -2, "description");
+        lua_pushstring(L, e.kind == CheatEntry::Script ? "script" : e.kind == CheatEntry::Group ? "group" : "value");
+        lua_setfield(L, -2, "kind");
+        lua_pushstring(L, e.address.toUtf8().constData());
+        lua_setfield(L, -2, "address");
+        lua_pushboolean(L, e.active);
+        lua_setfield(L, -2, "active");
+        lua_pushstring(L, e.display.toUtf8().constData());
+        lua_setfield(L, -2, "value");
+        lua_rawseti(L, -2, r + 1);
+    }
+    return 1;
+}
+
+int l_setActive(lua_State* L)
+{
+    const int row = checkEntry(L, 1);
+    QString err;
+    const bool ok = ws(L).table()->setActive(row, lua_isnone(L, 2) || lua_toboolean(L, 2), &err);
+    if (!ok) return luaL_error(L, "%s", err.toUtf8().constData());
+    lua_pushboolean(L, 1);
+    return 1;
+}
+
+int l_getValue(lua_State* L)
+{
+    const int row = checkEntry(L, 1);
+    ws(L).table()->refresh();
+    lua_pushstring(L, ws(L).table()->entry(row).display.toUtf8().constData());
+    return 1;
+}
+
+int l_setValue(lua_State* L)
+{
+    const int row = checkEntry(L, 1);
+    size_t len = 0;
+    const char* v = luaL_tolstring(L, 2, &len);
+    QString err;
+    if (!ws(L).table()->setValue(row, QString::fromUtf8(v, qsizetype(len)), &err)) return luaL_error(L, "%s", err.toUtf8().constData());
+    lua_pushboolean(L, 1);
+    return 1;
+}
+
+int l_addValue(lua_State* L)
+{
+    CheatEntry e;
+    e.kind = CheatEntry::Value;
+    e.description = QString::fromUtf8(luaL_checkstring(L, 1));
+    e.address = QString::fromUtf8(luaL_checkstring(L, 2));
+    const std::string type = luaL_optstring(L, 3, "int32");
+    static const std::map<std::string, ValueType> types{{"byte", ValueType::Byte},     {"int16", ValueType::Int16},
+                                                        {"int32", ValueType::Int32},   {"int64", ValueType::Int64},
+                                                        {"float", ValueType::Float},   {"double", ValueType::Double}};
+    auto it = types.find(type);
+    if (it == types.end()) return luaL_error(L, "type inconnu « %s » (byte, int16, int32, int64, float, double)", type.c_str());
+    e.type = it->second;
+    ws(L).table()->addEntry(e);
+    return 0;
+}
+
+// --- Débogueur ---
+
+DebugSession& attachedDebugger(lua_State* L)
+{
+    QString err;
+    if (!ws(L).attach(&err)) luaL_error(L, "débogueur : %s", err.toUtf8().constData());
+    return *ws(L).debugger();
+}
+
+int l_dbgPause(lua_State* L) { attachedDebugger(L).pause(); return 0; }
+int l_dbgContinue(lua_State* L) { attachedDebugger(L).resume(); return 0; }
+int l_dbgStep(lua_State* L) { attachedDebugger(L).stepInto(); return 0; }
+int l_dbgStepOver(lua_State* L) { attachedDebugger(L).stepOver(); return 0; }
+int l_dbgStepOut(lua_State* L) { attachedDebugger(L).stepOut(); return 0; }
+int l_dbgDetach(lua_State* L)
+{
+    ws(L).detach();
+    return 0;
+}
+int l_dbgStopped(lua_State* L)
+{
+    lua_pushboolean(L, ws(L).attached() && ws(L).stopped());
+    return 1;
+}
+int l_dbgBreakpoint(lua_State* L)
+{
+    const uint64_t a = checkAddress(L, 1);
+    attachedDebugger(L);
+    lua_pushboolean(L, ws(L).addBreakpoint(a, WatchKind::Execute, 1, lua_toboolean(L, 2)));
+    return 1;
+}
+int l_dbgRemoveBreakpoint(lua_State* L)
+{
+    const uint64_t a = checkAddress(L, 1);
+    DebugSession& d = attachedDebugger(L);
+    const int id = d.breakpointAt(a);
+    lua_pushboolean(L, id && d.removeBreakpoint(id));
+    if (id) emit ws(L).breakpointsChanged();
+    return 1;
+}
+
+void pushRegisters(lua_State* L, const CpuRegisters& r)
+{
+    lua_createtable(L, 0, 18);
+    const std::pair<const char*, uint64_t> regs[] = {
+        {"rax", r.rax}, {"rbx", r.rbx}, {"rcx", r.rcx}, {"rdx", r.rdx}, {"rsi", r.rsi}, {"rdi", r.rdi},
+        {"rbp", r.rbp}, {"rsp", r.rsp}, {"r8", r.r8},   {"r9", r.r9},   {"r10", r.r10}, {"r11", r.r11},
+        {"r12", r.r12}, {"r13", r.r13}, {"r14", r.r14}, {"r15", r.r15}, {"rip", r.rip}, {"rflags", r.rflags}};
+    for (auto& [n, v] : regs) {
+        lua_pushinteger(L, static_cast<lua_Integer>(v));
+        lua_setfield(L, -2, n);
+    }
+}
+
+int l_dbgRegisters(lua_State* L)
+{
+    if (!ws(L).attached() || !ws(L).stopped()) return luaL_error(L, "le programme doit être arrêté par le débogueur");
+    auto r = ws(L).debugger()->registers(ws(L).debugger()->currentThread());
+    if (!r) {
+        lua_pushnil(L);
+        return 1;
+    }
+    pushRegisters(L, *r);
+    return 1;
+}
+
+int l_dbgSetRegister(lua_State* L)
+{
+    if (!ws(L).attached() || !ws(L).stopped()) return luaL_error(L, "le programme doit être arrêté par le débogueur");
+    DebugSession& d = *ws(L).debugger();
+    const uint32_t tid = d.currentThread();
+    auto r = d.registers(tid);
+    std::string err;
+    // Syntaxe des affectations : nombres hexadécimaux ou #décimal.
+    const std::string assign = std::string(luaL_checkstring(L, 1)) + " = #" + std::to_string(luaL_checkinteger(L, 2));
+    if (!r || !DebugSession::applyAssignments(&ws(L).process(), assign, *r, &err) || !d.setRegisters(tid, *r, &err))
+        return luaL_error(L, "%s", err.c_str());
+    emit ws(L).stopStateChanged(false);
+    return 0;
+}
+
+// --- Analyse ---
+
+int l_functions(lua_State* L)
+{
+    const uint64_t a = lua_isnoneornil(L, 1) ? ws(L).defaultCodeAddress() : checkAddress(L, 1);
+    auto an = ws(L).analysis(a);
+    if (!an) return luaL_error(L, "module non analysé (Analyse › Analyser le module du CPU)");
+    lua_createtable(L, int(an->functions.size()), 0);
+    int i = 1;
+    for (const AnalyzedFunction& f : an->functions) {
+        lua_createtable(L, 0, 4);
+        lua_pushinteger(L, lua_Integer(f.start));
+        lua_setfield(L, -2, "address");
+        lua_pushinteger(L, lua_Integer(f.size));
+        lua_setfield(L, -2, "size");
+        lua_pushstring(L, f.displayName().c_str());
+        lua_setfield(L, -2, "name");
+        lua_pushinteger(L, f.callers);
+        lua_setfield(L, -2, "callers");
+        lua_rawseti(L, -2, i++);
+    }
+    return 1;
+}
+
+int l_xrefs(lua_State* L)
+{
+    const uint64_t a = checkAddress(L, 1);
+    auto an = ws(L).analysis(a);
+    if (!an) return luaL_error(L, "module non analysé");
+    auto refs = an->refsTo(a);
+    lua_createtable(L, int(refs.size()), 0);
+    int i = 1;
+    for (const CodeRef& r : refs) {
+        lua_createtable(L, 0, 2);
+        lua_pushinteger(L, lua_Integer(r.from));
+        lua_setfield(L, -2, "from");
+        lua_pushstring(L, refKindName(r.kind));
+        lua_setfield(L, -2, "kind");
+        lua_rawseti(L, -2, i++);
+    }
+    return 1;
+}
+
+int l_fieldUses(lua_State* L)
+{
+    const int64_t disp = luaL_checkinteger(L, 1);
+    const uint64_t a = lua_isnoneornil(L, 2) ? ws(L).defaultCodeAddress() : checkAddress(L, 2);
+    auto an = ws(L).analysis(a);
+    if (!an) return luaL_error(L, "module non analysé");
+    auto uses = an->fieldUses(disp);
+    lua_createtable(L, int(uses.size()), 0);
+    int i = 1;
+    for (const FieldUse& u : uses) {
+        lua_createtable(L, 0, 3);
+        lua_pushinteger(L, lua_Integer(u.at));
+        lua_setfield(L, -2, "address");
+        lua_pushboolean(L, u.write);
+        lua_setfield(L, -2, "write");
+        lua_pushinteger(L, u.size);
+        lua_setfield(L, -2, "size");
+        lua_rawseti(L, -2, i++);
+    }
+    return 1;
+}
+
+// --- Minuteurs ---
+
+int l_every(lua_State* L)
+{
+    const int ms = int(luaL_checkinteger(L, 1));
+    luaL_checktype(L, 2, LUA_TFUNCTION);
+    if (ms < 10) return luaL_error(L, "intervalle trop court (10 ms minimum)");
+    lua_pushvalue(L, 2);
+    const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    lua_pushinteger(L, engine(L).addTimer(ms, ref));
+    return 1;
+}
+
+int l_stopTimer(lua_State* L)
+{
+    lua_pushboolean(L, engine(L).stopTimer(int(luaL_checkinteger(L, 1))));
+    return 1;
+}
+
+int l_help(lua_State* L)
+{
+    engine(L).emitOutput(QString::fromUtf8(
+        "Mémoire     readByte/Short/Integer/Qword/Float/Double(a), readString(a[, max]), readBytes(a, n)\n"
+        "            writeByte/Short/Integer/Qword/Float/Double(a, v), writeString(a, s), writeBytes(a, {…})\n"
+        "Adresses    address(expr) → entier, describe(a), hex(n), disassemble(a) → texte, taille\n"
+        "            a : entier ou expression « module+décalage », « [pgame]+18C », symbole\n"
+        "Processus   process() → {pid, name, is64}, modules() → {{name, path, base, size}…}\n"
+        "Table       tableEntries(), setActive(e[, on]), getValue(e), setValue(e, v), addValue(desc, adr[, type])\n"
+        "            e : numéro de ligne ou description exacte\n"
+        "Débogueur   dbg.pause(), dbg.continue(), dbg.step(), dbg.stepOver(), dbg.stepOut(), dbg.detach()\n"
+        "            dbg.breakpoint(a[, matériel]), dbg.removeBreakpoint(a), dbg.stopped(), dbg.registers()\n"
+        "            dbg.setRegister(nom, valeur), dbg.onBreak(function(regs) … return true pour continuer end)\n"
+        "Analyse     functions([a]), xrefs(a), fieldUses(décalage[, a])\n"
+        "Minuteurs   id = every(ms, fonction), stopTimer(id)\n"
+        "Divers      print(…), log(texte) → Journal, help()"));
+    return 0;
+}
+
+int l_dbgOnBreak(lua_State* L)
+{
+    if (lua_isnoneornil(L, 1)) {
+        lua_pushnil(L);
+    } else {
+        luaL_checktype(L, 1, LUA_TFUNCTION);
+        lua_pushvalue(L, 1);
+    }
+    lua_setfield(L, LUA_REGISTRYINDEX, "dollydebug.onBreak");
+    return 0;
+}
+
+void hook(lua_State* L, lua_Debug*)
+{
+    lua_getfield(L, LUA_REGISTRYINDEX, DeadlineKey);
+    auto* t = static_cast<QElapsedTimer*>(lua_touserdata(L, -1));
+    lua_pop(L, 1);
+    if (t && t->isValid() && t->elapsed() > MaxRunMs) luaL_error(L, "interrompu : plus de %d s d'exécution", int(MaxRunMs / 1000));
+}
+
+QElapsedTimer& deadline()
+{
+    static QElapsedTimer t;
+    return t;
+}
+
+// Appel protégé avec délai maximal ; message d'erreur dans la console.
+bool protectedCall(lua_State* L, LuaEngine& e, int nargs, int nresults)
+{
+    deadline().start();
+    const int st = lua_pcall(L, nargs, nresults, 0);
+    deadline().invalidate();
+    if (st == LUA_OK) return true;
+    e.emitOutput(QString::fromUtf8(lua_tostring(L, -1)), true);
+    lua_pop(L, 1);
+    return false;
+}
+
+// Valeur lisible pour la console : tables développées (deux niveaux, 30 éléments), entiers aussi en hexa.
+QString display(lua_State* L, int i, int depth = 0)
+{
+    i = lua_absindex(L, i);
+    if (lua_istable(L, i) && depth < 2) {
+        QStringList parts;
+        const lua_Integer n = static_cast<lua_Integer>(lua_rawlen(L, i));
+        int count = 0;
+        // Partie tableau, puis les clés nommées.
+        for (lua_Integer k = 1; k <= n && count < 30; ++k, ++count) {
+            lua_rawgeti(L, i, k);
+            parts << display(L, -1, depth + 1);
+            lua_pop(L, 1);
+        }
+        lua_pushnil(L);
+        while (lua_next(L, i)) {
+            const bool arrayKey = lua_isinteger(L, -2) && lua_tointeger(L, -2) >= 1 && lua_tointeger(L, -2) <= n;
+            if (!arrayKey) {
+                if (count++ >= 30) {
+                    lua_pop(L, 2);
+                    parts << QStringLiteral("…");
+                    break;
+                }
+                lua_pushvalue(L, -2);
+                const QString key = lua_type(L, -1) == LUA_TSTRING ? QString::fromUtf8(lua_tostring(L, -1)) : QStringLiteral("[%1]").arg(display(L, -1, 2));
+                lua_pop(L, 1);
+                parts << key + QStringLiteral(" = ") + display(L, -1, depth + 1);
+            }
+            lua_pop(L, 1);
+        }
+        if (n > 30) parts << QStringLiteral("… (%1 éléments)").arg(n);
+        const QString sep = depth == 0 && parts.size() > 4 ? QStringLiteral(",\n  ") : QStringLiteral(", ");
+        return parts.isEmpty() ? QStringLiteral("{}") : (sep.contains('\n') ? QStringLiteral("{\n  ") + parts.join(sep) + QStringLiteral("\n}")
+                                                                              : QStringLiteral("{") + parts.join(sep) + QStringLiteral("}"));
+    }
+    if (lua_type(L, i) == LUA_TSTRING && depth > 0) return QStringLiteral("\"%1\"").arg(QString::fromUtf8(lua_tostring(L, i)));
+    size_t len = 0;
+    const char* s = luaL_tolstring(L, i, &len);
+    QString v = QString::fromUtf8(s, qsizetype(len));
+    lua_pop(L, 1);
+    if (lua_isinteger(L, i) && std::llabs(lua_tointeger(L, i)) > 9)
+        v += QStringLiteral(" (0x%1)").arg(QString::number(static_cast<qulonglong>(lua_tointeger(L, i)), 16).toUpper());
+    return v;
+}
+
+} // namespace
+
+LuaEngine::LuaEngine(Workspace& ws, QObject* parent) : QObject(parent), ws_(ws)
+{
+    open();
+    // Arrêt sur point d'arrêt : appelle dbg.onBreak(regs) ; vrai en retour = reprendre aussitôt.
+    ws_.setBreakHandler(this, [this](const StopEvent& ev) {
+        if (!L_) return false;
+        lua_getfield(L_, LUA_REGISTRYINDEX, "dollydebug.onBreak");
+        if (!lua_isfunction(L_, -1)) {
+            lua_pop(L_, 1);
+            return false;
+        }
+        auto r = ws_.debugger() ? ws_.debugger()->registers(ev.threadId) : std::nullopt;
+        if (r) pushRegisters(L_, *r);
+        else lua_pushnil(L_);
+        bool cont = false;
+        if (protectedCall(L_, *this, 1, 1)) {
+            cont = lua_toboolean(L_, -1);
+            lua_pop(L_, 1);
+        }
+        return cont;
+    });
+}
+
+LuaEngine::~LuaEngine()
+{
+    ws_.setBreakHandler(this, {});
+    close();
+}
+
+void LuaEngine::open()
+{
+    L_ = luaL_newstate();
+    luaL_openlibs(L_);
+    lua_pushlightuserdata(L_, this);
+    lua_setfield(L_, LUA_REGISTRYINDEX, EngineKey);
+    lua_pushlightuserdata(L_, &deadline());
+    lua_setfield(L_, LUA_REGISTRYINDEX, DeadlineKey);
+    lua_sethook(L_, hook, LUA_MASKCOUNT, 10000);
+    static const luaL_Reg globals[] = {
+        {"print", l_print},
+        {"log", l_log},
+        {"help", l_help},
+        {"readByte", readT<uint8_t>},
+        {"readShort", readT<int16_t>},
+        {"readInteger", readT<int32_t>},
+        {"readQword", readT<int64_t>},
+        {"readFloat", readT<float>},
+        {"readDouble", readT<double>},
+        {"readPointer", readT<uint64_t>},
+        {"writeByte", writeT<uint8_t>},
+        {"writeShort", writeT<int16_t>},
+        {"writeInteger", writeT<int32_t>},
+        {"writeQword", writeT<int64_t>},
+        {"writeFloat", writeT<float>},
+        {"writeDouble", writeT<double>},
+        {"readString", l_readString},
+        {"writeString", l_writeString},
+        {"readBytes", l_readBytes},
+        {"writeBytes", l_writeBytes},
+        {"address", l_address},
+        {"describe", l_describe},
+        {"hex", l_hex},
+        {"disassemble", l_disassemble},
+        {"process", l_process},
+        {"modules", l_modules},
+        {"tableEntries", l_tableEntries},
+        {"setActive", l_setActive},
+        {"getValue", l_getValue},
+        {"setValue", l_setValue},
+        {"addValue", l_addValue},
+        {"functions", l_functions},
+        {"xrefs", l_xrefs},
+        {"fieldUses", l_fieldUses},
+        {"every", l_every},
+        {"stopTimer", l_stopTimer},
+        {nullptr, nullptr},
+    };
+    lua_pushglobaltable(L_);
+    luaL_setfuncs(L_, globals, 0);
+    lua_pop(L_, 1);
+    static const luaL_Reg dbg[] = {
+        {"pause", l_dbgPause},
+        {"continue", l_dbgContinue},
+        {"step", l_dbgStep},
+        {"stepOver", l_dbgStepOver},
+        {"stepOut", l_dbgStepOut},
+        {"detach", l_dbgDetach},
+        {"stopped", l_dbgStopped},
+        {"breakpoint", l_dbgBreakpoint},
+        {"removeBreakpoint", l_dbgRemoveBreakpoint},
+        {"registers", l_dbgRegisters},
+        {"setRegister", l_dbgSetRegister},
+        {"onBreak", l_dbgOnBreak},
+        {nullptr, nullptr},
+    };
+    luaL_newlib(L_, dbg);
+    lua_setglobal(L_, "dbg");
+}
+
+void LuaEngine::close()
+{
+    for (auto& [id, t] : timers_) delete t.first;
+    timers_.clear();
+    if (L_) lua_close(L_);
+    L_ = nullptr;
+}
+
+void LuaEngine::reset()
+{
+    close();
+    open();
+}
+
+bool LuaEngine::run(const QString& code, const QString& chunkName)
+{
+    const QByteArray src = code.toUtf8();
+    const QByteArray name = "=" + chunkName.toUtf8();
+    const int top = lua_gettop(L_);
+    // Une expression seule : afficher sa valeur.
+    const QByteArray asExpr = "return " + src;
+    if (luaL_loadbuffer(L_, asExpr.constData(), size_t(asExpr.size()), name.constData()) != LUA_OK) {
+        lua_pop(L_, 1);
+        if (luaL_loadbuffer(L_, src.constData(), size_t(src.size()), name.constData()) != LUA_OK) {
+            emitOutput(QString::fromUtf8(lua_tostring(L_, -1)), true);
+            lua_settop(L_, top);
+            return false;
+        }
+    }
+    if (!protectedCall(L_, *this, 0, LUA_MULTRET)) {
+        lua_settop(L_, top);
+        return false;
+    }
+    const int n = lua_gettop(L_) - top;
+    if (n > 0) {
+        QStringList values;
+        for (int i = top + 1; i <= top + n; ++i) values << display(L_, i);
+        emitOutput(values.join(QStringLiteral("   ")));
+    }
+    lua_settop(L_, top);
+    return true;
+}
+
+int LuaEngine::addTimer(int ms, int callbackRef)
+{
+    const int id = nextTimer_++;
+    auto* t = new QTimer(this);
+    t->setInterval(ms);
+    connect(t, &QTimer::timeout, this, [this, id] {
+        auto it = timers_.find(id);
+        if (it == timers_.end() || !L_) return;
+        lua_rawgeti(L_, LUA_REGISTRYINDEX, it->second.second);
+        lua_pushinteger(L_, id);
+        // Une erreur arrête le minuteur (sinon le message se répéterait sans fin).
+        if (!protectedCall(L_, *this, 1, 0)) {
+            emitOutput(tr("Minuteur %1 arrêté.").arg(id), true);
+            stopTimer(id);
+        }
+    });
+    timers_[id] = {t, callbackRef};
+    t->start();
+    return id;
+}
+
+bool LuaEngine::stopTimer(int id)
+{
+    auto it = timers_.find(id);
+    if (it == timers_.end()) return false;
+    it->second.first->deleteLater();
+    if (L_) luaL_unref(L_, LUA_REGISTRYINDEX, it->second.second);
+    timers_.erase(it);
+    return true;
+}

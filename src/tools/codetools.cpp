@@ -1,0 +1,279 @@
+#include "codetools.h"
+
+#include "analysistools.h"
+
+#include "debugger.hpp"
+#include "debuggerpanels.h"
+#include "disasmtools.h"
+#include "disasmview.h"
+#include "expression.hpp"
+#include "hexview.h"
+#include "process.hpp"
+#include "theme.h"
+#include "types.hpp"
+#include "workspace.h"
+
+#include <QHBoxLayout>
+#include <QInputDialog>
+#include <QLabel>
+#include <QLineEdit>
+#include <QMessageBox>
+#include <QToolButton>
+#include <QVBoxLayout>
+
+#include <algorithm>
+
+using namespace cm;
+
+namespace {
+// Bandeau en tête d'une vue : champ « Aller à » et boutons.
+QWidget* strip(QLineEdit*& edit, const QString& placeholder, QHBoxLayout** layoutOut = nullptr)
+{
+    auto* w = new QWidget;
+    w->setObjectName("ToolBarStrip");
+    w->setAttribute(Qt::WA_StyledBackground);
+    auto* l = new QHBoxLayout(w);
+    l->setContentsMargins(6, 4, 6, 4);
+    l->setSpacing(4);
+    edit = new QLineEdit;
+    edit->setPlaceholderText(placeholder);
+    edit->setClearButtonEnabled(true);
+    l->addWidget(edit, 1);
+    if (layoutOut) *layoutOut = l;
+    return w;
+}
+
+std::optional<uint64_t> evaluate(QWidget* parent, Workspace& ws, const QString& text)
+{
+    std::string err;
+    auto a = evaluateAddress(&ws.process(), text.trimmed().toStdString(), &err);
+    if (!a) QMessageBox::warning(parent, QObject::tr("Adresse"), QString::fromStdString(err));
+    return a;
+}
+} // namespace
+
+// ====================================================================== CPU
+
+CpuTool::CpuTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws)
+{
+    auto* lay = new QVBoxLayout(this);
+    lay->setContentsMargins(0, 0, 0, 0);
+    lay->setSpacing(0);
+    QHBoxLayout* bar = nullptr;
+    lay->addWidget(strip(goto_, tr("Aller à : adresse, module+décalage, symbole, [[base]+10]…"), &bar));
+    auto* backBtn = new QToolButton;
+    backBtn->setText(QStringLiteral("←"));
+    backBtn->setToolTip(tr("Revenir (Retour arrière)"));
+    bar->insertWidget(0, backBtn);
+    auto* ipBtn = new QToolButton;
+    ipBtn->setIcon(theme::icon("setIp"));
+    ipBtn->setToolTip(tr("Aller à l'instruction courante (rip)"));
+    bar->addWidget(ipBtn);
+
+    view_ = new DisasmView(ws.process(), ws.symbols());
+    view_->setTable(ws.table());
+    view_->setDebugger(ws.debugger());
+    view_->setPatchMap(ws.patches());
+    view_->setAnalysisProvider([&ws](uint64_t a) { return ws.analysis(a); });
+    view_->setSourceProvider([&ws](uint64_t a) -> QString {
+        auto* src = ws.isOpen() ? ws.sources() : nullptr;
+        auto line = src ? src->lineAt(a) : std::nullopt;
+        if (!line || !line->statementStart) return {};
+        const QString file = QString::fromStdString(line->file).section(QLatin1Char('/'), -1);
+        QString text = QString::fromStdString(src->sourceText(*line).value_or(std::string())).trimmed();
+        if (text.size() > 60) text = text.left(59) + QChar(0x2026);
+        return QStringLiteral("%1:%2%3").arg(file).arg(line->line).arg(text.isEmpty() ? QString() : QStringLiteral("  ") + text);
+    });
+    lay->addWidget(view_, 1);
+    connect(&ws, &Workspace::analysisFinished, view_->viewport(), qOverload<>(&QWidget::update));
+    connect(view_, &DisasmView::analyzeRequested, &ws, [&ws](uint64_t a) { ws.analyze(a); });
+    connect(view_, &DisasmView::graphRequested, &ws, &Workspace::graphRequested);
+    connect(view_, &DisasmView::fieldAccesses, this, [this](uint64_t a, int64_t disp, uint8_t size) {
+        if (!analysisqueries::fieldAccesses(ws_, a, disp, size)) needAnalysis(a);
+    });
+    connect(view_, &DisasmView::searchInFunction, this, [this](uint64_t a, const QString& text) {
+        if (!analysisqueries::searchInFunction(ws_, a, text)) needAnalysis(a);
+    });
+
+    connect(goto_, &QLineEdit::returnPressed, this, [this] { gotoExpression(); });
+    connect(backBtn, &QToolButton::clicked, view_, &DisasmView::back);
+    connect(ipBtn, &QToolButton::clicked, this, [this] {
+        if (uint64_t a = ws_.defaultCodeAddress()) view_->setAddress(a);
+    });
+    connect(view_, &DisasmView::selectionChanged, this, [this](uint64_t a) { ws_.setCodeCursor(a); });
+    connect(view_, &DisasmView::followInHex, &ws, &Workspace::dataRequested);
+    connect(view_, &DisasmView::addScript, &ws, &Workspace::addScript);
+    connect(view_, &DisasmView::watch, &ws, &Workspace::watchRequested);
+    connect(view_, &DisasmView::patchesChanged, &ws, &Workspace::notifyPatchesChanged);
+    connect(&ws, &Workspace::patchesChanged, view_->viewport(), qOverload<>(&QWidget::update));
+    connect(&ws, &Workspace::labelsChanged, view_->viewport(), qOverload<>(&QWidget::update));
+    connect(view_, &DisasmView::labelRequested, this, [this](uint64_t a) {
+        if (!ws_.isOpen()) return;
+        bool ok = false;
+        const QString name = QInputDialog::getText(this, tr("Étiquette"),
+                                                   tr("Nom pour %1 (vide pour retirer l'étiquette) :")
+                                                       .arg(QString::fromStdString(ws_.process().describeAddress(a))),
+                                                   QLineEdit::Normal, ws_.labelAt(a), &ok);
+        if (ok) ws_.setLabel(a, name);
+    });
+    connect(&ws, &Workspace::codeRequested, this, [this](uint64_t a) {
+        view_->setAddress(a);
+        view_->setFocus();
+    });
+    connect(&ws, &Workspace::processChanged, this, [this] {
+        if (ws_.isOpen()) view_->setAddress(ws_.defaultCodeAddress());
+        else view_->viewport()->update();
+    });
+    connect(&ws, &Workspace::stopStateChanged, this, [this] { onDebugEvent(); });
+    connect(&ws, &Workspace::breakpointsChanged, view_->viewport(), qOverload<>(&QWidget::update));
+    connect(&ws, &Workspace::registersSeen, view_, &DisasmView::setLastRegisters);
+
+    // Points d'arrêt.
+    connect(view_, &DisasmView::toggleBreakpoint, &ws, &Workspace::toggleBreakpoint);
+    connect(view_, &DisasmView::hardwareBreakpoint, this, [this](uint64_t a) { ws_.addBreakpoint(a, WatchKind::Execute, 1, true); });
+    connect(view_, &DisasmView::conditionalBreakpoint, this, [this](uint64_t a) {
+        bool ok = false;
+        const QString cond = QInputDialog::getText(this, tr("Point d'arrêt conditionnel"),
+                                                   tr("S'arrêter seulement si (ex. : rax == 0 && [rbx+10] > 64) :"),
+                                                   QLineEdit::Normal, QString(), &ok);
+        if (!ok || cond.trimmed().isEmpty()) return;
+        auto* dbg = ws_.debugger();
+        int id = dbg->breakpointAt(a);
+        if (!id) {
+            if (!ws_.addBreakpoint(a, WatchKind::Execute, 1, false)) return;
+            id = dbg->breakpointAt(a);
+        }
+        std::string err;
+        if (!dbg->setBreakpointCondition(id, cond.trimmed().toStdString(), &err))
+            QMessageBox::warning(this, tr("Point d'arrêt"), QString::fromStdString(err));
+        emit ws_.breakpointsChanged();
+    });
+    connect(view_, &DisasmView::changeRegisters, this, [this](uint64_t a) {
+        bool ok = false;
+        const QString assign = QInputDialog::getText(this, tr("Modifier les registres à cet endroit"),
+                                                     tr("Affectations séparées par « ; » (ex. : rax = 0 ; rcx = [rbx+8]) :"),
+                                                     QLineEdit::Normal, QString(), &ok);
+        if (!ok || assign.trimmed().isEmpty()) return;
+        auto* dbg = ws_.debugger();
+        int id = dbg->breakpointAt(a);
+        if (!id) {
+            if (!ws_.addBreakpoint(a, WatchKind::Execute, 1, false)) return;
+            id = dbg->breakpointAt(a);
+        }
+        std::string err;
+        if (!dbg->setBreakpointAssignments(id, assign.trimmed().toStdString(), &err))
+            QMessageBox::warning(this, tr("Point d'arrêt"), QString::fromStdString(err));
+        emit ws_.breakpointsChanged();
+    });
+    connect(view_, &DisasmView::runToCursor, this, [this](uint64_t a) {
+        if (ws_.stopped()) ws_.debugger()->runTo(a);
+        emit ws_.debugStateChanged();
+    });
+    connect(view_, &DisasmView::setInstructionPointer, this, [this](uint64_t a) {
+        if (!ws_.stopped()) return;
+        auto* dbg = ws_.debugger();
+        auto r = dbg->registers(dbg->currentThread());
+        if (!r) return;
+        r->rip = a;
+        std::string err;
+        if (!dbg->setRegisters(dbg->currentThread(), *r, &err)) QMessageBox::warning(this, tr("Débogueur"), QString::fromStdString(err));
+        ws_.refreshStopState();
+    });
+
+    // Références, recherche, adresses visées.
+    auto moduleOf = [this](uint64_t address) -> std::optional<std::string> {
+        if (auto m = ws_.process().moduleAt(address)) return m->name;
+        QMessageBox::information(this, tr("Désassembleur"), tr("Cette adresse n'appartient à aucun module."));
+        return std::nullopt;
+    };
+    auto openResults = [this](SweepResultsDialog* dlg) {
+        connect(dlg, &SweepResultsDialog::gotoAddress, &ws_, &Workspace::codeRequested);
+        dlg->show();
+    };
+    connect(view_, &DisasmView::findReferences, this, [this, moduleOf, openResults](uint64_t target) {
+        // Index de l'analyse : instantané. Sinon, parcours du module en arrière-plan.
+        if (analysisqueries::references(ws_, target)) return;
+        auto mod = moduleOf(target);
+        if (!mod) return;
+        openResults(new SweepResultsDialog(
+            ws_.process(), ws_.symbols(), tr("Références à %1").arg(QString::fromStdString(ws_.process().describeAddress(target))),
+            *mod, [target](const Instruction& i) { return i.target == target || i.ripTarget() == target; }, this));
+    });
+    connect(view_, &DisasmView::searchInstructions, this, [this, moduleOf, openResults](uint64_t near, const QString& text) {
+        auto mod = moduleOf(near);
+        if (!mod) return;
+        auto squeeze = [](std::string s) {
+            s.erase(std::remove(s.begin(), s.end(), ' '), s.end());
+            return toLower(s);
+        };
+        const std::string needle = squeeze(text.toStdString());
+        openResults(new SweepResultsDialog(ws_.process(), ws_.symbols(), tr("Recherche : %1").arg(text), *mod,
+                                           [needle, squeeze](const Instruction& i) { return squeeze(i.text()).find(needle) != std::string::npos; },
+                                           this));
+    });
+    connect(view_, &DisasmView::accessList, this, [this](const Instruction& ins) {
+        auto* dlg = new AccessListDialog(ws_.process(), ins, this);
+        connect(dlg, &AccessListDialog::showInHex, &ws_, &Workspace::dataRequested);
+        connect(dlg, &AccessListDialog::addToTable, &ws_, [this](uint64_t a, ValueType t) {
+            ws_.addEntry(tr("Sans description"), QString::fromStdString(hexAddress(a)), t);
+        });
+        connect(dlg, &AccessListDialog::registersSeen, &ws_, &Workspace::registersSeen);
+        dlg->show();
+    });
+}
+
+void CpuTool::needAnalysis(uint64_t address)
+{
+    if (!ws_.process().moduleAt(address)) {
+        QMessageBox::information(this, tr("Analyse"), tr("Cette adresse n'appartient à aucun module."));
+        return;
+    }
+    if (QMessageBox::question(this, tr("Analyse"),
+                              tr("Le module n'est pas encore analysé. L'analyser maintenant ?\n"
+                                 "(quelques secondes ; relancez ensuite la recherche)"))
+        == QMessageBox::Yes)
+        ws_.analyze(address);
+}
+
+void CpuTool::gotoExpression()
+{
+    if (auto a = evaluate(this, ws_, goto_->text())) view_->setAddress(*a);
+}
+
+void CpuTool::onDebugEvent()
+{
+    if (ws_.stopped())
+        if (auto r = ws_.debugger()->registers(ws_.debugger()->currentThread())) view_->reveal(r->rip);
+    view_->viewport()->update();
+}
+
+// ====================================================================== Hexa
+
+HexTool::HexTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws)
+{
+    auto* lay = new QVBoxLayout(this);
+    lay->setContentsMargins(0, 0, 0, 0);
+    lay->setSpacing(0);
+    lay->addWidget(strip(goto_, tr("Aller à : adresse, module+décalage, [rsp+8]…")));
+    view_ = new HexView(ws.process());
+    lay->addWidget(view_, 1);
+    connect(goto_, &QLineEdit::returnPressed, this, [this] {
+        if (auto a = evaluate(this, ws_, goto_->text())) view_->setAddress(*a);
+    });
+    connect(&ws, &Workspace::dataRequested, this, [this](uint64_t a) {
+        view_->setAddress(a);
+        view_->setFocus();
+    });
+    connect(&ws, &Workspace::processChanged, this, [this] {
+        if (ws_.isOpen()) view_->setAddress(ws_.defaultCodeAddress());
+        view_->viewport()->update();
+    });
+    connect(&ws, &Workspace::stopStateChanged, view_->viewport(), qOverload<>(&QWidget::update));
+    connect(view_, &HexView::showCode, &ws, &Workspace::codeRequested);
+    connect(view_, &HexView::watch, &ws, &Workspace::watchRequested);
+    connect(view_, &HexView::dissect, &ws, [this](uint64_t a) { emit ws_.dissectRequested(QString::fromStdString(hexAddress(a))); });
+    connect(view_, &HexView::addToTable, &ws, [this](uint64_t a, ValueType t) {
+        ws_.addEntry(tr("Sans description"), QString::fromStdString(hexAddress(a)), t);
+    });
+    connect(view_, &HexView::dataBreakpoint, this, [this](uint64_t a, WatchKind k) { ws_.addBreakpoint(a, k, 4, true); });
+}

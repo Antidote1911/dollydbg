@@ -1,0 +1,321 @@
+// Session du programme : commentaires, marque-pages, étiquettes, points d'arrêt et patchs, enregistrés
+// dans un fichier JSON par exécutable (dossier de données de Dollydebug, sous-dossier sessions).
+#include "workspace.h"
+
+#include "cheattable.h"
+#include "debugger.hpp"
+#include "expression.hpp"
+#include "symbols.hpp"
+#include "types.hpp"
+
+#include <QCryptographicHash>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QSaveFile>
+#include <QSignalBlocker>
+#include <QStandardPaths>
+
+#include <algorithm>
+
+using namespace cm;
+
+namespace {
+constexpr int kSessionVersion = 1;
+
+QString hexBytes(const QByteArray& b) { return QString::fromLatin1(b.toHex(' ').toUpper()); }
+QByteArray fromHex(const QString& s) { return QByteArray::fromHex(s.toLatin1()); }
+QByteArray toBytes(const std::vector<uint8_t>& v) { return QByteArray(reinterpret_cast<const char*>(v.data()), static_cast<qsizetype>(v.size())); }
+std::vector<uint8_t> toVector(const QByteArray& b) { return std::vector<uint8_t>(b.begin(), b.end()); }
+} // namespace
+
+void Workspace::snapshotModules()
+{
+    if (!proc_->isOpen() || !proc_->isAlive()) return;
+    auto mods = proc_->modules();
+    if (!mods.empty()) modules_ = std::move(mods);
+}
+
+QString Workspace::addressExpression(uint64_t address) const
+{
+    // Liste vivante si possible, sinon la dernière connue (processus terminé).
+    std::vector<ModuleInfo> live = proc_->isOpen() && proc_->isAlive() ? proc_->modules() : std::vector<ModuleInfo>{};
+    const auto& mods = live.empty() ? modules_ : live;
+    for (auto& m : mods)
+        if (address >= m.base && address < m.end())
+            return QStringLiteral("\"%1\"+%2").arg(QString::fromStdString(m.name), QString::number(address - m.base, 16).toUpper());
+    return QString::number(address, 16).toUpper();
+}
+
+std::optional<uint64_t> Workspace::resolve(const QString& expression) const
+{
+    if (!proc_->isOpen()) return std::nullopt;
+    return evaluateAddress(proc_.get(), expression.toStdString());
+}
+
+// ---------------------------------------------------------------- étiquettes
+
+void Workspace::setLabel(uint64_t address, const QString& name)
+{
+    const QString key = addressExpression(address);
+    if (name.trimmed().isEmpty()) labels_.remove(key);
+    else labels_[key] = name.trimmed();
+    applyLabels();
+}
+
+QString Workspace::labelAt(uint64_t address) const
+{
+    return labels_.value(addressExpression(address));
+}
+
+void Workspace::applyLabels()
+{
+    std::map<uint64_t, std::string> resolved;
+    for (auto it = labels_.cbegin(); it != labels_.cend(); ++it)
+        if (auto a = resolve(it.key())) resolved[*a] = it.value().toStdString();
+    symbols_->setUserLabels(std::move(resolved));
+    emit labelsChanged();
+}
+
+// ---------------------------------------------------------------- patchs
+
+bool Workspace::applySavedPatch(int index, QString* error)
+{
+    if (index < 0 || index >= savedPatches_.size()) return false;
+    const SavedPatch p = savedPatches_[index];
+    const auto a = resolve(p.address);
+    if (!a) {
+        if (error) *error = tr("Adresse introuvable : %1 (module non chargé ?)").arg(p.address);
+        return false;
+    }
+    std::vector<uint8_t> cur(static_cast<size_t>(p.original.size()));
+    if (!proc_->readExact(*a, cur.data(), cur.size())) {
+        if (error) *error = tr("Lecture impossible en %1.").arg(QString::fromStdString(hexAddress(*a)));
+        return false;
+    }
+    if (toBytes(cur) != p.original) {
+        if (error) *error = tr("Le code en %1 ne correspond plus aux octets d'origine enregistrés (programme mis à jour ?).")
+                                .arg(QString::fromStdString(proc_->describeAddress(*a)));
+        return false;
+    }
+    if (!proc_->write(*a, toVector(p.patched))) {
+        if (error) *error = tr("Écriture impossible : %1").arg(QString::fromStdString(proc_->lastError()));
+        return false;
+    }
+    patches_[*a] = toVector(p.original);
+    savedPatches_.removeAt(index);
+    emit patchesChanged();
+    return true;
+}
+
+void Workspace::forgetSavedPatch(int index)
+{
+    if (index < 0 || index >= savedPatches_.size()) return;
+    savedPatches_.removeAt(index);
+    emit patchesChanged();
+}
+
+bool Workspace::restorePatch(uint64_t address, QString* error)
+{
+    auto it = patches_.find(address);
+    if (it == patches_.end()) return false;
+    if (proc_->isOpen() && proc_->isAlive() && !proc_->write(it->first, it->second)) {
+        if (error) *error = tr("Écriture impossible : %1").arg(QString::fromStdString(proc_->lastError()));
+        return false;
+    }
+    patches_.erase(it);
+    emit patchesChanged();
+    return true;
+}
+
+// ---------------------------------------------------------------- points d'arrêt
+
+void Workspace::snapshotBreakpoints()
+{
+    if (!attached()) return;
+    QList<SavedBreakpoint> list;
+    for (const Breakpoint& b : debugger_->breakpoints()) {
+        if (b.action == BreakpointAction::Log) continue; // surveillances « qui écrit » : pas des points d'arrêt
+        SavedBreakpoint s;
+        s.address = addressExpression(b.address);
+        s.kind = static_cast<int>(b.kind);
+        s.length = b.length;
+        s.action = static_cast<int>(b.action);
+        s.hardware = b.hardware;
+        s.enabled = b.enabled;
+        s.condition = QString::fromStdString(b.condition);
+        s.assignments = QString::fromStdString(b.assignments);
+        list << s;
+    }
+    // Ceux qui attendent encore leur module restent dans la session.
+    breakpoints_ = list + pendingBreakpoints_;
+}
+
+void Workspace::restoreBreakpoints()
+{
+    if (!attached() || pendingBreakpoints_.isEmpty()) return;
+    QList<SavedBreakpoint> still;
+    int restored = 0;
+    for (const SavedBreakpoint& s : std::as_const(pendingBreakpoints_)) {
+        const auto a = resolve(s.address);
+        if (!a || !proc_->moduleAt(*a)) {
+            // Adresse absolue hors module, ou module pas encore chargé : réessayé au prochain arrêt.
+            if (s.address.startsWith('"')) still << s;
+            continue;
+        }
+        if (debugger_->breakpointAt(*a) && static_cast<WatchKind>(s.kind) == WatchKind::Execute) continue;
+        std::string err;
+        const int id = debugger_->addBreakpoint(*a, static_cast<WatchKind>(s.kind), s.length, s.hardware, &err);
+        if (!id) {
+            log(tr("Point d'arrêt de la session non restauré en %1 : %2").arg(s.address, QString::fromStdString(err)));
+            continue;
+        }
+        if (!s.condition.isEmpty()) debugger_->setBreakpointCondition(id, s.condition.toStdString(), nullptr);
+        if (static_cast<BreakpointAction>(s.action) == BreakpointAction::SetRegisters && !s.assignments.isEmpty())
+            debugger_->setBreakpointAssignments(id, s.assignments.toStdString(), nullptr);
+        if (!s.enabled) debugger_->setBreakpointEnabled(id, false);
+        ++restored;
+    }
+    pendingBreakpoints_ = still;
+    if (restored) {
+        log(tr("%n point(s) d'arrêt de la session restauré(s).", nullptr, restored));
+        emit breakpointsChanged();
+    }
+}
+
+// ---------------------------------------------------------------- fichier
+
+void Workspace::loadSession()
+{
+    sessionPath_.clear();
+    patches_.clear();
+    savedPatches_.clear();
+    labels_.clear();
+    breakpoints_.clear();
+    pendingBreakpoints_.clear();
+    snapshotModules();
+
+    // Chemin de l'exécutable : module principal.
+    QString exe;
+    for (auto& m : modules_)
+        if (m.name == proc_->name()) exe = QString::fromStdString(m.path);
+    if (exe.isEmpty()) exe = QString::fromStdString(proc_->name());
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + QStringLiteral("/Dollydebug/sessions");
+    const QString hash = QString::fromLatin1(QCryptographicHash::hash(exe.toUtf8(), QCryptographicHash::Sha1).toHex().left(10));
+    sessionPath_ = QStringLiteral("%1/%2-%3.json").arg(dir, QFileInfo(exe).fileName(), hash);
+
+    QFile f(sessionPath_);
+    if (!f.open(QIODevice::ReadOnly)) {
+        applyLabels();
+        emit patchesChanged();
+        return;
+    }
+    const QJsonObject root = QJsonDocument::fromJson(f.readAll()).object();
+    if (root.value("format").toString() != QLatin1String("dollydebug-session")) {
+        log(tr("Session illisible : %1").arg(sessionPath_));
+        return;
+    }
+    {
+        // Notes fusionnées dans la table sans la marquer modifiée.
+        QSignalBlocker block(table_);
+        for (const QJsonValue& v : root.value("comments").toArray()) {
+            const QJsonObject o = v.toObject();
+            const QString addr = o.value("address").toString();
+            const bool exists = std::any_of(table_->comments().begin(), table_->comments().end(),
+                                            [&](const CheatTableModel::Note& n) { return n.address == addr; });
+            if (!exists) table_->setComment(addr, o.value("text").toString());
+        }
+        for (const QJsonValue& v : root.value("bookmarks").toArray()) {
+            const QJsonObject o = v.toObject();
+            const QString addr = o.value("address").toString();
+            const bool exists = std::any_of(table_->bookmarks().begin(), table_->bookmarks().end(),
+                                            [&](const CheatTableModel::Note& n) { return n.address == addr; });
+            if (!exists) table_->addBookmark(addr, o.value("name").toString());
+        }
+    }
+    emit table_->notesChanged();
+    for (const QJsonValue& v : root.value("labels").toArray()) {
+        const QJsonObject o = v.toObject();
+        labels_[o.value("address").toString()] = o.value("name").toString();
+    }
+    for (const QJsonValue& v : root.value("breakpoints").toArray()) {
+        const QJsonObject o = v.toObject();
+        SavedBreakpoint b;
+        b.address = o.value("address").toString();
+        b.kind = o.value("kind").toInt();
+        b.length = o.value("length").toInt(1);
+        b.action = o.value("action").toInt();
+        b.hardware = o.value("hardware").toBool();
+        b.enabled = o.value("enabled").toBool(true);
+        b.condition = o.value("condition").toString();
+        b.assignments = o.value("assignments").toString();
+        pendingBreakpoints_ << b;
+    }
+    breakpoints_ = pendingBreakpoints_;
+    for (const QJsonValue& v : root.value("patches").toArray()) {
+        const QJsonObject o = v.toObject();
+        SavedPatch p{o.value("address").toString(), fromHex(o.value("original").toString()), fromHex(o.value("patched").toString())};
+        if (!p.original.isEmpty() && p.original.size() == p.patched.size()) savedPatches_ << p;
+    }
+    applyLabels();
+    emit patchesChanged();
+    const int notes = root.value("comments").toArray().size() + root.value("bookmarks").toArray().size();
+    log(tr("Session chargée : %1 note(s), %2 étiquette(s), %3 point(s) d'arrêt, %4 patch(s) à réappliquer.")
+            .arg(notes)
+            .arg(labels_.size())
+            .arg(pendingBreakpoints_.size())
+            .arg(savedPatches_.size()));
+}
+
+bool Workspace::saveSession(QString* error)
+{
+    if (sessionPath_.isEmpty()) return true;
+    snapshotModules();
+    snapshotBreakpoints();
+    QJsonObject root;
+    root["format"] = "dollydebug-session";
+    root["version"] = kSessionVersion;
+    root["program"] = QString::fromStdString(proc_->name());
+
+    QJsonArray comments, bookmarks, labels, bps, patches;
+    for (auto& n : table_->comments()) comments.append(QJsonObject{{"address", n.address}, {"text", n.text}});
+    for (auto& n : table_->bookmarks()) bookmarks.append(QJsonObject{{"address", n.address}, {"name", n.text}});
+    for (auto it = labels_.cbegin(); it != labels_.cend(); ++it) labels.append(QJsonObject{{"address", it.key()}, {"name", it.value()}});
+    for (const SavedBreakpoint& b : std::as_const(breakpoints_)) {
+        if (!b.address.startsWith('"')) continue; // hors module : sans valeur à la prochaine exécution
+        QJsonObject o{{"address", b.address}, {"kind", b.kind}, {"length", b.length}, {"hardware", b.hardware}, {"enabled", b.enabled}};
+        if (b.action) o["action"] = b.action;
+        if (!b.condition.isEmpty()) o["condition"] = b.condition;
+        if (!b.assignments.isEmpty()) o["assignments"] = b.assignments;
+        bps.append(o);
+    }
+    // Patchs appliqués : octets d'origine et octets actuels (lus pendant que le processus vit encore).
+    for (auto& [a, orig] : patches_) {
+        std::vector<uint8_t> cur(orig.size());
+        if (!proc_->isOpen() || !proc_->isAlive() || !proc_->readExact(a, cur.data(), cur.size())) continue;
+        const QString expr = addressExpression(a);
+        if (!expr.startsWith('"')) continue;
+        patches.append(QJsonObject{{"address", expr}, {"original", hexBytes(toBytes(orig))}, {"patched", hexBytes(toBytes(cur))}});
+    }
+    for (const SavedPatch& p : std::as_const(savedPatches_))
+        patches.append(QJsonObject{{"address", p.address}, {"original", hexBytes(p.original)}, {"patched", hexBytes(p.patched)}});
+
+    const bool empty = comments.isEmpty() && bookmarks.isEmpty() && labels.isEmpty() && bps.isEmpty() && patches.isEmpty();
+    if (empty && !QFile::exists(sessionPath_)) return true; // rien à retenir
+    root["comments"] = comments;
+    root["bookmarks"] = bookmarks;
+    root["labels"] = labels;
+    root["breakpoints"] = bps;
+    root["patches"] = patches;
+
+    QDir().mkpath(QFileInfo(sessionPath_).absolutePath());
+    QSaveFile f(sessionPath_);
+    if (!f.open(QIODevice::WriteOnly) || f.write(QJsonDocument(root).toJson()) < 0 || !f.commit()) {
+        if (error) *error = tr("Session non enregistrée (%1) : %2").arg(sessionPath_, f.errorString());
+        return false;
+    }
+    return true;
+}

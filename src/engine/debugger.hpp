@@ -1,0 +1,183 @@
+// CheatMagic - débogueur intégré : points d'arrêt, pas à pas, registres, trace.
+//
+// Une session par processus, seule propriétaire de l'attachement (ptrace sous Linux, API de débogage
+// sous Windows). Toutes les opérations de débogage passent par un fil dédié (ptrace exige que ce soit
+// toujours le même fil) ; les méthodes publiques y envoient des commandes et attendent leur résultat.
+//
+// Modèle « tout arrêté » : quand le jeu s'arrête (point d'arrêt, pas, pause), tous ses threads sont
+// stoppés jusqu'à la reprise. Pendant un pas, les autres threads tournent (sinon un pas sur un appel
+// bloquant attendrait un thread arrêté).
+//
+// Tant qu'une session est attachée :
+//   - les lectures du Process voient les octets d'origine sous les points d'arrêt logiciels (int3), et
+//     les écritures conservent ces points d'arrêt (Process::read / Process::write) ;
+//   - les surveillances (Watcher) deviennent des points d'arrêt « journal » de la session ;
+//   - la réservation de mémoire (Process::allocate, Linux) exécute son appel système par la session.
+#pragma once
+
+#include "watcher.hpp"
+
+#include <array>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace cm {
+
+class Process;
+
+enum class BreakpointAction : uint8_t {
+    Break, // arrête le jeu
+    Log,   // appelle onHit puis continue (surveillances)
+    SetRegisters, // modifie des registres (affectations) puis continue, sans arrêter le jeu
+};
+
+struct Breakpoint {
+    int id = 0;
+    uint64_t address = 0;
+    WatchKind kind = WatchKind::Execute;
+    int length = 1;          // écriture / accès : 1, 2, 4 ou 8
+    bool hardware = false;   // registre DR0-DR3 ; sinon int3 (exécution uniquement)
+    bool enabled = true;
+    std::string condition;   // vide : toujours
+    uint64_t hits = 0;
+    BreakpointAction action = BreakpointAction::Break;
+    std::string assignments; // SetRegisters : « rax = 64; rcx = rcx + 1; rip = rip + 3 »
+};
+
+enum class StopReason : uint8_t { Breakpoint, Step, Pause, Trace, Exited, Detached, Signal };
+
+struct StopEvent {
+    StopReason reason = StopReason::Pause;
+    uint32_t threadId = 0;
+    uint64_t address = 0; // rip au moment de l'arrêt
+    int breakpoint = 0;   // identifiant du point d'arrêt atteint
+    uint32_t signal = 0;  // Signal : numéro du signal (Linux) ou code d'exception (Windows)
+    uint64_t faultAddress = 0; // Signal : adresse fautive (accès mémoire), si connue
+    std::string message;
+};
+
+// Signaux (Linux) et exceptions (Windows) reçus par le programme : s'arrêter dessus ou non, et les
+// transmettre au programme à la reprise ou non (un signal non transmis est perdu pour lui).
+struct SignalPolicy {
+    bool stop = false;
+    bool pass = true;
+};
+
+struct SignalInfo {
+    uint32_t code = 0;       // numéro du signal ou code d'exception
+    const char* name = "";   // SIGSEGV, EXCEPTION_ACCESS_VIOLATION…
+    const char* description = "";
+    SignalPolicy defaults;
+};
+
+struct TraceEntry {
+    uint64_t address = 0; // instruction sur le point de s'exécuter
+    uint32_t threadId = 0;
+    CpuRegisters regs;    // registres avant son exécution
+};
+
+struct XmmRegisters {
+    std::array<std::array<uint8_t, 16>, 16> xmm{};
+    int count = 0; // 16 en 64 bits, 8 en 32 bits, 0 si illisibles
+};
+
+class DebugSession : public DebugHooks {
+public:
+    explicit DebugSession(Process& proc);
+    ~DebugSession() override;
+    DebugSession(const DebugSession&) = delete;
+    DebugSession& operator=(const DebugSession&) = delete;
+
+    // Session attachée à ce processus, s'il y en a une.
+    static DebugSession* forPid(uint32_t pid);
+
+    // S'attache au processus ouvert dans 'proc' ; le jeu continue de tourner.
+    bool attach(std::string* error);
+    // Démarre 'path' sous le débogueur et le garde arrêté avant sa première instruction (Linux : juste après
+    // l'execve ; Windows : point d'arrêt initial du chargeur). Renvoie son PID, 0 en cas d'échec.
+    // Ouvrir ensuite ce PID dans 'proc', puis appeler runToEntry().
+    uint32_t launch(const std::string& path, const std::string& workingDir, std::string* error);
+    // Après launch() : continue jusqu'au point d'entrée de l'exécutable et s'y arrête.
+    void runToEntry();
+    // Retire les points d'arrêt, efface les registres de débogage et relâche le processus.
+    void detach();
+    bool attached() const;
+    // Vrai quand le jeu est arrêté et attend une commande.
+    bool stopped() const;
+
+    // Appelé (depuis le fil du débogueur) à chaque arrêt, fin de processus ou détachement.
+    void setListener(std::function<void(const StopEvent&)> listener);
+    std::optional<StopEvent> lastStop() const;
+
+    // Contrôle de l'exécution (asynchrone : l'arrêt suivant est signalé au listener).
+    void pause();
+    void resume();
+    void stepInto();
+    void stepOver();
+    void stepOut();
+    void runTo(uint64_t address);
+    // Exécute 'count' instructions pas à pas en les enregistrant (overCalls : sans entrer dans les call).
+    void trace(int count, bool overCalls);
+    std::vector<TraceEntry> traceLog() const;
+
+    // Signaux et exceptions : réglage par code (les codes absents de knownSignals() suivent 'otherSignals').
+    static const std::vector<SignalInfo>& knownSignals();
+    static std::string signalName(uint32_t code);
+    void setSignalPolicy(uint32_t code, SignalPolicy policy);
+    void setOtherSignalsPolicy(SignalPolicy policy);
+    SignalPolicy signalPolicy(uint32_t code) const;
+    // Arrêté sur un signal : vrai s'il sera transmis au programme à la reprise ; discardSignal() l'annule.
+    bool signalPending() const;
+    void discardSignal();
+
+    // État pendant un arrêt.
+    std::vector<uint32_t> threads() const;
+    uint32_t currentThread() const;
+    void setCurrentThread(uint32_t tid);
+    std::optional<CpuRegisters> registers(uint32_t tid) const;
+    XmmRegisters xmm(uint32_t tid) const;
+    bool setRegisters(uint32_t tid, const CpuRegisters& regs, std::string* error);
+
+    // Points d'arrêt. Exécution sans 'hardware' : int3. Renvoie l'identifiant (0 : échec).
+    int addBreakpoint(uint64_t address, WatchKind kind, int length, bool hardware, std::string* error,
+                      BreakpointAction action = BreakpointAction::Break,
+                      std::function<void(const CpuRegisters&, uint32_t)> onHit = {},
+                      std::function<void()> onRemoved = {});
+    bool removeBreakpoint(int id);
+    bool setBreakpointEnabled(int id, bool enabled, std::string* error = nullptr);
+    bool setBreakpointCondition(int id, const std::string& condition, std::string* error);
+    // Transforme le point d'arrêt en « modifier les registres à cet endroit » (vide : redevient un arrêt).
+    // Affectations séparées par ';' : registre = expression (registres, [mémoire], hexadécimal, #décimal).
+    bool setBreakpointAssignments(int id, const std::string& assignments, std::string* error);
+    // Applique 'assignments' à 'regs' ; faux et 'error' si une affectation est invalide.
+    static bool applyAssignments(const Process* proc, const std::string& assignments, CpuRegisters& regs,
+                                 std::string* error);
+    std::vector<Breakpoint> breakpoints() const;
+    // Point d'arrêt d'exécution à cette adresse (0 : aucun).
+    int breakpointAt(uint64_t address) const;
+
+    // DebugHooks : utilisés par Process et Watcher.
+    void maskRead(uint64_t address, void* buffer, size_t size) const override;
+    bool writeThrough(uint64_t address, const void* buffer, size_t size) override;
+    std::optional<uint64_t> remoteSyscall(long nr, const std::array<uint64_t, 6>& args, std::string* error) override;
+    int addLogBreakpoint(uint64_t address, WatchKind kind, int length,
+                         std::function<void(const CpuRegisters&, uint32_t)> onHit, std::function<void()> onRemoved,
+                         std::string* error) override;
+    void removeLogBreakpoint(int id) override;
+
+    // Condition de point d'arrêt : comparaisons (== != < > <= >=) reliées par && et ||, opérandes en
+    // expressions d'adresse (hexadécimal par défaut, [x] lit un pointeur) où les registres sont permis.
+    static std::optional<bool> evaluateCondition(const Process* proc, const std::string& condition,
+                                                 const CpuRegisters& regs, std::string* error);
+
+    struct Impl;
+
+private:
+    std::unique_ptr<Impl> d;
+};
+
+} // namespace cm

@@ -1,0 +1,92 @@
+#include "i18n.hpp"
+#include "mainwindow.h"
+#include "pluginloader.h"
+#include "theme.h"
+
+#include <QApplication>
+#include <QCommandLineParser>
+#include <QLibraryInfo>
+#include <QLocale>
+#include <QSettings>
+#include <QTimer>
+#include <QTranslator>
+
+namespace {
+
+// Les textes sources sont en français ; ce traducteur fournit l'anglais depuis la table du moteur
+// (src/engine/i18n_en.inc), sans fichier .qm ni Qt Linguist.
+class TableTranslator : public QTranslator {
+public:
+    using QTranslator::QTranslator;
+    QString translate(const char*, const char* sourceText, const char*, int) const override
+    {
+        const char* en = sourceText ? cm::englishFor(sourceText) : nullptr;
+        return en ? QString::fromUtf8(en) : QString();
+    }
+    bool isEmpty() const override { return false; }
+};
+
+// Langue : --lang, sinon le réglage enregistré (Affichage › Langue), sinon celle du système.
+cm::Lang pickLanguage(int argc, char** argv)
+{
+    QString want = QSettings().value(QStringLiteral("language"), QStringLiteral("auto")).toString();
+    for (int i = 1; i < argc; ++i) {
+        const QString a = QString::fromLocal8Bit(argv[i]);
+        if (a == QLatin1String("--lang") && i + 1 < argc) want = QString::fromLocal8Bit(argv[i + 1]);
+        else if (a.startsWith(QLatin1String("--lang="))) want = a.mid(7);
+    }
+    if (want == QLatin1String("fr")) return cm::Lang::French;
+    if (want == QLatin1String("en")) return cm::Lang::English;
+    return cm::systemLanguage();
+}
+
+} // namespace
+
+int main(int argc, char** argv)
+{
+    QApplication app(argc, argv);
+    QApplication::setApplicationName(QStringLiteral("Dollydebug"));
+    QApplication::setOrganizationName(QStringLiteral("Dollydebug"));
+    QApplication::setApplicationVersion(QStringLiteral(DOLLYDEBUG_VERSION));
+
+    const cm::Lang lang = pickLanguage(argc, argv);
+    cm::setLanguage(lang);
+    TableTranslator english;
+    QTranslator qtFrench;
+    if (lang == cm::Lang::English) {
+        QLocale::setDefault(QLocale(QLocale::English));
+        app.installTranslator(&english);
+    } else {
+        // Boutons et dialogues standard de Qt (Annuler, sélecteur de fichiers…) en français aussi.
+        QLocale::setDefault(QLocale(QLocale::French, QLocale::France));
+        if (qtFrench.load(QStringLiteral("qtbase_fr"), QLibraryInfo::path(QLibraryInfo::TranslationsPath))) app.installTranslator(&qtFrench);
+    }
+
+    QCommandLineParser cli;
+    cli.setApplicationDescription(QString::fromUtf8(cm::T("Dollydebug — débogueur x86 / x64")));
+    cli.addHelpOption();
+    cli.addVersionOption();
+    QCommandLineOption attach(QStringLiteral("attach"), QString::fromUtf8(cm::T("S'attache au processus <pid>.")), QStringLiteral("pid"));
+    QCommandLineOption run(QStringLiteral("run"), QString::fromUtf8(cm::T("Lance <programme> sous le débogueur.")), QStringLiteral("programme"));
+    QCommandLineOption table(QStringLiteral("table"), QString::fromUtf8(cm::T("Ouvre la table de triche <fichier> (.cmt ou .ct).")), QStringLiteral("fichier"));
+    QCommandLineOption langOpt(QStringLiteral("lang"), QString::fromUtf8(cm::T("Langue de l'interface : fr, en ou auto.")), QStringLiteral("fr|en|auto"));
+    cli.addOption(attach);
+    cli.addOption(run);
+    cli.addOption(table);
+    cli.addOption(langOpt);
+    QCommandLineOption noPlugins(QStringLiteral("no-plugins"), QString::fromUtf8(cm::T("Ne charge aucun greffon.")));
+    cli.addOption(noPlugins);
+    cli.process(app);
+
+    theme::apply(app);
+    plugins::setEnabled(!cli.isSet(noPlugins));
+    MainWindow w;
+    w.show();
+    // Après l'affichage : les panneaux ont leur taille quand le processus s'ouvre.
+    QTimer::singleShot(0, &w, [&] {
+        if (cli.isSet(attach)) w.attachTo(cli.value(attach).toUInt());
+        else if (cli.isSet(run)) w.run(cli.value(run));
+        if (cli.isSet(table)) w.openTable(cli.value(table));
+    });
+    return app.exec();
+}

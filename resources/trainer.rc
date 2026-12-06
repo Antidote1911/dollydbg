@@ -1,0 +1,3 @@
+// Icône du stub de trainer. Les images sont des BMP 32 bits non compressés de 16, 32, 48 et
+// 64 px : CheatMagic les remplace en place quand un trainer a une icône personnalisée.
+1 ICON "trainer.ico"

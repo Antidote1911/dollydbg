@@ -1,0 +1,69 @@
+# Moteur (issu de CheatMagic, intégré à Dollydebug) : processus, débogueur, symboles, désassembleur,
+# assembleur, recherche de valeurs et de pointeurs, scripts, speedhack, trainers. Sans Qt.
+set(ENGINE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/src/engine)
+
+add_library(cmcore STATIC
+    ${ENGINE_DIR}/i18n.cpp
+    ${ENGINE_DIR}/assembler.cpp
+    ${ENGINE_DIR}/symbols.cpp
+    ${ENGINE_DIR}/types.cpp
+    ${ENGINE_DIR}/process.cpp
+    ${ENGINE_DIR}/process_linux.cpp
+    ${ENGINE_DIR}/process_win.cpp
+    ${ENGINE_DIR}/expression.cpp
+    ${ENGINE_DIR}/scanner.cpp
+    ${ENGINE_DIR}/snapbuf.cpp
+    ${ENGINE_DIR}/pointerscan.cpp
+    ${ENGINE_DIR}/script.cpp
+    ${ENGINE_DIR}/speedhack.cpp
+    ${ENGINE_DIR}/trainer.cpp
+    ${ENGINE_DIR}/watcher.cpp
+)
+target_include_directories(cmcore PUBLIC ${ENGINE_DIR})
+target_link_libraries(cmcore PUBLIC Threads::Threads)
+if(MSVC)
+    target_compile_options(cmcore PRIVATE /W4 /utf-8)
+    target_compile_definitions(cmcore PUBLIC NOMINMAX _CRT_SECURE_NO_WARNINGS)
+else()
+    target_compile_options(cmcore PRIVATE -Wall -Wextra)
+endif()
+
+# Désassembleur et débogueur (Capstone).
+if(DOLLYDEBUG_BUILD_GUI OR DOLLYDEBUG_BUILD_TESTS)
+    add_library(cmdisasm STATIC ${ENGINE_DIR}/disasm.cpp ${ENGINE_DIR}/debugger.cpp ${ENGINE_DIR}/callstack.cpp
+                ${ENGINE_DIR}/analysis.cpp)
+    target_link_libraries(cmdisasm PUBLIC cmcore)
+    find_package(capstone CONFIG QUIET)
+    if(TARGET capstone::capstone)
+        target_link_libraries(cmdisasm PUBLIC capstone::capstone)
+    else()
+        find_package(PkgConfig REQUIRED)
+        pkg_check_modules(CAPSTONE REQUIRED IMPORTED_TARGET capstone)
+        target_link_libraries(cmdisasm PUBLIC PkgConfig::CAPSTONE)
+    endif()
+    target_compile_definitions(cmdisasm PRIVATE CM_HAVE_CAPSTONE)
+    # Lignes de code source (DWARF) : libdw d'elfutils, facultative.
+    target_sources(cmdisasm PRIVATE ${ENGINE_DIR}/sourcelines.cpp)
+    if(UNIX AND NOT APPLE AND NOT CMAKE_CROSSCOMPILING)
+        find_package(PkgConfig QUIET)
+        if(PkgConfig_FOUND)
+            pkg_check_modules(LIBDW QUIET IMPORTED_TARGET libdw libelf)
+        endif()
+        if(TARGET PkgConfig::LIBDW)
+            target_link_libraries(cmdisasm PUBLIC PkgConfig::LIBDW)
+            target_compile_definitions(cmdisasm PRIVATE DD_HAVE_LIBDW)
+            message(STATUS "Lignes DWARF : libdw ${LIBDW_libdw_VERSION}")
+        else()
+            message(STATUS "Lignes DWARF : libdw absente, désactivées")
+        endif()
+    endif()
+endif()
+
+# Speedhack : bibliothèque chargée dans le jeu (Linux 64 bits).
+if(UNIX AND NOT APPLE AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND NOT CMAKE_CROSSCOMPILING)
+    add_library(cmspeed SHARED ${CMAKE_CURRENT_SOURCE_DIR}/src/speedhack/speedhack.c)
+    set_target_properties(cmspeed PROPERTIES OUTPUT_NAME cmspeed PREFIX lib C_VISIBILITY_PRESET hidden
+                          LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
+    target_compile_options(cmspeed PRIVATE -O2 -Wall -Wextra)
+    target_link_libraries(cmspeed PRIVATE ${CMAKE_DL_LIBS})
+endif()

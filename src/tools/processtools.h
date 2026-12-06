@@ -1,0 +1,9 @@
+// Outils « processus » : modules, carte mémoire, journal.
+#pragma once
+
+class QWidget;
+class Workspace;
+
+QWidget* createModulesTool(Workspace& ws);
+QWidget* createMemoryMapTool(Workspace& ws);
+QWidget* createLogTool(Workspace& ws);

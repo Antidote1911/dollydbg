@@ -1,0 +1,13 @@
+{
+    "format": "cheatmagic-table",
+    "version": 1,
+    "process": "testgame",
+    "entries": [
+        { "kind": "value", "description": "Vie (pointeur statique)", "address": "[[\"testgame\"+4060]+28]+10", "type": "int32" },
+        { "kind": "value", "description": "Mana", "address": "[[\"testgame\"+4060]+28]+14", "type": "float" },
+        { "kind": "value", "description": "Expérience", "address": "[[\"testgame\"+4060]+28]+18", "type": "double" },
+        { "kind": "value", "description": "Or", "address": "[[\"testgame\"+4060]+28]+20", "type": "int64" },
+        { "kind": "value", "description": "Nom du héros", "address": "[[\"testgame\"+4060]+28]", "type": "string", "length": 16 },
+        { "kind": "script", "description": "Invincible (NOP sur l'écriture de la vie)", "script": "[ENABLE]\naobscanmodule(DMG, testgame, 89 47 10 85 C0)\nregistersymbol(DMG)\nDMG:\n  nop 3\n\n[DISABLE]\nDMG:\n  db 89 47 10\nunregistersymbol(DMG)\n" }
+    ]
+}

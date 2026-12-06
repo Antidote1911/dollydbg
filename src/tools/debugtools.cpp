@@ -1,0 +1,401 @@
+#include "debugtools.h"
+
+#include "callstack.hpp"
+#include "cheattable.h"
+#include "debugger.hpp"
+#include "debuggerpanels.h"
+#include "process.hpp"
+#include "theme.h"
+#include "types.hpp"
+#include "workspace.h"
+
+#include <QAction>
+#include <functional>
+#include <QCheckBox>
+#include <QHBoxLayout>
+#include <QHeaderView>
+#include <QLabel>
+#include <QMessageBox>
+#include <QPushButton>
+#include <QTableWidget>
+#include <QTimer>
+#include <QVBoxLayout>
+
+using namespace cm;
+
+namespace {
+QTableWidget* makeTable(const QStringList& headers)
+{
+    auto* t = new QTableWidget(0, headers.size());
+    t->setHorizontalHeaderLabels(headers);
+    t->verticalHeader()->hide();
+    t->verticalHeader()->setDefaultSectionSize(20);
+    t->horizontalHeader()->setStretchLastSection(true);
+    t->setSelectionBehavior(QAbstractItemView::SelectRows);
+    t->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    t->setAlternatingRowColors(true);
+    return t;
+}
+QWidget* strip(QHBoxLayout*& l)
+{
+    auto* w = new QWidget;
+    w->setObjectName("ToolBarStrip");
+    w->setAttribute(Qt::WA_StyledBackground);
+    l = new QHBoxLayout(w);
+    l->setContentsMargins(8, 4, 6, 4);
+    l->setSpacing(6);
+    return w;
+}
+
+QTableWidgetItem* item(const QString& text, const QColor& color = {})
+{
+    auto* i = new QTableWidgetItem(text);
+    if (color.isValid()) i->setForeground(color);
+    return i;
+}
+
+QString hexText(const QByteArray& b) { return QString::fromLatin1(b.toHex(' ').toUpper()); }
+
+// Panneau qui ne se recalcule que lorsqu'il est visible (calcul coûteux à chaque arrêt).
+class LazyPanel : public QWidget {
+public:
+    std::function<void()> fill;
+    bool dirty = true;
+    void invalidate()
+    {
+        dirty = true;
+        if (isVisible()) refresh();
+    }
+    void refresh()
+    {
+        dirty = false;
+        if (fill) fill();
+    }
+
+protected:
+    void showEvent(QShowEvent* e) override
+    {
+        QWidget::showEvent(e);
+        if (dirty) QTimer::singleShot(0, this, [this] { refresh(); });
+    }
+};
+} // namespace
+
+QWidget* createRegistersTool(Workspace& ws)
+{
+    auto* p = new RegistersPanel(ws.process(), ws.symbols());
+    p->setSession(ws.debugger());
+    QObject::connect(p, &RegistersPanel::showDisassembly, &ws, &Workspace::codeRequested);
+    QObject::connect(p, &RegistersPanel::showHex, &ws, &Workspace::dataRequested);
+    // Changement de thread ou de registre : tout ce qui dépend de l'état est relu.
+    QObject::connect(p, &RegistersPanel::threadChanged, &ws, &Workspace::refreshStopState);
+    QObject::connect(p, &RegistersPanel::registersChanged, &ws, &Workspace::refreshStopState);
+    QObject::connect(&ws, &Workspace::stopStateChanged, p, [p, &ws](bool newStop) {
+        if (ws.stopped()) p->refresh(newStop);
+        else p->clear();
+    });
+    QObject::connect(&ws, &Workspace::debugStateChanged, p, [p, &ws] {
+        if (!ws.stopped()) p->clear();
+    });
+    return p;
+}
+
+QWidget* createStackTool(Workspace& ws)
+{
+    auto* p = new StackPanel(ws.process(), ws.symbols());
+    QObject::connect(p, &StackPanel::showDisassembly, &ws, &Workspace::codeRequested);
+    QObject::connect(p, &StackPanel::showHex, &ws, &Workspace::dataRequested);
+    QObject::connect(&ws, &Workspace::stopStateChanged, p, [p, &ws] {
+        if (ws.stopped())
+            if (auto r = ws.debugger()->registers(ws.debugger()->currentThread())) {
+                p->showStack(r->rsp);
+                return;
+            }
+        p->clear();
+    });
+    QObject::connect(&ws, &Workspace::debugStateChanged, p, [p, &ws] {
+        if (!ws.stopped()) p->clear();
+    });
+    return p;
+}
+
+QWidget* createBreakpointsTool(Workspace& ws)
+{
+    auto* p = new BreakpointsPanel(ws.process());
+    p->setSession(ws.debugger());
+    QObject::connect(p, &BreakpointsPanel::showDisassembly, &ws, &Workspace::codeRequested);
+    QObject::connect(p, &BreakpointsPanel::showHex, &ws, &Workspace::dataRequested);
+    QObject::connect(p, &BreakpointsPanel::changed, &ws, [&ws] { emit ws.breakpointsChanged(); });
+    QObject::connect(&ws, &Workspace::breakpointsChanged, p, &BreakpointsPanel::refresh);
+    QObject::connect(&ws, &Workspace::debugEvent, p, &BreakpointsPanel::refresh);
+    QObject::connect(&ws, &Workspace::debugStateChanged, p, &BreakpointsPanel::refresh);
+    // Compteurs de passages.
+    auto* t = new QTimer(p);
+    QObject::connect(t, &QTimer::timeout, p, [p, &ws] {
+        if (ws.attached() && p->isVisible()) p->refresh();
+    });
+    t->start(700);
+    return p;
+}
+
+QWidget* createThreadsTool(Workspace& ws)
+{
+    auto* t = makeTable({QObject::tr("Thread"), QObject::tr("rip"), QObject::tr("Fonction")});
+    t->horizontalHeader()->resizeSection(0, 90);
+    t->horizontalHeader()->resizeSection(1, 160);
+    auto fill = [t, &ws] {
+        t->setRowCount(0);
+        if (!ws.stopped()) return;
+        auto* dbg = ws.debugger();
+        const uint32_t cur = dbg->currentThread();
+        for (uint32_t tid : dbg->threads()) {
+            const int row = t->rowCount();
+            t->insertRow(row);
+            auto* id = new QTableWidgetItem(QString::number(tid) + (tid == cur ? QStringLiteral("  ●") : QString()));
+            id->setData(Qt::UserRole, tid);
+            t->setItem(row, 0, id);
+            if (auto r = dbg->registers(tid)) {
+                t->setItem(row, 1, new QTableWidgetItem(QString::fromStdString(hexAddress(r->rip))));
+                t->setItem(row, 2, new QTableWidgetItem(describeValue(ws.process(), ws.symbols(), r->rip)));
+            }
+        }
+    };
+    QObject::connect(&ws, &Workspace::stopStateChanged, t, fill);
+    QObject::connect(&ws, &Workspace::debugStateChanged, t, fill);
+    // Double-clic : ce thread devient le thread courant (registres, pile, désassembleur suivent).
+    QObject::connect(t, &QTableWidget::cellDoubleClicked, t, [t, &ws](int row, int) {
+        if (!ws.stopped()) return;
+        const uint32_t tid = t->item(row, 0)->data(Qt::UserRole).toUInt();
+        ws.debugger()->setCurrentThread(tid);
+        ws.refreshStopState();
+    });
+    return t;
+}
+
+// ====================================================================== pile d'appels
+
+QWidget* createCallStackTool(Workspace& ws)
+{
+    auto* w = new LazyPanel;
+    auto* lay = new QVBoxLayout(w);
+    lay->setContentsMargins(0, 0, 0, 0);
+    lay->setSpacing(0);
+    QHBoxLayout* bar = nullptr;
+    lay->addWidget(strip(bar));
+    auto* info = new QLabel;
+    auto* all = new QCheckBox(QObject::tr("Cadres probables"));
+    all->setToolTip(QObject::tr("Affiche aussi les adresses de retour non vérifiées : appels indirects, ou restes "
+                                "d'anciens appels encore présents dans la pile (en gris)."));
+    all->setChecked(true);
+    bar->addWidget(info, 1);
+    bar->addWidget(all);
+    auto* t = makeTable({QObject::tr("#"), QObject::tr("Adresse"), QObject::tr("Fonction"), QObject::tr("Appelée depuis"),
+                         QObject::tr("Pile")});
+    t->horizontalHeader()->resizeSection(0, 36);
+    t->horizontalHeader()->resizeSection(1, 150);
+    t->horizontalHeader()->resizeSection(2, 260);
+    t->horizontalHeader()->resizeSection(3, 200);
+    lay->addWidget(t, 1);
+
+    w->fill = [w, t, info, all, &ws] {
+        t->setRowCount(0);
+        if (!ws.stopped()) {
+            info->setText(ws.attached() ? QObject::tr("Programme en cours d'exécution.") : QObject::tr("Débogueur non attaché."));
+            return;
+        }
+        auto* dbg = ws.debugger();
+        auto r = dbg->registers(dbg->currentThread());
+        if (!r) return;
+        const auto frames = callStack(ws.process(), ws.symbols(), *r);
+        int shown = 0, confirmed = 0;
+        for (size_t i = 0; i < frames.size(); ++i) {
+            const CallFrame& f = frames[i];
+            confirmed += f.confirmed;
+            if (!f.confirmed && !all->isChecked()) continue;
+            const QColor c = f.confirmed ? QColor() : theme::TextDim;
+            const int row = t->rowCount();
+            t->insertRow(row);
+            auto* num = item(QString::number(i), c);
+            num->setData(Qt::UserRole, QVariant::fromValue<qulonglong>(f.address));
+            num->setData(Qt::UserRole + 1, QVariant::fromValue<qulonglong>(f.stackSlot));
+            t->setItem(row, 0, num);
+            t->setItem(row, 1, item(QString::fromStdString(hexAddress(f.address)), f.confirmed ? theme::code::Address : c));
+            t->setItem(row, 2, item(describeValue(ws.process(), ws.symbols(), f.address), c));
+            t->setItem(row, 3, item(f.callSite ? QString::fromStdString(ws.process().describeAddress(f.callSite)) : QString(), c));
+            t->setItem(row, 4, item(f.stackSlot ? QString::fromStdString(hexAddress(f.stackSlot)) : QObject::tr("(rip)"), c));
+            ++shown;
+        }
+        info->setText(QObject::tr("Thread %1 : %2 cadre(s) confirmé(s), %3 probable(s).")
+                          .arg(dbg->currentThread())
+                          .arg(confirmed)
+                          .arg(static_cast<int>(frames.size()) - confirmed));
+        (void)shown;
+        (void)w;
+    };
+    QObject::connect(&ws, &Workspace::stopStateChanged, w, [w] { w->invalidate(); });
+    QObject::connect(&ws, &Workspace::debugStateChanged, w, [w] { w->invalidate(); });
+    QObject::connect(&ws, &Workspace::labelsChanged, w, [w] { w->invalidate(); });
+    QObject::connect(all, &QCheckBox::toggled, w, [w] { w->refresh(); });
+    QObject::connect(t, &QTableWidget::cellDoubleClicked, w, [t, &ws](int row, int col) {
+        auto* i = t->item(row, 0);
+        if (!i) return;
+        if (col == 4 && i->data(Qt::UserRole + 1).toULongLong()) emit ws.dataRequested(i->data(Qt::UserRole + 1).toULongLong());
+        else emit ws.codeRequested(i->data(Qt::UserRole).toULongLong());
+    });
+    return w;
+}
+
+// ====================================================================== patchs
+
+QWidget* createPatchesTool(Workspace& ws)
+{
+    auto* w = new QWidget;
+    auto* lay = new QVBoxLayout(w);
+    lay->setContentsMargins(0, 0, 0, 0);
+    lay->setSpacing(0);
+    QHBoxLayout* bar = nullptr;
+    lay->addWidget(strip(bar));
+    auto* apply = new QPushButton(QObject::tr("Appliquer"));
+    auto* applyAll = new QPushButton(QObject::tr("Tout réappliquer"));
+    auto* restore = new QPushButton(QObject::tr("Restaurer l'original"));
+    auto* forget = new QPushButton(QObject::tr("Oublier"));
+    apply->setToolTip(QObject::tr("Réécrit un patch enregistré dans la session (le code doit être encore celui d'origine)."));
+    restore->setToolTip(QObject::tr("Remet les octets d'origine d'un patch appliqué."));
+    forget->setToolTip(QObject::tr("Retire de la session un patch non appliqué."));
+    for (auto* b : {apply, applyAll, restore, forget}) bar->addWidget(b);
+    bar->addStretch();
+    auto* t = makeTable({QObject::tr("Adresse"), QObject::tr("État"), QObject::tr("Origine"), QObject::tr("Modifié")});
+    t->horizontalHeader()->resizeSection(0, 200);
+    t->horizontalHeader()->resizeSection(1, 120);
+    t->horizontalHeader()->resizeSection(2, 220);
+    lay->addWidget(t, 1);
+
+    // Ligne : UserRole = adresse d'un patch appliqué, UserRole+1 = indice d'un patch enregistré (-1 sinon).
+    auto fill = [t, &ws] {
+        t->setRowCount(0);
+        auto& proc = ws.process();
+        for (auto& [a, orig] : *ws.patches()) {
+            QByteArray cur(static_cast<qsizetype>(orig.size()), 0);
+            const bool ok = proc.isOpen() && proc.readExact(a, cur.data(), orig.size());
+            const int row = t->rowCount();
+            t->insertRow(row);
+            auto* ad = item(QString::fromStdString(proc.describeAddress(a)), theme::code::Address);
+            ad->setData(Qt::UserRole, QVariant::fromValue<qulonglong>(a));
+            ad->setData(Qt::UserRole + 1, -1);
+            t->setItem(row, 0, ad);
+            t->setItem(row, 1, item(QObject::tr("appliqué"), theme::code::Changed));
+            t->setItem(row, 2, item(hexText(QByteArray(reinterpret_cast<const char*>(orig.data()), static_cast<qsizetype>(orig.size())))));
+            t->setItem(row, 3, item(ok ? hexText(cur) : QStringLiteral("??"), theme::code::Changed));
+        }
+        const auto& saved = ws.savedPatches();
+        for (int i = 0; i < saved.size(); ++i) {
+            const auto& p = saved[i];
+            const int row = t->rowCount();
+            t->insertRow(row);
+            const auto a = ws.resolve(p.address);
+            auto* ad = item(a ? QString::fromStdString(proc.describeAddress(*a)) : p.address);
+            ad->setData(Qt::UserRole, QVariant::fromValue<qulonglong>(a.value_or(0)));
+            ad->setData(Qt::UserRole + 1, i);
+            t->setItem(row, 0, ad);
+            t->setItem(row, 1, item(a ? QObject::tr("enregistré") : QObject::tr("module absent"), theme::TextDim));
+            t->setItem(row, 2, item(hexText(p.original)));
+            t->setItem(row, 3, item(hexText(p.patched), theme::code::Patch));
+        }
+    };
+    auto current = [t]() -> std::pair<uint64_t, int> {
+        const int row = t->currentRow();
+        if (row < 0 || !t->item(row, 0)) return {0, -1};
+        return {t->item(row, 0)->data(Qt::UserRole).toULongLong(), t->item(row, 0)->data(Qt::UserRole + 1).toInt()};
+    };
+    auto update = [t, apply, restore, forget, applyAll, current, &ws] {
+        const auto [a, saved] = current();
+        apply->setEnabled(saved >= 0 && ws.isOpen());
+        forget->setEnabled(saved >= 0);
+        restore->setEnabled(saved < 0 && a && t->currentRow() >= 0);
+        applyAll->setEnabled(!ws.savedPatches().isEmpty() && ws.isOpen());
+    };
+    QObject::connect(&ws, &Workspace::patchesChanged, t, [fill, update] {
+        fill();
+        update();
+    });
+    QObject::connect(&ws, &Workspace::processChanged, t, [fill, update] {
+        fill();
+        update();
+    });
+    QObject::connect(t, &QTableWidget::currentCellChanged, t, update);
+    QObject::connect(t, &QTableWidget::cellDoubleClicked, t, [current, &ws] {
+        if (auto a = current().first) emit ws.codeRequested(a);
+    });
+    QObject::connect(apply, &QPushButton::clicked, w, [w, current, &ws] {
+        QString err;
+        if (!ws.applySavedPatch(current().second, &err)) QMessageBox::warning(w, QObject::tr("Patch"), err);
+    });
+    QObject::connect(applyAll, &QPushButton::clicked, w, [w, &ws] {
+        QStringList errors;
+        for (int i = ws.savedPatches().size() - 1; i >= 0; --i) {
+            QString err;
+            if (!ws.applySavedPatch(i, &err)) errors << err;
+        }
+        if (!errors.isEmpty()) QMessageBox::warning(w, QObject::tr("Patchs"), errors.join('\n'));
+    });
+    QObject::connect(restore, &QPushButton::clicked, w, [w, current, &ws] {
+        QString err;
+        if (!ws.restorePatch(current().first, &err) && !err.isEmpty()) QMessageBox::warning(w, QObject::tr("Patch"), err);
+    });
+    QObject::connect(forget, &QPushButton::clicked, w, [current, &ws] { ws.forgetSavedPatch(current().second); });
+    fill();
+    update();
+    return w;
+}
+
+// ====================================================================== notes
+
+QWidget* createNotesTool(Workspace& ws)
+{
+    auto* t = makeTable({QObject::tr("Type"), QObject::tr("Adresse"), QObject::tr("Texte")});
+    t->horizontalHeader()->resizeSection(0, 110);
+    t->horizontalHeader()->resizeSection(1, 220);
+    t->setToolTip(QObject::tr("Commentaires (;), marque-pages (Ctrl+B) et étiquettes (N) posés dans le CPU.\n"
+                              "Double-clic : y aller · Suppr : retirer."));
+    enum Kind { Comment, Bookmark, Label };
+    auto fill = [t, &ws] {
+        t->setRowCount(0);
+        auto add = [&](int kind, const QString& expr, const QString& text) {
+            const int row = t->rowCount();
+            t->insertRow(row);
+            static const QString names[] = {QObject::tr("Commentaire"), QObject::tr("Marque-page"), QObject::tr("Étiquette")};
+            auto* k = item(names[kind], kind == Label ? theme::Accent : QColor());
+            k->setData(Qt::UserRole, kind);
+            k->setData(Qt::UserRole + 1, expr);
+            t->setItem(row, 0, k);
+            const auto a = ws.resolve(expr);
+            t->setItem(row, 1, item(a ? QString::fromStdString(ws.process().describeAddress(*a)) : expr, theme::code::Address));
+            t->setItem(row, 2, item(text, kind == Comment ? theme::code::Note : QColor()));
+        };
+        const auto& labels = ws.labels();
+        for (auto it = labels.cbegin(); it != labels.cend(); ++it) add(Label, it.key(), it.value());
+        for (auto& n : ws.table()->bookmarks()) add(Bookmark, n.address, n.text);
+        for (auto& n : ws.table()->comments()) add(Comment, n.address, n.text);
+    };
+    QObject::connect(&ws, &Workspace::labelsChanged, t, fill);
+    QObject::connect(ws.table(), &CheatTableModel::notesChanged, t, fill);
+    QObject::connect(&ws, &Workspace::processChanged, t, fill);
+    QObject::connect(t, &QTableWidget::cellDoubleClicked, t, [t, &ws](int row) {
+        if (auto a = ws.resolve(t->item(row, 0)->data(Qt::UserRole + 1).toString())) emit ws.codeRequested(*a);
+    });
+    auto* del = new QAction(t);
+    del->setShortcut(QKeySequence::Delete);
+    del->setShortcutContext(Qt::WidgetShortcut);
+    QObject::connect(del, &QAction::triggered, t, [t, &ws] {
+        const int row = t->currentRow();
+        if (row < 0) return;
+        const int kind = t->item(row, 0)->data(Qt::UserRole).toInt();
+        const QString expr = t->item(row, 0)->data(Qt::UserRole + 1).toString();
+        if (kind == Comment) ws.table()->setComment(expr, QString());
+        else if (kind == Bookmark) ws.table()->removeBookmark(expr);
+        else if (auto a = ws.resolve(expr)) ws.setLabel(*a, QString());
+    });
+    t->addAction(del);
+    fill();
+    return t;
+}

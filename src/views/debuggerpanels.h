@@ -1,0 +1,103 @@
+// Panneaux du débogueur intégré : registres, pile, points d'arrêt, trace.
+#pragma once
+
+#include "debugger.hpp"
+
+#include <QDialog>
+#include <QWidget>
+
+#include <map>
+
+namespace cm {
+class Process;
+class SymbolTable;
+}
+class QComboBox;
+class QLabel;
+class QPlainTextEdit;
+class QTableWidget;
+
+// Description courte d'une valeur : fonction, module+décalage ou chaîne pointée.
+QString describeValue(const cm::Process& proc, cm::SymbolTable* symbols, uint64_t value);
+
+class RegistersPanel : public QWidget {
+    Q_OBJECT
+public:
+    RegistersPanel(cm::Process& proc, cm::SymbolTable* symbols, QWidget* parent = nullptr);
+    void setSession(cm::DebugSession* session) { session_ = session; }
+    // Après un arrêt (nouvel état) ou un changement de thread.
+    void refresh(bool newStop);
+    void clear();
+
+signals:
+    void showDisassembly(uint64_t address);
+    void showHex(uint64_t address);
+    void threadChanged(uint32_t tid);
+    void registersChanged();
+
+private:
+    void edit(int row);
+    void contextMenu(const QPoint& pos);
+    cm::Process& proc_;
+    cm::SymbolTable* symbols_;
+    cm::DebugSession* session_ = nullptr;
+    QComboBox* threads_;
+    QTableWidget* table_;
+    std::map<uint32_t, cm::CpuRegisters> previous_; // registres à l'arrêt précédent (modifications en rouge)
+    std::map<uint32_t, cm::CpuRegisters> shown_;
+};
+
+class StackPanel : public QWidget {
+    Q_OBJECT
+public:
+    StackPanel(cm::Process& proc, cm::SymbolTable* symbols, QWidget* parent = nullptr);
+    void showStack(uint64_t rsp);
+    void clear();
+
+signals:
+    void showDisassembly(uint64_t address);
+    void showHex(uint64_t address);
+
+private:
+    cm::Process& proc_;
+    cm::SymbolTable* symbols_;
+    QTableWidget* table_;
+};
+
+class BreakpointsPanel : public QWidget {
+    Q_OBJECT
+public:
+    BreakpointsPanel(cm::Process& proc, QWidget* parent = nullptr);
+    void setSession(cm::DebugSession* session) { session_ = session; }
+    void refresh();
+    void editCondition(int id);
+    void editAssignments(int id);
+
+signals:
+    void showDisassembly(uint64_t address);
+    void showHex(uint64_t address);
+    void changed();
+
+private:
+    cm::Process& proc_;
+    cm::DebugSession* session_ = nullptr;
+    QTableWidget* table_;
+    std::vector<cm::Breakpoint> rows_;
+    bool updating_ = false;
+};
+
+// Résultat d'une trace : instructions exécutées et registres avant chacune.
+class TraceDialog : public QDialog {
+    Q_OBJECT
+public:
+    TraceDialog(cm::Process& proc, cm::SymbolTable* symbols, std::vector<cm::TraceEntry> log, QWidget* parent = nullptr);
+
+signals:
+    void showDisassembly(uint64_t address);
+
+private:
+    cm::Process& proc_;
+    std::vector<cm::TraceEntry> log_;
+    QTableWidget* table_;
+    QPlainTextEdit* regs_;
+};

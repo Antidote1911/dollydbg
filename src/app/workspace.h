@@ -1,0 +1,198 @@
+// Session de travail : processus ouvert, débogueur, symboles et table de triche, partagés par tous les outils.
+// Les outils ne se parlent pas directement : ils passent par ces signaux (aller au code, aux données…).
+#pragma once
+
+#include "debugger.hpp"
+#include "sourcelines.hpp"
+#include "types.hpp"
+
+#include "process.hpp"
+
+#include <QFuture>
+#include <QList>
+#include <QMap>
+#include <QObject>
+#include <QString>
+
+#include <atomic>
+#include <functional>
+#include <map>
+#include <memory>
+#include <optional>
+#include <vector>
+
+namespace cm {
+class ModuleAnalysis;
+class SymbolTable;
+} // namespace cm
+class CheatTableModel;
+
+class Workspace : public QObject {
+    Q_OBJECT
+public:
+    explicit Workspace(QObject* parent = nullptr);
+    ~Workspace() override;
+
+    cm::Process& process() { return *proc_; }
+    cm::SymbolTable* symbols() { return symbols_.get(); }
+    // Lignes de code source (DWARF) des modules qui en ont.
+    cm::SourceLines* sources() { return sources_.get(); }
+    // Table de triche : valeurs, scripts, groupes, commentaires et marque-pages du code.
+    CheatTableModel* table() { return table_; }
+    // Le moteur de débogage (créé à la demande ; attaché ou non).
+    cm::DebugSession* debugger();
+    // La prochaine pause du débogueur vient d'un outil : elle ne fait pas afficher le CPU.
+    void expectSilentPause() { ++silentPauses_; }
+    // Point d'arrêt traité par un outil (script Lua) : vrai = le programme reprend aussitôt, sans arrêt visible.
+    using BreakHandler = std::function<bool(const cm::StopEvent&)>;
+    void setBreakHandler(const void* owner, BreakHandler handler);
+
+    bool isOpen() const;
+    bool attached() const;
+    bool stopped() const;
+    QString processLabel() const;
+
+    // Ouvre un processus (sans l'arrêter) ; 'debug' : y attache aussi le débogueur.
+    bool openProcess(uint32_t pid, bool debug, QString* error);
+    // Démarre un programme sous le débogueur, arrêté à son point d'entrée.
+    bool launch(const QString& path, QString* error);
+    bool attach(QString* error);
+    void detach();
+    void closeProcess(const QString& reason = {});
+
+    // Adresse de la première instruction intéressante (rip si arrêté, sinon début du module principal).
+    uint64_t defaultCodeAddress() const;
+
+    // Points d'arrêt (affiche les erreurs dans le journal et renvoie faux).
+    bool toggleBreakpoint(uint64_t address);
+    bool addBreakpoint(uint64_t address, cm::WatchKind kind, int length, bool hardware);
+
+    void log(const QString& message);
+    // Erreur à montrer à l'utilisateur (boîte de dialogue de la fenêtre principale).
+    void error(const QString& message) { if (!message.isEmpty()) emit errorOccurred(message); }
+
+    // Table de triche.
+    void addEntry(const QString& description, const QString& address, cm::ValueType type, int length = 0,
+                  cm::Sign sign = cm::Sign::Default);
+    void addScript(const QString& description, const QString& script);
+    // Thread ou registres changés pendant un arrêt : les vues relisent l'état.
+    void refreshStopState() { emit stopStateChanged(false); }
+
+    // ---------------------------------------------------------------- session du programme
+    // Commentaires, marque-pages, étiquettes, points d'arrêt et patchs, enregistrés par programme
+    // (chemin de l'exécutable) : chargés à l'ouverture, enregistrés à la fermeture. Les adresses y sont
+    // des expressions "module"+décalage, valables d'une exécution à l'autre.
+    QString addressExpression(uint64_t address) const;
+    std::optional<uint64_t> resolve(const QString& expression) const;
+    QString sessionPath() const { return sessionPath_; }
+    bool saveSession(QString* error = nullptr);
+
+    // Patchs manuels appliqués (adresse -> octets d'origine), partagés avec le désassembleur.
+    std::map<uint64_t, std::vector<uint8_t>>* patches() { return &patches_; }
+    // Patchs enregistrés dans la session mais pas (encore) appliqués.
+    struct SavedPatch {
+        QString address;
+        QByteArray original, patched;
+    };
+    const QList<SavedPatch>& savedPatches() const { return savedPatches_; }
+    bool applySavedPatch(int index, QString* error);
+    void forgetSavedPatch(int index);
+    bool restorePatch(uint64_t address, QString* error); // remet le code d'origine
+    void notifyPatchesChanged() { emit patchesChanged(); }
+
+    // Étiquettes de l'utilisateur (noms d'adresses), visibles partout où un symbole l'est.
+    void setLabel(uint64_t address, const QString& name); // vide : supprime
+    QString labelAt(uint64_t address) const;
+    const QMap<QString, QString>& labels() const { return labels_; }
+
+    // Réglages des signaux et exceptions (enregistrés dans les préférences) appliqués au moteur.
+    void applySignalPolicies();
+
+    // ---------------------------------------------------------------- analyse statique
+    // Analyse du module qui contient 'address' si elle est prête (nul sinon). Le module principal est
+    // analysé à l'ouverture ; les autres à la demande (analyze).
+    std::shared_ptr<const cm::ModuleAnalysis> analysis(uint64_t address) const;
+    // Lance l'analyse du module qui contient 'address' (sans effet si elle est faite ou en cours).
+    // 'force' : la refait (code modifié, module rechargé).
+    void analyze(uint64_t address, bool force = false);
+    bool analyzing() const { return !analysisJobs_.isEmpty(); }
+    QList<std::shared_ptr<const cm::ModuleAnalysis>> analyses() const;
+
+    // Liste de résultats (références, accès à un champ, recherche) montrée dans l'outil « Résultats ».
+    struct ResultRow {
+        uint64_t address = 0;
+        QString kind; // lecture, écriture, appel…
+    };
+    void showResults(const QString& title, const QList<ResultRow>& rows);
+
+    // Instruction sélectionnée dans le désassembleur (« Exécuter jusqu'au curseur », « Placer rip ici »).
+    uint64_t codeCursor() const { return codeCursor_; }
+    void setCodeCursor(uint64_t address) { codeCursor_ = address; }
+
+signals:
+    void processChanged();       // ouvert, fermé ou terminé
+    void debugStateChanged();    // attaché, détaché, en cours, arrêté
+    void debugEvent(const cm::StopEvent& e);
+    // État d'arrêt à relire (registres, pile, instruction courante). newStop : nouvel arrêt (les
+    // registres modifiés depuis l'arrêt précédent sont signalés) ; faux après un changement de thread
+    // ou de registre.
+    void stopStateChanged(bool newStop);
+    void breakpointsChanged();
+    void codeRequested(uint64_t address);   // montrer cette adresse dans le désassembleur
+    void dataRequested(uint64_t address);   // montrer cette adresse dans la vue hexa
+    void registersSeen(uint64_t ip, const cm::CpuRegisters& regs);
+    void logMessage(const QString& message);
+    void errorOccurred(const QString& message);
+    // Le processus va être fermé : les recherches en cours doivent s'arrêter (le processus est encore ouvert).
+    void aboutToCloseProcess();
+    void entryAdded(int row);
+    // Demandes d'ouverture d'outils en fenêtre (traitées par la fenêtre principale).
+    void watchRequested(uint64_t address, int size, cm::WatchKind kind);
+    void dissectRequested(const QString& expression);
+    void pointerScanRequested(uint64_t target);
+    // Suivre une valeur dans l'outil Historique (type : cm::ValueType, sign : cm::Sign).
+    void graphRequested(uint64_t address); // graphe de la fonction qui contient cette adresse
+    void historyRequested(const QString& description, const QString& address, int type, int sign);
+    void patchesChanged();
+    void labelsChanged();
+    void analysisStarted(const QString& module);
+    void analysisFinished(uint64_t moduleBase); // prête (ou abandonnée) : les vues se redessinent
+    void resultsReady(const QString& title, const QList<Workspace::ResultRow>& rows);
+
+private:
+    void onEvent(const cm::StopEvent& e);
+    void loadSession();
+    void snapshotModules();
+    void snapshotBreakpoints();
+    void restoreBreakpoints();
+    void applyLabels();
+    struct SavedBreakpoint {
+        QString address;
+        int kind = 0, length = 1, action = 0;
+        bool hardware = false, enabled = true;
+        QString condition, assignments;
+    };
+    QString sessionPath_;
+    std::vector<cm::ModuleInfo> modules_; // dernière liste connue (le processus terminé n'en a plus)
+    std::map<uint64_t, std::vector<uint8_t>> patches_;
+    QList<SavedPatch> savedPatches_;
+    QMap<QString, QString> labels_; // expression -> nom
+    QList<SavedBreakpoint> breakpoints_; // points d'arrêt de la session (dernier relevé)
+    QList<SavedBreakpoint> pendingBreakpoints_; // à poser quand le débogueur est attaché / le module chargé
+    void cancelAnalyses();
+    std::map<uint64_t, std::shared_ptr<const cm::ModuleAnalysis>> analyses_; // base du module -> analyse
+    QMap<uint64_t, QFuture<void>> analysisJobs_;
+    std::shared_ptr<std::atomic<bool>> analysisCancel_ = std::make_shared<std::atomic<bool>>(false);
+    std::unique_ptr<cm::Process> proc_;
+    std::unique_ptr<cm::SymbolTable> symbols_;
+    std::unique_ptr<cm::SourceLines> sources_;
+    std::unique_ptr<cm::DebugSession> debugger_;
+    CheatTableModel* table_;
+    uint32_t launchedPid_ = 0;
+    uint64_t codeCursor_ = 0;
+    // État vu au dernier relevé : les commandes (continuer, pas…) sont asynchrones et un départ en
+    // exécution n'est pas un événement du moteur. Un minuteur signale chaque changement.
+    bool seenAttached_ = false, seenStopped_ = false;
+    int silentPauses_ = 0;
+    std::map<const void*, BreakHandler> breakHandlers_;
+};
