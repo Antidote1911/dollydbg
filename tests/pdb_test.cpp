@@ -2,6 +2,7 @@
 //   pdb_test <testgame.exe> <testgame.pdb> [wine [testgame32.exe]]
 // Sans « wine » : lecture du fichier seulement. Avec : le programme est lancé sous Wine et ses symboles
 // et lignes sont lus dans le processus (PDB trouvé à côté du module, identifiant vérifié).
+#include "callstack.hpp"
 #include "debugger.hpp"
 #include "disasm.hpp"
 #include "pdb.hpp"
@@ -207,6 +208,34 @@ int main(int argc, char** argv)
                     auto ins = tally ? disassembleOne(proc3, *tally) : std::nullopt;
                     CHECK(ins && ins->mnemonic == "mov"); // mov eax, dword ptr [esp + 4] (32 bits)
                     if (ins) std::printf("   tally : %s %s\n", ins->mnemonic.c_str(), ins->operands.c_str());
+                }
+                // En pause pendant le Sleep du jeu : arrêté dans le code 64 bits de Wine. Les registres sont
+                // 64 bits et la pile d'appels traverse le passage 32 → 64 bits jusqu'au code du .exe.
+                dbg.resume();
+                std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+                dbg.pause();
+                auto p = next(10);
+                CHECK(p.has_value());
+                auto r = p ? dbg.registers(dbg.currentThread()) : std::nullopt;
+                CHECK(r.has_value());
+                if (r && mod) {
+                    CHECK(registersAre64(proc3, *r));
+                    SymbolTable st(proc3);
+                    const auto frames = callStack(proc3, &st, *r);
+                    size_t transition = frames.size();
+                    for (size_t i = 0; i < frames.size(); ++i)
+                        if (frames[i].wow64Transition) transition = i;
+                    CHECK(transition < frames.size());
+                    bool inExe = false;
+                    for (size_t i = transition; i < frames.size(); ++i) {
+                        const auto& f = frames[i];
+                        if (f.address >= mod->base && f.address < mod->base + mod->size) inExe = true;
+                        if (i < transition + 8)
+                            std::printf("   %s%s %s\n", f.wow64Transition ? "=> " : "   ", f.confirmed ? "✓" : "?",
+                                        proc3.describeAddress(f.address).c_str());
+                    }
+                    if (transition < frames.size()) CHECK(!proc3.codeIs64(frames[transition].address)); // eip : code 32 bits
+                    CHECK(inExe); // la pile 32 bits remonte jusqu'au .exe
                 }
             }
             dbg.detach();

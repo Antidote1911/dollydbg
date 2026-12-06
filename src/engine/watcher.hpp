@@ -22,6 +22,8 @@ struct CpuRegisters {
     uint64_t rax = 0, rbx = 0, rcx = 0, rdx = 0, rsi = 0, rdi = 0, rbp = 0, rsp = 0;
     uint64_t r8 = 0, r9 = 0, r10 = 0, r11 = 0, r12 = 0, r13 = 0, r14 = 0, r15 = 0;
     uint64_t rip = 0, rflags = 0;
+    // Segment de code (0x33 : 64 bits, 0x23 : 32 bits sous WoW64) et bases fs / gs (TEB sous Wine). Linux seulement.
+    uint64_t cs = 0, fsBase = 0, gsBase = 0;
     std::string toString(bool is64) const;
 };
 

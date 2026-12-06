@@ -1,6 +1,7 @@
 // Repris de CheatMagic (licence MIT).
 #include "debuggerpanels.h"
 
+#include "callstack.hpp"
 #include "disasm.hpp"
 #include "expression.hpp"
 #include "process.hpp"
@@ -171,7 +172,7 @@ void RegistersPanel::refresh(bool newStop)
     if (it == shown_.end()) return;
     const CpuRegisters& r = it->second;
     const CpuRegisters* prev = previous_.count(cur) ? &previous_[cur] : nullptr;
-    const bool is64 = proc_.is64Bit();
+    const bool is64 = registersAre64(proc_, r); // programme 32 bits arrêté dans du code 64 bits (WoW64) : 64 bits
     const int width = is64 ? 16 : 8;
     int row = 0;
     table_->setRowCount(0);
@@ -220,7 +221,7 @@ void RegistersPanel::edit(int row)
     bool ok = false;
     QString text = QInputDialog::getText(this, tr("Modifier un registre"),
                                          tr("Nouvelle valeur de %1 (hexadécimal, #10 = décimal) :")
-                                             .arg(QString::fromLatin1(proc_.is64Bit() ? def.n64 : def.n32)),
+                                             .arg(QString::fromLatin1(registersAre64(proc_, *regs) ? def.n64 : def.n32)),
                                          QLineEdit::Normal, table_->item(row, 1)->text(), &ok);
     if (!ok) return;
     std::string err;
@@ -276,9 +277,9 @@ StackPanel::StackPanel(Process& proc, SymbolTable* symbols, QWidget* parent) : Q
 
 void StackPanel::clear() { table_->setRowCount(0); }
 
-void StackPanel::showStack(uint64_t rsp)
+void StackPanel::showStack(uint64_t rsp, bool is64)
 {
-    const size_t ps = proc_.pointerSize();
+    const size_t ps = is64 ? 8 : 4;
     const int rows = 64;
     std::vector<uint8_t> buf(ps * rows);
     const size_t got = proc_.read(rsp, buf.data(), buf.size());
@@ -287,8 +288,8 @@ void StackPanel::showStack(uint64_t rsp)
         uint64_t v = 0;
         std::memcpy(&v, buf.data() + static_cast<size_t>(i) * ps, ps);
         table_->insertRow(i);
-        const QString off = i ? QStringLiteral("%1+%2").arg(proc_.is64Bit() ? "RSP" : "ESP").arg(i * ps, 0, 16).toUpper()
-                              : QString::fromLatin1(proc_.is64Bit() ? "RSP" : "ESP");
+        const QString off = i ? QStringLiteral("%1+%2").arg(is64 ? "RSP" : "ESP").arg(i * ps, 0, 16).toUpper()
+                              : QString::fromLatin1(is64 ? "RSP" : "ESP");
         setCell(table_, i, 0, off);
         table_->item(i, 0)->setData(Qt::UserRole, QVariant::fromValue<qulonglong>(rsp + static_cast<uint64_t>(i) * ps));
         table_->item(i, 0)->setToolTip(QString::fromStdString(hexAddress(rsp + static_cast<uint64_t>(i) * ps)));

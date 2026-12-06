@@ -39,8 +39,12 @@ Ce qui reste de la feuille de route et des manques relevés en construisant la t
       (start.exe, double fork) ; la session suit les processus créés par Wine et bascule sur celui qui exécute le
       .exe. Détection déterministe (PTRACE_SYSCALL jusqu'au prctl(PR_SET_NAME) de Wine, avant le point d'entrée).
       Désassemblage 32 ou 64 bits selon le module (Process::codeIs64), registres et pile en 32 bits.
-- [ ] **WoW64, suite** : arrêté dans le code 64 bits de Wine (ntdll.so, wow64), les registres restent affichés en
-      32 bits et la pile d'appels ne traverse pas la frontière 32/64 bits. Ancien WoW64 (wine32 séparé) non essayé.
+- [x] **WoW64, suite** : arrêté dans le code 64 bits de Wine (ntdll.so, libc…), un programme 32 bits a ses
+      registres et sa pile affichés en 64 bits (segment de code du thread), et la pile d'appels traverse le passage
+      32 → 64 bits grâce au contexte 32 bits sauvegardé dans la zone WOW64_CPURESERVED du TEB 64 bits (testé :
+      pause pendant un Sleep, remontée jusqu'au code du .exe).
+- [ ] **Ancien WoW64** (wine32 séparé, processus 32 bits Linux) : non essayé, Wine n'est installé ici qu'en nouveau
+      WoW64.
 - [x] **Greffons sous Windows** : essayés avec l'archive Windows de la release v0.2.0 lancée sous Wine — le greffon
       d'exemple est chargé (Aide › Greffons) et son panneau fonctionne. Même essai pour le moteur de débogage Windows
       (Debug API) : lancement de testgame.exe, symboles et lignes PDB, point d'arrêt, pile d'appels. Reste à essayer

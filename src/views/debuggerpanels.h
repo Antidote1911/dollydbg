@@ -51,7 +51,7 @@ class StackPanel : public QWidget {
     Q_OBJECT
 public:
     StackPanel(cm::Process& proc, cm::SymbolTable* symbols, QWidget* parent = nullptr);
-    void showStack(uint64_t rsp);
+    void showStack(uint64_t rsp, bool is64); // is64 : taille des mots (pile 64 bits même sous WoW64)
     void clear();
 
 signals:

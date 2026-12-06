@@ -928,3 +928,4 @@
 {"Script de démarrage exécuté : %1", "Startup script run: %1"},
 {"Script de démarrage en erreur : %1 (voir la console Lua)", "Startup script failed: %1 (see the Lua console)"},
 {"Exécute le script Lua <fichier> au démarrage (option répétable).", "Run the Lua script <file> at startup (can be repeated)."},
+{"(code 32 bits, avant le passage en 64 bits)", "(32-bit code, before the switch to 64-bit)"},

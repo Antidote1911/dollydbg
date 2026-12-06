@@ -1300,8 +1300,8 @@ void clearDr6(pid_t tid) { ::ptrace(PTRACE_POKEUSER, tid, drAddr(6), nullptr); }
 
 CpuRegisters DebugSession::Impl::toRegs(const user_regs_struct& r) const
 {
-    return CpuRegisters{r.rax, r.rbx, r.rcx, r.rdx, r.rsi, r.rdi, r.rbp, r.rsp, r.r8, r.r9,
-                        r.r10, r.r11, r.r12, r.r13, r.r14, r.r15, r.rip, r.eflags};
+    return CpuRegisters{r.rax, r.rbx, r.rcx, r.rdx, r.rsi, r.rdi, r.rbp, r.rsp, r.r8, r.r9, r.r10,
+                        r.r11, r.r12, r.r13, r.r14, r.r15, r.rip, r.eflags, r.cs, r.fs_base, r.gs_base};
 }
 
 bool DebugSession::Impl::platformAttach(std::string* error)

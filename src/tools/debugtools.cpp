@@ -108,7 +108,7 @@ QWidget* createStackTool(Workspace& ws)
     QObject::connect(&ws, &Workspace::stopStateChanged, p, [p, &ws] {
         if (ws.stopped())
             if (auto r = ws.debugger()->registers(ws.debugger()->currentThread())) {
-                p->showStack(r->rsp);
+                p->showStack(r->rsp, registersAre64(ws.process(), *r));
                 return;
             }
         p->clear();
@@ -222,7 +222,10 @@ QWidget* createCallStackTool(Workspace& ws)
             t->setItem(row, 1, item(QString::fromStdString(hexAddress(f.address)), f.confirmed ? theme::code::Address : c));
             t->setItem(row, 2, item(describeValue(ws.process(), ws.symbols(), f.address), c));
             t->setItem(row, 3, item(f.callSite ? QString::fromStdString(ws.process().describeAddress(f.callSite)) : QString(), c));
-            t->setItem(row, 4, item(f.stackSlot ? QString::fromStdString(hexAddress(f.stackSlot)) : QObject::tr("(rip)"), c));
+            t->setItem(row, 4, item(f.stackSlot          ? QString::fromStdString(hexAddress(f.stackSlot))
+                                    : f.wow64Transition ? QObject::tr("(code 32 bits, avant le passage en 64 bits)")
+                                                        : QObject::tr("(rip)"),
+                                    f.wow64Transition ? theme::code::Call : c));
             ++shown;
         }
         info->setText(QObject::tr("Thread %1 : %2 cadre(s) confirmé(s), %3 probable(s).")
