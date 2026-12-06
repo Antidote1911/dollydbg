@@ -1,4 +1,4 @@
-// CheatMagic - types de valeurs, encodage/décodage, motifs d'octets.
+// DollyDbg - types de valeurs, encodage/décodage, motifs d'octets.
 #pragma once
 
 #include <cstddef>

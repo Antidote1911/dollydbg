@@ -1,8 +1,9 @@
 // Tests de la lecture des PDB : testgame.exe compilé par clang (CodeView) avec son PDB.
-//   pdb_test <testgame.exe> <testgame.pdb> [wine]
+//   pdb_test <testgame.exe> <testgame.pdb> [wine [testgame32.exe]]
 // Sans « wine » : lecture du fichier seulement. Avec : le programme est lancé sous Wine et ses symboles
 // et lignes sont lus dans le processus (PDB trouvé à côté du module, identifiant vérifié).
 #include "debugger.hpp"
+#include "disasm.hpp"
 #include "pdb.hpp"
 #include "process.hpp"
 #include "sourcelines.hpp"
@@ -148,6 +149,70 @@ int main(int argc, char** argv)
             dbg.detach();
             ::kill(static_cast<pid_t>(pid), SIGKILL);
             ::waitpid(static_cast<pid_t>(pid), nullptr, 0);
+        }
+    }
+
+    if (wine && argc > 4) {
+        // Programme 32 bits : Wine le relance dans un nouveau processus (start.exe) ; la session le suit.
+        std::printf("== programme 32 bits sous Wine\n");
+        const std::string exe32 = argv[4];
+        Process proc3;
+        DebugSession dbg(proc3);
+        std::mutex m;
+        std::condition_variable cv;
+        std::vector<StopEvent> events;
+        dbg.setListener([&](const StopEvent& e) {
+            std::lock_guard lock(m);
+            events.push_back(e);
+            cv.notify_all();
+        });
+        auto next = [&](int seconds) -> std::optional<StopEvent> {
+            std::unique_lock lock(m);
+            if (!cv.wait_for(lock, std::chrono::seconds(seconds), [&] { return !events.empty(); })) return std::nullopt;
+            auto e = events.front();
+            events.erase(events.begin());
+            return e;
+        };
+        const size_t slash = exe32.find_last_of('/');
+        const uint32_t launched = dbg.launch(exe32, slash == std::string::npos ? "." : exe32.substr(0, slash), &err);
+        CHECK(launched != 0);
+        uint32_t followed = 0;
+        if (launched) {
+            CHECK(proc3.open(launched));
+            dbg.runToEntry();
+            auto e = next(60);
+            CHECK(e && e->reason == StopReason::NewProcess && e->threadId != launched);
+            if (e && e->reason == StopReason::NewProcess) {
+                followed = e->threadId;
+                proc3.close();
+                CHECK(proc3.open(followed));
+                CHECK(!proc3.is64Bit());
+                dbg.runToEntry();
+                e = next(30);
+                auto mod = proc3.findModule("testgame.exe");
+                CHECK(mod.has_value());
+                uint32_t lfanew = 0, rva = 0;
+                if (mod) {
+                    proc3.readExact(mod->base + 0x3C, &lfanew, 4);
+                    proc3.readExact(mod->base + lfanew + 24 + 16, &rva, 4);
+                }
+                CHECK(e && mod && e->address == mod->base + rva);
+                if (mod) {
+                    CHECK(!proc3.codeIs64(mod->base + rva)); // code du .exe : 32 bits
+                    auto ntdll = proc3.findModule("ntdll.so");
+                    if (ntdll) CHECK(proc3.codeIs64(ntdll->base)); // bibliothèque Linux de Wine : 64 bits
+                    SymbolTable st(proc3);
+                    auto tally = st.addressOf("tally");
+                    CHECK(tally.has_value());
+                    auto ins = tally ? disassembleOne(proc3, *tally) : std::nullopt;
+                    CHECK(ins && ins->mnemonic == "mov"); // mov eax, dword ptr [esp + 4] (32 bits)
+                    if (ins) std::printf("   tally : %s %s\n", ins->mnemonic.c_str(), ins->operands.c_str());
+                }
+            }
+            dbg.detach();
+            if (followed) ::kill(static_cast<pid_t>(followed), SIGKILL);
+            ::kill(static_cast<pid_t>(launched), SIGKILL);
+            ::waitpid(static_cast<pid_t>(launched), nullptr, 0);
         }
     }
     std::printf(failures ? "ÉCHECS : %d\n" : "OK\n", failures);

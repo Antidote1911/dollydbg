@@ -1,4 +1,4 @@
-# Moteur (issu de CheatMagic, intégré à Dollydebug) : processus, débogueur, symboles, désassembleur,
+# Moteur (issu de CheatMagic, intégré à DollyDbg) : processus, débogueur, symboles, désassembleur,
 # assembleur, recherche de valeurs et de pointeurs, scripts, speedhack, trainers. Sans Qt.
 set(ENGINE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/src/engine)
 
@@ -40,7 +40,7 @@ else()
 endif()
 
 # Désassembleur et débogueur (Capstone).
-if(DOLLYDEBUG_BUILD_GUI OR DOLLYDEBUG_BUILD_TESTS)
+if(DOLLYDBG_BUILD_GUI OR DOLLYDBG_BUILD_TESTS)
     add_library(cmdisasm STATIC ${ENGINE_DIR}/disasm.cpp ${ENGINE_DIR}/debugger.cpp ${ENGINE_DIR}/callstack.cpp
                 ${ENGINE_DIR}/analysis.cpp)
     target_link_libraries(cmdisasm PUBLIC cmcore)

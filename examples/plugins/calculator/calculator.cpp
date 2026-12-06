@@ -2,8 +2,8 @@
 // symbole, Game::update…) et montre le résultat en hexadécimal, décimal signé et non signé, flottant,
 // et ce qui se trouve à cette adresse. Boutons : montrer dans le CPU ou dans l'hexa.
 //
-// Construit avec Dollydebug par dollydebug_add_plugin() (CMakeLists.txt) ; placé dans build/plugins.
-#include "dollydebugplugin.h"
+// Construit avec DollyDbg par dollydbg_add_plugin() (CMakeLists.txt) ; placé dans build/plugins.
+#include "dollydbgplugin.h"
 #include "expression.hpp"
 #include "process.hpp"
 #include "symbols.hpp"
@@ -99,10 +99,10 @@ private:
 
 } // namespace
 
-class CalculatorPlugin : public QObject, public DollydebugPlugin {
+class CalculatorPlugin : public QObject, public DollyDbgPlugin {
     Q_OBJECT
-    Q_PLUGIN_METADATA(IID DollydebugPlugin_iid)
-    Q_INTERFACES(DollydebugPlugin)
+    Q_PLUGIN_METADATA(IID DollyDbgPlugin_iid)
+    Q_INTERFACES(DollyDbgPlugin)
 
 public:
     QString name() const override { return QStringLiteral("Calculatrice"); }

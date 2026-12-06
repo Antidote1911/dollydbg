@@ -81,7 +81,7 @@ std::string speedhackLibraryPath()
 #else
     std::error_code ec;
     const auto exeDir = std::filesystem::read_symlink("/proc/self/exe", ec).parent_path();
-    for (auto p : {exeDir / kLibName, exeDir / "../lib/dollydebug" / kLibName, std::filesystem::path("/usr/lib/dollydebug") / kLibName})
+    for (auto p : {exeDir / kLibName, exeDir / "../lib/dollydbg" / kLibName, std::filesystem::path("/usr/lib/dollydbg") / kLibName})
         if (std::filesystem::exists(p, ec)) return std::filesystem::weakly_canonical(p, ec).string();
     return {};
 #endif
@@ -103,7 +103,7 @@ bool speedhackInject(Process& proc, std::string* error)
     if (speedhackLoaded(proc)) return true;
     if (!proc.is64Bit()) return fail(T("Speedhack : jeux Linux 64 bits uniquement (pas les jeux 32 bits ni Wine)."));
     const std::string lib = speedhackLibraryPath();
-    if (lib.empty()) return fail(T("Bibliothèque libcmspeed.so introuvable à côté de Dollydebug."));
+    if (lib.empty()) return fail(T("Bibliothèque libcmspeed.so introuvable à côté de DollyDbg."));
     // dlopen de la libc du jeu (glibc ≥ 2.34 l'exporte ; avant, __libc_dlopen_mode).
     std::optional<uint64_t> dl;
     bool libcMode = false;

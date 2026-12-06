@@ -54,7 +54,7 @@ NtProcFn ntFunc(const char* name)
 std::string permissionHint()
 {
     return T("Impossible d'ouvrir le processus.\n"
-           "Lancez Dollydebug en tant qu'administrateur (clic droit > Exécuter en tant qu'administrateur).\n"
+           "Lancez DollyDbg en tant qu'administrateur (clic droit > Exécuter en tant qu'administrateur).\n"
            "Certains jeux protégés par un anti-triche bloquent l'accès.");
 }
 

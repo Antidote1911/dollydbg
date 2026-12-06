@@ -54,7 +54,7 @@ void setupScrollBar(QAbstractScrollArea* area, const std::function<void(int)>& s
 
 QString addrText(const Process& proc, uint64_t a)
 {
-    return QString::fromStdString(hexAddress(a)).rightJustified(proc.is64Bit() ? 12 : 8, '0');
+    return QString::fromStdString(hexAddress(a)).rightJustified(proc.addressDigits(), '0');
 }
 } // namespace
 
@@ -105,7 +105,7 @@ void HexView::paintEvent(QPaintEvent*)
     lineH_ = fm.height();
     p.fillRect(viewport()->rect(), palette().base());
     const int rows = visibleRows() + 1;
-    const int addrChars = proc_.is64Bit() ? 12 : 8;
+    const int addrChars = proc_.addressDigits();
     const int hexX = (addrChars + 2) * charW_;
     const int asciiX = hexX + (kBytesPerRow * 3 + 1) * charW_;
     std::vector<uint8_t> buf(static_cast<size_t>(rows * kBytesPerRow));
@@ -198,7 +198,7 @@ void HexView::keyPressEvent(QKeyEvent* e)
 
 void HexView::mousePressEvent(QMouseEvent* e)
 {
-    const int addrChars = proc_.is64Bit() ? 12 : 8;
+    const int addrChars = proc_.addressDigits();
     const int hexX = (addrChars + 2) * charW_;
     const int asciiX = hexX + (kBytesPerRow * 3 + 1) * charW_;
     int row = static_cast<int>(e->position().y()) / std::max(1, lineH_);

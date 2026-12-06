@@ -44,7 +44,9 @@ Workspace::Workspace(QObject* parent)
     // Gels et valeurs de la table ; fin du processus détectée même sans débogueur.
     auto* freeze = new QTimer(this);
     connect(freeze, &QTimer::timeout, this, [this] {
-        if (proc_->isOpen() && !proc_->isAlive()) {
+        // Débogueur attaché : c'est lui qui signale la fin (le lancement d'un .exe passe par un processus qui
+        // se termine avant que la session ne suive celui qui exécute le .exe).
+        if (proc_->isOpen() && !proc_->isAlive() && !attached()) {
             closeProcess(tr("Le processus s'est terminé."));
             return;
         }
@@ -327,7 +329,27 @@ void Workspace::onEvent(const StopEvent& e)
             return;
         }
     }
+    if (e.reason == StopReason::NewProcess) {
+        // Programme Windows relancé par Wine dans un nouveau processus : la session le suit.
+        if (!e.message.empty()) log(QString::fromStdString(e.message));
+        proc_->close();
+        if (!proc_->open(e.threadId)) {
+            log(QString::fromStdString(proc_->lastError()));
+            return;
+        }
+        symbols_->clear();
+        sources_->clear();
+        table_->processChanged();
+        log(tr("Le processus exécute maintenant %1.").arg(processLabel()));
+        reportDebugInfo();
+        emit processChanged();
+        emit debugStateChanged();
+        if (auto m = proc_->findModule(proc_->name())) analyze(m->base);
+        debugger_->runToEntry();
+        return;
+    }
     switch (e.reason) {
+    case StopReason::NewProcess:
     case StopReason::Exited:
         emit debugEvent(e);
         emit stopStateChanged(true);
@@ -349,7 +371,9 @@ void Workspace::onEvent(const StopEvent& e)
     case StopReason::Pause:
     case StopReason::Step: break;
     }
-    // Modules chargés depuis (dlopen) : points d'arrêt et étiquettes de la session en attente.
+    // Modules chargés depuis (dlopen) : points d'arrêt et étiquettes de la session en attente. Liste relue à
+    // chaque arrêt : celle en cache (1 s) peut dater d'avant le chargement des DLL (arrêt au point d'entrée).
+    if (proc_->isOpen()) proc_->modules(true);
     snapshotModules();
     restoreBreakpoints();
     if (!labels_.isEmpty()) applyLabels();

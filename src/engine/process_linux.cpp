@@ -105,10 +105,10 @@ std::string permissionHint()
 {
     return T("Accès refusé à la mémoire du processus.\n"
            "Solutions :\n"
-           "  • lancer Dollydebug avec sudo ;\n"
-           "  • ou donner la capacité : sudo setcap cap_sys_ptrace=eip ./dollydebug ;\n"
+           "  • lancer DollyDbg avec sudo ;\n"
+           "  • ou donner la capacité : sudo setcap cap_sys_ptrace=eip ./dollydbg ;\n"
            "  • ou autoriser ptrace : echo 0 | sudo tee /proc/sys/kernel/yama/ptrace_scope ;\n"
-           "  • ou lancer le jeu depuis Dollydebug (Fichier > Lancer un programme).");
+           "  • ou lancer le jeu depuis DollyDbg (Fichier > Lancer un programme).");
 }
 
 std::vector<ProcessInfo> Process::enumerate()
@@ -158,6 +158,8 @@ bool Process::open(uint32_t pid)
 
     // Architecture : classe ELF de l'exécutable.
     d->is64 = true;
+    d->wineWow = false;
+    d->codeModeCache.clear();
     {
         std::ifstream f(dir + "/exe", std::ios::binary);
         char hdr[5] = {};
@@ -208,7 +210,10 @@ void Process::detectWineBitness()
             auto lfanew = readValue<uint32_t>(m->base + 0x3C);
             if (lfanew) {
                 auto machine = readValue<uint16_t>(m->base + *lfanew + 4);
-                if (machine && *machine == 0x14c) d->is64 = false;
+                if (machine && *machine == 0x14c) {
+                    d->is64 = false;
+                    d->wineWow = true; // processus Linux 64 bits (nouveau WoW64)
+                }
                 if (machine && *machine == 0x8664) d->is64 = true;
             }
         }
@@ -303,6 +308,7 @@ std::vector<ModuleInfo> Process::platformModules() const
     if (!d->pid) return mods;
     std::unordered_map<std::string, size_t> index;
     long last = -1;
+    bool lastWritable = false;
     for (auto& m : readMaps(d->pid)) {
         bool isFile = !m.path.empty() && m.path[0] == '/' && m.path.rfind("/dev/", 0) != 0;
         if (isFile) {
@@ -321,12 +327,16 @@ std::vector<ModuleInfo> Process::platformModules() const
                 if (m.end > mi.end()) mi.size = m.end - mi.base;
                 last = static_cast<long>(it->second);
             }
-        } else if (m.path.empty() && last >= 0 && mods[last].end() == m.start) {
-            // .bss anonyme qui suit directement le module : fait partie de ses données statiques.
+        } else if (m.path.empty() && last >= 0 && lastWritable && mods[last].end() == m.start && m.perms[0] == 'r' &&
+                   m.perms[1] == 'w') {
+            // .bss anonyme qui suit directement les données du module : fait partie de ses données statiques.
+            // Une seule zone : sous Wine, les réservations anonymes contiguës s'enchaînent sur des Mio.
             mods[last].size = m.end - mods[last].base;
+            last = -1;
         } else {
             last = -1;
         }
+        lastWritable = isFile && m.perms[1] == 'w';
     }
     return mods;
 }

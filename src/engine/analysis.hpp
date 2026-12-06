@@ -1,4 +1,4 @@
-// Dollydebug - analyse statique d'un module : un parcours complet de son code construit des index
+// DollyDbg - analyse statique d'un module : un parcours complet de son code construit des index
 // interrogés ensuite instantanément par l'interface.
 //
 //   - fonctions : symboles du module + destinations d'appels sans symbole (sub_XXXX), avec leur taille ;

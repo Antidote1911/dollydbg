@@ -30,6 +30,34 @@ uint32_t Process::pid() const { return d->pid; }
 const std::string& Process::name() const { return d->name; }
 const std::string& Process::path() const { return d->path; }
 bool Process::is64Bit() const { return d->is64; }
+
+int Process::addressDigits() const { return d->is64 || d->wineWow ? 12 : 8; }
+
+bool Process::codeIs64(uint64_t address) const
+{
+    if (!d->wineWow) return d->is64;
+    auto m = moduleAt(address);
+    if (!m) return false; // mémoire allouée par le programme : son code est en 32 bits
+    {
+        std::lock_guard lock(d->mtx);
+        if (auto it = d->codeModeCache.find(m->base); it != d->codeModeCache.end()) return it->second;
+    }
+    bool is64 = false;
+    uint8_t h[4] = {};
+    if (read(m->base, h, 4) == 4) {
+        if (h[0] == 0x7F && h[1] == 'E' && h[2] == 'L' && h[3] == 'F') is64 = true; // bibliothèque Linux de Wine
+        else if (h[0] == 'M' && h[1] == 'Z') {
+            uint8_t b[4] = {}, mach[2] = {};
+            if (read(m->base + 0x3C, b, 4) == 4) {
+                const uint32_t lfanew = uint32_t(b[0]) | uint32_t(b[1]) << 8 | uint32_t(b[2]) << 16 | uint32_t(b[3]) << 24;
+                if (read(m->base + lfanew + 4, mach, 2) == 2) is64 = (mach[0] | mach[1] << 8) == 0x8664;
+            }
+        }
+    }
+    std::lock_guard lock(d->mtx);
+    d->codeModeCache[m->base] = is64;
+    return is64;
+}
 bool Process::isSuspended() const { return d->suspended; }
 std::string Process::lastError() const
 {

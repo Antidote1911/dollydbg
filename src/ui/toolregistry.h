@@ -22,6 +22,6 @@ namespace tools {
 const QList<ToolInfo>& all();
 // Faux si l'identifiant existe déjà (l'outil est ignoré).
 bool add(ToolInfo info);
-// Outils fournis avec Dollydebug.
+// Outils fournis avec DollyDbg.
 void registerBuiltins();
 } // namespace tools

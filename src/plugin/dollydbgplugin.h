@@ -1,19 +1,19 @@
-// Dollydebug - interface des greffons.
+// DollyDbg - interface des greffons.
 //
 // Un greffon est une bibliothèque partagée Qt (QPluginLoader) qui ajoute des outils : chacun devient un
 // panneau ancrable, présent dans le menu Affichage et utilisable sur toutes les pages, comme les outils
 // fournis. Le greffon reçoit l'espace de travail (Workspace) : processus, débogueur, symboles, analyse,
 // table de triche, journal et demandes de navigation (codeRequested, dataRequested…).
 //
-// Le greffon est compilé avec les en-têtes de la même version de Dollydebug et la même version de Qt :
+// Le greffon est compilé avec les en-têtes de la même version de DollyDbg et la même version de Qt :
 // il appelle directement les fonctions de l'application (ABI C++). Qt refuse de charger un greffon
-// construit avec une version de Qt incompatible ; Dollydebug refuse une version d'interface différente.
+// construit avec une version de Qt incompatible ; DollyDbg refuse une version d'interface différente.
 //
 // Emplacements cherchés, dans l'ordre :
-//   $DOLLYDEBUG_PLUGIN_PATH (dossiers séparés par « : », « ; » sous Windows)
-//   <données de l'application>/plugins      (~/.local/share/Dollydebug/Dollydebug/plugins sous Linux)
-//   <dossier de dollydebug>/plugins
-//   <dossier de dollydebug>/../lib/dollydebug/plugins
+//   $DOLLYDBG_PLUGIN_PATH (dossiers séparés par « : », « ; » sous Windows)
+//   <données de l'application>/plugins      (~/.local/share/DollyDbg/DollyDbg/plugins sous Linux)
+//   <dossier de dollydbg>/plugins
+//   <dossier de dollydbg>/../lib/dollydbg/plugins
 //
 // Exemple complet : examples/plugins/calculator.
 #pragma once
@@ -23,14 +23,14 @@
 #include <QString>
 #include <QtPlugin>
 
-// Version de l'interface : augmentée à chaque changement incompatible de DollydebugPlugin ou de ToolInfo.
-#define DOLLYDEBUG_PLUGIN_API 1
-#define DollydebugPlugin_iid "org.dollydebug.Plugin/1"
+// Version de l'interface : augmentée à chaque changement incompatible de DollyDbgPlugin ou de ToolInfo.
+#define DOLLYDBG_PLUGIN_API 1
+#define DollyDbgPlugin_iid "org.dollydbg.Plugin/1"
 
-class DollydebugPlugin {
+class DollyDbgPlugin {
 public:
-    virtual ~DollydebugPlugin() = default;
-    virtual int apiVersion() const { return DOLLYDEBUG_PLUGIN_API; }
+    virtual ~DollyDbgPlugin() = default;
+    virtual int apiVersion() const { return DOLLYDBG_PLUGIN_API; }
     virtual QString name() const = 0;
     virtual QString description() const = 0;
     virtual QString version() const { return QStringLiteral("1.0"); }
@@ -39,4 +39,4 @@ public:
     virtual void registerTools() = 0;
 };
 
-Q_DECLARE_INTERFACE(DollydebugPlugin, DollydebugPlugin_iid)
+Q_DECLARE_INTERFACE(DollyDbgPlugin, DollyDbgPlugin_iid)

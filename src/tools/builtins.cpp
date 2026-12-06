@@ -1,4 +1,4 @@
-// Outils fournis avec Dollydebug. Un nouvel outil = une entrée ici (et un panneau dans le menu Affichage).
+// Outils fournis avec DollyDbg. Un nouvel outil = une entrée ici (et un panneau dans le menu Affichage).
 #include "analysistools.h"
 #include "cheattools.h"
 #include "codetools.h"

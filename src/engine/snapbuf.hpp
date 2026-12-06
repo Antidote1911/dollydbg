@@ -42,7 +42,7 @@ public:
     bool onDisk() const { return mapped_; }
 
     // Dossier des fichiers temporaires (jamais un tmpfs, qui vit en RAM). Vide si aucun ne convient.
-    // Ordre : $CHEATMAGIC_TMPDIR, $XDG_CACHE_HOME/cheatmagic, ~/.cache/cheatmagic, /var/tmp ;
+    // Ordre : $DOLLYDBG_TMPDIR, $XDG_CACHE_HOME/dollydbg, ~/.cache/dollydbg, /var/tmp ;
     // sous Windows, le dossier temporaire de l'utilisateur.
     static std::string spillDirectory();
 

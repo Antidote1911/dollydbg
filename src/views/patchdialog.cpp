@@ -40,7 +40,7 @@ size_t decodedSize(const std::vector<Instruction>& v)
 
 PatchDialog::PatchDialog(Process& proc, uint64_t address, bool canApply, std::function<bool(uint64_t)> isPatched,
                          QWidget* parent)
-    : QDialog(parent), proc_(proc), at_(address), is64_(proc.is64Bit()), isPatched_(std::move(isPatched))
+    : QDialog(parent), proc_(proc), at_(address), is64_(proc.codeIs64(address)), isPatched_(std::move(isPatched))
 {
     setWindowTitle(tr("Modifier l'instruction"));
     resize(640, 0);

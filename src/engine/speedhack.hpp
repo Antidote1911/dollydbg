@@ -1,7 +1,7 @@
-// CheatMagic - speedhack : accélère ou ralentit le temps vu par le jeu (Linux 64 bits).
+// DollyDbg - speedhack : accélère ou ralentit le temps vu par le jeu (Linux 64 bits).
 //
 // La bibliothèque libcmspeed.so est chargée dans le jeu (LD_PRELOAD au lancement, ou appel distant à dlopen en
-// cours de partie) ; elle détourne clock_gettime et gettimeofday. CheatMagic règle la vitesse en écrivant sa
+// cours de partie) ; elle détourne clock_gettime et gettimeofday. DollyDbg règle la vitesse en écrivant sa
 // variable exportée cmspeed_speed.
 #pragma once
 
@@ -14,7 +14,7 @@ namespace cm {
 
 class Process;
 
-// Chemin de libcmspeed.so à côté de l'exécutable (ou ../lib/cheatmagic) ; vide si introuvable.
+// Chemin de libcmspeed.so à côté de l'exécutable (ou ../lib/dollydbg) ; vide si introuvable.
 std::string speedhackLibraryPath();
 // Vrai si la bibliothèque est chargée dans le jeu.
 bool speedhackLoaded(const Process& proc);

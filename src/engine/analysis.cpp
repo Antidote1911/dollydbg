@@ -375,7 +375,7 @@ std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* 
 {
     auto a = std::make_shared<ModuleAnalysis>();
     a->module = module;
-    const bool is64 = proc.is64Bit();
+    const bool is64 = proc.codeIs64(module.base); // programme 32 bits sous Wine : modules 32 et 64 bits
 
     // Zones exécutables et zones de données du module.
     std::vector<std::pair<uint64_t, uint64_t>> code, data;

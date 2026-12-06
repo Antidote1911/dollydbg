@@ -270,7 +270,7 @@ std::optional<std::string> injectionScript(const Process& proc, uint64_t address
         if (error) *error = e;
         return std::nullopt;
     };
-    if (!disassemblerAvailable()) return fail(T("Désassembleur indisponible (Dollydebug compilé sans Capstone)"));
+    if (!disassemblerAvailable()) return fail(T("Désassembleur indisponible (DollyDbg compilé sans Capstone)"));
     auto insns = disassemble(proc, address, 8);
     // Instructions recouvertes par le saut de 5 octets.
     std::vector<Instruction> stolen;
@@ -378,7 +378,7 @@ void sweepCode(const Process& proc, const std::string& module, const SweepOption
             if (got == 0) break;
             const bool last = a + got >= end;
             uint64_t next = a + got;
-            for (auto& ins : disassemble(buf.data(), got, a, proc.is64Bit(), ~size_t(0))) {
+            for (auto& ins : disassemble(buf.data(), got, a, proc.codeIs64(a), ~size_t(0))) {
                 // Une instruction près de la fin du morceau peut être coupée : elle sera relue au suivant.
                 if (!last && ins.address + kTail > a + got) {
                     next = ins.address;
@@ -398,7 +398,7 @@ std::vector<Instruction> disassemble(const Process& proc, uint64_t address, size
     std::vector<uint8_t> buf(maxCount * 16 + 16);
     size_t got = proc.read(address, buf.data(), buf.size());
     if (got == 0) return {};
-    return disassemble(buf.data(), got, address, proc.is64Bit(), maxCount);
+    return disassemble(buf.data(), got, address, proc.codeIs64(address), maxCount);
 }
 
 std::optional<Instruction> disassembleOne(const Process& proc, uint64_t address)
@@ -419,7 +419,7 @@ std::optional<Instruction> previousInstruction(const Process& proc, uint64_t add
     std::map<uint64_t, int> votes;
     std::map<uint64_t, Instruction> byAddr;
     for (size_t start = 0; start < kBack; ++start) {
-        auto ins = disassemble(buf + start, kBack - start, address - kBack + start, proc.is64Bit(), 64);
+        auto ins = disassemble(buf + start, kBack - start, address - kBack + start, proc.codeIs64(address), 64);
         uint64_t pos = address - kBack + start;
         const Instruction* last = nullptr;
         for (auto& i : ins) {

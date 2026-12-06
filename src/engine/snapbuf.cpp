@@ -44,7 +44,7 @@ std::string SnapBuf::spillDirectory()
     std::call_once(once, [] {
         wchar_t buf[MAX_PATH + 2];
         DWORD n = 0;
-        if (_wgetenv(L"CHEATMAGIC_TMPDIR")) n = GetFullPathNameW(_wgetenv(L"CHEATMAGIC_TMPDIR"), MAX_PATH, buf, nullptr);
+        if (_wgetenv(L"DOLLYDBG_TMPDIR")) n = GetFullPathNameW(_wgetenv(L"DOLLYDBG_TMPDIR"), MAX_PATH, buf, nullptr);
         if (n == 0 || n > MAX_PATH) n = GetTempPathW(MAX_PATH, buf);
         if (n == 0 || n > MAX_PATH) return;
         int len = WideCharToMultiByte(CP_UTF8, 0, buf, static_cast<int>(n), nullptr, 0, nullptr, nullptr);
@@ -92,9 +92,9 @@ std::string SnapBuf::spillDirectory()
     static std::string dir;
     std::call_once(once, [] {
         std::string candidates[4];
-        if (const char* e = std::getenv("CHEATMAGIC_TMPDIR"); e && *e) candidates[0] = e;
-        if (const char* e = std::getenv("XDG_CACHE_HOME"); e && *e) candidates[1] = std::string(e) + "/dollydebug";
-        if (const char* e = std::getenv("HOME"); e && *e) candidates[2] = std::string(e) + "/.cache/dollydebug";
+        if (const char* e = std::getenv("DOLLYDBG_TMPDIR"); e && *e) candidates[0] = e;
+        if (const char* e = std::getenv("XDG_CACHE_HOME"); e && *e) candidates[1] = std::string(e) + "/dollydbg";
+        if (const char* e = std::getenv("HOME"); e && *e) candidates[2] = std::string(e) + "/.cache/dollydbg";
         candidates[3] = "/var/tmp";
         for (auto& c : candidates) {
             if (c.empty()) continue;
@@ -114,7 +114,7 @@ static uint8_t* mapTemp(size_t size)
 {
     const std::string dir = SnapBuf::spillDirectory();
     if (dir.empty()) return nullptr;
-    // Fichier anonyme : il disparaît tout seul, même si CheatMagic plante.
+    // Fichier anonyme : il disparaît tout seul, même si DollyDbg plante.
     int fd = ::open(dir.c_str(), O_TMPFILE | O_RDWR | O_CLOEXEC, 0600);
     if (fd < 0) {
         std::string tmpl = dir + "/snapXXXXXX";

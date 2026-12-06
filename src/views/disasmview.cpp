@@ -56,7 +56,7 @@ void setupScrollBar(QAbstractScrollArea* area, const std::function<void(int)>& s
 
 QString addrText(const Process& proc, uint64_t a)
 {
-    return QString::fromStdString(hexAddress(a)).rightJustified(proc.is64Bit() ? 12 : 8, '0');
+    return QString::fromStdString(hexAddress(a)).rightJustified(proc.addressDigits(), '0');
 }
 } // namespace
 
@@ -283,7 +283,7 @@ QString DisasmView::autoComment(const Instruction& ins) const
     } else if (ins.mem.present) {
         auto it = lastRegs_.find(ins.address);
         if (it != lastRegs_.end())
-            if (auto ea = effectiveAddress(ins, it->second, proc_.is64Bit())) {
+            if (auto ea = effectiveAddress(ins, it->second, proc_.codeIs64(ins.address))) {
                 QString v = memoryValueText(proc_, symbols_, *ea, ins);
                 QString where = QString::fromStdString(proc_.describeAddress(*ea));
                 parts << (v.isEmpty() ? QStringLiteral("[%1]").arg(where) : QStringLiteral("[%1] = %2").arg(where, v));
@@ -403,7 +403,7 @@ void DisasmView::paintEvent(QPaintEvent*)
     }
     if (!disassemblerAvailable()) {
         p.setPen(Colors::Dim);
-        p.drawText(viewport()->rect(), Qt::AlignCenter, tr("Désassembleur indisponible (Dollydebug compilé sans Capstone)"));
+        p.drawText(viewport()->rect(), Qt::AlignCenter, tr("Désassembleur indisponible (DollyDbg compilé sans Capstone)"));
         return;
     }
     const int rows = visibleRows() + 1;

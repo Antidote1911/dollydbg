@@ -1,8 +1,8 @@
-/* CheatMagic - speedhack (Linux x86-64).
+/* DollyDbg - speedhack (Linux x86-64).
  *
  * Bibliothèque chargée dans le jeu (LD_PRELOAD au lancement, ou dlopen distant en cours de partie). Son
  * constructeur détourne clock_gettime et gettimeofday de la libc : le temps rendu au jeu s'écoule
- * 'cmspeed_speed' fois plus vite (ou moins vite). CheatMagic écrit directement cette variable dans la mémoire
+ * 'cmspeed_speed' fois plus vite (ou moins vite). DollyDbg écrit directement cette variable dans la mémoire
  * du jeu. Le temps reste continu quand la vitesse change, et ne recule jamais.
  */
 #define _GNU_SOURCE

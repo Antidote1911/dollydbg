@@ -1,4 +1,4 @@
-// CheatMagic - débogueur intégré : points d'arrêt, pas à pas, registres, trace.
+// DollyDbg - débogueur intégré : points d'arrêt, pas à pas, registres, trace.
 //
 // Une session par processus, seule propriétaire de l'attachement (ptrace sous Linux, API de débogage
 // sous Windows). Toutes les opérations de débogage passent par un fil dédié (ptrace exige que ce soit
@@ -48,7 +48,10 @@ struct Breakpoint {
     std::string assignments; // SetRegisters : « rax = 64; rcx = rcx + 1; rip = rip + 3 »
 };
 
-enum class StopReason : uint8_t { Breakpoint, Step, Pause, Trace, Exited, Detached, Signal };
+// NewProcess : le programme lancé a créé le processus qui exécute réellement le .exe (Wine, programme
+// 32 bits) ; la session le suit désormais (threadId : son PID). Le processus doit être rouvert avec ce PID,
+// puis runToEntry() rappelé pour s'arrêter au point d'entrée du .exe.
+enum class StopReason : uint8_t { Breakpoint, Step, Pause, Trace, Exited, Detached, Signal, NewProcess };
 
 struct StopEvent {
     StopReason reason = StopReason::Pause;

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=DollyDbg
+GenericName=Debugger
+GenericName[fr]=Débogueur
+Comment=x86 / x64 debugger with memory scanner and cheat tools
+Comment[fr]=Débogueur x86 / x64 avec recherche de valeurs et outils de triche
+Exec=dollydbg
+Icon=dollydbg
+Terminal=false
+Categories=Development;Debugger;
+Keywords=disassembler;ptrace;cheat;

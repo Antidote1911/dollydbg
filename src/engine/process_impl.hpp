@@ -6,6 +6,7 @@
 #include "process.hpp"
 
 #include <chrono>
+#include <map>
 #include <mutex>
 
 namespace cm {
@@ -27,6 +28,10 @@ struct Process::Impl {
     std::string name;
     std::string path;
     bool is64 = true;
+    // Linux : programme Windows 32 bits sous Wine (nouveau WoW64) : processus 64 bits qui exécute surtout du
+    // code 32 bits ; le mode du code dépend du module (voir codeIs64).
+    bool wineWow = false;
+    mutable std::map<uint64_t, bool> codeModeCache; // base de module → code 64 bits
     bool suspended = false;
     bool opened = false;
     // lastError peut être écrit (gel, scripts) pendant qu'un autre fil le lit.

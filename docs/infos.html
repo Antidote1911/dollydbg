@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Dollydebug — une table de triche pour Chenille Néon, pas à pas</title>
+<title>DollyDbg — une table de triche pour Chenille Néon, pas à pas</title>
 <style>
   :root {
     --window: #18181a; --panel: #212124; --panel-alt: #262629; --header: #2a2a2e; --raised: #333338;
@@ -82,7 +82,7 @@
 </head>
 <body>
 <header>
-  <div class="bar"><div class="logo">DOLLY<b>DEBUG</b></div><span>Pas à pas · table de triche pour Chenille Néon</span></div>
+  <div class="bar"><div class="logo">DOLLY<b>DBG</b></div><span>Pas à pas · table de triche pour Chenille Néon</span></div>
 </header>
 
 <div class="layout">
@@ -103,7 +103,7 @@
 
 <main>
 <h1>Une table de triche complète pour Chenille Néon</h1>
-<p class="lead">Ce guide reproduit dans Dollydebug la table <code>chenille-neon-claude.cmt</code>, construite sans lire le code
+<p class="lead">Ce guide reproduit dans DollyDbg la table <code>chenille-neon.cmt</code>, construite sans lire le code
 source du jeu : uniquement en observant la mémoire et le code machine. Chaque étape montre où cliquer et pourquoi.</p>
 
 <h2 id="but">Ce qu'on va obtenir</h2>
@@ -120,18 +120,18 @@ le jeu est chargé à une autre adresse (ASLR).</p>
 <p>Les décalages comme <code>chenille-neon+13EE78</code> ou <code>Game::update+3808</code> correspondent à la version du jeu
 utilisée pour ce guide. Si votre binaire est différent, ils changent : suivez la démarche, les captures montrent quoi chercher.</p></div>
 
-<h2 id="lancer"><span class="n">1</span>Lancer le jeu sous Dollydebug</h2>
+<h2 id="lancer"><span class="n">1</span>Lancer le jeu sous DollyDbg</h2>
 <ol>
   <li><span class="ui">Fichier › Lancer un programme…</span> (<kbd>Ctrl</kbd>+<kbd>L</kbd>) et choisir <code>chenille-neon</code>.
-      En ligne de commande : <code>dollydebug --run ./chenille-neon</code>.</li>
-  <li>Le jeu s'arrête sur son point d'entrée. Pendant ce temps, Dollydebug <strong>analyse le module</strong> :
+      En ligne de commande : <code>dollydbg --run ./chenille-neon</code>.</li>
+  <li>Le jeu s'arrête sur son point d'entrée. Pendant ce temps, DollyDbg <strong>analyse le module</strong> :
       fonctions, appels, accès aux champs, switchs, chaînes (une fraction de seconde).</li>
   <li>Appuyer sur <kbd>F9</kbd> (Continuer) : le jeu démarre.</li>
 </ol>
 <div class="card tip"><h4>Pourquoi lancer plutôt qu'attacher ?</h4>
 <p>Sous Linux, <code>ptrace_scope</code> vaut souvent 1 : on ne peut s'attacher qu'à ses propres processus enfants.
-Lancer le jeu depuis Dollydebug évite ce blocage. Pour un jeu déjà ouvert, <span class="ui">Fichier › Ouvrir un processus…</span>
-(<kbd>Ctrl</kbd>+<kbd>O</kbd>) fonctionne si <code>ptrace_scope</code> vaut 0 ou si Dollydebug a la capacité <code>cap_sys_ptrace</code>.</p></div>
+Lancer le jeu depuis DollyDbg évite ce blocage. Pour un jeu déjà ouvert, <span class="ui">Fichier › Ouvrir un processus…</span>
+(<kbd>Ctrl</kbd>+<kbd>O</kbd>) fonctionne si <code>ptrace_scope</code> vaut 0 ou si DollyDbg a la capacité <code>cap_sys_ptrace</code>.</p></div>
 <p>Les quatre pages sont en bas de la fenêtre : <span class="ui">Débogage</span>, <span class="ui">Mémoire</span>,
 <span class="ui">Triche</span> et <span class="ui">Analyse</span> (<kbd>Maj</kbd>+<kbd>1</kbd> à <kbd>4</kbd>).</p>
 
@@ -148,7 +148,7 @@ Lancer le jeu depuis Dollydebug évite ce blocage. Pour un jeu déjà ouvert, <s
 <code>r13</code> pointe sur cette structure (la partie en cours, <code>Game</code>).</p>
 
 <h3>Tous les accès à ce champ</h3>
-<p>Dans le CPU, clic droit sur l'instruction › <span class="ui">Accès au même champ (+0x190)</span>. Dollydebug liste
+<p>Dans le CPU, clic droit sur l'instruction › <span class="ui">Accès au même champ (+0x190)</span>. DollyDbg liste
 toutes les lectures et écritures de ce champ dans le module, sans rien exécuter :</p>
 <figure><a href="infos/a_champ.webp" target="_blank"><img src="infos/a_champ.webp" alt="Page Analyse : la liste des accès au champ +0x190"></a>
 <figcaption>Cinq accès : la perte d'une vie (<code>Game::update+3808</code> à <code>+3817</code>), la vie bonus
@@ -164,7 +164,7 @@ Game::update+3817   mov   dword ptr [r13 + 0x190], eax</pre>
 <h2 id="infinies"><span class="n">3</span>Vies infinies</h2>
 <ol>
   <li>Sélectionner <code>sub eax, 1</code> et appuyer sur <kbd>F2</kbd> (<span class="ui">Modifier l'instruction…</span>).</li>
-  <li>Saisir <code>sub eax, 0</code>. Dollydebug assemble l'instruction et vérifie qu'elle a la même taille que l'originale.</li>
+  <li>Saisir <code>sub eax, 0</code>. DollyDbg assemble l'instruction et vérifie qu'elle a la même taille que l'originale.</li>
   <li>Cliquer sur <span class="ui">Créer un script</span> plutôt que sur <span class="ui">Appliquer</span> : le patch devient une
       entrée de la table, avec une signature qui le retrouve à chaque lancement.</li>
 </ol>
@@ -189,7 +189,7 @@ Il faut un <strong>pointeur</strong> qui la suit. Le plus simple : copier le reg
 chaque image.</p>
 <h3>Choisir l'endroit</h3>
 <p>Le code des vies ne s'exécute qu'à la mort : il ne convient pas. Au début de <code>Game::update</code>, la boucle principale
-lit l'état de la partie et saute selon sa valeur. Dollydebug reconnaît ce <strong>switch</strong> et l'annote :</p>
+lit l'état de la partie et saute selon sa valeur. DollyDbg reconnaît ce <strong>switch</strong> et l'annote :</p>
 <figure><a href="infos/i_switch.webp" target="_blank"><img src="infos/i_switch.webp" alt="Le switch sur l'état de la partie, annoté"></a>
 <figcaption><code>movzx eax, byte ptr [r13 + 0x201]</code> lit l'état ; le <code>jmp rax</code> est annoté « switch : 6 cas »,
 et chaque destination « cas N ». Cette instruction s'exécute à chaque image.</figcaption></figure>
@@ -309,15 +309,15 @@ mov  dword ptr [rdi + 0x18c], esi</pre></li>
   <li>Cocher les scripts : la colonne Valeur affiche <code>&lt;script actif&gt;</code> et les valeurs se mettent à jour en direct.</li>
   <li><span class="ui">Triche › Enregistrer la table</span> (<kbd>Ctrl</kbd>+<kbd>S</kbd>) : un fichier <code>.cmt</code>.
       Pour l'ouvrir plus tard : <span class="ui">Triche › Ouvrir une table…</span> (<kbd>Ctrl</kbd>+<kbd>Maj</kbd>+<kbd>O</kbd>)
-      ou <code>dollydebug --run ./chenille-neon --table chenille-neon.cmt</code>.</li>
-  <li>Pour un joueur sans Dollydebug : <span class="ui">Triche › Générer un trainer autonome…</span> (<kbd>Ctrl</kbd>+<kbd>T</kbd>).</li>
+      ou <code>dollydbg --run ./chenille-neon --table chenille-neon.cmt</code>.</li>
+  <li>Pour un joueur sans DollyDbg : <span class="ui">Triche › Générer un trainer autonome…</span> (<kbd>Ctrl</kbd>+<kbd>T</kbd>).</li>
 </ol>
 <figure><a href="infos/f_table.webp" target="_blank"><img src="infos/f_table.webp" alt="La table complète, scripts actifs et valeurs lues en direct"></a>
 <figcaption>La table terminée, en cours de partie : scripts actifs, 3 vies, prochaine vie bonus à 10 000, état 2 (en jeu).</figcaption></figure>
 
 <h2 id="methode">La méthode en bref</h2>
 <table>
-  <tr><th>Question</th><th>Outil de Dollydebug</th></tr>
+  <tr><th>Question</th><th>Outil de DollyDbg</th></tr>
   <tr><td>Où est cette valeur ?</td><td>Recherche de valeurs (page Triche)</td></tr>
   <tr><td>Quel code la modifie ?</td><td>Clic droit › Qu'est-ce qui écrit à cette adresse ?</td></tr>
   <tr><td>Qui d'autre touche ce champ ?</td><td>Clic droit › Accès au même champ (+X)</td></tr>
@@ -341,6 +341,6 @@ dbg.removeBreakpoint("chenille-neon+13BFBD")
 hex(partie), readInteger(partie + 0x190)  <span class="c">--> adresse de la partie, vies</span></pre>
 </main>
 </div>
-<footer>Dollydebug — GPL-3 · captures réalisées sur chenille-neon (build release) sous Linux x86-64</footer>
+<footer>DollyDbg — GPL-3 · captures réalisées sur chenille-neon (build release) sous Linux x86-64</footer>
 </body>
 </html>

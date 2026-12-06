@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(Dollydebug VERSION 0.2.0 LANGUAGES C CXX)
+project(DollyDbg VERSION 0.2.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -9,16 +9,16 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
 endif()
 
-option(DOLLYDEBUG_BUILD_GUI "Construire l'interface Qt 6" ON)
-option(DOLLYDEBUG_BUILD_TESTS "Construire les tests et le jeu d'exemple" ON)
-option(DOLLYDEBUG_WINDOWS_STUB "Sous Linux : construire aussi le stub de trainer Windows avec MinGW" ON)
+option(DOLLYDBG_BUILD_GUI "Construire l'interface Qt 6" ON)
+option(DOLLYDBG_BUILD_TESTS "Construire les tests et le jeu d'exemple" ON)
+option(DOLLYDBG_WINDOWS_STUB "Sous Linux : construire aussi le stub de trainer Windows avec MinGW" ON)
 
 find_package(Threads REQUIRED)
 
 include(cmake/engine.cmake)
 include(cmake/trainer.cmake)
 
-if(NOT DOLLYDEBUG_BUILD_GUI)
+if(NOT DOLLYDBG_BUILD_GUI)
     return()
 endif()
 
@@ -46,8 +46,8 @@ target_compile_options(qtadvanceddocking-qt6 PRIVATE -w)
 # ---------------------------------------------------------------- Lua (console de scripts)
 # Lua 5.4 ou 5.5 du système si pkg-config le trouve, sinon les sources officielles (licence MIT),
 # compilées en bibliothèque statique (Windows, systèmes sans paquet de développement Lua).
-option(DOLLYDEBUG_BUNDLED_LUA "Compiler Lua depuis ses sources au lieu de celui du système" OFF)
-if(NOT DOLLYDEBUG_BUNDLED_LUA)
+option(DOLLYDBG_BUNDLED_LUA "Compiler Lua depuis ses sources au lieu de celui du système" OFF)
+if(NOT DOLLYDBG_BUNDLED_LUA)
     find_package(PkgConfig QUIET)
     if(PkgConfig_FOUND)
         pkg_check_modules(LUA QUIET IMPORTED_TARGET lua>=5.4)
@@ -76,7 +76,7 @@ else()
 endif()
 
 # ---------------------------------------------------------------- application
-qt_add_executable(dollydebug WIN32
+qt_add_executable(dollydbg WIN32
     src/main.cpp
     src/app/workspace.cpp src/app/workspace.h src/app/session.cpp
     src/ui/signalsdialog.cpp src/ui/signalsdialog.h
@@ -85,7 +85,7 @@ qt_add_executable(dollydebug WIN32
     src/ui/mainwindow.cpp src/ui/mainwindow.h
     src/ui/processdialog.cpp src/ui/processdialog.h
     src/ui/toolregistry.cpp src/ui/toolregistry.h
-    src/ui/pluginloader.cpp src/ui/pluginloader.h src/plugin/dollydebugplugin.h
+    src/ui/pluginloader.cpp src/ui/pluginloader.h src/plugin/dollydbgplugin.h
     src/views/disasmview.cpp src/views/disasmview.h
     src/views/hexview.cpp src/views/hexview.h
     src/views/debuggerpanels.cpp src/views/debuggerpanels.h
@@ -109,27 +109,32 @@ qt_add_executable(dollydebug WIN32
     src/tools/debugtools.cpp src/tools/debugtools.h
     src/tools/processtools.cpp src/tools/processtools.h
 )
+# Icône de l'application.
+qt_add_resources(dollydbg appicon PREFIX /icons BASE resources/icons FILES resources/icons/dollydbg.svg)
+if(WIN32)
+    target_sources(dollydbg PRIVATE resources/dollydbg.rc)
+endif()
 # Icônes du thème (coche, chevrons) lues par la feuille de style.
-qt_add_resources(dollydebug style PREFIX /style BASE resources/style FILES
+qt_add_resources(dollydbg style PREFIX /style BASE resources/style FILES
     resources/style/check.svg resources/style/check-disabled.svg resources/style/partial.svg resources/style/chevron-down.svg
     resources/style/chevron-down-hover.svg resources/style/chevron-down-disabled.svg)
-target_include_directories(dollydebug PRIVATE src/app src/ui src/views src/tools src/plugin)
-target_link_libraries(dollydebug PRIVATE Qt6::Widgets Qt6::Svg Qt6::Concurrent ads::qtadvanceddocking-qt6 cmcore cmdisasm dd_lua)
-target_compile_definitions(dollydebug PRIVATE DOLLYDEBUG_VERSION="${PROJECT_VERSION}")
+target_include_directories(dollydbg PRIVATE src/app src/ui src/views src/tools src/plugin)
+target_link_libraries(dollydbg PRIVATE Qt6::Widgets Qt6::Svg Qt6::Concurrent ads::qtadvanceddocking-qt6 cmcore cmdisasm dd_lua)
+target_compile_definitions(dollydbg PRIVATE DOLLYDBG_VERSION="${PROJECT_VERSION}")
 if(NOT MSVC)
-    target_compile_options(dollydebug PRIVATE -Wall -Wextra)
+    target_compile_options(dollydbg PRIVATE -Wall -Wextra)
 endif()
-add_dependencies(dollydebug trainer-stub)
+add_dependencies(dollydbg trainer-stub)
 # Greffons : ils appellent directement les fonctions de l'application (symboles exportés).
-set_target_properties(dollydebug PROPERTIES ENABLE_EXPORTS ON)
+set_target_properties(dollydbg PROPERTIES ENABLE_EXPORTS ON)
 if(MSVC)
-    set_target_properties(dollydebug PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
+    set_target_properties(dollydbg PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
 elseif(MINGW)
-    target_link_options(dollydebug PRIVATE -Wl,--export-all-symbols)
+    target_link_options(dollydbg PRIVATE -Wl,--export-all-symbols)
 endif()
 
-# dollydebug_add_plugin(<nom> <sources…>) : greffon construit avec Dollydebug, placé dans build/plugins.
-function(dollydebug_add_plugin name)
+# dollydbg_add_plugin(<nom> <sources…>) : greffon construit avec DollyDbg, placé dans build/plugins.
+function(dollydbg_add_plugin name)
     add_library(${name} MODULE ${ARGN})
     set_target_properties(${name} PROPERTIES AUTOMOC ON LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/plugins
                           RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/plugins PREFIX "")
@@ -138,36 +143,38 @@ function(dollydebug_add_plugin name)
                                ${CMAKE_SOURCE_DIR}/src/engine)
     target_link_libraries(${name} PRIVATE Qt6::Widgets)
     if(WIN32)
-        target_link_libraries(${name} PRIVATE dollydebug) # bibliothèque d'importation de l'exécutable
+        target_link_libraries(${name} PRIVATE dollydbg) # bibliothèque d'importation de l'exécutable
     endif()
-    install(TARGETS ${name} LIBRARY DESTINATION lib/dollydebug/plugins RUNTIME DESTINATION bin/plugins)
+    install(TARGETS ${name} LIBRARY DESTINATION lib/dollydbg/plugins RUNTIME DESTINATION bin/plugins)
 endfunction()
 
-option(DOLLYDEBUG_BUILD_EXAMPLE_PLUGINS "Construire les greffons d'exemple (calculatrice)" ON)
-if(DOLLYDEBUG_BUILD_EXAMPLE_PLUGINS)
-    dollydebug_add_plugin(dd_calculator examples/plugins/calculator/calculator.cpp)
-    add_dependencies(dollydebug dd_calculator)
+option(DOLLYDBG_BUILD_EXAMPLE_PLUGINS "Construire les greffons d'exemple (calculatrice)" ON)
+if(DOLLYDBG_BUILD_EXAMPLE_PLUGINS)
+    dollydbg_add_plugin(dd_calculator examples/plugins/calculator/calculator.cpp)
+    add_dependencies(dollydbg dd_calculator)
 endif()
 if(TARGET cmspeed)
-    add_dependencies(dollydebug cmspeed)
+    add_dependencies(dollydbg cmspeed)
 endif()
 if(TARGET windows-stub)
-    add_dependencies(dollydebug windows-stub)
+    add_dependencies(dollydbg windows-stub)
 endif()
 
-install(TARGETS dollydebug RUNTIME DESTINATION bin)
+install(TARGETS dollydbg RUNTIME DESTINATION bin)
 if(UNIX AND NOT APPLE)
-    install(DIRECTORY ${CMAKE_BINARY_DIR}/stubs/ DESTINATION lib/dollydebug/stubs USE_SOURCE_PERMISSIONS)
+    install(DIRECTORY ${CMAKE_BINARY_DIR}/stubs/ DESTINATION lib/dollydbg/stubs USE_SOURCE_PERMISSIONS)
     if(TARGET cmspeed)
-        install(TARGETS cmspeed LIBRARY DESTINATION lib/dollydebug)
+        install(TARGETS cmspeed LIBRARY DESTINATION lib/dollydbg)
     endif()
-    install(FILES LICENSE DESTINATION share/licenses/dollydebug)
+    install(FILES LICENSE DESTINATION share/licenses/dollydbg)
+    install(FILES resources/dollydbg.desktop DESTINATION share/applications)
+    install(FILES resources/icons/dollydbg.svg DESTINATION share/icons/hicolor/scalable/apps)
 else()
     install(DIRECTORY ${CMAKE_BINARY_DIR}/stubs/ DESTINATION bin/stubs USE_SOURCE_PERMISSIONS)
 endif()
 
 # ---------------------------------------------------------------- jeu d'exemple et tests
-if(DOLLYDEBUG_BUILD_TESTS)
+if(DOLLYDBG_BUILD_TESTS)
     add_executable(testgame examples/testgame.cpp)
     if(NOT MSVC)
         target_compile_options(testgame PRIVATE -g) # lignes DWARF pour les tests
@@ -193,12 +200,24 @@ if(DOLLYDEBUG_BUILD_TESTS)
                         -Wl,--pdb=${PDB_PDB} -static ${CMAKE_SOURCE_DIR}/examples/testgame.cpp -o ${PDB_EXE}
                         -Wl,-Bstatic -lpthread
                 DEPENDS examples/testgame.cpp VERBATIM)
-            add_custom_target(testgame_pdb ALL DEPENDS ${PDB_EXE} ${PDB_PDB})
+            # Version 32 bits (Wine la relance dans un nouveau processus, en WoW64).
+            find_program(DD_MINGW32_CXX i686-w64-mingw32-g++)
+            set(PDB_EXE32)
+            if(DD_MINGW32_CXX)
+                set(PDB_EXE32 ${CMAKE_BINARY_DIR}/pdbtest32/testgame.exe)
+                add_custom_command(OUTPUT ${PDB_EXE32}
+                    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/pdbtest32
+                    COMMAND ${DD_CLANGXX} --target=i686-w64-windows-gnu -O1 -g -gcodeview -fuse-ld=lld
+                            -Wl,--pdb=${CMAKE_BINARY_DIR}/pdbtest32/testgame.pdb -static
+                            ${CMAKE_SOURCE_DIR}/examples/testgame.cpp -o ${PDB_EXE32} -Wl,-Bstatic -lpthread
+                    DEPENDS examples/testgame.cpp VERBATIM)
+            endif()
+            add_custom_target(testgame_pdb ALL DEPENDS ${PDB_EXE} ${PDB_PDB} ${PDB_EXE32})
             add_executable(pdb_test tests/pdb_test.cpp)
             target_link_libraries(pdb_test PRIVATE cmcore cmdisasm)
             add_dependencies(pdb_test testgame_pdb)
             if(DD_WINE)
-                add_test(NAME pdb COMMAND pdb_test ${PDB_EXE} ${PDB_PDB} wine)
+                add_test(NAME pdb COMMAND pdb_test ${PDB_EXE} ${PDB_PDB} wine ${PDB_EXE32})
             else()
                 add_test(NAME pdb COMMAND pdb_test ${PDB_EXE} ${PDB_PDB})
             endif()

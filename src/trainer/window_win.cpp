@@ -121,7 +121,7 @@ bool Window::open(int width, int height, const std::string& title, const uint32_
     wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512) /* IDC_ARROW */);
     wc.hIcon = LoadIconW(inst, MAKEINTRESOURCEW(1)); // resources/trainer.rc
     if (!wc.hIcon) wc.hIcon = LoadIconW(nullptr, MAKEINTRESOURCEW(32512) /* IDI_APPLICATION */);
-    wc.lpszClassName = L"DollydebugTrainer";
+    wc.lpszClassName = L"DollyDbgTrainer";
     RegisterClassW(&wc);
 
     int n = MultiByteToWideChar(CP_UTF8, 0, title.c_str(), -1, nullptr, 0);

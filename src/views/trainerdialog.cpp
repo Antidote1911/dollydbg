@@ -35,7 +35,7 @@ enum Col { ColInclude, ColName, ColAction, ColValue, ColMods, ColKey, ColCount }
 QString TrainerDialog::stubDirectory()
 {
     const QString app = QCoreApplication::applicationDirPath();
-    for (const QString& c : {app + "/stubs", app + "/../lib/dollydebug/stubs", app + "/../share/dollydebug/stubs", app + "/../stubs"})
+    for (const QString& c : {app + "/stubs", app + "/../lib/dollydbg/stubs", app + "/../share/dollydbg/stubs", app + "/../stubs"})
         if (QDir(c).exists()) return QDir(c).absolutePath();
     return app + "/stubs";
 }

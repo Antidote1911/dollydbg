@@ -1,4 +1,4 @@
-// CheatMagic - scanner de pointeurs (chemins statiques module+décalage -> adresse cible).
+// DollyDbg - scanner de pointeurs (chemins statiques module+décalage -> adresse cible).
 #pragma once
 
 #include <atomic>

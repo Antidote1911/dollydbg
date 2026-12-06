@@ -1,4 +1,4 @@
-// Compatibilité avec les vues reprises de CheatMagic : leurs couleurs passent par le thème de Dollydebug.
+// Compatibilité avec les vues reprises de CheatMagic : leurs couleurs passent par le thème de DollyDbg.
 #pragma once
 
 #include "theme.h"

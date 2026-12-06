@@ -1,4 +1,4 @@
-// Dollydebug - symboles et lignes de code source des fichiers PDB (programmes Windows, natifs ou sous Wine).
+// DollyDbg - symboles et lignes de code source des fichiers PDB (programmes Windows, natifs ou sous Wine).
 //
 // Le fichier PDB d'un module est désigné par l'enregistrement CodeView (RSDS) de son répertoire de débogage :
 // identifiant (GUID), âge et chemin au moment de la compilation. Il est cherché :

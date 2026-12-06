@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <!-- DollyDbg : un « D » de crochets de code, traversé par une ligne d'instruction, et un point d'arrêt. -->
+  <rect x="8" y="8" width="240" height="240" rx="44" fill="#1c1c1f"/>
+  <rect x="8.5" y="8.5" width="239" height="239" rx="43.5" fill="none" stroke="#3a3a40" stroke-width="3"/>
+  <path d="M84 62 H124 C170 62 196 92 196 128 C196 164 170 194 124 194 H84 Z" fill="none" stroke="#e68a35" stroke-width="22" stroke-linejoin="round"/>
+  <rect x="58" y="117" width="114" height="22" rx="11" fill="#e8e8ec"/>
+  <circle cx="58" cy="128" r="22" fill="#e04848" stroke="#1c1c1f" stroke-width="6"/>
+</svg>

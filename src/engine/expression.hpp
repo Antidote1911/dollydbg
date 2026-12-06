@@ -1,4 +1,4 @@
-// CheatMagic - évaluation d'expressions d'adresse compatibles Cheat Engine.
+// DollyDbg - évaluation d'expressions d'adresse compatibles Cheat Engine.
 //
 //   7FF61234ABCD            nombre hexadécimal (base par défaut, comme CE)
 //   0x1234 / #100           hexadécimal explicite / décimal

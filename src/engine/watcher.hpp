@@ -1,4 +1,4 @@
-// CheatMagic - « Qu'est-ce qui écrit / accède à cette adresse ? » via points d'arrêt matériels
+// DollyDbg - « Qu'est-ce qui écrit / accède à cette adresse ? » via points d'arrêt matériels
 // (registres de débogage x86 DR0-DR7 ; ptrace sous Linux, API de débogage sous Windows).
 #pragma once
 

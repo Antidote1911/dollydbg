@@ -354,7 +354,7 @@ bool buildPlan(Process& proc, const std::string& script, bool enable, const Scri
                 AsmResolver resolve = [&](std::string_view text) -> std::optional<uint64_t> {
                     return evaluateAddress(&proc, text, nullptr, &plan.symbols);
                 };
-                auto bytes = assemble(line, cur, proc.is64Bit(), &ae, resolve);
+                auto bytes = assemble(line, cur, proc.codeIs64(cur), &ae, resolve);
                 if (!bytes) return err(ln, ae);
                 if (!emit(ln, *bytes)) return false;
             }

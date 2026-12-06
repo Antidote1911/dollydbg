@@ -70,7 +70,7 @@ private:
 ScriptEditor::ScriptEditor(cm::Process& proc, const QString& description, const QString& script, QWidget* parent)
     : QDialog(parent), proc_(proc)
 {
-    setWindowTitle(tr("Éditeur de script — Dollydebug"));
+    setWindowTitle(tr("Éditeur de script — DollyDbg"));
     resize(760, 560);
     auto* lay = new QVBoxLayout(this);
     auto* form = new QFormLayout;

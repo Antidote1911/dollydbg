@@ -22,7 +22,7 @@ namespace {
 
 const char* const kPlayers[][12] = {
     {"pacat", "--playback", "--raw", "--format=s16le", "--rate=44100", "--channels=2", "--latency-msec=60",
-     "--client-name=Dollydebug Trainer", nullptr},
+     "--client-name=DollyDbg Trainer", nullptr},
     {"pw-cat", "--playback", "--raw", "--format=s16", "--rate=44100", "--channels=2", "--latency=60ms", "-", nullptr},
     {"aplay", "-q", "-t", "raw", "-f", "S16_LE", "-r", "44100", "-c", "2", "-", nullptr},
 };

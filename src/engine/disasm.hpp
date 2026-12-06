@@ -1,4 +1,4 @@
-// CheatMagic - désassembleur x86/x64 (Capstone, optionnel).
+// DollyDbg - désassembleur x86/x64 (Capstone, optionnel).
 #pragma once
 
 #include <atomic>

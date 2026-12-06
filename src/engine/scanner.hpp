@@ -1,4 +1,4 @@
-// CheatMagic - scanner de mémoire multithread (premier scan / scans suivants / annulation).
+// DollyDbg - scanner de mémoire multithread (premier scan / scans suivants / annulation).
 #pragma once
 
 #include "snapbuf.hpp"

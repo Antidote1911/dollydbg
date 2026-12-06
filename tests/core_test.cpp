@@ -246,7 +246,7 @@ static void assemblerTests()
 
 int main(int argc, char** argv)
 {
-    setenv("CHEATMAGIC_TMPDIR", "/var/tmp", 0); // ne pas écrire dans ~/.cache pendant les tests
+    setenv("DOLLYDBG_TMPDIR", "/var/tmp", 0); // ne pas écrire dans ~/.cache pendant les tests
     unitTests();
     assemblerTests();
     signAndHotkeyTests();
@@ -332,7 +332,7 @@ int main(int argc, char** argv)
 
     std::cout << "== Valeur inconnue avec instantané sur disque\n";
     if (SnapBuf::spillDirectory().empty()) {
-        std::cout << "  SAUTÉ : aucun dossier temporaire sur disque (" << "CHEATMAGIC_TMPDIR" << ")\n";
+        std::cout << "  SAUTÉ : aucun dossier temporaire sur disque (" << "DOLLYDBG_TMPDIR" << ")\n";
     } else {
         Scanner sd(proc);
         ScanParams pd;

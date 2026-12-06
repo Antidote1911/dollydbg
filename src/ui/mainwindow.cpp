@@ -78,7 +78,7 @@ QString pageKey(int page) { return QStringLiteral("layout/page%1").arg(page); }
 
 MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), ws_(new Workspace(this))
 {
-    setWindowTitle(QStringLiteral("Dollydebug"));
+    setWindowTitle(QStringLiteral("DollyDbg"));
     setWindowIcon(theme::appIcon());
     resize(1500, 920);
 
@@ -116,7 +116,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), ws_(new Workspace
     statusBar()->addPermanentWidget(processLabel_);
 
     connect(ws_, &Workspace::processChanged, this, &MainWindow::updateActions);
-    connect(ws_, &Workspace::errorOccurred, this, [this](const QString& m) { QMessageBox::warning(this, QStringLiteral("Dollydebug"), m); });
+    connect(ws_, &Workspace::errorOccurred, this, [this](const QString& m) { QMessageBox::warning(this, QStringLiteral("DollyDbg"), m); });
     connect(ws_, &Workspace::entryAdded, this, [this] { showDock("cheattable"); });
     connect(ws_, &Workspace::watchRequested, this, &MainWindow::openWatch);
     connect(ws_, &Workspace::dissectRequested, this, &MainWindow::openStructure);
@@ -156,7 +156,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), ws_(new Workspace
     pageButtons_->button(page)->setChecked(true);
     setPage(Page(page));
     updateActions();
-    ws_->log(tr("Dollydebug prêt. Fichier › Ouvrir un processus (Ctrl+O) ou Lancer un programme (Ctrl+L)."));
+    ws_->log(tr("DollyDbg prêt. Fichier › Ouvrir un processus (Ctrl+O) ou Lancer un programme (Ctrl+L)."));
 }
 
 MainWindow::~MainWindow()
@@ -334,18 +334,18 @@ void MainWindow::createActions()
         langGroup->addAction(a);
         connect(a, &QAction::triggered, this, [this, code = QString::fromLatin1(code)] {
             QSettings().setValue(QStringLiteral("language"), code);
-            QMessageBox::information(this, tr("Langue"), tr("Le changement de langue sera appliqué au prochain démarrage de Dollydebug."));
+            QMessageBox::information(this, tr("Langue"), tr("Le changement de langue sera appliqué au prochain démarrage de DollyDbg."));
         });
     }
 
     auto* help = menuBar()->addMenu(tr("&Aide"));
     help->addAction(theme::icon("modules"), tr("Greffons…"), this, [this] { showPluginsDialog(); });
-    help->addAction(tr("À propos de Dollydebug"), this, [this] {
-        QMessageBox::about(this, tr("À propos de Dollydebug"),
-                           tr("<h3>Dollydebug %1</h3><p>Débogueur x86 / x64 pour Linux et Windows.</p>"
+    help->addAction(tr("À propos de DollyDbg"), this, [this] {
+        QMessageBox::about(this, tr("À propos de DollyDbg"),
+                           tr("<h3>DollyDbg %1</h3><p>Débogueur x86 / x64 pour Linux et Windows.</p>"
                               "<p>Licence GPL-3. Moteur, recherche de valeurs et trainers issus de CheatMagic ; interface ancrable "
                               "(Qt Advanced Docking System) au thème de Hydra64.</p>")
-                               .arg(QStringLiteral(DOLLYDEBUG_VERSION)));
+                               .arg(QStringLiteral(DOLLYDBG_VERSION)));
     });
 
     // Barre du débogueur.
@@ -385,7 +385,7 @@ QWidget* MainWindow::createPageBar()
     ll->setSpacing(0);
     auto* a = new QLabel(QStringLiteral("DOLLY"));
     a->setObjectName("Brand");
-    auto* b = new QLabel(QStringLiteral("DEBUG"));
+    auto* b = new QLabel(QStringLiteral("DBG"));
     b->setObjectName("BrandAccent");
     ll->addWidget(a);
     ll->addWidget(b);
@@ -602,7 +602,7 @@ void MainWindow::updateActions()
     }
     debugState_->setText(state);
     processLabel_->setText(ws_->processLabel());
-    QString title = QStringLiteral("Dollydebug");
+    QString title = QStringLiteral("DollyDbg");
     if (!tablePath_.isEmpty()) title += QStringLiteral(" — ") + QFileInfo(tablePath_).fileName();
     if (tableModified_ && ws_->table()->rowCount() > 0) title += QStringLiteral(" *");
     if (open) title += QStringLiteral(" — ") + QString::fromStdString(ws_->process().name());
@@ -687,7 +687,7 @@ void MainWindow::closeEvent(QCloseEvent* e)
 bool MainWindow::requireProcess()
 {
     if (ws_->isOpen()) return true;
-    QMessageBox::information(this, QStringLiteral("Dollydebug"), tr("Ouvrez d'abord un processus."));
+    QMessageBox::information(this, QStringLiteral("DollyDbg"), tr("Ouvrez d'abord un processus."));
     return false;
 }
 
@@ -708,7 +708,7 @@ void MainWindow::loadTableDialog()
 {
     if (!maybeSave()) return;
     const QString path = QFileDialog::getOpenFileName(this, tr("Ouvrir une table"), QSettings().value("lastTableDir").toString(),
-                                                      tr("Tables (*.cmt *.ct);;Table CheatMagic (*.cmt);;Table Cheat Engine (*.ct)"));
+                                                      tr("Tables (*.cmt *.ct);;Table de triche (*.cmt);;Table Cheat Engine (*.ct)"));
     if (!path.isEmpty()) openTable(path);
 }
 
@@ -744,7 +744,7 @@ bool MainWindow::saveTable(bool saveAs)
     if (saveAs || path.isEmpty()) {
         const QString suggested = QSettings().value("lastTableDir").toString() + "/" +
                                   (table->processName.isEmpty() ? QStringLiteral("table") : QFileInfo(table->processName).baseName()) + ".cmt";
-        path = QFileDialog::getSaveFileName(this, tr("Enregistrer la table"), suggested, tr("Table CheatMagic (*.cmt)"));
+        path = QFileDialog::getSaveFileName(this, tr("Enregistrer la table"), suggested, tr("Table de triche (*.cmt)"));
         if (path.isEmpty()) return false;
         if (!path.endsWith(".cmt")) path += ".cmt";
     }

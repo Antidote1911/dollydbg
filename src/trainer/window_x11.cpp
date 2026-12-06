@@ -343,7 +343,7 @@ bool Window::open(int width, int height, const std::string& title, const uint32_
     }
     // Écrans haute densité : agrandissement entier (pixels nets, façon démo).
     d->scale = 1;
-    if (const char* sc = std::getenv("CHEATMAGIC_SCALE"))
+    if (const char* sc = std::getenv("DOLLYDBG_SCALE"))
         d->scale = std::atoi(sc);
     else if (sh >= 1800 && sw >= width * 3)
         d->scale = 2;
@@ -374,7 +374,7 @@ bool Window::open(int width, int height, const std::string& title, const uint32_
 
     d->property(39 /* WM_NAME */, 31 /* STRING */, 8, title.data(), title.size());
     if (utf8 && netName) d->property(netName, utf8, 8, title.data(), title.size());
-    static const char cls[] = "dollydebug-trainer\0DollydebugTrainer";
+    static const char cls[] = "dollydbg-trainer\0DollyDbgTrainer";
     d->property(67 /* WM_CLASS */, 31, 8, cls, sizeof(cls));
     d->property(d->wmProtocols, 4 /* ATOM */, 32, &d->wmDelete, 1);
     uint32_t hints[18] = {};

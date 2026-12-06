@@ -1,4 +1,4 @@
-// Chargement des greffons (voir src/plugin/dollydebugplugin.h).
+// Chargement des greffons (voir src/plugin/dollydbgplugin.h).
 #pragma once
 
 #include <QList>

@@ -29,8 +29,8 @@ namespace {
 
 // Durée maximale d'un appel : au-delà, le script est interrompu (boucle infinie dans l'interface).
 constexpr qint64 MaxRunMs = 10000;
-const char* EngineKey = "dollydebug.engine";
-const char* DeadlineKey = "dollydebug.deadline";
+const char* EngineKey = "dollydbg.engine";
+const char* DeadlineKey = "dollydbg.deadline";
 
 LuaEngine& engine(lua_State* L)
 {
@@ -515,7 +515,7 @@ int l_dbgOnBreak(lua_State* L)
         luaL_checktype(L, 1, LUA_TFUNCTION);
         lua_pushvalue(L, 1);
     }
-    lua_setfield(L, LUA_REGISTRYINDEX, "dollydebug.onBreak");
+    lua_setfield(L, LUA_REGISTRYINDEX, "dollydbg.onBreak");
     return 0;
 }
 
@@ -598,7 +598,7 @@ LuaEngine::LuaEngine(Workspace& ws, QObject* parent) : QObject(parent), ws_(ws)
     // Arrêt sur point d'arrêt : appelle dbg.onBreak(regs) ; vrai en retour = reprendre aussitôt.
     ws_.setBreakHandler(this, [this](const StopEvent& ev) {
         if (!L_) return false;
-        lua_getfield(L_, LUA_REGISTRYINDEX, "dollydebug.onBreak");
+        lua_getfield(L_, LUA_REGISTRYINDEX, "dollydbg.onBreak");
         if (!lua_isfunction(L_, -1)) {
             lua_pop(L_, 1);
             return false;

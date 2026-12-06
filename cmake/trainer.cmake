@@ -44,7 +44,7 @@ else()
 endif()
 
 # Stub Windows compilé depuis Linux avec MinGW (trainers .exe).
-if(DOLLYDEBUG_WINDOWS_STUB AND UNIX AND NOT CMAKE_CROSSCOMPILING)
+if(DOLLYDBG_WINDOWS_STUB AND UNIX AND NOT CMAKE_CROSSCOMPILING)
     find_program(MINGW_CXX x86_64-w64-mingw32-g++)
     if(MINGW_CXX)
         include(ExternalProject)
@@ -54,9 +54,9 @@ if(DOLLYDEBUG_WINDOWS_STUB AND UNIX AND NOT CMAKE_CROSSCOMPILING)
             CMAKE_ARGS
                 -DCMAKE_TOOLCHAIN_FILE=${CMAKE_SOURCE_DIR}/cmake/mingw-w64.cmake
                 -DCMAKE_BUILD_TYPE=Release
-                -DDOLLYDEBUG_BUILD_GUI=OFF
-                -DDOLLYDEBUG_BUILD_TESTS=OFF
-                -DDOLLYDEBUG_WINDOWS_STUB=OFF
+                -DDOLLYDBG_BUILD_GUI=OFF
+                -DDOLLYDBG_BUILD_TESTS=OFF
+                -DDOLLYDBG_WINDOWS_STUB=OFF
             BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --target trainer-stub
             INSTALL_COMMAND ${CMAKE_COMMAND} -E copy
                 <BINARY_DIR>/stubs/trainer-stub-windows.exe ${CMAKE_BINARY_DIR}/stubs/trainer-stub-windows.exe

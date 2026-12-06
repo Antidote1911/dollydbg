@@ -1,4 +1,4 @@
-// Dollydebug - thème graphite et orange, repris de Hydra64 (inspiré de DaVinci Resolve).
+// DollyDbg - thème graphite et orange, repris de Hydra64 (inspiré de DaVinci Resolve).
 #pragma once
 
 #include <QColor>

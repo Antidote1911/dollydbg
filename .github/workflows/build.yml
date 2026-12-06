@@ -1,0 +1,188 @@
+name: Build
+
+# Compilation Windows et Linux à chaque push ; une étiquette v* (git tag v0.2.0 && git push --tags)
+# publie en plus une release GitHub avec l'archive Windows et l'AppImage Linux.
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Windows (MSYS2 UCRT64)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: git
+          pacboy: >-
+            gcc:p cmake:p ninja:p pkgconf:p
+            qt6-base:p qt6-svg:p qt6-translations:p capstone:p
+
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          -DDOLLYDBG_BUNDLED_LUA=ON -DDOLLYDBG_BUILD_TESTS=OFF
+
+      - name: Build
+        run: cmake --build build
+
+      - name: Package
+        run: |
+          dist=dist/DollyDbg
+          mkdir -p "$dist"
+          cp build/dollydbg.exe LICENSE README.md THIRD-PARTY.md "$dist/"
+          cp -r build/stubs "$dist/stubs"
+          cp -r build/plugins "$dist/plugins"
+          # Sans les traductions de windeployqt (il lui faut lconvert) : seuls les boutons standard de Qt
+          # en français sont copiés.
+          windeployqt6 --release --no-translations --no-system-d3d-compiler --no-opengl-sw "$dist/dollydbg.exe"
+          mkdir -p "$dist/translations"
+          cp "$MINGW_PREFIX/share/qt6/translations/qtbase_fr.qm" "$dist/translations/"
+          # DLL de MSYS2 dont dépendent l'exécutable, le greffon d'exemple et les greffons Qt.
+          for pass in 1 2; do
+            find "$dist" \( -name '*.exe' -o -name '*.dll' \) ! -path '*/stubs/*' | while read -r bin; do
+              ldd "$bin" 2>/dev/null || true
+            done | awk '$3 ~ /\/ucrt64\/bin\// {print $3}' | sort -u | while read -r dll; do
+              [ -e "$dist/$(basename "$dll")" ] || cp "$dll" "$dist/"
+            done
+          done
+          test -e "$dist/platforms/qwindows.dll"
+          ls "$dist" "$dist/plugins" "$dist/stubs"
+          # Le modèle de trainer doit rester autonome : aucune DLL hors du système.
+          if ldd build/stubs/trainer-stub-windows.exe | grep -i ucrt64; then
+            echo "le modèle de trainer dépend de DLL MSYS2" >&2; exit 1
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dollydbg-windows-x64
+          path: dist/DollyDbg
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trainer-stub-windows
+          path: build/stubs/trainer-stub-windows.exe
+          if-no-files-found: error
+
+  linux:
+    name: Linux (Ubuntu 24.04, AppImage)
+    runs-on: ubuntu-24.04
+    # Le modèle de trainer Windows vient du job précédent : le MinGW d'Ubuntu 24.04 (GCC 13) est trop
+    # ancien pour le lecteur de musique, écrit en C23.
+    needs: windows
+    env:
+      CC: gcc-14
+      CXX: g++-14
+      APPIMAGE_EXTRACT_AND_RUN: 1
+    steps:
+      - uses: actions/checkout@v4
+
+      # Qt récent (celui d'Ubuntu 24.04 est en 6.4) ; il est embarqué dans l'AppImage.
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          cache: true
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-14 g++-14 ninja-build pkg-config file \
+            libcapstone-dev libdw-dev libelf-dev libgl1-mesa-dev libegl1 libxkbcommon-dev libxkbcommon-x11-0 \
+            libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 \
+            libxcb-shape0 libxcb-xinerama0 libxcb-xkb1
+
+      - name: Check translations
+        run: python3 scripts/check_i18n.py
+
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
+          -DDOLLYDBG_WINDOWS_STUB=OFF -DDOLLYDBG_BUNDLED_LUA=ON
+
+      - name: Build
+        run: cmake --build build
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: trainer-stub-windows
+          path: build/stubs
+
+      - name: AppImage
+        run: |
+          DESTDIR="$PWD/AppDir" cmake --install build
+          # Modèles de trainers et speedhack : copiés tels quels (fichiers statiques ou chargés dans le jeu),
+          # sans passer par linuxdeploy qui modifierait leur RPATH.
+          mkdir -p keep
+          mv AppDir/usr/lib/dollydbg/stubs keep/
+          mv AppDir/usr/lib/dollydbg/libcmspeed.so keep/
+          base=https://github.com/linuxdeploy
+          wget -q "$base/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage"
+          wget -q "$base/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-x86_64.AppImage"
+          wget -q https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x linuxdeploy*.AppImage appimagetool-x86_64.AppImage
+          export QMAKE="$QT_ROOT_DIR/bin/qmake"
+          export EXTRA_PLATFORM_PLUGINS="libqoffscreen.so" # vérification ci-dessous sans affichage
+          ./linuxdeploy-x86_64.AppImage --appdir AppDir --plugin qt \
+            --desktop-file AppDir/usr/share/applications/dollydbg.desktop \
+            --icon-file resources/icons/dollydbg.svg
+          mv keep/stubs AppDir/usr/lib/dollydbg/
+          mv keep/libcmspeed.so AppDir/usr/lib/dollydbg/
+          chmod +x AppDir/usr/lib/dollydbg/stubs/trainer-stub-linux
+          ARCH=x86_64 ./appimagetool-x86_64.AppImage AppDir DollyDbg-x86_64.AppImage
+          QT_QPA_PLATFORM=offscreen ./DollyDbg-x86_64.AppImage --version
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dollydbg-linux-x86_64
+          path: DollyDbg-x86_64.AppImage
+          if-no-files-found: error
+
+  release:
+    name: Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, linux]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dollydbg-windows-x64
+          path: windows/DollyDbg
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: dollydbg-linux-x86_64
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          (cd windows && zip -qr "../DollyDbg-$TAG-windows-x64.zip" DollyDbg)
+          mv DollyDbg-x86_64.AppImage "DollyDbg-$TAG-x86_64.AppImage"
+          chmod +x "DollyDbg-$TAG-x86_64.AppImage"
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "DollyDbg $TAG" --generate-notes \
+            "DollyDbg-$TAG-windows-x64.zip" "DollyDbg-$TAG-x86_64.AppImage"

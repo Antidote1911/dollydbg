@@ -1,4 +1,4 @@
-// CheatMagic - accès à la mémoire d'un processus (Linux / Windows).
+// DollyDbg - accès à la mémoire d'un processus (Linux / Windows).
 #pragma once
 
 #include <array>
@@ -59,6 +59,11 @@ public:
     const std::string& name() const;
     const std::string& path() const;
     bool is64Bit() const;
+    // Mode du code à cette adresse (désassemblage). Égal à is64Bit(), sauf pour un programme Windows 32 bits sous
+    // Wine : son code est en 32 bits, mais ntdll, wow64 et les bibliothèques de Wine côté Linux sont en 64 bits.
+    bool codeIs64(uint64_t address) const;
+    // Chiffres d'une adresse à l'affichage : 8 en 32 bits, 12 sinon (Wine WoW64 : adresses 64 bits aussi).
+    int addressDigits() const;
     // Relit le nom et le programme exécuté (après un execve : script qui lance le programme, wine…).
     // Vrai si le processus exécute désormais un autre programme.
     bool refreshIdentity();

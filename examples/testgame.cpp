@@ -1,4 +1,4 @@
-// CheatMagic - petit "jeu" de démonstration pour s'entraîner (et pour les tests).
+// DollyDbg - petit "jeu" de démonstration pour s'entraîner (et pour les tests).
 // Les valeurs évoluent toutes seules (vie qui baisse, or qui monte...). Ctrl+C pour quitter.
 #include <atomic>
 #include <chrono>
@@ -70,7 +70,7 @@ int main(int argc, char** argv)
     g_world = new World;
     g_world->player = new Player;
     Player* p = g_world->player;
-    std::printf("TestGame CheatMagic - PID %d\n", static_cast<int>(getpid()));
+    std::printf("TestGame DollyDbg - PID %d\n", static_cast<int>(getpid()));
     std::printf("(adresse vie : %p, debug)\n", static_cast<void*>(&p->health));
     std::fflush(stdout);
     for (unsigned tick = 0;; ++tick) {

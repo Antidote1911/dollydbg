@@ -283,7 +283,7 @@ private:
         add(cfg.about);
         if (music_.loaded()) add(T("Musique : ") + (music_.title().empty() ? std::string(T("module sans titre")) : music_.title()));
         add(T("Cliquez sur un cheat ou utilisez son raccourci en jeu"));
-        add(T("Trainer généré avec Dollydebug"));
+        add(T("Trainer généré avec DollyDbg"));
         scrollText_ = s + "   •••   ";
     }
 

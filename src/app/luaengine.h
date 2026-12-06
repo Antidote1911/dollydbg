@@ -1,4 +1,4 @@
-// Moteur Lua de Dollydebug : un interpréteur par console, avec une API pour lire et écrire la mémoire,
+// Moteur Lua de DollyDbg : un interpréteur par console, avec une API pour lire et écrire la mémoire,
 // résoudre des adresses, piloter la table de triche et le débogueur, interroger l'analyse et lancer des
 // minuteurs. Toute l'API s'exécute dans le fil de l'interface.
 #pragma once

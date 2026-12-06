@@ -1,4 +1,4 @@
-# TODO — Dollydebug
+# TODO — DollyDbg
 
 Ce qui reste de la feuille de route et des manques relevés en construisant la table de chenille-neon.
 
@@ -17,25 +17,28 @@ Ce qui reste de la feuille de route et des manques relevés en construisant la t
 - [x] **Console Lua** : mémoire, symboles, table, débogueur (`dbg.onBreak`), analyse, minuteurs, journal.
 
 ## Interface
-- [x] **Interface en anglais** : traducteur branché sur `i18n_en.inc` (`--lang`, Affichage › Langue), `check_i18n.py` sur les dossiers de Dollydebug, toutes les chaînes traduites.
+- [x] **Interface en anglais** : traducteur branché sur `i18n_en.inc` (`--lang`, Affichage › Langue), `check_i18n.py` sur les dossiers de DollyDbg, toutes les chaînes traduites.
 
 ## Symboles et plateformes
 - [x] **DWARF** : fichier et ligne source dans le CPU (libdw, fichier de débogage séparé par identifiant de build).
 - [x] **Noms lisibles dans les expressions** : `tally`, `Game::update+10` dans « Aller à », les points d'arrêt et Lua.
-- [x] **Greffons** : outils chargés depuis des bibliothèques partagées (`src/plugin/dollydebugplugin.h`, exemple : calculatrice).
+- [x] **Greffons** : outils chargés depuis des bibliothèques partagées (`src/plugin/dollydbgplugin.h`, exemple : calculatrice).
 - [x] PDB (Windows), Wine / WoW64 : évalués (ci-dessous).
 
 ## Docs
-- [x] `docs/infos.html` : pas-à-pas de la table de chenille-neon dans Dollydebug, avec captures.
+- [x] `docs/infos.html` : pas-à-pas de la table de chenille-neon dans DollyDbg, avec captures.
 
 ## Suite proposée
 - [x] **PDB** : symboles et lignes des fichiers PDB avec *raw_pdb*, sous Windows et sous Wine (testé sous Wine avec
       un exécutable clang/lld ; sous Windows, moteur compilé avec MinGW mais pas essayé). Suivi des `execve` (script → wine → .exe).
 - [x] **Lancer un .exe directement** (Ctrl+L, `--run jeu.exe`) : wine automatique, arrêt au point d'entrée du .exe.
 - [ ] **Noms C++ MSVC** (`?fonction@@YAXH@Z`) des symboles publics PDB : à décoder (les fonctions détaillées sont déjà lisibles).
-- [ ] **Code 32 bits sous Wine (nouveau WoW64)** : le programme est un processus 64 bits qui exécute du code
-      32 bits (sélecteur de code 0x23). Il faut choisir le mode du désassembleur selon le segment de code du thread
-      arrêté, et lire les registres 32 bits. Le code 64 bits sous Wine fonctionne déjà (ptrace sur le processus Wine).
+- [x] **Code 32 bits sous Wine (nouveau WoW64)** : Wine relance le .exe 32 bits dans un nouveau processus
+      (start.exe, double fork) ; la session suit les processus créés par Wine et bascule sur celui qui exécute le
+      .exe. Détection déterministe (PTRACE_SYSCALL jusqu'au prctl(PR_SET_NAME) de Wine, avant le point d'entrée).
+      Désassemblage 32 ou 64 bits selon le module (Process::codeIs64), registres et pile en 32 bits.
+- [ ] **WoW64, suite** : arrêté dans le code 64 bits de Wine (ntdll.so, wow64), les registres restent affichés en
+      32 bits et la pile d'appels ne traverse pas la frontière 32/64 bits. Ancien WoW64 (wine32 séparé) non essayé.
 - [ ] **Greffons sous Windows** : construits et liés à la bibliothèque d'importation de l'exécutable, pas encore essayés.
 - [ ] **Graphe** : modifier une instruction depuis le graphe, bloc courant surligné à l'arrêt.
 - [ ] **Lua** : complétion dans la console, scripts lancés au démarrage.

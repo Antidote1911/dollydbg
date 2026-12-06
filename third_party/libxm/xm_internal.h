@@ -11,7 +11,7 @@
 #include <string.h>
 #include <stdckdint.h>
 #include <stddef.h>
-/* CheatMagic : <stdbit.h> absent de certaines libc (MinGW). */
+/* DollyDbg : <stdbit.h> absent de certaines libc (MinGW). */
 #if __has_include(<stdbit.h>)
 #include <stdbit.h>
 #else

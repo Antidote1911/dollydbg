@@ -1,4 +1,4 @@
-// CheatMagic - stub de trainer autonome.
+// DollyDbg - stub de trainer autonome.
 // Ce programme lit la configuration ajoutée à la fin de son propre exécutable, attend le jeu,
 // puis applique les cheats (raccourcis clavier globaux ou clic dans la fenêtre).
 //
@@ -38,8 +38,8 @@ std::atomic<bool> g_quit{false};
 // Fonction et non constante : la langue est choisie au démarrage de main().
 const char* stubText()
 {
-    return T("Ceci est le modèle (stub) de trainer de Dollydebug.\n"
-                              "Il ne contient aucun cheat : générez un trainer depuis Dollydebug\n"
+    return T("Ceci est le modèle (stub) de trainer de DollyDbg.\n"
+                              "Il ne contient aucun cheat : générez un trainer depuis DollyDbg\n"
                               "(menu Triche > Générer un trainer autonome…).");
 }
 
@@ -60,7 +60,7 @@ std::string selfPath()
     WideCharToMultiByte(CP_UTF8, 0, buf.data(), static_cast<int>(n), s.data(), len, nullptr, nullptr);
     return s;
 }
-void fatal(const char* text) { MessageBoxW(nullptr, widen(text).c_str(), L"Dollydebug", MB_OK | MB_ICONINFORMATION); }
+void fatal(const char* text) { MessageBoxW(nullptr, widen(text).c_str(), L"DollyDbg", MB_OK | MB_ICONINFORMATION); }
 #else
 void sigHandler(int) { g_quit = true; }
 std::string selfPath() { return "/proc/self/exe"; }

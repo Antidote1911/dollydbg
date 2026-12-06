@@ -1,6 +1,6 @@
 #include "pluginloader.h"
 
-#include "dollydebugplugin.h"
+#include "dollydbgplugin.h"
 #include "toolregistry.h"
 
 #include <QCoreApplication>
@@ -26,12 +26,12 @@ const QList<PluginRecord>& loaded() { return records(); }
 QStringList searchPaths()
 {
     QStringList dirs;
-    const QString env = qEnvironmentVariable("DOLLYDEBUG_PLUGIN_PATH");
+    const QString env = qEnvironmentVariable("DOLLYDBG_PLUGIN_PATH");
     if (!env.isEmpty()) dirs += env.split(QDir::listSeparator(), Qt::SkipEmptyParts);
     const QString data = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
     if (!data.isEmpty()) dirs << data + QStringLiteral("/plugins");
     const QString app = QCoreApplication::applicationDirPath();
-    dirs << app + QStringLiteral("/plugins") << QDir::cleanPath(app + QStringLiteral("/../lib/dollydebug/plugins"));
+    dirs << app + QStringLiteral("/plugins") << QDir::cleanPath(app + QStringLiteral("/../lib/dollydbg/plugins"));
     dirs.removeDuplicates();
     return dirs;
 }
@@ -52,13 +52,13 @@ void loadAll()
             r.file = fi.absoluteFilePath();
             QPluginLoader loader(r.file);
             QObject* obj = loader.instance();
-            auto* p = qobject_cast<DollydebugPlugin*>(obj);
+            auto* p = qobject_cast<DollyDbgPlugin*>(obj);
             if (!obj) r.error = loader.errorString();
-            else if (!p) r.error = QCoreApplication::translate("plugins", "ce n'est pas un greffon Dollydebug");
-            else if (p->apiVersion() != DOLLYDEBUG_PLUGIN_API)
-                r.error = QCoreApplication::translate("plugins", "interface %1, Dollydebug attend %2")
+            else if (!p) r.error = QCoreApplication::translate("plugins", "ce n'est pas un greffon DollyDbg");
+            else if (p->apiVersion() != DOLLYDBG_PLUGIN_API)
+                r.error = QCoreApplication::translate("plugins", "interface %1, DollyDbg attend %2")
                               .arg(p->apiVersion())
-                              .arg(DOLLYDEBUG_PLUGIN_API);
+                              .arg(DOLLYDBG_PLUGIN_API);
             if (!r.error.isEmpty()) {
                 if (obj) loader.unload();
                 records().append(r);

@@ -24,7 +24,7 @@ void draw(const Engine& eng)
     std::string o;
     o += "\x1b[2J\x1b[H";
     o += std::string(kCyan) + "  ★ " + cfg.title + " ★" + kReset + "\n";
-    o += std::string(kDim) + T("  Trainer généré avec Dollydebug") + kReset + "\n\n";
+    o += std::string(kDim) + T("  Trainer généré avec DollyDbg") + kReset + "\n\n";
     if (!cfg.about.empty()) o += "  " + cfg.about + "\n\n";
     o += T("  Jeu : ") + std::string(kBold) + cfg.processName + kReset + "  ";
     if (eng.connected())

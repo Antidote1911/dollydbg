@@ -1,5 +1,5 @@
 // Session du programme : commentaires, marque-pages, étiquettes, points d'arrêt et patchs, enregistrés
-// dans un fichier JSON par exécutable (dossier de données de Dollydebug, sous-dossier sessions).
+// dans un fichier JSON par exécutable (dossier de données de DollyDbg, sous-dossier sessions).
 #include "workspace.h"
 
 #include "cheattable.h"
@@ -203,7 +203,7 @@ void Workspace::loadSession()
     for (auto& m : modules_)
         if (m.name == proc_->name()) exe = QString::fromStdString(m.path);
     if (exe.isEmpty()) exe = QString::fromStdString(proc_->name());
-    const QString dir = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + QStringLiteral("/Dollydebug/sessions");
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + QStringLiteral("/DollyDbg/sessions");
     const QString hash = QString::fromLatin1(QCryptographicHash::hash(exe.toUtf8(), QCryptographicHash::Sha1).toHex().left(10));
     sessionPath_ = QStringLiteral("%1/%2-%3.json").arg(dir, QFileInfo(exe).fileName(), hash);
 
@@ -214,7 +214,7 @@ void Workspace::loadSession()
         return;
     }
     const QJsonObject root = QJsonDocument::fromJson(f.readAll()).object();
-    if (root.value("format").toString() != QLatin1String("dollydebug-session")) {
+    if (root.value("format").toString() != QLatin1String("dollydbg-session")) {
         log(tr("Session illisible : %1").arg(sessionPath_));
         return;
     }
@@ -276,7 +276,7 @@ bool Workspace::saveSession(QString* error)
     snapshotModules();
     snapshotBreakpoints();
     QJsonObject root;
-    root["format"] = "dollydebug-session";
+    root["format"] = "dollydbg-session";
     root["version"] = kSessionVersion;
     root["program"] = QString::fromStdString(proc_->name());
 

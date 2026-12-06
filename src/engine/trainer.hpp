@@ -1,4 +1,4 @@
-// CheatMagic - format des trainers autonomes.
+// DollyDbg - format des trainers autonomes.
 //
 // Un trainer = binaire "stub" (pré-compilé, sans dépendance) + configuration ajoutée à la fin :
 //   [stub][charge utile][taille u64][magie "CMTRAIN1"]

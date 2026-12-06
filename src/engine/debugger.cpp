@@ -20,6 +20,7 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include <fstream>
 #include <thread>
 
 #ifdef _WIN32
@@ -31,7 +32,9 @@
 #else
 #include <dirent.h>
 #include <signal.h>
+#include <sys/prctl.h>
 #include <sys/ptrace.h>
+#include <sys/syscall.h>
 #include <sys/user.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -232,7 +235,16 @@ struct DebugSession::Impl {
     // temporaire à son point d'entrée PE (celui de Wine n'intéresse pas l'utilisateur).
     std::string peWatch;
     std::chrono::steady_clock::time_point peWatchStart, peWatchLast;
-    void checkPeWatch();
+    void checkPeWatch(bool now = false); // now : sans délai entre deux examens
+    bool armPeEntry(); // point d'arrêt temporaire au point d'entrée du .exe s'il est chargé
+#ifndef _WIN32
+    // Lancement d'un .exe : les threads avancent d'appel système en appel système (PTRACE_SYSCALL) tant que le
+    // .exe n'est pas repéré ; Wine nomme le processus (prctl PR_SET_NAME) avant d'appeler son point d'entrée.
+    __ptrace_request resumeRequest() const;
+    bool namesProcess(pid_t tid) const; // arrêt en sortie de prctl(PR_SET_NAME)
+    pid_t foreignHeld = 0;              // thread étranger déjà arrêté (sortie d'appel système)
+    std::map<pid_t, int> foreignSig;    // signal reçu par un thread étranger pendant son arrêt
+#endif
     std::string tempMessage;  // message du prochain arrêt sur point d'arrêt temporaire
     bool launching = false;   // launch() en cours : le processus reste arrêté au premier événement
     std::map<uint32_t, SignalPolicy> policies; // protégé par mtx
@@ -289,10 +301,11 @@ struct DebugSession::Impl {
         for (auto& f : todo) f();
         return !todo.empty();
     }
-    void waitForCommand(int ms)
+    void waitForCommand(int ms) { waitForCommandFor(std::chrono::milliseconds(ms)); }
+    void waitForCommandFor(std::chrono::microseconds d)
     {
         std::unique_lock lock(qMtx);
-        qCv.wait_for(lock, std::chrono::milliseconds(ms), [this] { return !queue.empty(); });
+        qCv.wait_for(lock, d, [this] { return !queue.empty(); });
     }
 
     void workerLoop()
@@ -302,9 +315,13 @@ struct DebugSession::Impl {
             if (!isAttached) break;
             if (isStopped) {
                 waitForCommand(50);
-            } else if (!pollEvent()) {
-                if (!peWatch.empty()) checkPeWatch();
-                waitForCommand(1);
+            } else {
+                const bool busy = pollEvent();
+                // Lancement d'un .exe : vérifié aussi pendant les rafales d'événements du démarrage de Wine.
+                if (!peWatch.empty() && !isStopped) checkPeWatch();
+                // Lancement d'un .exe : un arrêt par appel système ; attendre 1 ms entre deux rendrait le démarrage
+                // de Wine (polices, registre…) des dizaines de fois plus lent.
+                if (!busy) waitForCommandFor(std::chrono::microseconds(peWatch.empty() ? 1000 : 20));
             }
         }
         {
@@ -635,6 +652,15 @@ struct DebugSession::Impl {
     };
     std::map<pid_t, LThread> threads;
     bool silentWasStopped = false;
+    // Lancement d'un .exe sous Wine : processus créés par le programme lancé (suivis automatiquement par
+    // PTRACE_O_TRACEFORK), thread → processus. Celui qui charge le .exe remplace le processus de la session.
+    std::map<pid_t, pid_t> foreign;
+    bool followForks = false;
+    void pollForeign();
+    void handleForeign(pid_t tid, int status);
+    void stopForeignGroup(pid_t tgid);
+    void detachForeignGroup(pid_t tgid);
+    void switchToForeign(pid_t tgid);
 
     void applyDr(pid_t tid);
     pid_t waitThread(int* status, bool block);
@@ -777,6 +803,14 @@ void DebugSession::runToEntry()
         d->is64 = d->proc.isOpen() ? d->proc.is64Bit() : d->is64;
         if (!d->isStopped) return;
         if (!d->peWatch.empty()) {
+#ifndef _WIN32
+            // .exe déjà chargé (session passée au processus créé par Wine) : arrêt à son point d'entrée.
+            if (d->armPeEntry()) {
+                d->isStopped = false;
+                d->resumeAll(0);
+                return;
+            }
+#endif
             // Programme Windows : le point d'entrée sera posé quand Wine aura chargé le .exe.
             d->peWatchStart = d->peWatchLast = std::chrono::steady_clock::now();
             d->resumeCmd();
@@ -1298,10 +1332,10 @@ bool isPeFile(const std::string& path)
     return ok;
 }
 
-// wine : $DOLLYDEBUG_WINE, sinon le premier « wine » du PATH.
+// wine : $DOLLYDBG_WINE, sinon le premier « wine » du PATH.
 std::string findWine()
 {
-    if (const char* w = std::getenv("DOLLYDEBUG_WINE"); w && *w) return w;
+    if (const char* w = std::getenv("DOLLYDBG_WINE"); w && *w) return w;
     const char* p = std::getenv("PATH");
     std::string all = p ? p : "/usr/local/bin:/usr/bin:/bin";
     size_t start = 0;
@@ -1316,32 +1350,248 @@ std::string findWine()
 }
 } // namespace
 
-void DebugSession::Impl::checkPeWatch()
+namespace {
+uint32_t le32(const uint8_t* b) { return uint32_t(b[0]) | uint32_t(b[1]) << 8 | uint32_t(b[2]) << 16 | uint32_t(b[3]) << 24; }
+
+std::string readComm(pid_t pid)
 {
-    const auto now = std::chrono::steady_clock::now();
-    if (now - peWatchLast < std::chrono::milliseconds(3)) return;
-    peWatchLast = now;
-    if (now - peWatchStart > std::chrono::seconds(60)) { // jamais chargé : on laisse tourner
-        peWatch.clear();
-        return;
+    std::FILE* f = std::fopen(("/proc/" + std::to_string(pid) + "/comm").c_str(), "r");
+    if (!f) return {};
+    char buf[64] = {};
+    const bool ok = std::fgets(buf, sizeof buf, f) != nullptr;
+    std::fclose(f);
+    std::string s = ok ? buf : "";
+    while (!s.empty() && (s.back() == '\n' || s.back() == '\r')) s.pop_back();
+    return s;
+}
+
+// Nom de processus (tronqué à 15 caractères par le noyau) qui désigne le .exe attendu.
+bool commMatches(const std::string& comm, const std::string& exe)
+{
+    return !comm.empty() && iequals(comm, std::string_view(exe).substr(0, std::min<size_t>(exe.size(), 15)));
+}
+
+// Le processus a-t-il projeté le fichier 'exe' (nom de fichier) ?
+bool mapsFile(pid_t pid, const std::string& exe)
+{
+    std::ifstream f("/proc/" + std::to_string(pid) + "/maps");
+    for (std::string line; std::getline(f, line);) {
+        const size_t slash = line.rfind('/');
+        if (slash != std::string::npos && iequals(std::string_view(line).substr(slash + 1), exe)) return true;
     }
+    return false;
+}
+} // namespace
+
+bool DebugSession::Impl::armPeEntry()
+{
     std::optional<ModuleInfo> mod;
     for (const auto& m : proc.modules(true))
         if (iequals(m.name, peWatch)) mod = m;
-    if (!mod) return;
-    peWatch.clear();
+    if (!mod) return false;
     // AddressOfEntryPoint : en-tête optionnel + 16.
     uint8_t b[4] = {};
-    if (!proc.readExact(mod->base + 0x3C, b, 4)) return;
-    const uint64_t nt = mod->base + (uint32_t(b[0]) | uint32_t(b[1]) << 8 | uint32_t(b[2]) << 16 | uint32_t(b[3]) << 24);
-    if (!proc.readExact(nt + 24 + 16, b, 4)) return;
-    const uint32_t rva = uint32_t(b[0]) | uint32_t(b[1]) << 8 | uint32_t(b[2]) << 16 | uint32_t(b[3]) << 24;
-    if (!rva) return;
-    silentStop();
-    insertTemp(mod->base + rva, 0);
+    if (!proc.readExact(mod->base + 0x3C, b, 4)) return false;
+    const uint64_t nt = mod->base + le32(b);
+    if (!proc.readExact(nt + 24 + 16, b, 4) || !le32(b)) return false;
+    peWatch.clear();
+    insertTemp(mod->base + le32(b), 0);
     mode = Mode::RunTo;
     tempMessage = T("Arrêté au point d'entrée du programme Windows.");
-    silentResume();
+    return true;
+}
+
+__ptrace_request DebugSession::Impl::resumeRequest() const { return peWatch.empty() ? PTRACE_CONT : PTRACE_SYSCALL; }
+
+bool DebugSession::Impl::namesProcess(pid_t tid) const
+{
+    user_regs_struct r{};
+    if (::ptrace(PTRACE_GETREGS, tid, nullptr, &r) != 0) return false;
+    // Sortie d'appel (rax ≠ -ENOSYS) de prctl(PR_SET_NAME, …).
+    return r.orig_rax == SYS_prctl && r.rdi == PR_SET_NAME && static_cast<long long>(r.rax) != -ENOSYS;
+}
+
+void DebugSession::Impl::checkPeWatch(bool immediate)
+{
+    const auto now = std::chrono::steady_clock::now();
+    if (!immediate && now - peWatchLast < std::chrono::milliseconds(3)) return;
+    peWatchLast = now;
+    if (now - peWatchStart > std::chrono::seconds(60)) { // jamais chargé : on laisse tourner
+        peWatch.clear();
+        for (pid_t g : [this] { std::set<pid_t> s; for (auto& [t, g] : foreign) s.insert(g); return s; }()) detachForeignGroup(g);
+        return;
+    }
+    // .exe chargé dans le processus lancé (programme 64 bits). Le nom du processus doit aussi être celui du
+    // .exe : start.exe projette le .exe pour l'examiner avant de le relancer dans un autre processus.
+    std::optional<ModuleInfo> mod;
+    if (!threads.empty() && commMatches(readComm(static_cast<pid_t>(pid)), peWatch))
+        for (const auto& m : proc.modules(true))
+            if (iequals(m.name, peWatch)) mod = m;
+    if (mod) {
+        silentStop();
+        armPeEntry();
+        for (pid_t g : [this] { std::set<pid_t> s; for (auto& [t, g] : foreign) s.insert(g); return s; }()) detachForeignGroup(g);
+        followForks = false;
+        silentResume();
+        return;
+    }
+    // .exe chargé dans un processus créé par Wine (programme 32 bits : start.exe le relance dans un nouveau processus).
+    std::set<pid_t> groups;
+    for (auto& [t, g] : foreign) groups.insert(g);
+    for (pid_t g : groups) {
+        const std::string comm = readComm(g);
+        if (commMatches(comm, peWatch)) {
+            if (mapsFile(g, peWatch)) {
+                switchToForeign(g);
+                return;
+            }
+        } else if (comm == "wineserver" || (comm.size() > 4 && iequals(std::string_view(comm).substr(comm.size() - 4), ".exe") &&
+                                            !iequals(comm, "start.exe"))) {
+            detachForeignGroup(g); // serveur de Wine, console… : pas le programme
+        }
+    }
+}
+
+void DebugSession::Impl::pollForeign()
+{
+    for (int round = 0; round < 64 && !foreign.empty(); ++round) {
+        bool any = false;
+        for (auto it = foreign.begin(); it != foreign.end();) {
+            const pid_t tid = it->first;
+            ++it;
+            int st = 0;
+            const pid_t r = ::waitpid(tid, &st, __WALL | WNOHANG);
+            if (r == tid || (r < 0 && errno == ECHILD)) {
+                any = true;
+                handleForeign(tid, r == tid ? st : 0);
+                break; // la table a pu changer
+            }
+        }
+        if (!any) return;
+    }
+}
+
+void DebugSession::Impl::handleForeign(pid_t tid, int st)
+{
+    if (WIFEXITED(st) || WIFSIGNALED(st) || st == 0) {
+        foreign.erase(tid);
+        return;
+    }
+    if (!WIFSTOPPED(st)) return;
+    const int sig = WSTOPSIG(st), ev = st >> 16;
+    const pid_t group = foreign.count(tid) ? foreign[tid] : tid;
+    if (ev == PTRACE_EVENT_FORK || ev == PTRACE_EVENT_VFORK || ev == PTRACE_EVENT_CLONE) {
+        unsigned long n = 0;
+        ::ptrace(PTRACE_GETEVENTMSG, tid, nullptr, &n);
+        if (n) foreign[static_cast<pid_t>(n)] = ev == PTRACE_EVENT_CLONE ? group : static_cast<pid_t>(n);
+    }
+    if (sig == (SIGTRAP | 0x80)) {
+        // Sortie d'appel système : nom donné au processus ? Le thread reste arrêté pendant l'examen.
+        if (!peWatch.empty() && namesProcess(tid)) {
+            foreignHeld = tid;
+            checkPeWatch(true);
+            foreignHeld = 0;
+            if (!foreign.count(tid)) return; // suivi par la session, ou détaché
+        }
+        ::ptrace(resumeRequest(), tid, nullptr, nullptr);
+        return;
+    }
+    long pass = 0;
+    if (ev == 0 && sig != SIGSTOP && sig != SIGTRAP) pass = sig; // signal du programme : transmis
+    ::ptrace(resumeRequest(), tid, nullptr, reinterpret_cast<void*>(pass));
+}
+
+void DebugSession::Impl::stopForeignGroup(pid_t tgid)
+{
+    // Tout arrêt compte (interruption, sortie d'appel système, signal, création de processus) : un thread
+    // déjà arrêté ne produirait pas de nouvel arrêt. Le signal reçu est gardé pour la reprise ou le détachement.
+    std::vector<pid_t> pending;
+    for (auto& [t, g] : foreign)
+        if (g == tgid && t != foreignHeld) pending.push_back(t);
+    for (pid_t t : pending) ::ptrace(PTRACE_INTERRUPT, t, nullptr, nullptr);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (!pending.empty() && std::chrono::steady_clock::now() < deadline) {
+        bool progress = false;
+        for (auto it = pending.begin(); it != pending.end();) {
+            const pid_t t = *it;
+            int st = 0;
+            const pid_t r = ::waitpid(t, &st, __WALL | WNOHANG);
+            if (r == 0) {
+                ++it;
+                continue;
+            }
+            progress = true;
+            it = pending.erase(it);
+            if (r != t || WIFEXITED(st) || WIFSIGNALED(st) || !WIFSTOPPED(st)) {
+                foreign.erase(t);
+                foreignSig.erase(t);
+                continue;
+            }
+            const int ev = st >> 16, sig = WSTOPSIG(st);
+            if (ev == PTRACE_EVENT_FORK || ev == PTRACE_EVENT_VFORK || ev == PTRACE_EVENT_CLONE) {
+                unsigned long n = 0;
+                ::ptrace(PTRACE_GETEVENTMSG, t, nullptr, &n);
+                if (n) foreign[static_cast<pid_t>(n)] = ev == PTRACE_EVENT_CLONE ? tgid : static_cast<pid_t>(n);
+            } else if (ev == 0 && sig != SIGSTOP && sig != SIGTRAP && sig != (SIGTRAP | 0x80)) {
+                foreignSig[t] = sig; // signal du programme : transmis à la reprise
+            }
+        }
+        if (!progress) ::usleep(1000);
+    }
+    for (pid_t t : pending) { // ne répond pas : oublié
+        foreign.erase(t);
+        foreignSig.erase(t);
+    }
+}
+
+void DebugSession::Impl::detachForeignGroup(pid_t tgid)
+{
+    stopForeignGroup(tgid);
+    for (auto it = foreign.begin(); it != foreign.end();) {
+        if (it->second == tgid) {
+            const auto sg = foreignSig.find(it->first);
+            ::ptrace(PTRACE_DETACH, it->first, nullptr, reinterpret_cast<void*>(long(sg != foreignSig.end() ? sg->second : 0)));
+            if (sg != foreignSig.end()) foreignSig.erase(sg);
+            it = foreign.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+void DebugSession::Impl::switchToForeign(pid_t tgid)
+{
+    stopForeignGroup(tgid);
+    // L'ancien processus (start.exe…) est laissé à lui-même.
+    stopAll();
+    clearTemps();
+    for (auto& [tid, t] : threads) ::ptrace(PTRACE_DETACH, tid, nullptr, reinterpret_cast<void*>(long(t.pendingSig)));
+    threads.clear();
+    std::set<pid_t> others;
+    for (auto& [t, g] : foreign)
+        if (g != tgid) others.insert(g);
+    for (pid_t g : others) detachForeignGroup(g);
+    for (auto& [t, g] : foreign) {
+        threads[t].stopped = true;
+        if (auto sg = foreignSig.find(t); sg != foreignSig.end()) threads[t].pendingSig = sg->second;
+        // Plus de suivi des processus créés par le programme lui-même.
+        ::ptrace(PTRACE_SETOPTIONS, t, nullptr, reinterpret_cast<void*>(long(PTRACE_O_TRACECLONE | PTRACE_O_TRACEEXEC | PTRACE_O_TRACESYSGOOD)));
+    }
+    foreign.clear();
+    foreignSig.clear();
+    followForks = false;
+    {
+        std::lock_guard lock(gSessionsMtx);
+        gSessions.erase(pid);
+        registerDebugHooks(pid, nullptr);
+        pid = static_cast<uint32_t>(tgid);
+        gSessions[pid] = &self;
+    }
+    registerDebugHooks(pid, &self);
+    entryPoint = 0;
+    for (auto& [tid, t] : threads) t.drApplied = false;
+    for (auto& [tid, t] : threads) applyDr(tid);
+    report(StopReason::NewProcess, pid, 0, T("Le programme Windows s'exécute dans un nouveau processus : la session le suit."));
 }
 
 bool DebugSession::Impl::platformLaunch(const std::string& path, const std::string& cwd, std::string* error)
@@ -1357,11 +1607,11 @@ bool DebugSession::Impl::platformLaunch(const std::string& path, const std::stri
         }
         const size_t slash = path.find_last_of('/');
         peWatch = slash == std::string::npos ? path : path.substr(slash + 1);
-        // Chemin absolu : l'enfant change de dossier avant de lancer wine.
-        if (char* abs = ::realpath(path.c_str(), nullptr)) {
-            exePath = abs;
-            std::free(abs);
-        }
+    }
+    // Chemin absolu : l'enfant change de dossier avant de lancer le programme (ou wine).
+    if (char* abs = ::realpath(path.c_str(), nullptr)) {
+        exePath = abs;
+        std::free(abs);
     }
     // L'enfant s'arrête avant execve : on s'y attache (PTRACE_SEIZE), puis on le laisse exécuter le programme
     // jusqu'à l'événement EXEC, avant la première instruction de celui-ci.
@@ -1377,8 +1627,8 @@ bool DebugSession::Impl::platformLaunch(const std::string& path, const std::stri
             char* argv[] = {const_cast<char*>(wine.c_str()), const_cast<char*>(exePath.c_str()), nullptr};
             ::execv(wine.c_str(), argv);
         } else {
-            char* argv[] = {const_cast<char*>(path.c_str()), nullptr};
-            ::execv(path.c_str(), argv);
+            char* argv[] = {const_cast<char*>(exePath.c_str()), nullptr};
+            ::execv(exePath.c_str(), argv);
         }
         ::_exit(127);
     }
@@ -1387,7 +1637,12 @@ bool DebugSession::Impl::platformLaunch(const std::string& path, const std::stri
         *error = T("Impossible de lancer le programme.");
         return false;
     }
-    const long opts = PTRACE_O_TRACECLONE | PTRACE_O_TRACEEXEC;
+    // .exe : les processus créés par Wine sont suivis (le .exe 32 bits tourne dans un nouveau processus).
+    followForks = !wine.empty();
+    foreign.clear();
+    foreignSig.clear();
+    const long opts = PTRACE_O_TRACECLONE | PTRACE_O_TRACEEXEC |
+                      (followForks ? PTRACE_O_TRACEFORK | PTRACE_O_TRACEVFORK | PTRACE_O_TRACESYSGOOD : 0);
     if (::ptrace(PTRACE_SEIZE, c, nullptr, reinterpret_cast<void*>(opts)) != 0) {
         *error = std::string(T("ptrace impossible : ")) + std::strerror(errno) + "\n\n" + permissionHint();
         ::kill(c, SIGKILL);
@@ -1484,7 +1739,7 @@ void DebugSession::Impl::onStoppedWhileStopping(pid_t tid, int st)
         if (isGroupStopSignal(sig)) t.groupStop = true;
         return;
     }
-    if (ev != 0) return;
+    if (ev != 0 || sig == (SIGTRAP | 0x80)) return; // événement ou sortie d'appel système : pas de signal
     if (sig != SIGTRAP) {
         t.pendingSig = sig;
         return;
@@ -1537,7 +1792,7 @@ void DebugSession::Impl::onStoppedWhileStopping(pid_t tid, int st)
 }
 
 // Attend l'événement d'un des threads suivis (jamais waitpid(-1) : il récupérerait aussi la fin des
-// autres processus fils de CheatMagic, comme un jeu lancé depuis le menu). Thread disparu : statut
+// autres processus fils de DollyDbg, comme un jeu lancé depuis le menu). Thread disparu : statut
 // « terminé ».
 pid_t DebugSession::Impl::waitThread(int* status, bool block)
 {
@@ -1619,7 +1874,7 @@ void DebugSession::Impl::continueThread(uint32_t utid)
     } else if (t.groupStop) {
         ::ptrace(PTRACE_LISTEN, tid, nullptr, nullptr);
     } else {
-        ::ptrace(PTRACE_CONT, tid, nullptr, reinterpret_cast<void*>(static_cast<long>(t.pendingSig)));
+        const long rr = ::ptrace(resumeRequest(), tid, nullptr, reinterpret_cast<void*>(static_cast<long>(t.pendingSig)));
     }
     t.stopped = false;
     t.groupStop = false;
@@ -1793,8 +2048,10 @@ void DebugSession::Impl::handleTrap(pid_t tid)
 
 bool DebugSession::Impl::pollEvent()
 {
+    // Lancement d'un .exe : le processus lancé peut finir avant celui qui exécute le .exe (start.exe).
+    if (!foreign.empty()) pollForeign();
     if (threads.empty()) {
-        notifyEnd(StopReason::Exited);
+        if (foreign.empty() || peWatch.empty()) notifyEnd(StopReason::Exited);
         return false;
     }
     int st = 0;
@@ -1802,7 +2059,7 @@ bool DebugSession::Impl::pollEvent()
     if (w <= 0) return false;
     if (WIFEXITED(st) || WIFSIGNALED(st)) {
         threads.erase(w);
-        if (threads.empty()) notifyEnd(StopReason::Exited);
+        if (threads.empty() && (foreign.empty() || peWatch.empty())) notifyEnd(StopReason::Exited);
         else if (mode != Mode::None && static_cast<uint32_t>(w) == stepTid) {
             stopAll();
             report(StopReason::Step, mainThread(), 0, T("Le thread suivi s'est terminé."));
@@ -1820,6 +2077,13 @@ bool DebugSession::Impl::pollEvent()
         continueThread(static_cast<uint32_t>(w));
         return true;
     }
+    if (ev == PTRACE_EVENT_FORK || ev == PTRACE_EVENT_VFORK) {
+        unsigned long child = 0;
+        ::ptrace(PTRACE_GETEVENTMSG, w, nullptr, &child);
+        if (child) foreign[static_cast<pid_t>(child)] = static_cast<pid_t>(child);
+        continueThread(static_cast<uint32_t>(w));
+        return true;
+    }
     if (ev == PTRACE_EVENT_STOP) {
         if (isGroupStopSignal(sig)) {
             t.groupStop = true; // jeu mis en pause (SIGSTOP) : il le reste jusqu'au SIGCONT
@@ -1831,6 +2095,13 @@ bool DebugSession::Impl::pollEvent()
     }
     if (ev != 0) {
         continueThread(static_cast<uint32_t>(w));
+        return true;
+    }
+    if (sig == (SIGTRAP | 0x80)) {
+        // Lancement d'un .exe : Wine vient de nommer le processus, avant d'appeler le point d'entrée.
+        if (!peWatch.empty() && !isStopped && namesProcess(w)) checkPeWatch(true);
+        auto it = threads.find(w);
+        if (it != threads.end() && it->second.stopped && !isStopped) continueThread(static_cast<uint32_t>(w));
         return true;
     }
     if (sig == SIGTRAP) {
@@ -2143,7 +2414,7 @@ void DebugSession::Impl::resumeAll(uint32_t except)
     if (!except) continueEvent(DBG_CONTINUE); // sinon issueStep() reprend après avoir posé TF
 }
 
-void DebugSession::Impl::checkPeWatch() { peWatch.clear(); } // Windows : lancement natif
+void DebugSession::Impl::checkPeWatch(bool) { peWatch.clear(); } // Windows : lancement natif
 void DebugSession::Impl::silentStop() {}
 void DebugSession::Impl::silentResume()
 {

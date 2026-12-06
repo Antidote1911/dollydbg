@@ -1,4 +1,4 @@
-// Dollydebug - pile d'appels reconstruite sans informations de débogage.
+// DollyDbg - pile d'appels reconstruite sans informations de débogage.
 //
 // Chaque mot de la pile qui désigne du code exécutable juste après une instruction « call » est une
 // adresse de retour candidate (méthode des débogueurs sans DWARF ni PDB, comme edb ou x64dbg). Un cadre

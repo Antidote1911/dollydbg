@@ -240,7 +240,7 @@ AccessListDialog::AccessListDialog(Process& proc, const Instruction& ins, QWidge
     buttons->addWidget(add);
     lay->addLayout(buttons);
 
-    const bool is64 = proc.is64Bit();
+    const bool is64 = proc.codeIs64(ins.address);
     watcher_.setAddressProbe([ins, is64](const CpuRegisters& r) { return effectiveAddress(ins, r, is64); });
     std::string err;
     if (!watcher_.start(proc.pid(), ins.address, 1, WatchKind::Execute, &err)) {

@@ -1,4 +1,4 @@
-// CheatMagic - scripts de patch inspirés de l'Auto Assembler de Cheat Engine.
+// DollyDbg - scripts de patch inspirés de l'Auto Assembler de Cheat Engine.
 //
 //   [ENABLE]
 //   aobscanmodule(INJECT, game.exe, 29 83 ?? ?? 00 00)   // ou aobscan(nom, motif)

@@ -1,4 +1,4 @@
-// CheatMagic - noms de fonctions des modules : symboles ELF (.symtab / .dynsym, lus dans le
+// DollyDbg - noms de fonctions des modules : symboles ELF (.symtab / .dynsym, lus dans le
 // fichier), exports PE (lus en mémoire, donc aussi sous Wine/Proton), emplacements GOT / IAT des
 // fonctions importées, et décodage des noms Rust (v0 et ancien format) et C++.
 #pragma once

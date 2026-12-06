@@ -5,9 +5,13 @@
 
 #include <QApplication>
 #include <QCommandLineParser>
+#include <QDir>
+#include <QIcon>
+#include <QFileInfo>
 #include <QLibraryInfo>
 #include <QLocale>
 #include <QSettings>
+#include <QStandardPaths>
 #include <QTimer>
 #include <QTranslator>
 
@@ -40,14 +44,31 @@ cm::Lang pickLanguage(int argc, char** argv)
     return cm::systemLanguage();
 }
 
+// Le logiciel s'appelait Dollydebug : réglages et sessions repris une fois sous le nouveau nom.
+void migrateOldName()
+{
+    for (auto loc : {QStandardPaths::GenericConfigLocation, QStandardPaths::GenericDataLocation}) {
+        const QString base = QStandardPaths::writableLocation(loc);
+        if (base.isEmpty()) continue;
+        const QString oldDir = base + QStringLiteral("/Dollydebug"), newDir = base + QStringLiteral("/DollyDbg");
+        if (!QFileInfo::exists(oldDir) || QFileInfo::exists(newDir)) continue;
+        QDir().rename(oldDir, newDir);
+        // Fichier de réglages renommé avec le dossier (Dollydebug.conf → DollyDbg.conf).
+        QDir(newDir).rename(QStringLiteral("Dollydebug.conf"), QStringLiteral("DollyDbg.conf"));
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv)
 {
     QApplication app(argc, argv);
-    QApplication::setApplicationName(QStringLiteral("Dollydebug"));
-    QApplication::setOrganizationName(QStringLiteral("Dollydebug"));
-    QApplication::setApplicationVersion(QStringLiteral(DOLLYDEBUG_VERSION));
+    QApplication::setApplicationName(QStringLiteral("DollyDbg"));
+    QApplication::setOrganizationName(QStringLiteral("DollyDbg"));
+    QApplication::setApplicationVersion(QStringLiteral(DOLLYDBG_VERSION));
+    migrateOldName();
+    QApplication::setWindowIcon(QIcon(QStringLiteral(":/icons/dollydbg.svg")));
+    QGuiApplication::setDesktopFileName(QStringLiteral("dollydbg")); // icône sous Wayland
 
     const cm::Lang lang = pickLanguage(argc, argv);
     cm::setLanguage(lang);
@@ -63,7 +84,7 @@ int main(int argc, char** argv)
     }
 
     QCommandLineParser cli;
-    cli.setApplicationDescription(QString::fromUtf8(cm::T("Dollydebug — débogueur x86 / x64")));
+    cli.setApplicationDescription(QString::fromUtf8(cm::T("DollyDbg — débogueur x86 / x64")));
     cli.addHelpOption();
     cli.addVersionOption();
     QCommandLineOption attach(QStringLiteral("attach"), QString::fromUtf8(cm::T("S'attache au processus <pid>.")), QStringLiteral("pid"));

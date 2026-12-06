@@ -1,4 +1,4 @@
-// CheatMagic - mini-assembleur x86/x64 sans dépendance, pour modifier une instruction en place.
+// DollyDbg - mini-assembleur x86/x64 sans dépendance, pour modifier une instruction en place.
 // Couvre les instructions courantes du patch de jeu (mov, add/sub/cmp…, inc/dec, test, lea,
 // sauts et appels, décalages, movzx/movsx, cmovcc/setcc, push/pop, scalaires SSE…), en syntaxe
 // Intel telle que l'affiche le désassembleur.

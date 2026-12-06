@@ -67,7 +67,7 @@ void PointerPathModel::setPaths(std::vector<PointerPath> paths)
 
 PointerScanDialog::PointerScanDialog(Process& proc, QWidget* parent) : QDialog(parent), proc_(proc)
 {
-    setWindowTitle(tr("Scan de pointeurs — Dollydebug"));
+    setWindowTitle(tr("Scan de pointeurs — DollyDbg"));
     resize(900, 640);
     auto* lay = new QVBoxLayout(this);
     auto* form = new QFormLayout;
