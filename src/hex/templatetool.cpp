@@ -14,9 +14,13 @@
 #include <QComboBox>
 #include <QFile>
 #include <QFileDialog>
+#include <functional>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QInputDialog>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
@@ -348,6 +352,21 @@ private:
 
 enum Roles { NodeRole = Qt::UserRole, LoadedRole };
 
+QJsonObject exportNodeJson(const tpl::Node& n)
+{
+    QJsonObject o;
+    o[QStringLiteral("name")] = QString::fromStdString(n.name);
+    o[QStringLiteral("type")] = QString::fromStdString(n.type);
+    o[QStringLiteral("value")] = QString::fromStdString(n.value);
+    o[QStringLiteral("offset")] = QString::number(n.offset);
+    o[QStringLiteral("size")] = QString::number(n.size);
+    o[QStringLiteral("comment")] = QString::fromStdString(n.comment);
+    QJsonArray children;
+    for (const auto& child : n.children) children.append(exportNodeJson(*child));
+    if (!children.isEmpty()) o[QStringLiteral("children")] = children;
+    return o;
+}
+
 class TemplatesTool : public QWidget {
 public:
     explicit TemplatesTool(Workspace& ws) : ws_(ws), hub_(HexHub::of(ws))
@@ -374,6 +393,14 @@ public:
         saveB->setIcon(icon("save"));
         saveB->setToolTip(tr("Enregistrer le modèle…"));
         saveB->setAutoRaise(true);
+        auto* jsonB = new QToolButton;
+        jsonB->setIcon(icon("copy"));
+        jsonB->setToolTip(tr("Exporter l'arbre en JSON…"));
+        jsonB->setAutoRaise(true);
+        auto* csvB = new QToolButton;
+        csvB->setIcon(icon("copy"));
+        csvB->setToolTip(tr("Exporter l'arbre en CSV…"));
+        csvB->setAutoRaise(true);
         base_ = new QLineEdit;
         base_->setClearButtonEnabled(true);
         base_->setPlaceholderText(tr("Appliquer à : vide = début du fichier / curseur en mémoire"));
@@ -389,6 +416,8 @@ public:
         bar->addWidget(examples_, 1);
         bar->addWidget(openB);
         bar->addWidget(saveB);
+        bar->addWidget(jsonB);
+        bar->addWidget(csvB);
         bar->addWidget(auto_);
         bar->addWidget(runB);
         bar->addWidget(clearB);
@@ -476,6 +505,8 @@ public:
             if (!f.open(QIODevice::WriteOnly) || f.write(code_->toPlainText().toUtf8()) < 0)
                 QMessageBox::warning(this, tr("Enregistrer"), tr("Impossible d'écrire le fichier."));
         });
+        connect(jsonB, &QToolButton::clicked, this, [this] { exportTree(true); });
+        connect(csvB, &QToolButton::clicked, this, [this] { exportTree(false); });
         connect(tree_, &QTreeWidget::itemExpanded, this, &TemplatesTool::loadChildren);
         connect(tree_, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem* it) {
             const auto* n = node(it);
@@ -597,6 +628,49 @@ private:
         it->setData(0, LoadedRole, true);
         qDeleteAll(it->takeChildren());
         for (const auto& c : node(it)->children) addItem(it, *c);
+    }
+
+    void exportTree(bool json)
+    {
+        if (!result_) {
+            QMessageBox::information(this, tr("Exporter"), tr("Exécutez d'abord un modèle."));
+            return;
+        }
+        const QString filter = json ? tr("JSON (*.json)") : tr("CSV (*.csv)");
+        const QString suffix = json ? QStringLiteral(".json") : QStringLiteral(".csv");
+        QString path = QFileDialog::getSaveFileName(this, tr("Exporter l'arbre"), QStringLiteral("modele") + suffix, filter);
+        if (path.isEmpty()) return;
+        if (!path.endsWith(suffix, Qt::CaseInsensitive)) path += suffix;
+
+        QByteArray data;
+        if (json) {
+            QJsonArray roots;
+            for (const auto& root : result_->roots) roots.append(exportNodeJson(*root));
+            QJsonObject document;
+            document[QStringLiteral("source")] = shownDoc_ ? shownDoc_->name() : QString();
+            document[QStringLiteral("base")] = QString::number(lastBase_);
+            document[QStringLiteral("fields")] = roots;
+            data = QJsonDocument(document).toJson(QJsonDocument::Indented);
+        } else {
+            auto csv = [](const QString& value) {
+                QString escaped = value;
+                escaped.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+                return QStringLiteral("\"") + escaped + QStringLiteral("\"");
+            };
+            QString out = QStringLiteral("depth,name,type,value,offset,size,comment\n");
+            std::function<void(const tpl::Node&, int)> append = [&](const tpl::Node& n, int depth) {
+                out += QString::number(depth) + QLatin1Char(',') + csv(QString::fromStdString(n.name)) + QLatin1Char(',') +
+                       csv(QString::fromStdString(n.type)) + QLatin1Char(',') + csv(QString::fromStdString(n.value)) + QLatin1Char(',') +
+                       QString::number(n.offset) + QLatin1Char(',') + QString::number(n.size) + QLatin1Char(',') +
+                       csv(QString::fromStdString(n.comment)) + QLatin1Char('\n');
+                for (const auto& child : n.children) append(*child, depth + 1);
+            };
+            for (const auto& root : result_->roots) append(*root, 0);
+            data = out.toUtf8();
+        }
+        QFile file(path);
+        if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size())
+            QMessageBox::warning(this, tr("Exporter"), tr("Impossible d'écrire le fichier."));
     }
 
     void editValue(QTreeWidgetItem* it, int col)

@@ -4,6 +4,7 @@
 #include "cheattools.h"
 #include "datatools.h"
 #include "debugger.hpp"
+#include "expression.hpp"
 #include "pointerscandialog.h"
 #include "trainerdialog.h"
 #include "watchdialog.h"
@@ -26,28 +27,35 @@
 #include <FloatingDockContainer.h>
 
 #include <QActionGroup>
+#include <QAbstractItemView>
 #include <QApplication>
 #include <QButtonGroup>
 #include <QCloseEvent>
+#include <QDialog>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QInputDialog>
 #include <QLabel>
+#include <QLineEdit>
+#include <QListWidget>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QPointer>
+#include <QSet>
 #include <QSettings>
 #include <QSplitter>
 #include <QStatusBar>
 #include <QTimer>
 #include <QToolBar>
 #include <QToolButton>
+#include <QVector>
+#include <QVBoxLayout>
 
 using namespace cm;
 
 namespace {
-constexpr int LayoutVersion = 6; // format des dispositions enregistrées : l'incrémenter les efface toutes
+constexpr int LayoutVersion = 7; // format des dispositions enregistrées : l'incrémenter les efface toutes
 
 // Tailles des zones partagées par le séparateur qui contient 'area' dans le sens donné.
 void setSplitSizes(ads::CDockAreaWidget* area, Qt::Orientation o, const QList<int>& sizes)
@@ -210,44 +218,46 @@ void MainWindow::createActions()
     auto* dbgMenu = menuBar()->addMenu(tr("&Débogage"));
     attachAct_ = dbgMenu->addAction(theme::icon("bug"), tr("Attacher le débogueur"), QKeySequence(tr("Ctrl+D")), this, &MainWindow::toggleAttach);
     dbgMenu->addSeparator();
-    auto add = [&](const char* ic, const QString& text, const QKeySequence& key, const QString& tip, auto fn) {
-        auto* a = dbgMenu->addAction(theme::icon(ic), text, this, fn);
+    auto* executionMenu = dbgMenu->addMenu(tr("Exécution"));
+    auto* steppingMenu = dbgMenu->addMenu(tr("Pas à pas"));
+    auto* breakpointMenu = dbgMenu->addMenu(tr("Points d'arrêt"));
+    auto add = [&](QMenu* menu, const char* ic, const QString& text, const QKeySequence& key, const QString& tip, auto fn) {
+        auto* a = menu->addAction(theme::icon(ic), text, this, fn);
         a->setShortcut(key);
         a->setShortcutContext(Qt::WindowShortcut);
         a->setToolTip(QStringLiteral("%1 (%2)\n%3").arg(text, key.toString(QKeySequence::NativeText), tip));
         return a;
     };
-    runAct_ = add("run", tr("Continuer"), QKeySequence(Qt::Key_F9), tr("Reprend l'exécution jusqu'au prochain point d'arrêt."), [this] {
+    runAct_ = add(executionMenu, "run", tr("Continuer"), QKeySequence(Qt::Key_F9), tr("Reprend l'exécution jusqu'au prochain point d'arrêt."), [this] {
         ws_->debugger()->resume();
         updateActions();
     });
-    passSigAct_ = add("run", tr("Continuer sans le signal"), QKeySequence(Qt::SHIFT | Qt::Key_F9),
+    passSigAct_ = add(executionMenu, "run", tr("Continuer sans le signal"), QKeySequence(Qt::SHIFT | Qt::Key_F9),
                       tr("Arrêté sur un signal ou une exception : reprend sans le transmettre au programme."), [this] {
                           ws_->debugger()->discardSignal();
                           ws_->debugger()->resume();
                           updateActions();
                       });
-    pauseAct_ = add("pause", tr("Pause"), QKeySequence(Qt::Key_F12), tr("Arrête tous les threads."), [this] { ws_->debugger()->pause(); });
-    stepIntoAct_ = add("stepInto", tr("Pas à pas détaillé"), QKeySequence(Qt::Key_F7), tr("Exécute une instruction, en entrant dans les call."), [this] {
+    pauseAct_ = add(executionMenu, "pause", tr("Pause"), QKeySequence(Qt::Key_F12), tr("Arrête tous les threads."), [this] { ws_->debugger()->pause(); });
+    stepIntoAct_ = add(steppingMenu, "stepInto", tr("Pas à pas détaillé"), QKeySequence(Qt::Key_F7), tr("Exécute une instruction, en entrant dans les call."), [this] {
         ws_->debugger()->stepInto();
         updateActions();
     });
-    stepOverAct_ = add("stepOver", tr("Pas à pas principal"), QKeySequence(Qt::Key_F8), tr("Exécute une instruction ; un call est exécuté en entier."), [this] {
+    stepOverAct_ = add(steppingMenu, "stepOver", tr("Pas à pas principal"), QKeySequence(Qt::Key_F8), tr("Exécute une instruction ; un call est exécuté en entier."), [this] {
         ws_->debugger()->stepOver();
         updateActions();
     });
-    stepOutAct_ = add("stepOut", tr("Pas à pas sortant"), QKeySequence(Qt::SHIFT | Qt::Key_F8), tr("Continue jusqu'au retour de la fonction en cours."), [this] {
+    stepOutAct_ = add(steppingMenu, "stepOut", tr("Pas à pas sortant"), QKeySequence(Qt::SHIFT | Qt::Key_F8), tr("Continue jusqu'au retour de la fonction en cours."), [this] {
         ws_->debugger()->stepOut();
         updateActions();
     });
-    runToAct_ = add("runToCursor", tr("Exécuter jusqu'au curseur"), QKeySequence(Qt::Key_F4), tr("Continue jusqu'à l'instruction sélectionnée dans le CPU."), [this] {
+    runToAct_ = add(steppingMenu, "runToCursor", tr("Exécuter jusqu'au curseur"), QKeySequence(Qt::Key_F4), tr("Continue jusqu'à l'instruction sélectionnée dans le CPU."), [this] {
         if (ws_->stopped()) ws_->debugger()->runTo(ws_->codeCursor());
         updateActions();
     });
-    dbgMenu->addSeparator();
-    bpAct_ = add("breakpoint", tr("Point d'arrêt"), QKeySequence(Qt::Key_F5), tr("Pose ou retire un point d'arrêt sur l'instruction sélectionnée."),
+    bpAct_ = add(breakpointMenu, "breakpoint", tr("Point d'arrêt"), QKeySequence(Qt::Key_F5), tr("Pose ou retire un point d'arrêt sur l'instruction sélectionnée."),
                  [this] { ws_->toggleBreakpoint(ws_->codeCursor()); });
-    traceAct_ = add("trace", tr("Tracer…"), QKeySequence(), tr("Exécute N instructions pas à pas en enregistrant les registres de chacune."),
+    traceAct_ = add(breakpointMenu, "trace", tr("Tracer…"), QKeySequence(), tr("Exécute N instructions pas à pas en enregistrant les registres de chacune."),
                     &MainWindow::startTrace);
     dbgMenu->addSeparator();
 #ifdef _WIN32
@@ -278,6 +288,30 @@ void MainWindow::createActions()
     anMenu->addAction(theme::icon("string"), tr("Chaînes"), this, [this] { showDock("strings"); });
     anMenu->addAction(theme::icon("results"), tr("Résultats"), this, [this] { showDock("results"); });
     anMenu->addSeparator();
+    auto* gotoSymbol = anMenu->addAction(theme::icon("search"), tr("Aller au symbole ou à l'adresse…"), this, [this] {
+        if (!requireProcess()) return;
+        bool ok = false;
+        QSettings settings;
+        QStringList history = settings.value(QStringLiteral("navigation/addressHistory")).toStringList();
+        const QString expression = QInputDialog::getItem(this, tr("Aller à"), tr("Adresse, symbole ou expression :"), history,
+                                                         history.isEmpty() ? -1 : 0, true, &ok);
+        if (!ok || expression.trimmed().isEmpty()) return;
+        const QString normalized = expression.trimmed();
+        history.removeAll(normalized);
+        history.prepend(normalized);
+        while (history.size() > 20) history.removeLast();
+        settings.setValue(QStringLiteral("navigation/addressHistory"), history);
+        std::string error;
+        const auto address = evaluateAddress(&ws_->process(), normalized.toStdString(), &error);
+        if (!address) {
+            const QString message = error.empty() ? tr("Adresse ou symbole introuvable.") : QString::fromStdString(error);
+            QMessageBox::warning(this, tr("Aller à"), message);
+            return;
+        }
+        emit ws_->codeRequested(*address);
+    });
+    gotoSymbol->setShortcut(QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_G));
+    gotoSymbol->setShortcutContext(Qt::WindowShortcut);
     anMenu->addAction(theme::icon("open"), tr("Dossiers de symboles PDB…"), this, [this] {
         bool ok = false;
         const QString text = QInputDialog::getMultiLineText(
@@ -299,42 +333,47 @@ void MainWindow::createActions()
     });
 
     auto* cheatMenu = menuBar()->addMenu(tr("&Triche"));
-    cheatMenu->addAction(theme::icon("new"), tr("Nouvelle table"), this, &MainWindow::newTable);
-    cheatMenu->addAction(theme::icon("open"), tr("Ouvrir une table…"), QKeySequence(tr("Ctrl+Shift+O")), this, &MainWindow::loadTableDialog);
-    cheatMenu->addAction(theme::icon("save"), tr("Enregistrer la table"), QKeySequence::Save, this, [this] { saveTable(false); });
-    cheatMenu->addAction(tr("Enregistrer la table sous…"), QKeySequence::SaveAs, this, [this] { saveTable(true); });
-    cheatMenu->addSeparator();
-    cheatMenu->addAction(theme::icon("add"), tr("Ajouter une adresse…"), this, [this] {
+    auto* tableMenu = cheatMenu->addMenu(tr("Tables"));
+    tableMenu->addAction(theme::icon("new"), tr("Nouvelle table"), this, &MainWindow::newTable);
+    tableMenu->addAction(theme::icon("open"), tr("Ouvrir une table…"), QKeySequence(tr("Ctrl+Shift+O")), this, &MainWindow::loadTableDialog);
+    tableMenu->addAction(theme::icon("save"), tr("Enregistrer la table"), QKeySequence::Save, this, [this] { saveTable(false); });
+    tableMenu->addAction(tr("Enregistrer la table sous…"), QKeySequence::SaveAs, this, [this] { saveTable(true); });
+    auto* scanMenu = cheatMenu->addMenu(tr("Recherche et mémoire"));
+    scanMenu->addAction(theme::icon("add"), tr("Ajouter une adresse…"), this, [this] {
         if (requireProcess()) CheatTableTool::addAddressDialog(*ws_, this);
     });
-    cheatMenu->addAction(theme::icon("script"), tr("Nouveau script…"), this, [this] { CheatTableTool::newScriptDialog(*ws_, this); });
-    cheatMenu->addSeparator();
-    cheatMenu->addAction(theme::icon("pointer"), tr("Scan de pointeurs…"), this, [this] { openPointerScan(0); });
-    cheatMenu->addAction(theme::icon("struct"), tr("Dissection de structures…"), QKeySequence(tr("Ctrl+Shift+D")), this,
+    scanMenu->addAction(theme::icon("script"), tr("Nouveau script…"), this, [this] { CheatTableTool::newScriptDialog(*ws_, this); });
+    scanMenu->addAction(theme::icon("pointer"), tr("Scan de pointeurs…"), this, [this] { openPointerScan(0); });
+    scanMenu->addAction(theme::icon("struct"), tr("Dissection de structures…"), QKeySequence(tr("Ctrl+Shift+D")), this,
                          [this] { openStructure(QString()); });
-    cheatMenu->addAction(theme::icon("memory"), tr("Régions mémoire…"), this, &MainWindow::openRegions);
-    cheatMenu->addSeparator();
-    cheatMenu->addAction(theme::icon("trainer"), tr("Générer un trainer autonome…"), QKeySequence(tr("Ctrl+T")), this,
+    scanMenu->addAction(theme::icon("memory"), tr("Régions mémoire…"), this, &MainWindow::openRegions);
+    auto* trainerMenu = cheatMenu->addMenu(tr("Trainer"));
+    trainerMenu->addAction(theme::icon("trainer"), tr("Générer un trainer autonome…"), QKeySequence(tr("Ctrl+T")), this,
                          &MainWindow::generateTrainer);
 
     // Affichage : chaque outil, par rubrique, et la disposition de la page.
     auto* viewMenu = menuBar()->addMenu(tr("&Affichage"));
-    QString group;
+    QHash<QString, QMenu*> toolMenus;
     for (const ToolInfo& t : tools::all()) {
-        if (t.group != group) {
-            viewMenu->addSection(t.group);
-            group = t.group;
+        QMenu* groupMenu = toolMenus.value(t.group);
+        if (!groupMenu) {
+            groupMenu = viewMenu->addMenu(t.group);
+            toolMenus.insert(t.group, groupMenu);
         }
         QAction* a = docks_.value(t.id)->toggleViewAction();
         a->setIcon(theme::icon(t.icon));
         a->setText(t.title);
-        viewMenu->addAction(a);
+        groupMenu->addAction(a);
     }
     viewMenu->addSeparator();
     viewMenu->addAction(theme::icon("layout"), tr("Disposition par défaut de la page"), this, [this] {
         flushFloatingContainers();
         applyDefaultLayout(page_);
     });
+    auto* hexFocus = viewMenu->addAction(theme::icon("hex"), tr("Mode éditeur hexa"), this, [this](bool on) { toggleHexFocus(on); });
+    hexFocus->setCheckable(true);
+    hexFocus->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_F));
+    hexFocus->setShortcutContext(Qt::WindowShortcut);
     // Langue de l'interface : prise en compte au prochain démarrage.
     auto* langMenu = viewMenu->addMenu(tr("Langue"));
     auto* langGroup = new QActionGroup(langMenu);
@@ -360,6 +399,12 @@ void MainWindow::createActions()
                                .arg(QStringLiteral(DOLLYDBG_VERSION)));
     });
 
+    auto* palette = new QAction(tr("Palette de commandes"), this);
+    palette->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_K));
+    palette->setShortcutContext(Qt::WindowShortcut);
+    connect(palette, &QAction::triggered, this, &MainWindow::showCommandPalette);
+    addAction(palette);
+
     // Barre du débogueur.
     auto* tb = addToolBar(tr("Débogueur"));
     tb->setObjectName("debugToolbar");
@@ -378,6 +423,91 @@ void MainWindow::createActions()
     debugState_ = new QLabel;
     debugState_->setObjectName("DebugState");
     tb->addWidget(debugState_);
+}
+
+void MainWindow::showCommandPalette()
+{
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Palette de commandes"));
+    dialog.setModal(true);
+    dialog.resize(680, 460);
+
+    auto* layout = new QVBoxLayout(&dialog);
+    layout->setContentsMargins(12, 12, 12, 12);
+    layout->setSpacing(8);
+    auto* filter = new QLineEdit(&dialog);
+    filter->setPlaceholderText(tr("Rechercher une commande…"));
+    filter->setClearButtonEnabled(true);
+    auto* list = new QListWidget(&dialog);
+    list->setSelectionMode(QAbstractItemView::SingleSelection);
+    list->setUniformItemSizes(true);
+    layout->addWidget(filter);
+    layout->addWidget(list, 1);
+
+    // Les actions sont celles des menus, donc la palette reste automatiquement
+    // synchronisée avec les greffons et les nouveaux outils ajoutés à l'interface.
+    QVector<QAction*> commands;
+    QSet<QAction*> seen;
+    for (QAction* action : menuBar()->findChildren<QAction*>()) {
+        if (action->isSeparator() || action->menu() || action->text().trimmed().isEmpty() || !action->isEnabled() || seen.contains(action)) continue;
+        seen.insert(action);
+        commands.push_back(action);
+    }
+
+    auto rebuild = [&] {
+        const QString query = filter->text().trimmed();
+        list->clear();
+        for (QAction* action : commands) {
+            QString label = action->text();
+            label.remove(QLatin1Char('&'));
+            const QString shortcut = action->shortcut().toString(QKeySequence::NativeText);
+            if (!query.isEmpty() && !label.contains(query, Qt::CaseInsensitive) &&
+                !shortcut.contains(query, Qt::CaseInsensitive))
+                continue;
+            auto* item = new QListWidgetItem(action->icon(), label, list);
+            if (!shortcut.isEmpty()) item->setText(label + QStringLiteral("    [") + shortcut + QLatin1Char(']'));
+            item->setData(Qt::UserRole, QVariant::fromValue<quintptr>(reinterpret_cast<quintptr>(action)));
+        }
+        if (list->count()) list->setCurrentRow(0);
+    };
+    auto trigger = [&](QListWidgetItem* item) {
+        if (!item) return;
+        auto* action = reinterpret_cast<QAction*>(item->data(Qt::UserRole).value<quintptr>());
+        if (action && action->isEnabled()) {
+            action->trigger();
+            dialog.accept();
+        }
+    };
+    connect(filter, &QLineEdit::textChanged, &dialog, rebuild);
+    connect(list, &QListWidget::itemDoubleClicked, &dialog, trigger);
+    connect(filter, &QLineEdit::returnPressed, &dialog, [&, list] { trigger(list->currentItem()); });
+    rebuild();
+    filter->setFocus();
+    dialog.exec();
+}
+
+void MainWindow::toggleHexFocus(bool enabled)
+{
+    if (page_ != PageHex) {
+        if (!enabled) return;
+        setPage(PageHex);
+    }
+    static const char* const auxiliary[] = {"inspector", "bookmarks", "hexinfo", "templates", "hexsearch", "hexcompare", "log", "console"};
+    if (enabled) {
+        hexFocusVisibility_.clear();
+        for (const char* id : auxiliary) {
+            auto* d = dock(id);
+            if (!d) continue;
+            hexFocusVisibility_.insert(QString::fromLatin1(id), d->isVisible());
+            d->toggleView(false);
+        }
+    } else {
+        for (const char* id : auxiliary) {
+            auto it = hexFocusVisibility_.find(QString::fromLatin1(id));
+            if (it != hexFocusVisibility_.end()) dock(id)->toggleView(it.value());
+        }
+        hexFocusVisibility_.clear();
+    }
 }
 
 QWidget* MainWindow::createPageBar()
@@ -569,9 +699,12 @@ void MainWindow::applyDefaultLayout(Page page)
             setSplitSizes(dock("functions")->dockAreaWidget(), Qt::Horizontal, {left, w - left});
             setSplitSizes(dock("cpu")->dockAreaWidget(), Qt::Vertical, {int(h * 0.62), h - int(h * 0.62)});
         } else if (page == PageHex) {
-            const int right = std::max(420, int(w * 0.33));
+            // L'éditeur est l'outil principal de cette page : les panneaux
+            // auxiliaires restent accessibles, mais ne doivent pas lui voler
+            // la moitié de la surface utile.
+            const int right = std::max(320, int(w * 0.22));
             setSplitSizes(dock("hexfiles")->dockAreaWidget(), Qt::Horizontal, {w - right, right});
-            setSplitSizes(dock("hexfiles")->dockAreaWidget(), Qt::Vertical, {int(h * 0.68), h - int(h * 0.68)});
+            setSplitSizes(dock("hexfiles")->dockAreaWidget(), Qt::Vertical, {int(h * 0.82), h - int(h * 0.82)});
             setSplitSizes(dock("inspector")->dockAreaWidget(), Qt::Vertical, {int(h * 0.45), h - int(h * 0.45)});
         } else if (page == PageCheat) {
             const int left = std::max(700, int(w * 0.58));
@@ -902,6 +1035,8 @@ void MainWindow::showPluginsDialog()
         else
             html += tr("<p><span style='color:%1'>Non chargé</span> : <code>%2</code><br>%3</p>")
                         .arg(theme::Bad.name(), r.file.toHtmlEscaped(), r.error.toHtmlEscaped());
+        if (r.error.isEmpty() && !r.warning.isEmpty())
+            html += QStringLiteral("<p><span style='color:%1'>%2</span></p>").arg(theme::Accent.name(), r.warning.toHtmlEscaped());
     }
     QMessageBox box(this);
     box.setWindowTitle(tr("Greffons"));

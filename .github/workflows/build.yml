@@ -1,11 +1,11 @@
 name: Build
 
-# Se déclenche seulement sur une étiquette de version (git tag v0.3.0 && git push origin v0.3.0) :
-# compilation Windows et Linux, puis release GitHub avec l'archive Windows et l'AppImage Linux.
-# Un lancement manuel (onglet Actions, « Run workflow ») compile sans publier de release.
+# Les builds de validation tournent sur les pull requests et manuellement.
+# Une étiquette v* produit en plus une release GitHub avec l'archive Windows et l'AppImage Linux.
 on:
   push:
     tags: ['v*']
+  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -16,6 +16,44 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  sanitizers:
+    name: Linux (ASan + UBSan)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            g++ cmake ninja-build pkg-config libcapstone-dev libdw-dev libelf-dev
+
+      - name: Configure
+        run: >
+          cmake -S . -B build-sanitized -G Ninja
+          -DCMAKE_BUILD_TYPE=Debug
+          -DDOLLYDBG_BUILD_GUI=OFF
+          -DDOLLYDBG_BUILD_TESTS=ON
+          -DDOLLYDBG_ENGINE_TESTS_ONLY=ON
+          -DDOLLYDBG_WINDOWS_STUB=OFF
+          -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer"
+          -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer"
+          -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
+          -DCMAKE_SHARED_LINKER_FLAGS="-fsanitize=address,undefined"
+
+      - name: Build
+        # Le trainer autonome est volontairement lié en statique (-static),
+        # ce qui est incompatible avec le runtime AddressSanitizer.
+        run: cmake --build build-sanitized --parallel --target testgame core_test hex_test
+
+      - name: Test
+        env:
+          # LeakSanitizer est incompatible avec les scénarios ptrace du test
+          # moteur ; AddressSanitizer et UBSan restent actifs.
+          ASAN_OPTIONS: detect_leaks=0:halt_on_error=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: ctest --test-dir build-sanitized --output-on-failure
+
   windows:
     name: Windows (MSYS2 UCRT64)
     runs-on: windows-latest

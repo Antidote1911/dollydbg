@@ -5,6 +5,7 @@
 #include "debugger.hpp"
 #include "disasm.hpp"
 #include "expression.hpp"
+#include "i18n.hpp"
 #include "process.hpp"
 #include "symbols.hpp"
 #include "types.hpp"
@@ -49,7 +50,7 @@ Workspace& ws(lua_State* L) { return engine(L).workspace(); }
 
 Process& openProcess(lua_State* L)
 {
-    if (!ws(L).isOpen()) luaL_error(L, "aucun processus ouvert");
+    if (!ws(L).isOpen()) luaL_error(L, T("aucun processus ouvert"));
     return ws(L).process();
 }
 
@@ -60,7 +61,7 @@ uint64_t checkAddress(lua_State* L, int i)
     const char* expr = luaL_checkstring(L, i);
     std::string err;
     auto a = evaluateAddress(&openProcess(L), expr, &err);
-    if (!a) luaL_error(L, "adresse invalide « %s » : %s", expr, err.c_str());
+    if (!a) luaL_error(L, T("adresse invalide « %s » : %s"), expr, err.c_str());
     return *a;
 }
 
@@ -138,7 +139,7 @@ int l_readBytes(lua_State* L)
 {
     const uint64_t a = checkAddress(L, 1);
     const auto n = static_cast<size_t>(luaL_checkinteger(L, 2));
-    if (n > (64u << 20)) return luaL_error(L, "lecture trop grande");
+    if (n > (64u << 20)) return luaL_error(L, T("lecture trop grande"));
     std::vector<uint8_t> buf(n);
     const size_t got = openProcess(L).read(a, buf.data(), n);
     lua_createtable(L, int(got), 0);
@@ -250,13 +251,13 @@ int checkEntry(lua_State* L, int i)
     auto* t = ws(L).table();
     if (lua_isinteger(L, i)) {
         const int row = int(lua_tointeger(L, i)) - 1;
-        if (row < 0 || row >= t->rowCount()) luaL_error(L, "pas de ligne %d dans la table", row + 1);
+        if (row < 0 || row >= t->rowCount()) luaL_error(L, T("pas de ligne %d dans la table"), row + 1);
         return row;
     }
     const QString d = QString::fromUtf8(luaL_checkstring(L, i));
     for (int r = 0; r < t->rowCount(); ++r)
         if (t->entry(r).description == d) return r;
-    luaL_error(L, "aucune entrée « %s » dans la table", d.toUtf8().constData());
+    luaL_error(L, T("aucune entrée « %s » dans la table"), d.toUtf8().constData());
     return -1;
 }
 
@@ -322,7 +323,7 @@ int l_addValue(lua_State* L)
                                                         {"int32", ValueType::Int32},   {"int64", ValueType::Int64},
                                                         {"float", ValueType::Float},   {"double", ValueType::Double}};
     auto it = types.find(type);
-    if (it == types.end()) return luaL_error(L, "type inconnu « %s » (byte, int16, int32, int64, float, double)", type.c_str());
+    if (it == types.end()) return luaL_error(L, T("type inconnu « %s » (byte, int16, int32, int64, float, double)"), type.c_str());
     e.type = it->second;
     ws(L).table()->addEntry(e);
     return 0;
@@ -333,7 +334,7 @@ int l_addValue(lua_State* L)
 DebugSession& attachedDebugger(lua_State* L)
 {
     QString err;
-    if (!ws(L).attach(&err)) luaL_error(L, "débogueur : %s", err.toUtf8().constData());
+    if (!ws(L).attach(&err)) luaL_error(L, T("débogueur : %s"), err.toUtf8().constData());
     return *ws(L).debugger();
 }
 
@@ -384,7 +385,7 @@ void pushRegisters(lua_State* L, const CpuRegisters& r)
 
 int l_dbgRegisters(lua_State* L)
 {
-    if (!ws(L).attached() || !ws(L).stopped()) return luaL_error(L, "le programme doit être arrêté par le débogueur");
+    if (!ws(L).attached() || !ws(L).stopped()) return luaL_error(L, T("le programme doit être arrêté par le débogueur"));
     auto r = ws(L).debugger()->registers(ws(L).debugger()->currentThread());
     if (!r) {
         lua_pushnil(L);
@@ -396,7 +397,7 @@ int l_dbgRegisters(lua_State* L)
 
 int l_dbgSetRegister(lua_State* L)
 {
-    if (!ws(L).attached() || !ws(L).stopped()) return luaL_error(L, "le programme doit être arrêté par le débogueur");
+    if (!ws(L).attached() || !ws(L).stopped()) return luaL_error(L, T("le programme doit être arrêté par le débogueur"));
     DebugSession& d = *ws(L).debugger();
     const uint32_t tid = d.currentThread();
     auto r = d.registers(tid);
@@ -415,7 +416,7 @@ int l_functions(lua_State* L)
 {
     const uint64_t a = lua_isnoneornil(L, 1) ? ws(L).defaultCodeAddress() : checkAddress(L, 1);
     auto an = ws(L).analysis(a);
-    if (!an) return luaL_error(L, "module non analysé (Analyse › Analyser le module du CPU)");
+    if (!an) return luaL_error(L, T("module non analysé (Analyse › Analyser le module du CPU)"));
     lua_createtable(L, int(an->functions.size()), 0);
     int i = 1;
     for (const AnalyzedFunction& f : an->functions) {
@@ -437,7 +438,7 @@ int l_xrefs(lua_State* L)
 {
     const uint64_t a = checkAddress(L, 1);
     auto an = ws(L).analysis(a);
-    if (!an) return luaL_error(L, "module non analysé");
+    if (!an) return luaL_error(L, T("module non analysé"));
     auto refs = an->refsTo(a);
     lua_createtable(L, int(refs.size()), 0);
     int i = 1;
@@ -457,7 +458,7 @@ int l_fieldUses(lua_State* L)
     const int64_t disp = luaL_checkinteger(L, 1);
     const uint64_t a = lua_isnoneornil(L, 2) ? ws(L).defaultCodeAddress() : checkAddress(L, 2);
     auto an = ws(L).analysis(a);
-    if (!an) return luaL_error(L, "module non analysé");
+    if (!an) return luaL_error(L, T("module non analysé"));
     auto uses = an->fieldUses(disp);
     lua_createtable(L, int(uses.size()), 0);
     int i = 1;
@@ -480,7 +481,7 @@ int l_every(lua_State* L)
 {
     const int ms = int(luaL_checkinteger(L, 1));
     luaL_checktype(L, 2, LUA_TFUNCTION);
-    if (ms < 10) return luaL_error(L, "intervalle trop court (10 ms minimum)");
+    if (ms < 10) return luaL_error(L, T("intervalle trop court (10 ms minimum)"));
     lua_pushvalue(L, 2);
     const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
     lua_pushinteger(L, engine(L).addTimer(ms, ref));
@@ -495,22 +496,25 @@ int l_stopTimer(lua_State* L)
 
 int l_help(lua_State* L)
 {
-    engine(L).emitOutput(QString::fromUtf8(
-        "Mémoire     readByte/Short/Integer/Qword/Float/Double(a), readString(a[, max]), readBytes(a, n)\n"
-        "            writeByte/Short/Integer/Qword/Float/Double(a, v), writeString(a, s), writeBytes(a, {…})\n"
-        "Adresses    address(expr) → entier, describe(a), hex(n), disassemble(a) → texte, taille\n"
-        "            a : entier ou expression « module+décalage », « [pgame]+18C », symbole\n"
-        "Processus   process() → {pid, name, is64}, modules() → {{name, path, base, size}…}\n"
-        "Table       tableEntries(), setActive(e[, on]), getValue(e), setValue(e, v), addValue(desc, adr[, type])\n"
-        "            e : numéro de ligne ou description exacte\n"
-        "Débogueur   dbg.pause(), dbg.continue(), dbg.step(), dbg.stepOver(), dbg.stepOut(), dbg.detach()\n"
-        "            dbg.breakpoint(a[, matériel]), dbg.removeBreakpoint(a), dbg.stopped(), dbg.registers()\n"
-        "            dbg.setRegister(nom, valeur), dbg.onBreak(function(regs) … return true pour continuer end)\n"
-        "Analyse     functions([a]), xrefs(a), fieldUses(décalage[, a])\n"
-        "Minuteurs   id = every(ms, fonction), stopTimer(id)\n"
-        "Divers      print(…), log(texte) → Journal, help()\n"
-        "Console     Tab : compléter un nom (« dbg. » puis Tab : ses fonctions)\n"
-        "Démarrage   les scripts .lua du dossier autorun et ceux de « dollydbg --script fichier.lua »"));
+    static constexpr const char* lines[] = {
+        "Mémoire     readByte/Short/Integer/Qword/Float/Double(a), readString(a[, max]), readBytes(a, n)",
+        "            writeByte/Short/Integer/Qword/Float/Double(a, v), writeString(a, s), writeBytes(a, {…})",
+        "Adresses    address(expr) → entier, describe(a), hex(n), disassemble(a) → texte, taille",
+        "            a : entier ou expression « module+décalage », « [pgame]+18C », symbole",
+        "Processus   process() → {pid, name, is64}, modules() → {{name, path, base, size}…}",
+        "Table       tableEntries(), setActive(e[, on]), getValue(e), setValue(e, v), addValue(desc, adr[, type])",
+        "            e : numéro de ligne ou description exacte",
+        "Débogueur   dbg.pause(), dbg.continue(), dbg.step(), dbg.stepOver(), dbg.stepOut(), dbg.detach()",
+        "            dbg.breakpoint(a[, matériel]), dbg.removeBreakpoint(a), dbg.stopped(), dbg.registers()",
+        "            dbg.setRegister(nom, valeur), dbg.onBreak(function(regs) … return true pour continuer end)",
+        "Analyse     functions([a]), xrefs(a), fieldUses(décalage[, a])",
+        "Minuteurs   id = every(ms, fonction), stopTimer(id)",
+        "Divers      print(…), log(texte) → Journal, help()",
+        "Console     Tab : compléter un nom (« dbg. » puis Tab : ses fonctions)",
+        "Démarrage   les scripts .lua du dossier autorun et ceux de « dollydbg --script fichier.lua »"};
+    QString help;
+    for (const char* line : lines) help += QString::fromUtf8(T(line)) + QLatin1Char('\n');
+    engine(L).emitOutput(help.trimmed());
     return 0;
 }
 
@@ -531,7 +535,7 @@ void hook(lua_State* L, lua_Debug*)
     lua_getfield(L, LUA_REGISTRYINDEX, DeadlineKey);
     auto* t = static_cast<QElapsedTimer*>(lua_touserdata(L, -1));
     lua_pop(L, 1);
-    if (t && t->isValid() && t->elapsed() > MaxRunMs) luaL_error(L, "interrompu : plus de %d s d'exécution", int(MaxRunMs / 1000));
+    if (t && t->isValid() && t->elapsed() > MaxRunMs) luaL_error(L, T("interrompu : plus de %d s d'exécution"), int(MaxRunMs / 1000));
 }
 
 QElapsedTimer& deadline()

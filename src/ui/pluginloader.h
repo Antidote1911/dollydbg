@@ -8,6 +8,7 @@ struct PluginRecord {
     QString file;
     QString name, description, version;
     QString error;     // vide : chargé
+    QString warning;   // chargé, mais un ou plusieurs outils ont été refusés
     QStringList tools; // identifiants des outils ajoutés
 };
 

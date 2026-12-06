@@ -19,6 +19,8 @@
 #include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMap>
+#include <QMessageBox>
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QTime>
@@ -26,6 +28,8 @@
 #include <QVBoxLayout>
 
 #include <cstdint>
+#include <algorithm>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -52,26 +56,29 @@ public:
         top->addWidget(input_, 1);
         startB_ = new QPushButton(tr("Tracer"));
         clearB_ = new QPushButton(tr("Vider"));
+        profileB_ = new QPushButton(tr("Profil"));
         top->addWidget(startB_);
         top->addWidget(clearB_);
+        top->addWidget(profileB_);
         lay->addLayout(top);
 
         status_ = new QLabel;
         lay->addWidget(status_);
 
         table_ = new QTreeWidget;
-        table_->setColumnCount(5);
-        table_->setHeaderLabels({tr("Heure"), tr("Thread"), tr("Fonction"), tr("Arguments"), tr("Appelé depuis")});
+        table_->setColumnCount(6);
+        table_->setHeaderLabels({tr("Heure"), tr("Thread"), tr("Fonction"), tr("Arguments"), tr("Retour"), tr("Appelé depuis")});
         table_->setRootIsDecorated(false);
         table_->setUniformRowHeights(true);
         table_->header()->setStretchLastSection(true);
         lay->addWidget(table_, 1);
 
         connect(startB_, &QPushButton::clicked, this, [this] { tracing_ ? stop() : start(); });
-        connect(clearB_, &QPushButton::clicked, this, [this] { table_->clear(); count_ = 0; });
+        connect(clearB_, &QPushButton::clicked, this, [this] { table_->clear(); count_ = 0; profile_.clear(); });
+        connect(profileB_, &QPushButton::clicked, this, &CallTraceTool::showProfile);
         connect(table_, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem* it) {
             bool ok = false;
-            const qulonglong a = it->data(4, Qt::UserRole).toULongLong(&ok);
+            const qulonglong a = it->data(5, Qt::UserRole).toULongLong(&ok);
             if (ok) emit ws_.codeRequested(a);
         });
         connect(this, &CallTraceTool::called, this, &CallTraceTool::onCalled, Qt::QueuedConnection);
@@ -83,7 +90,7 @@ public:
     ~CallTraceTool() override { stop(); }
 
 signals:
-    void called(QString function, quint32 tid, QString args, quint64 caller);
+    void called(QString function, quint32 tid, QString args, QString result, quint64 caller);
 
 private:
     void proposeDefaults()
@@ -160,7 +167,10 @@ private:
         if (!tracing_) return;
         if (cm::DebugSession* dbg = ws_.debugger())
             for (int id : ids_) dbg->removeBreakpoint(id);
+        if (cm::DebugSession* dbg = ws_.debugger())
+            for (int id : returnIds_) dbg->removeBreakpoint(id);
         ids_.clear();
+        returnIds_.clear();
         tracing_ = false;
         startB_->setText(tr("Tracer"));
         input_->setEnabled(true);
@@ -179,7 +189,31 @@ private:
         const uint64_t caller = ws_.process().readPointer(sp).value_or(0); // [rsp] = adresse de retour
         QStringList args;
         for (int i = 0; i < 4; ++i) args << describeArg(argValue(regs, sp, i));
-        emit called(label, tid, args.join(QStringLiteral(", ")), caller);
+        QString result = QStringLiteral("…");
+        if (caller) {
+            if (auto* dbg = ws_.debugger()) {
+                auto idBox = std::make_shared<int>(0);
+                const int id = dbg->addBreakpoint(caller, cm::WatchKind::Execute, 1, false, nullptr, cm::BreakpointAction::Log,
+                                                  [this, label, tid, idBox](const cm::CpuRegisters& r, uint32_t hitTid) {
+                                                      if (hitTid == tid) onReturn(label, tid, r, *idBox);
+                                                  });
+                *idBox = id;
+                if (id) returnIds_.push_back(id);
+            }
+        }
+        emit called(label, tid, args.join(QStringLiteral(", ")), result, caller);
+    }
+
+    QString returnValue(const cm::CpuRegisters& regs) const
+    {
+        return QStringLiteral("0x%1").arg(is64_ ? regs.rax : uint32_t(regs.rax), 0, 16);
+    }
+
+    void onReturn(const QString& label, uint32_t tid, const cm::CpuRegisters& regs, int breakpoint)
+    {
+        if (auto* dbg = ws_.debugger()) dbg->removeBreakpoint(breakpoint);
+        returnIds_.erase(std::remove(returnIds_.begin(), returnIds_.end(), breakpoint), returnIds_.end());
+        emit called(label, tid, {}, returnValue(regs), 0);
     }
 
     uint64_t argValue(const cm::CpuRegisters& r, uint64_t sp, int i)
@@ -218,8 +252,9 @@ private:
         return s;
     }
 
-    void onCalled(QString function, quint32 tid, QString args, quint64 caller)
+    void onCalled(QString function, quint32 tid, QString args, QString result, quint64 caller)
     {
+        if (!args.isEmpty()) ++profile_[function];
         QString from = QStringLiteral("0x%1").arg(caller, 0, 16);
         if (caller) {
             if (auto sym = ws_.symbols()->lookup(caller))
@@ -229,8 +264,8 @@ private:
                 from = QStringLiteral("%1+%2").arg(QString::fromStdString(m->name)).arg(caller - m->base, 0, 16);
         }
         auto* it = new QTreeWidgetItem(table_, {QTime::currentTime().toString(QStringLiteral("HH:mm:ss.zzz")),
-                                                QString::number(tid), function, args, from});
-        it->setData(4, Qt::UserRole, QVariant::fromValue<qulonglong>(caller));
+                                                QString::number(tid), function, args, result, from});
+        it->setData(5, Qt::UserRole, QVariant::fromValue<qulonglong>(caller));
         // Garde au plus 5000 lignes (les plus anciennes partent).
         if (++count_ > 5000) {
             delete table_->takeTopLevelItem(0);
@@ -239,15 +274,30 @@ private:
         table_->scrollToBottom();
     }
 
+    void showProfile()
+    {
+        if (profile_.isEmpty()) {
+            QMessageBox::information(this, tr("Profil des appels"), tr("Aucun appel enregistré."));
+            return;
+        }
+        QString text;
+        for (auto it = profile_.cbegin(); it != profile_.cend(); ++it)
+            text += tr("%1 : %2 appel(s)\n").arg(it.key()).arg(it.value());
+        QMessageBox::information(this, tr("Profil des appels"), text);
+    }
+
     Workspace& ws_;
     QLineEdit* input_ = nullptr;
     QPushButton* startB_ = nullptr;
     QPushButton* clearB_ = nullptr;
+    QPushButton* profileB_ = nullptr;
     QLabel* status_ = nullptr;
     QTreeWidget* table_ = nullptr;
     std::vector<int> ids_;
+    std::vector<int> returnIds_;
     bool tracing_ = false, windows_ = false, is64_ = true;
     int count_ = 0;
+    QMap<QString, int> profile_;
 };
 
 } // namespace

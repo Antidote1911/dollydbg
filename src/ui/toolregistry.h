@@ -22,6 +22,9 @@ namespace tools {
 const QList<ToolInfo>& all();
 // Faux si l'identifiant existe déjà (l'outil est ignoré).
 bool add(ToolInfo info);
+// Identifiants refusés depuis le dernier appel à clearConflicts().
+QStringList conflicts();
+void clearConflicts();
 // Outils fournis avec DollyDbg.
 void registerBuiltins();
 } // namespace tools

@@ -29,13 +29,16 @@
 #include <atomic>
 #include <cstdint>
 #include <memory>
+#include <algorithm>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace {
 
 struct Gadget {
     uint64_t address = 0;
+    int length = 0;
     QString text;
 };
 
@@ -52,8 +55,8 @@ public:
         bool is64 = true;
         std::vector<uint8_t> bytes;
     };
-    Search(std::vector<Region> regions, bool syscalls)
-        : regions_(std::move(regions)), syscalls_(syscalls) {}
+    Search(std::vector<Region> regions, bool syscalls, bool jop)
+        : regions_(std::move(regions)), syscalls_(syscalls), jop_(jop) {}
     void cancel() { cancel_ = true; }
 
 public slots:
@@ -85,7 +88,10 @@ private:
         if (fi.length) {
             c |= static_cast<uint8_t>(fi.length & 0xF);
             if (!fi.controlFlow) c |= 0x10;                      // admise au milieu
-            if (fi.ret || (syscalls_ && fi.syscall)) c |= 0x20;  // terminateur
+            const bool directJop = jop_ && off + 1 < r.bytes.size() && r.bytes[off] == 0xFF &&
+                                   (r.bytes[off + 1] & 0xC0) == 0xC0 &&
+                                   ((((r.bytes[off + 1] >> 3) & 7) == 2) || (((r.bytes[off + 1] >> 3) & 7) == 4));
+            if (fi.ret || (syscalls_ && fi.syscall) || directJop) c |= 0x20; // terminateur
         }
         return c;
     }
@@ -100,7 +106,9 @@ private:
             const uint8_t b = data[t];
             const bool maybeRet = b == 0xC3 || b == 0xC2 || b == 0xCB || b == 0xCA;
             const bool maybeSys = syscalls_ && t + 1 < len && b == 0x0F && data[t + 1] == 0x05;
-            if (!maybeRet && !maybeSys) continue;
+            const bool maybeJop = jop_ && t + 1 < len && b == 0xFF && (data[t + 1] & 0xC0) == 0xC0 &&
+                                  (((data[t + 1] >> 3) & 7) == 2 || ((data[t + 1] >> 3) & 7) == 4);
+            if (!maybeRet && !maybeSys && !maybeJop) continue;
             const uint8_t tc = decodeAt(r, cache, t);
             if (!(tc & 0x20)) continue; // pas vraiment un terminateur une fois décodé
             const size_t termEnd = t + (tc & 0xF);
@@ -121,7 +129,7 @@ private:
                 }
                 if (!ok || pos != t) continue; // débordé le terminateur ou instruction interdite au milieu
                 if (termText.isNull()) termText = text(r, t, termEnd);
-                out.push_back({r.base + start, text(r, start, t) + QStringLiteral(" ; ") + termText});
+                out.push_back({r.base + start, static_cast<int>(termEnd - start), text(r, start, t) + QStringLiteral(" ; ") + termText});
                 if (static_cast<int>(out.size()) >= kMaxGadgets) return;
             }
         }
@@ -138,6 +146,7 @@ private:
 
     std::vector<Region> regions_;
     bool syscalls_;
+    bool jop_;
     std::atomic<bool> cancel_{false};
 };
 
@@ -155,6 +164,9 @@ public:
         syscalls_ = new QCheckBox(tr("syscall"));
         syscalls_->setToolTip(tr("Inclure les gadgets terminés par syscall."));
         top->addWidget(syscalls_);
+        jop_ = new QCheckBox(tr("JOP"));
+        jop_->setToolTip(tr("Inclure les gadgets terminés par jmp/call registre."));
+        top->addWidget(jop_);
         scanB_ = new QPushButton(tr("Chercher"));
         top->addWidget(scanB_);
         lay->addLayout(top);
@@ -167,6 +179,14 @@ public:
         bad_->setPlaceholderText(tr("Octets interdits : 00 0a"));
         bad_->setMaximumWidth(160);
         row->addWidget(bad_);
+        sort_ = new QComboBox;
+        sort_->addItem(tr("Adresse"));
+        sort_->addItem(tr("Longueur"));
+        sort_->setToolTip(tr("Ordre d'affichage des gadgets."));
+        row->addWidget(sort_);
+        unique_ = new QCheckBox(tr("Dédoublonner"));
+        unique_->setToolTip(tr("Ne conserver qu'une adresse par texte de gadget."));
+        row->addWidget(unique_);
         exportB_ = new QPushButton(tr("Copier (Python)"));
         row->addWidget(exportB_);
         lay->addLayout(row);
@@ -186,6 +206,8 @@ public:
         connect(scanB_, &QPushButton::clicked, this, [this] { scanning_ ? cancel() : scan(); });
         connect(filter_, &QLineEdit::textChanged, this, [this] { applyFilter(); });
         connect(bad_, &QLineEdit::textChanged, this, [this] { applyFilter(); });
+        connect(sort_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { rebuildList(); });
+        connect(unique_, &QCheckBox::toggled, this, [this] { rebuildList(); });
         connect(exportB_, &QPushButton::clicked, this, [this] { exportPython(); });
         connect(list_, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem* it) {
             bool ok = false;
@@ -244,7 +266,7 @@ private:
         }
 
         thread_ = new QThread(this);
-        search_ = new Search(std::move(regions), syscalls_->isChecked());
+        search_ = new Search(std::move(regions), syscalls_->isChecked(), jop_->isChecked());
         search_->moveToThread(thread_);
         connect(thread_, &QThread::started, search_, &Search::run);
         connect(search_, &Search::finished, this, &GadgetTool::onFinished);
@@ -282,14 +304,29 @@ private:
         scanning_ = false;
         scanB_->setText(tr("Chercher"));
         const int digits = ws_.isOpen() ? ws_.process().addressDigits() : 12;
+        rebuildList();
+        status_->setText(cancelled ? tr("Annulé — %n gadget(s).", nullptr, static_cast<int>(gadgets_.size()))
+                                   : tr("%n gadget(s).", nullptr, static_cast<int>(gadgets_.size())));
+        applyFilter();
+    }
+
+    void rebuildList()
+    {
+        const int digits = ws_.isOpen() ? ws_.process().addressDigits() : 12;
+        std::vector<Gadget> sorted = gadgets_;
+        std::sort(sorted.begin(), sorted.end(), [this](const Gadget& a, const Gadget& b) {
+            if (sort_->currentIndex() == 1 && a.length != b.length) return a.length < b.length;
+            return a.address < b.address;
+        });
+        std::unordered_set<std::string> seen;
         list_->setUpdatesEnabled(false);
-        for (const Gadget& g : gadgets_) {
+        list_->clear();
+        for (const Gadget& g : sorted) {
+            if (unique_->isChecked() && !seen.insert(g.text.toStdString()).second) continue;
             auto* it = new QTreeWidgetItem(list_, {QStringLiteral("0x%1").arg(g.address, digits, 16, QLatin1Char('0')), g.text});
             it->setData(0, Qt::UserRole, QVariant::fromValue<qulonglong>(g.address));
         }
         list_->setUpdatesEnabled(true);
-        status_->setText(cancelled ? tr("Annulé — %n gadget(s).", nullptr, static_cast<int>(gadgets_.size()))
-                                   : tr("%n gadget(s).", nullptr, static_cast<int>(gadgets_.size())));
         applyFilter();
     }
 
@@ -353,10 +390,13 @@ private:
     Workspace& ws_;
     QComboBox* module_ = nullptr;
     QCheckBox* syscalls_ = nullptr;
+    QCheckBox* jop_ = nullptr;
     QPushButton* scanB_ = nullptr;
     QPushButton* exportB_ = nullptr;
     QLineEdit* filter_ = nullptr;
     QLineEdit* bad_ = nullptr;
+    QComboBox* sort_ = nullptr;
+    QCheckBox* unique_ = nullptr;
     QLabel* status_ = nullptr;
     QTreeWidget* list_ = nullptr;
     std::vector<Gadget> gadgets_;

@@ -129,6 +129,14 @@ cmake --build build
 ctest --test-dir build
 ```
 
+For a quick local build, [`build.sh`](build.sh) configures and compiles the project automatically:
+
+```sh
+./build.sh
+./build.sh --test    # build and run the tests
+./build.sh --sanitize --test  # engine tests with AddressSanitizer and UBSan
+```
+
 **Debian / Ubuntu**: packages `build-essential cmake ninja-build git qt6-base-dev libqt6svg6-dev
 libcapstone-dev`, plus `libdw-dev` (optional). The project is tested with Qt 6.8 and Qt 6.12.
 
@@ -142,6 +150,8 @@ cmake --build build
 
 CMake options: `DOLLYDBG_BUILD_TESTS`, `DOLLYDBG_WINDOWS_STUB` (Windows trainers built from Linux with MinGW),
 `DOLLYDBG_BUNDLED_LUA` (Lua 5.4 built with the project), `DOLLYDBG_BUILD_EXAMPLE_PLUGINS`.
+To build only the engine and its tests without Qt, use:
+`-DDOLLYDBG_BUILD_GUI=OFF -DDOLLYDBG_ENGINE_TESTS_ONLY=ON`.
 
 Releases are built by the [workflow](.github/workflows/build.yml): pushing a `v*` tag
 (`git tag v0.3.0 && git push origin v0.3.0`) builds Windows and Linux and publishes a release with the AppImage and

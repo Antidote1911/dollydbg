@@ -44,6 +44,8 @@ protected:
 private:
     void createDocks();
     void showPluginsDialog();
+    void showCommandPalette();
+    void toggleHexFocus(bool enabled);
     void createActions();
     QWidget* createPageBar();
     void setPage(Page page);
@@ -88,4 +90,5 @@ private:
     QString tablePath_;
     bool tableModified_ = false;
     QPointer<PointerScanDialog> pointerDlg_;
+    QHash<QString, bool> hexFocusVisibility_;
 };

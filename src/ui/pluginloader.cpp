@@ -68,8 +68,12 @@ void loadAll()
             r.description = p->description();
             r.version = p->version();
             const qsizetype before = tools::all().size();
+            tools::clearConflicts();
             p->registerTools();
             for (qsizetype i = before; i < tools::all().size(); ++i) r.tools << tools::all()[i].id;
+            const QStringList conflicts = tools::conflicts();
+            if (!conflicts.isEmpty())
+                r.warning = QCoreApplication::translate("plugins", "outils ignorés (identifiant déjà utilisé) : %1").arg(conflicts.join(QStringLiteral(", ")));
             records().append(r);
         }
     }
