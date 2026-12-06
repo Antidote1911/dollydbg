@@ -8,6 +8,8 @@
 #include "types.hpp"
 
 #include <algorithm>
+#include <chrono>
+#include <cstdlib>
 #include <condition_variable>
 #include <cstring>
 #include <deque>
@@ -226,6 +228,11 @@ struct DebugSession::Impl {
     uint64_t dr7 = 0;
     bool hwChanged = true;
     uint64_t entryPoint = 0;  // point d'entrée d'un processus lancé (launch)
+    // Programme Windows lancé sous Wine : nom du .exe attendu ; dès qu'il est chargé, point d'arrêt
+    // temporaire à son point d'entrée PE (celui de Wine n'intéresse pas l'utilisateur).
+    std::string peWatch;
+    std::chrono::steady_clock::time_point peWatchStart, peWatchLast;
+    void checkPeWatch();
     std::string tempMessage;  // message du prochain arrêt sur point d'arrêt temporaire
     bool launching = false;   // launch() en cours : le processus reste arrêté au premier événement
     std::map<uint32_t, SignalPolicy> policies; // protégé par mtx
@@ -296,6 +303,7 @@ struct DebugSession::Impl {
             if (isStopped) {
                 waitForCommand(50);
             } else if (!pollEvent()) {
+                if (!peWatch.empty()) checkPeWatch();
                 waitForCommand(1);
             }
         }
@@ -753,6 +761,7 @@ uint32_t DebugSession::launch(const std::string& path, const std::string& workin
     d->pid = 0;
     d->is64 = true;
     d->entryPoint = 0;
+    d->peWatch.clear();
     const bool ok = d->start([this, path, workingDir](std::string* err) {
         d->launching = true;
         const bool r = d->platformLaunch(path, workingDir, err);
@@ -767,6 +776,12 @@ void DebugSession::runToEntry()
     d->post([this] {
         d->is64 = d->proc.isOpen() ? d->proc.is64Bit() : d->is64;
         if (!d->isStopped) return;
+        if (!d->peWatch.empty()) {
+            // Programme Windows : le point d'entrée sera posé quand Wine aura chargé le .exe.
+            d->peWatchStart = d->peWatchLast = std::chrono::steady_clock::now();
+            d->resumeCmd();
+            return;
+        }
         if (!d->entryPoint) {
             d->resumeCmd();
             return;
@@ -1272,9 +1287,82 @@ bool DebugSession::Impl::platformAttach(std::string* error)
     return true;
 }
 
+namespace {
+bool isPeFile(const std::string& path)
+{
+    char mz[2] = {};
+    std::FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f) return false;
+    const bool ok = std::fread(mz, 1, 2, f) == 2 && mz[0] == 'M' && mz[1] == 'Z';
+    std::fclose(f);
+    return ok;
+}
+
+// wine : $DOLLYDEBUG_WINE, sinon le premier « wine » du PATH.
+std::string findWine()
+{
+    if (const char* w = std::getenv("DOLLYDEBUG_WINE"); w && *w) return w;
+    const char* p = std::getenv("PATH");
+    std::string all = p ? p : "/usr/local/bin:/usr/bin:/bin";
+    size_t start = 0;
+    while (start <= all.size()) {
+        size_t end = all.find(':', start);
+        if (end == std::string::npos) end = all.size();
+        std::string cand = all.substr(start, end - start) + "/wine";
+        if (end > start && ::access(cand.c_str(), X_OK) == 0) return cand;
+        start = end + 1;
+    }
+    return {};
+}
+} // namespace
+
+void DebugSession::Impl::checkPeWatch()
+{
+    const auto now = std::chrono::steady_clock::now();
+    if (now - peWatchLast < std::chrono::milliseconds(3)) return;
+    peWatchLast = now;
+    if (now - peWatchStart > std::chrono::seconds(60)) { // jamais chargé : on laisse tourner
+        peWatch.clear();
+        return;
+    }
+    std::optional<ModuleInfo> mod;
+    for (const auto& m : proc.modules(true))
+        if (iequals(m.name, peWatch)) mod = m;
+    if (!mod) return;
+    peWatch.clear();
+    // AddressOfEntryPoint : en-tête optionnel + 16.
+    uint8_t b[4] = {};
+    if (!proc.readExact(mod->base + 0x3C, b, 4)) return;
+    const uint64_t nt = mod->base + (uint32_t(b[0]) | uint32_t(b[1]) << 8 | uint32_t(b[2]) << 16 | uint32_t(b[3]) << 24);
+    if (!proc.readExact(nt + 24 + 16, b, 4)) return;
+    const uint32_t rva = uint32_t(b[0]) | uint32_t(b[1]) << 8 | uint32_t(b[2]) << 16 | uint32_t(b[3]) << 24;
+    if (!rva) return;
+    silentStop();
+    insertTemp(mod->base + rva, 0);
+    mode = Mode::RunTo;
+    tempMessage = T("Arrêté au point d'entrée du programme Windows.");
+    silentResume();
+}
+
 bool DebugSession::Impl::platformLaunch(const std::string& path, const std::string& cwd, std::string* error)
 {
     threads.clear();
+    // Programme Windows (en-tête MZ) : lancé par wine, arrêt au point d'entrée du .exe une fois chargé.
+    std::string wine, exePath = path;
+    if (isPeFile(path)) {
+        wine = findWine();
+        if (wine.empty()) {
+            *error = T("Programme Windows : installez Wine pour le lancer (commande « wine » introuvable).");
+            return false;
+        }
+        const size_t slash = path.find_last_of('/');
+        peWatch = slash == std::string::npos ? path : path.substr(slash + 1);
+        // Chemin absolu : l'enfant change de dossier avant de lancer wine.
+        if (char* abs = ::realpath(path.c_str(), nullptr)) {
+            exePath = abs;
+            std::free(abs);
+        }
+    }
     // L'enfant s'arrête avant execve : on s'y attache (PTRACE_SEIZE), puis on le laisse exécuter le programme
     // jusqu'à l'événement EXEC, avant la première instruction de celui-ci.
     const pid_t c = ::fork();
@@ -1285,8 +1373,13 @@ bool DebugSession::Impl::platformLaunch(const std::string& path, const std::stri
     if (c == 0) {
         if (!cwd.empty() && ::chdir(cwd.c_str()) != 0) ::_exit(126);
         ::raise(SIGSTOP);
-        char* argv[] = {const_cast<char*>(path.c_str()), nullptr};
-        ::execv(path.c_str(), argv);
+        if (!wine.empty()) {
+            char* argv[] = {const_cast<char*>(wine.c_str()), const_cast<char*>(exePath.c_str()), nullptr};
+            ::execv(wine.c_str(), argv);
+        } else {
+            char* argv[] = {const_cast<char*>(path.c_str()), nullptr};
+            ::execv(path.c_str(), argv);
+        }
         ::_exit(127);
     }
     int st = 0;
@@ -2050,6 +2143,7 @@ void DebugSession::Impl::resumeAll(uint32_t except)
     if (!except) continueEvent(DBG_CONTINUE); // sinon issueStep() reprend après avoir posé TF
 }
 
+void DebugSession::Impl::checkPeWatch() { peWatch.clear(); } // Windows : lancement natif
 void DebugSession::Impl::silentStop() {}
 void DebugSession::Impl::silentResume()
 {

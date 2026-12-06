@@ -59,7 +59,8 @@ autonome : il ne dépend pas des sources de CheatMagic.
   (identifiant vérifié) : chemin d'origine (converti en chemin Linux sous Wine), dossier du module, dossiers de
   Analyse › Dossiers de symboles PDB et `_NT_SYMBOL_PATH`, à plat ou au format symstore. Le journal indique
   le PDB chargé.
-- Un programme qui en lance un autre en se remplaçant (script `exec wine jeu.exe`, wine lui-même) reste
+- **Programmes Windows sous Linux** : Ctrl+L sur un `.exe` le lance par Wine et s'arrête à son point d'entrée.
+  Un programme qui en lance un autre en se remplaçant (script `exec wine jeu.exe`, wine lui-même) reste
   débogué : Dollydebug suit le nouveau programme (nom, modules, symboles, analyse).
 - Expressions : un nom de module avec des tirets s'écrit sans guillemets (`chenille-neon+13EE78`) ; une
   fonction se désigne par son nom lisible (`tally`, `Game::update+10`).
@@ -88,8 +89,9 @@ La construction produit aussi `libcmspeed.so` (speedhack) et les modèles de tra
 projet), `DOLLYDEBUG_BUILD_EXAMPLE_PLUGINS`.
 
 Sous Linux, s'attacher à un processus déjà lancé demande `ptrace_scope = 0` ou les droits `CAP_SYS_PTRACE` ;
-lancer le programme depuis Dollydebug (Ctrl+L) fonctionne sans réglage. Pour un programme Windows, lancer
-un petit script : `#!/bin/sh` puis `exec wine /chemin/jeu.exe`.
+lancer le programme depuis Dollydebug (Ctrl+L) fonctionne sans réglage. Un programme Windows (`.exe`) est
+lancé par Wine automatiquement (`wine` du PATH, ou `$DOLLYDEBUG_WINE`) et s'arrête au point d'entrée du `.exe`,
+pas à celui de Wine.
 
 ## Architecture
 

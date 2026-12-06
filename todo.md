@@ -31,7 +31,7 @@ Ce qui reste de la feuille de route et des manques relevés en construisant la t
 ## Suite proposée
 - [x] **PDB** : symboles et lignes des fichiers PDB avec *raw_pdb*, sous Windows et sous Wine (testé sous Wine avec
       un exécutable clang/lld ; sous Windows, moteur compilé avec MinGW mais pas essayé). Suivi des `execve` (script → wine → .exe).
-- [ ] **Lancer un .exe directement** (Ctrl+L) : passer par wine automatiquement, sans script.
+- [x] **Lancer un .exe directement** (Ctrl+L, `--run jeu.exe`) : wine automatique, arrêt au point d'entrée du .exe.
 - [ ] **Noms C++ MSVC** (`?fonction@@YAXH@Z`) des symboles publics PDB : à décoder (les fonctions détaillées sont déjà lisibles).
 - [ ] **Code 32 bits sous Wine (nouveau WoW64)** : le programme est un processus 64 bits qui exécute du code
       32 bits (sélecteur de code 0x23). Il faut choisir le mode du désassembleur selon le segment de code du thread

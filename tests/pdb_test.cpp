@@ -2,12 +2,16 @@
 //   pdb_test <testgame.exe> <testgame.pdb> [wine]
 // Sans « wine » : lecture du fichier seulement. Avec : le programme est lancé sous Wine et ses symboles
 // et lignes sont lus dans le processus (PDB trouvé à côté du module, identifiant vérifié).
+#include "debugger.hpp"
 #include "pdb.hpp"
 #include "process.hpp"
 #include "sourcelines.hpp"
 #include "symbols.hpp"
 
 #include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <vector>
 #include <cstdio>
 #include <string>
 #include <thread>
@@ -107,6 +111,44 @@ int main(int argc, char** argv)
         }
         ::kill(child, SIGKILL);
         ::waitpid(child, nullptr, 0);
+
+        std::printf("== lancement direct du .exe par le débogueur\n");
+        Process proc2;
+        DebugSession dbg(proc2);
+        std::mutex m;
+        std::condition_variable cv;
+        std::vector<StopEvent> events;
+        dbg.setListener([&](const StopEvent& e) {
+            std::lock_guard lock(m);
+            events.push_back(e);
+            cv.notify_all();
+        });
+        const size_t slash = exe.find_last_of('/');
+        const uint32_t pid = dbg.launch(exe, slash == std::string::npos ? "." : exe.substr(0, slash), &err);
+        CHECK(pid != 0);
+        if (pid) {
+            CHECK(proc2.open(pid));
+            dbg.runToEntry();
+            std::unique_lock lock(m);
+            const bool stopped = cv.wait_for(lock, std::chrono::seconds(60), [&] { return !events.empty(); });
+            CHECK(stopped);
+            if (stopped) {
+                proc2.refreshIdentity();
+                auto mod = proc2.findModule("testgame.exe");
+                CHECK(mod.has_value());
+                uint32_t lfanew = 0, rva = 0;
+                if (mod) {
+                    proc2.readExact(mod->base + 0x3C, &lfanew, 4);
+                    proc2.readExact(mod->base + lfanew + 24 + 16, &rva, 4);
+                }
+                CHECK(mod && events.front().address == mod->base + rva); // arrêt au point d'entrée du .exe
+                std::printf("   arrêt : raison %d signal %u en %llx : %s\n", int(events.front().reason), events.front().signal, (unsigned long long)events.front().address, events.front().message.c_str());
+            }
+            lock.unlock();
+            dbg.detach();
+            ::kill(static_cast<pid_t>(pid), SIGKILL);
+            ::waitpid(static_cast<pid_t>(pid), nullptr, 0);
+        }
     }
     std::printf(failures ? "ÉCHECS : %d\n" : "OK\n", failures);
     return failures ? 1 : 0;
