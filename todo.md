@@ -42,5 +42,8 @@ Ce qui reste de la feuille de route et des manques relevés en construisant la t
 - [ ] **WoW64, suite** : arrêté dans le code 64 bits de Wine (ntdll.so, wow64), les registres restent affichés en
       32 bits et la pile d'appels ne traverse pas la frontière 32/64 bits. Ancien WoW64 (wine32 séparé) non essayé.
 - [ ] **Greffons sous Windows** : construits et liés à la bibliothèque d'importation de l'exécutable, pas encore essayés.
-- [ ] **Graphe** : modifier une instruction depuis le graphe, bloc courant surligné à l'arrêt.
+- [x] **Graphe** : clic droit sur une instruction (modifier F2, NOP, restaurer, patch du saut, point d'arrêt F5,
+      exécuter jusqu'ici F4, afficher dans le CPU) ; code modifié en rouge / orange comme dans le CPU ; à l'arrêt,
+      bloc courant encadré en vert, triangle sur rip, « Suivre rip » d'une fonction à l'autre ; le graphe reste
+      devant le CPU à l'arrêt quand il est affiché.
 - [ ] **Lua** : complétion dans la console, scripts lancés au démarrage.

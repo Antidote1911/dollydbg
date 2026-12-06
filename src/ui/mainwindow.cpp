@@ -142,7 +142,9 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), ws_(new Workspace
         }
         if (e.reason == StopReason::Breakpoint || e.reason == StopReason::Step || e.reason == StopReason::Pause ||
             e.reason == StopReason::Signal) {
-            showDock("cpu");
+            // Graphe affiché : il reste devant (il suit l'instruction courante), sinon le CPU est montré.
+            ads::CDockWidget* graph = dock("graph");
+            if (!(graph && !graph->isClosed() && graph->isCurrentTab() && graph->widget()->isVisible())) showDock("cpu");
             raise();
         }
     });

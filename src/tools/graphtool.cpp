@@ -1,6 +1,9 @@
 #include "graphtool.h"
 
 #include "analysis.hpp"
+#include "cheattable.h"
+#include "debugger.hpp"
+#include "patchdialog.h"
 #include "expression.hpp"
 #include "process.hpp"
 #include "symbols.hpp"
@@ -9,11 +12,15 @@
 
 #include <QGraphicsItem>
 #include <QGraphicsScene>
+#include <QGraphicsSceneContextMenuEvent>
 #include <QGraphicsSceneMouseEvent>
 #include <QGraphicsView>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QKeyEvent>
 #include <QLineEdit>
+#include <QMenu>
+#include <QMessageBox>
 #include <QPainter>
 #include <QPainterPath>
 #include <QScrollBar>
@@ -29,7 +36,7 @@ using namespace cm;
 
 namespace {
 
-constexpr qreal PadX = 8, PadY = 6, LayerGap = 56, NodeGap = 36;
+constexpr qreal PadX = 8, PadY = 6, Gutter = 12, LayerGap = 56, NodeGap = 36;
 constexpr int MaxLineChars = 64;
 
 QColor edgeColor(EdgeKind k)
@@ -47,14 +54,17 @@ QColor edgeColor(EdgeKind k)
 // Une ligne d'instruction : adresse (décalage dans la fonction), mnémonique, opérandes.
 struct Line {
     uint64_t address = 0;
+    size_t size = 1;
     QString offset, mnemonic, operands;
     QColor color;
 };
 
 class BlockItem : public QGraphicsItem {
 public:
-    BlockItem(QString title, std::vector<Line> lines, const QFont& font, bool entry, bool exits, std::function<void(uint64_t)> open)
-        : title_(std::move(title)), lines_(std::move(lines)), font_(font), entry_(entry), exits_(exits), open_(std::move(open))
+    BlockItem(QString title, std::vector<Line> lines, const QFont& font, bool entry, bool exits, std::shared_ptr<const GraphMarks> marks,
+              const GraphCallbacks* actions)
+        : title_(std::move(title)), lines_(std::move(lines)), font_(font), entry_(entry), exits_(exits), marks_(std::move(marks)),
+          actions_(actions)
     {
         const QFontMetricsF fm(font_);
         lineH_ = fm.height();
@@ -63,13 +73,12 @@ public:
         int chars = int(title_.size());
         for (const Line& l : lines_)
             chars = std::max<int>(chars, int(l.offset.size() + 1 + mnemonicChars_ + l.operands.size()));
-        size_ = QSizeF(std::min(chars, MaxLineChars + 14) * charW_ + 2 * PadX, (lines_.size() + 1) * lineH_ + 2 * PadY + 4);
+        size_ = QSizeF(std::min(chars, MaxLineChars + 14) * charW_ + 2 * PadX + Gutter, (lines_.size() + 1) * lineH_ + 2 * PadY + 4);
         setFlag(ItemIsSelectable);
         setAcceptHoverEvents(true);
     }
     QRectF boundingRect() const override { return QRectF(QPointF(0, 0), size_).adjusted(-2, -2, 2, 2); }
     QSizeF size() const { return size_; }
-    void setHighlight(uint64_t a) { highlight_ = a; }
     bool contains(uint64_t a) const
     {
         return !lines_.empty() && a >= lines_.front().address && a <= lines_.back().address;
@@ -85,7 +94,11 @@ public:
     {
         const QRectF r(QPointF(0, 0), size_);
         p->setRenderHint(QPainter::Antialiasing);
-        p->setPen(QPen(isSelected() ? theme::Accent : entry_ ? theme::Accent.darker(140) : theme::BorderSoft, isSelected() ? 2 : 1));
+        const bool current = marks_->ip && contains(marks_->ip); // bloc où le programme est arrêté
+        QColor border = entry_ ? theme::Accent.darker(140) : theme::BorderSoft;
+        if (isSelected()) border = theme::Accent;
+        if (current) border = theme::Good;
+        p->setPen(QPen(border, current || isSelected() ? 2 : 1));
         p->setBrush(theme::Panel);
         p->drawRoundedRect(r, 4, 4);
         // En-tête : nom du bloc.
@@ -95,14 +108,39 @@ public:
         p->drawRoundedRect(head, 4, 4);
         p->drawRect(head.adjusted(0, head.height() / 2, 0, 0));
         p->setFont(font_);
-        p->setPen(entry_ ? theme::Accent : theme::TextDim);
+        p->setPen(current ? theme::Good : entry_ ? theme::Accent : theme::TextDim);
         p->drawText(QRectF(PadX, PadY / 2, r.width() - 2 * PadX, lineH_), Qt::AlignLeft | Qt::AlignVCenter, title_);
         qreal y = PadY + 4 + lineH_;
         for (const Line& l : lines_) {
-            if (l.address == highlight_) p->fillRect(QRectF(1, y, r.width() - 2, lineH_), theme::code::Selection);
-            else if (l.address == hover_) p->fillRect(QRectF(1, y, r.width() - 2, lineH_), theme::PanelAlt);
-            qreal x = PadX;
-            p->setPen(theme::Good);
+            // Code modifié : à la main (rouge) ou par un script actif de la table (orange), comme dans le CPU.
+            const int patch = marks_->patchKind ? marks_->patchKind(l.address, l.size) : 0;
+            const QColor patchColor = patch == 1 ? theme::code::Changed : theme::code::Patch;
+            if (l.address == marks_->selected) p->fillRect(QRectF(1, y, r.width() - 2, lineH_), theme::code::Selection);
+            else if (l.address == marks_->ip) {
+                QColor c = theme::code::Jump;
+                c.setAlpha(80);
+                p->fillRect(QRectF(1, y, r.width() - 2, lineH_), c);
+            } else if (patch) {
+                QColor c = patchColor;
+                c.setAlpha(40);
+                p->fillRect(QRectF(1, y, r.width() - 2, lineH_), c);
+            } else if (l.address == hover_) p->fillRect(QRectF(1, y, r.width() - 2, lineH_), theme::PanelAlt);
+            if (patch) p->fillRect(QRectF(1, y, 3, lineH_), patchColor);
+            // Point d'arrêt (pastille) et instruction courante (triangle).
+            const QPointF mark(PadX + Gutter / 2 - 2, y + lineH_ / 2);
+            const qreal rad = std::max<qreal>(3, lineH_ / 3);
+            if (auto bp = marks_->breakpoints.find(l.address); bp != marks_->breakpoints.end()) {
+                p->setPen(Qt::NoPen);
+                p->setBrush(bp->second ? theme::code::Changed : theme::TextDim);
+                p->drawEllipse(mark, rad, rad);
+            }
+            if (l.address == marks_->ip) {
+                p->setPen(Qt::NoPen);
+                p->setBrush(theme::code::Jump);
+                p->drawPolygon(QPolygonF{{mark.x() - rad, mark.y() - rad}, {mark.x() + rad, mark.y()}, {mark.x() - rad, mark.y() + rad}});
+            }
+            qreal x = PadX + Gutter;
+            p->setPen(patch ? patchColor : theme::Good);
             p->drawText(QPointF(x, y + lineH_ * 0.78), l.offset);
             x += (l.offset.size() + 1) * charW_;
             p->setPen(l.color);
@@ -139,12 +177,24 @@ protected:
         hover_ = 0;
         update();
     }
+    void mousePressEvent(QGraphicsSceneMouseEvent* e) override
+    {
+        if (const uint64_t a = addressAt(e->pos()); a && e->button() == Qt::LeftButton) actions_->select(a);
+        QGraphicsItem::mousePressEvent(e);
+    }
     void mouseDoubleClickEvent(QGraphicsSceneMouseEvent* e) override
     {
         if (const uint64_t a = addressAt(e->pos())) {
-            highlight_ = a;
-            update();
-            open_(a);
+            actions_->select(a);
+            actions_->open(a);
+        }
+    }
+    void contextMenuEvent(QGraphicsSceneContextMenuEvent* e) override
+    {
+        if (const uint64_t a = addressAt(e->pos())) {
+            actions_->select(a);
+            actions_->menu(a, e->screenPos());
+            e->accept();
         }
     }
 
@@ -153,19 +203,26 @@ private:
     std::vector<Line> lines_;
     QFont font_;
     bool entry_, exits_;
-    std::function<void(uint64_t)> open_;
+    std::shared_ptr<const GraphMarks> marks_;
+    const GraphCallbacks* actions_;
     QSizeF size_;
     qreal lineH_ = 14, charW_ = 7;
     int mnemonicChars_ = 7;
-    uint64_t highlight_ = 0, hover_ = 0;
+    uint64_t hover_ = 0;
 };
 
 // Vue : molette = défilement, Ctrl+molette = zoom, glisser = déplacer.
 class GraphView : public QGraphicsView {
 public:
     using QGraphicsView::QGraphicsView;
+    std::function<bool(QKeyEvent*)> keys; // vrai si la touche est traitée
 
 protected:
+    void keyPressEvent(QKeyEvent* e) override
+    {
+        if (keys && keys(e)) return;
+        QGraphicsView::keyPressEvent(e);
+    }
     void wheelEvent(QWheelEvent* e) override
     {
         if (e->modifiers() & Qt::ControlModifier) {
@@ -180,8 +237,26 @@ protected:
 
 } // namespace
 
-GraphTool::GraphTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws)
+GraphTool::GraphTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws), marks_(std::make_shared<GraphMarks>())
 {
+    marks_->patchKind = [this](uint64_t a, size_t size) {
+        if (overlapsCodePatch(*ws_.patches(), a, size)) return 1;
+        const uint64_t end = a + std::max<size_t>(size, 1);
+        if (auto* table = ws_.table())
+            for (const auto& e : table->entries()) {
+                if (e.kind != CheatEntry::Script || !e.state || !e.state->enabled) continue;
+                for (auto& [at, orig] : e.state->backup)
+                    if (at < end && at + orig.size() > a) return 2;
+            }
+        return 0;
+    };
+    actions_.select = [this](uint64_t a) { select(a); };
+    actions_.open = [this](uint64_t a) {
+        ws_.setCodeCursor(a);
+        emit ws_.codeRequested(a);
+    };
+    actions_.menu = [this](uint64_t a, const QPoint& pos) { contextMenu(a, pos); };
+
     auto* lay = new QVBoxLayout(this);
     lay->setContentsMargins(4, 4, 4, 4);
     auto* bar = new QHBoxLayout;
@@ -195,16 +270,40 @@ GraphTool::GraphTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws)
     fitBtn->setToolTip(tr("Afficher tout le graphe (Ctrl+molette : zoom)"));
     auto* zoom1 = new QToolButton;
     zoom1->setText(QStringLiteral("100 %"));
+    follow_ = new QToolButton;
+    follow_->setText(tr("Suivre rip"));
+    follow_->setCheckable(true);
+    follow_->setChecked(true);
+    follow_->setToolTip(tr("À chaque arrêt, afficher la fonction de l'instruction courante"));
     info_ = new QLabel;
     info_->setStyleSheet(QStringLiteral("color: %1").arg(theme::TextDim.name()));
     bar->addWidget(address_, 1);
     bar->addWidget(fromCpu);
     bar->addWidget(fitBtn);
     bar->addWidget(zoom1);
+    bar->addWidget(follow_);
     bar->addWidget(info_);
     lay->addLayout(bar);
     scene_ = new QGraphicsScene(this);
-    view_ = new GraphView(scene_);
+    auto* gv = new GraphView(scene_);
+    gv->keys = [this](QKeyEvent* e) {
+        const uint64_t a = marks_->selected;
+        if (!a || !containsAddress(a)) return false;
+        switch (e->key()) {
+        case Qt::Key_F2: editInstruction(a); return true;
+        case Qt::Key_F5: ws_.toggleBreakpoint(a); return true;
+        case Qt::Key_F4:
+            if (!ws_.stopped()) return false;
+            ws_.debugger()->runTo(a);
+            emit ws_.debugStateChanged();
+            return true;
+        case Qt::Key_Return:
+        case Qt::Key_Enter: actions_.open(a); return true;
+        default: return false;
+        }
+    };
+    view_ = gv;
+    view_->setFocusPolicy(Qt::StrongFocus);
     view_->setBackgroundBrush(theme::Window);
     view_->setDragMode(QGraphicsView::ScrollHandDrag);
     view_->setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing);
@@ -226,8 +325,29 @@ GraphTool::GraphTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws)
     connect(&ws_, &Workspace::processChanged, this, [this] {
         scene_->clear();
         entry_ = 0;
+        lastIp_ = 0;
         info_->clear();
     });
+    connect(&ws_, &Workspace::debugStateChanged, this, [this] {
+        updateMarks();
+        const uint64_t ip = marks_->ip;
+        if (!ip || ip == lastIp_) return;
+        lastIp_ = ip;
+        if (!follow_->isChecked() || !isVisible()) return;
+        if (!containsAddress(ip)) {
+            showFunction(ip);
+            return;
+        }
+        for (QGraphicsItem* it : scene_->items())
+            if (auto* b = dynamic_cast<BlockItem*>(it); b && b->contains(ip))
+                view_->ensureVisible(b->mapRectToScene(QRectF(0, b->lineY(ip), b->size().width(), 20)), 40, 60);
+    });
+    connect(&ws_, &Workspace::breakpointsChanged, this, &GraphTool::updateMarks);
+    connect(&ws_, &Workspace::patchesChanged, this, [this] {
+        if (entry_) rebuildKeepingView(); // le code a changé : les blocs peuvent changer aussi
+    });
+    if (auto* table = ws_.table())
+        connect(table, &QAbstractItemModel::dataChanged, this, [this] { scene_->update(); }); // script activé ou non
     connect(&ws_, &Workspace::analysisFinished, this, [this] {
         if (entry_) rebuild(); // tailles des fonctions et tables de sauts maintenant connues
     });
@@ -237,6 +357,8 @@ void GraphTool::showFunction(uint64_t address)
 {
     if (!ws_.isOpen() || !address) return;
     focus_ = address;
+    marks_->selected = address;
+    updateMarks();
     uint64_t entry = address;
     if (auto an = ws_.analysis(address)) {
         if (const AnalyzedFunction* f = an->functionAt(address)) entry = f->start;
@@ -328,16 +450,13 @@ void GraphTool::rebuild()
     const QFont font = theme::monospaceFont();
     std::vector<BlockItem*> items(n);
     SymbolTable* sym = ws_.symbols();
-    auto open = [this](uint64_t a) {
-        ws_.setCodeCursor(a);
-        emit ws_.codeRequested(a);
-    };
     for (size_t i = 0; i < n; ++i) {
         const BasicBlock& b = g->blocks[i];
         std::vector<Line> lines;
         for (const Instruction& ins : b.instructions) {
             Line l;
             l.address = ins.address;
+            l.size = std::max<size_t>(ins.bytes.size(), 1);
             l.offset = QStringLiteral("+%1").arg(QString::number(ins.address - entry_, 16).toUpper(), 4, QLatin1Char('0'));
             l.mnemonic = QString::fromStdString(ins.mnemonic);
             l.operands = QString::fromStdString(ins.operands);
@@ -352,9 +471,8 @@ void GraphTool::rebuild()
             lines.push_back(std::move(l));
         }
         const QString title = i == 0 ? fname : QStringLiteral("%1+%2").arg(fname, QString::number(b.start - entry_, 16).toUpper());
-        items[i] = new BlockItem(title, std::move(lines), font, i == 0, b.exits, open);
+        items[i] = new BlockItem(title, std::move(lines), font, i == 0, b.exits, marks_, &actions_);
         items[i]->setZValue(1);
-        if (items[i]->contains(focus_)) items[i]->setHighlight(focus_);
         scene_->addItem(items[i]);
     }
 
@@ -496,6 +614,103 @@ void GraphTool::rebuild()
     for (auto& b : g->blocks) ins += b.instructions.size();
     info_->setText(tr("%1 blocs · %2 instructions%3").arg(n).arg(ins).arg(g->truncated ? tr(" · tronqué") : QString()) +
                    (an ? QString() : tr(" · module non analysé : switchs non suivis")));
+}
+
+void GraphTool::rebuildKeepingView()
+{
+    const QPointF center = view_->mapToScene(view_->viewport()->rect().center());
+    const QTransform t = view_->transform();
+    rebuild();
+    view_->setTransform(t);
+    view_->centerOn(center);
+}
+
+bool GraphTool::containsAddress(uint64_t address) const
+{
+    for (QGraphicsItem* it : scene_->items())
+        if (auto* b = dynamic_cast<BlockItem*>(it); b && b->contains(address)) return true;
+    return false;
+}
+
+void GraphTool::updateMarks()
+{
+    marks_->ip = 0;
+    marks_->breakpoints.clear();
+    if (ws_.attached()) {
+        DebugSession* dbg = ws_.debugger();
+        for (const auto& b : dbg->breakpoints())
+            if (b.kind == WatchKind::Execute) marks_->breakpoints[b.address] = b.enabled;
+        if (dbg->stopped())
+            if (auto r = dbg->registers(dbg->currentThread())) marks_->ip = r->rip;
+    }
+    scene_->update();
+}
+
+void GraphTool::select(uint64_t address)
+{
+    marks_->selected = address;
+    ws_.setCodeCursor(address);
+    view_->setFocus();
+    scene_->update();
+}
+
+void GraphTool::writePatch(uint64_t address, const std::vector<uint8_t>& bytes)
+{
+    QString err;
+    if (!writeCodePatch(ws_.process(), *ws_.patches(), address, bytes, &err)) {
+        QMessageBox::warning(this, tr("Modifier l'instruction"), tr("Écriture impossible : ") + err);
+        return;
+    }
+    ws_.notifyPatchesChanged(); // le graphe est reconstruit, le CPU redessiné
+}
+
+void GraphTool::editInstruction(uint64_t address)
+{
+    PatchDialog dlg(ws_.process(), address, true, [this](uint64_t a) { return overlapsCodePatch(*ws_.patches(), a); }, this);
+    if (!dlg.valid() || dlg.exec() != QDialog::Accepted) return;
+    if (dlg.choice() == PatchDialog::Choice::Apply) writePatch(dlg.address(), dlg.patch());
+    else if (dlg.choice() == PatchDialog::Choice::Script) ws_.addScript(dlg.scriptDescription(), dlg.script());
+}
+
+void GraphTool::contextMenu(uint64_t a, const QPoint& screenPos)
+{
+    if (!ws_.isOpen()) return;
+    const auto ins = disassembleOne(ws_.process(), a);
+    QMenu m(this);
+    m.addAction(theme::icon("cpu"), tr("Afficher dans le CPU"), this, [this, a] { actions_.open(a); })->setShortcut(Qt::Key_Return);
+    m.addSeparator();
+    m.addAction(tr("Modifier l'instruction…"), this, [this, a] { editInstruction(a); })->setShortcut(Qt::Key_F2);
+    if (ins) {
+        const size_t size = ins->bytes.size();
+        m.addAction(tr("Remplacer par des NOP"), this, [this, a, size] { writePatch(a, std::vector<uint8_t>(size, 0x90)); });
+        if (overlapsCodePatch(*ws_.patches(), a, size))
+            m.addAction(tr("Restaurer le code d'origine"), this, [this, a] {
+                if (restoreCodePatch(ws_.process(), *ws_.patches(), a)) ws_.notifyPatchesChanged();
+            });
+        if (ins->relativeBranch && !ins->isCall && ins->conditional) {
+            auto* jp = m.addMenu(tr("Patch du saut"));
+            const Instruction copy = *ins;
+            auto patchJump = [this, copy](JumpPatch kind) {
+                std::string err;
+                if (auto bytes = jumpPatchBytes(copy, kind, &err)) writePatch(copy.address, *bytes);
+                else QMessageBox::warning(this, tr("Patch du saut"), QString::fromStdString(err));
+            };
+            jp->addAction(tr("Inverser la condition"), this, [patchJump] { patchJump(JumpPatch::Invert); });
+            jp->addAction(tr("Toujours sauter"), this, [patchJump] { patchJump(JumpPatch::Always); });
+            jp->addAction(tr("Ne jamais sauter"), this, [patchJump] { patchJump(JumpPatch::Never); });
+        }
+    }
+    m.addSeparator();
+    const bool has = marks_->breakpoints.count(a) != 0;
+    m.addAction(theme::icon("breakpoint"), has ? tr("Retirer le point d'arrêt") : tr("Point d'arrêt"), this,
+                [this, a] { ws_.toggleBreakpoint(a); })
+        ->setShortcut(Qt::Key_F5);
+    if (ws_.stopped())
+        m.addAction(theme::icon("runToCursor"), tr("Exécuter jusqu'ici"), this, [this, a] {
+             ws_.debugger()->runTo(a);
+             emit ws_.debugStateChanged();
+         })->setShortcut(Qt::Key_F4);
+    m.exec(screenPos);
 }
 
 void GraphTool::fit()

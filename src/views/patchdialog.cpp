@@ -221,3 +221,52 @@ void PatchDialog::createScript()
     choice_ = Choice::Script;
     accept();
 }
+
+bool writeCodePatch(cm::Process& proc, PatchMap& patches, uint64_t at, const std::vector<uint8_t>& bytes, QString* error)
+{
+    uint64_t start = at, end = at + bytes.size();
+    for (bool grew = true; grew;) {
+        grew = false;
+        for (auto& [a, orig] : patches) {
+            const uint64_t e = a + orig.size();
+            if (a < end && e > start && (a < start || e > end)) {
+                start = std::min(start, a);
+                end = std::max(end, e);
+                grew = true;
+            }
+        }
+    }
+    std::vector<uint8_t> orig(static_cast<size_t>(end - start));
+    if (!proc.readExact(start, orig.data(), orig.size()) || !proc.write(at, bytes)) {
+        if (error) *error = QString::fromStdString(proc.lastError());
+        return false;
+    }
+    for (auto it = patches.begin(); it != patches.end();) {
+        if (it->first >= start && it->first + it->second.size() <= end) {
+            std::copy(it->second.begin(), it->second.end(), orig.begin() + static_cast<ptrdiff_t>(it->first - start));
+            it = patches.erase(it);
+        } else ++it;
+    }
+    patches[start] = std::move(orig);
+    return true;
+}
+
+bool restoreCodePatch(cm::Process& proc, PatchMap& patches, uint64_t address)
+{
+    for (auto it = patches.begin(); it != patches.end(); ++it)
+        if (address >= it->first && address < it->first + it->second.size()) {
+            proc.write(it->first, it->second);
+            patches.erase(it);
+            return true;
+        }
+    return false;
+}
+
+bool overlapsCodePatch(const PatchMap& patches, uint64_t address, size_t size)
+{
+    const uint64_t end = address + std::max<size_t>(size, 1);
+    auto it = patches.lower_bound(end);
+    if (it == patches.begin()) return false;
+    --it;
+    return it->first + it->second.size() > address;
+}

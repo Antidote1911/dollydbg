@@ -918,3 +918,5 @@
 {"Arrêté au point d'entrée du programme Windows.", "Stopped at the Windows program's entry point."},
 {"Le programme Windows s'exécute dans un nouveau processus : la session le suit.", "The Windows program runs in a new process: the session follows it."},
 {"Programme Windows : installez Wine pour le lancer (commande « wine » introuvable).", "Windows program: install Wine to launch it (the “wine” command was not found)."},
+{"Suivre rip", "Follow rip"},
+{"À chaque arrêt, afficher la fonction de l'instruction courante", "On every stop, show the function of the current instruction"},

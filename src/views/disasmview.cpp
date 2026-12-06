@@ -721,33 +721,18 @@ void DisasmView::nopSelected()
 
 void DisasmView::restoreSelected()
 {
-    // Restaure le patch qui couvre la sélection.
-    for (auto it = patched_->begin(); it != patched_->end(); ++it) {
-        if (sel_ >= it->first && sel_ < it->first + it->second.size()) {
-            proc_.write(it->first, it->second);
-            patched_->erase(it);
-            emit patchesChanged();
-            break;
-        }
-    }
+    if (restoreCodePatch(proc_, *patched_, sel_)) emit patchesChanged();
     viewport()->update();
 }
 
 bool DisasmView::isPatched(uint64_t address) const
 {
-    auto it = patched_->upper_bound(address);
-    if (it == patched_->begin()) return false;
-    --it;
-    return address < it->first + it->second.size();
+    return overlapsCodePatch(*patched_, address);
 }
 
 bool DisasmView::overlapsManualPatch(uint64_t address, size_t size) const
 {
-    const uint64_t end = address + std::max<size_t>(size, 1);
-    auto it = patched_->lower_bound(end);
-    if (it == patched_->begin()) return false;
-    --it;
-    return it->first + it->second.size() > address;
+    return overlapsCodePatch(*patched_, address, size);
 }
 
 int DisasmView::scriptPatchAt(uint64_t address, size_t size) const
@@ -766,32 +751,11 @@ int DisasmView::scriptPatchAt(uint64_t address, size_t size) const
 
 bool DisasmView::writePatch(uint64_t at, const std::vector<uint8_t>& bytes)
 {
-    // La zone mémorisée englobe les patchs déjà posés qu'elle chevauche, pour garder leurs octets d'origine.
-    uint64_t start = at, end = at + bytes.size();
-    for (bool grew = true; grew;) {
-        grew = false;
-        for (auto& [a, orig] : *patched_) {
-            const uint64_t e = a + orig.size();
-            if (a < end && e > start && (a < start || e > end)) {
-                start = std::min(start, a);
-                end = std::max(end, e);
-                grew = true;
-            }
-        }
-    }
-    std::vector<uint8_t> orig(static_cast<size_t>(end - start));
-    if (!proc_.readExact(start, orig.data(), orig.size()) || !proc_.write(at, bytes)) {
-        QMessageBox::warning(this, tr("Modifier l'instruction"),
-                             tr("Écriture impossible : ") + QString::fromStdString(proc_.lastError()));
+    QString err;
+    if (!writeCodePatch(proc_, *patched_, at, bytes, &err)) {
+        QMessageBox::warning(this, tr("Modifier l'instruction"), tr("Écriture impossible : ") + err);
         return false;
     }
-    for (auto it = patched_->begin(); it != patched_->end();) {
-        if (it->first >= start && it->first + it->second.size() <= end) {
-            std::copy(it->second.begin(), it->second.end(), orig.begin() + static_cast<ptrdiff_t>(it->first - start));
-            it = patched_->erase(it);
-        } else ++it;
-    }
-    (*patched_)[start] = std::move(orig);
     emit patchesChanged();
     viewport()->update();
     return true;

@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <vector>
 
 namespace cm {
@@ -58,3 +59,14 @@ private:
     QPushButton* apply_ = nullptr;
     QPushButton* asScript_ = nullptr;
 };
+
+// Octets d'origine des zones de code modifiées à la main (clé : début de la zone).
+using PatchMap = std::map<uint64_t, std::vector<uint8_t>>;
+
+// Écrit 'bytes' en 'at' et garde les octets d'origine dans 'patches' : la zone mémorisée englobe les patchs déjà
+// posés qu'elle chevauche, pour que « restaurer » rende toujours le code d'origine. Faux (et 'error') si échec.
+bool writeCodePatch(cm::Process& proc, PatchMap& patches, uint64_t at, const std::vector<uint8_t>& bytes, QString* error);
+// Restaure la zone modifiée qui contient 'address'. Faux s'il n'y en a pas.
+bool restoreCodePatch(cm::Process& proc, PatchMap& patches, uint64_t address);
+// Vrai si [address, address+size) chevauche une zone modifiée (size 0 : l'octet 'address').
+bool overlapsCodePatch(const PatchMap& patches, uint64_t address, size_t size = 0);
