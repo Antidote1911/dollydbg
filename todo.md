@@ -46,4 +46,5 @@ Ce qui reste de la feuille de route et des manques relevés en construisant la t
       exécuter jusqu'ici F4, afficher dans le CPU) ; code modifié en rouge / orange comme dans le CPU ; à l'arrêt,
       bloc courant encadré en vert, triangle sur rip, « Suivre rip » d'une fonction à l'autre ; le graphe reste
       devant le CPU à l'arrêt quand il est affiché.
-- [ ] **Lua** : complétion dans la console, scripts lancés au démarrage.
+- [x] **Lua** : complétion (Tab, Ctrl+Espace) des globales, champs de tables, méthodes (`s:`) et mots-clés ;
+      scripts de démarrage (dossier `autorun`, option `--script`, menu « Démarrage » de la console).

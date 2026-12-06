@@ -33,6 +33,8 @@ public:
     void attachTo(uint32_t pid);
     void run(const QString& path);
     bool openTable(const QString& path);
+    // Scripts Lua de démarrage : ceux du dossier autorun, puis 'files' (--script).
+    void runStartupScripts(const QStringList& files);
 
 protected:
     void closeEvent(QCloseEvent* e) override;

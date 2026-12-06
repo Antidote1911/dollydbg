@@ -156,6 +156,7 @@ signals:
     void pointerScanRequested(uint64_t target);
     // Suivre une valeur dans l'outil Historique (type : cm::ValueType, sign : cm::Sign).
     void graphRequested(uint64_t address); // graphe de la fonction qui contient cette adresse
+    void startupScriptsRequested(const QStringList& files); // scripts Lua de démarrage (dossier autorun + --script)
     void historyRequested(const QString& description, const QString& address, int type, int sign);
     void patchesChanged();
     void labelsChanged();

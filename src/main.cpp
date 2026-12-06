@@ -90,10 +90,13 @@ int main(int argc, char** argv)
     QCommandLineOption attach(QStringLiteral("attach"), QString::fromUtf8(cm::T("S'attache au processus <pid>.")), QStringLiteral("pid"));
     QCommandLineOption run(QStringLiteral("run"), QString::fromUtf8(cm::T("Lance <programme> sous le débogueur.")), QStringLiteral("programme"));
     QCommandLineOption table(QStringLiteral("table"), QString::fromUtf8(cm::T("Ouvre la table de triche <fichier> (.cmt ou .ct).")), QStringLiteral("fichier"));
+    QCommandLineOption scriptOpt(QStringLiteral("script"), QString::fromUtf8(cm::T("Exécute le script Lua <fichier> au démarrage (option répétable).")),
+                                 QStringLiteral("fichier"));
     QCommandLineOption langOpt(QStringLiteral("lang"), QString::fromUtf8(cm::T("Langue de l'interface : fr, en ou auto.")), QStringLiteral("fr|en|auto"));
     cli.addOption(attach);
     cli.addOption(run);
     cli.addOption(table);
+    cli.addOption(scriptOpt);
     cli.addOption(langOpt);
     QCommandLineOption noPlugins(QStringLiteral("no-plugins"), QString::fromUtf8(cm::T("Ne charge aucun greffon.")));
     cli.addOption(noPlugins);
@@ -108,6 +111,7 @@ int main(int argc, char** argv)
         if (cli.isSet(attach)) w.attachTo(cli.value(attach).toUInt());
         else if (cli.isSet(run)) w.run(cli.value(run));
         if (cli.isSet(table)) w.openTable(cli.value(table));
+        w.runStartupScripts(cli.values(scriptOpt));
     });
     return app.exec();
 }

@@ -8,6 +8,7 @@
 
 #include <functional>
 #include <map>
+#include <vector>
 
 struct lua_State;
 class QTimer;
@@ -26,6 +27,16 @@ public:
     // Texte produit par print(), les résultats et les erreurs (error : vrai pour un message d'erreur).
     std::function<void(const QString& text, bool error)> output;
     int timerCount() const { return int(timers_.size()); }
+
+    // Complétion de « nom », « table.champ » ou « valeur:méthode » : noms qui prolongent le dernier élément,
+    // pris dans les globales (et les mots-clés), les champs d'une table ou son __index, triés.
+    struct Completion {
+        QString name;
+        bool function = false;
+    };
+    std::vector<Completion> completions(const QString& expression) const;
+    // Dossier des scripts lancés au démarrage (créé au besoin).
+    static QString autorunDirectory();
 
     // Utilisés par les fonctions de l'API.
     Workspace& workspace() { return ws_; }

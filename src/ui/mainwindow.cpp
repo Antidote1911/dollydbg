@@ -714,6 +714,11 @@ void MainWindow::loadTableDialog()
     if (!path.isEmpty()) openTable(path);
 }
 
+void MainWindow::runStartupScripts(const QStringList& files)
+{
+    emit ws_->startupScriptsRequested(files);
+}
+
 bool MainWindow::openTable(const QString& path)
 {
     auto* table = ws_->table();

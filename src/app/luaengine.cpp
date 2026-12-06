@@ -10,11 +10,16 @@
 #include "types.hpp"
 #include "workspace.h"
 
+#include <QDir>
 #include <QElapsedTimer>
+#include <QRegularExpression>
+#include <QStandardPaths>
 #include <QStringList>
 #include <QTimer>
 
+#include <algorithm>
 #include <cstdio>
+#include <set>
 #include <cstring>
 
 extern "C" {
@@ -503,7 +508,9 @@ int l_help(lua_State* L)
         "            dbg.setRegister(nom, valeur), dbg.onBreak(function(regs) … return true pour continuer end)\n"
         "Analyse     functions([a]), xrefs(a), fieldUses(décalage[, a])\n"
         "Minuteurs   id = every(ms, fonction), stopTimer(id)\n"
-        "Divers      print(…), log(texte) → Journal, help()"));
+        "Divers      print(…), log(texte) → Journal, help()\n"
+        "Console     Tab : compléter un nom (« dbg. » puis Tab : ses fonctions)\n"
+        "Démarrage   les scripts .lua du dossier autorun et ceux de « dollydbg --script fichier.lua »"));
     return 0;
 }
 
@@ -697,6 +704,64 @@ void LuaEngine::close()
     timers_.clear();
     if (L_) lua_close(L_);
     L_ = nullptr;
+}
+
+std::vector<LuaEngine::Completion> LuaEngine::completions(const QString& expression) const
+{
+    std::vector<Completion> out;
+    if (!L_) return out;
+    QStringList parts = expression.split(QRegularExpression(QStringLiteral("[.:]")));
+    const QString last = parts.takeLast();
+    const int top = lua_gettop(L_);
+    lua_pushglobaltable(L_);
+    // Table ou valeur désignée par les éléments déjà écrits (accès bruts : aucun métaméthode n'est appelé).
+    for (const QString& p : std::as_const(parts)) {
+        if (!lua_istable(L_, -1)) {
+            lua_settop(L_, top);
+            return out;
+        }
+        const QByteArray key = p.toUtf8();
+        lua_pushlstring(L_, key.constData(), size_t(key.size()));
+        lua_rawget(L_, -2);
+        lua_remove(L_, -2);
+    }
+    std::set<QString> seen;
+    auto collect = [&](int index) {
+        lua_pushnil(L_);
+        while (lua_next(L_, index) != 0) {
+            if (lua_type(L_, -2) == LUA_TSTRING) {
+                const QString k = QString::fromUtf8(lua_tostring(L_, -2));
+                static const QRegularExpression ident(QStringLiteral("^[A-Za-z_][A-Za-z0-9_]*$"));
+                if (k.startsWith(last) && ident.match(k).hasMatch() && seen.insert(k).second)
+                    out.push_back({k, lua_type(L_, -1) == LUA_TFUNCTION});
+            }
+            lua_pop(L_, 1);
+        }
+    };
+    if (lua_istable(L_, -1)) collect(lua_gettop(L_));
+    // Champs hérités par __index (méthodes des chaînes « s:upper », objets à métatable).
+    if (lua_getmetatable(L_, -1)) {
+        lua_pushliteral(L_, "__index");
+        lua_rawget(L_, -2);
+        if (lua_istable(L_, -1)) collect(lua_gettop(L_));
+        lua_pop(L_, 2);
+    }
+    lua_settop(L_, top);
+    if (parts.isEmpty()) {
+        static const char* keywords[] = {"and",   "break", "do",  "else", "elseif", "end",    "false", "for",  "function", "goto", "if",
+                                         "in",    "local", "nil", "not",  "or",     "repeat", "return", "then", "true",     "until", "while"};
+        for (const char* k : keywords)
+            if (QString::fromLatin1(k).startsWith(last) && seen.insert(QString::fromLatin1(k)).second) out.push_back({QString::fromLatin1(k), false});
+    }
+    std::sort(out.begin(), out.end(), [](const Completion& a, const Completion& b) { return a.name < b.name; });
+    return out;
+}
+
+QString LuaEngine::autorunDirectory()
+{
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/autorun");
+    QDir().mkpath(dir);
+    return dir;
 }
 
 void LuaEngine::reset()

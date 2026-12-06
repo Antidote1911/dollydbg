@@ -57,7 +57,8 @@ game state, the annotated switch cases, the registers and the stack.*
   entry point. 32-bit `.exe` files are followed into the new process Wine creates for them.
 
 **And also**
-- **Lua** console: memory, symbols, disassembly, cheat table, debugger, analysis.
+- **Lua** console: memory, symbols, disassembly, cheat table, debugger, analysis; Tab completion, startup scripts
+  (`autorun` folder, `--script`).
 - Qt **plugins** that add their own panels.
 - Debug, Memory, Cheat and Analysis pages, each with its own layout; every tool is a panel that can be
   placed on any page.
@@ -87,8 +88,8 @@ Attaching to a process that is already running requires `kernel.yama.ptrace_scop
 | Cross-references / graph / comment / label (in the CPU view) | X / G / ; / N |
 | Analyze another module | Ctrl+Shift+A |
 
-Command line: `dollydbg --run <program>`, `--attach <pid>`, `--table <file.cmt>`, `--lang en|fr|auto`,
-`--no-plugins`.
+Command line: `dollydbg --run <program>`, `--attach <pid>`, `--table <file.cmt>`, `--script <file.lua>`,
+`--lang en|fr|auto`, `--no-plugins`.
 
 The guide [docs/infos.html](docs/infos.html) (in French, open it in a browser) walks step by step, with
 screenshots, through building a complete cheat table for a game without its source code: infinite lives,

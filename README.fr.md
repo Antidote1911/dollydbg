@@ -58,7 +58,8 @@ change l'état du jeu, les cas du switch annotés, les registres et la pile.*
   programme. Les `.exe` 32 bits sont suivis jusque dans le processus que Wine crée pour eux.
 
 **Et aussi**
-- Console **Lua** : mémoire, symboles, désassemblage, table de triche, débogueur, analyse.
+- Console **Lua** : mémoire, symboles, désassemblage, table de triche, débogueur, analyse ; complétion par Tab,
+  scripts de démarrage (dossier `autorun`, `--script`).
 - **Greffons** Qt qui ajoutent leurs propres panneaux.
 - Pages Débogage, Mémoire, Triche et Analyse, chacune avec sa disposition ; chaque outil est un panneau
   utilisable sur n'importe quelle page.
@@ -89,7 +90,7 @@ S'attacher à un processus déjà lancé demande `kernel.yama.ptrace_scope = 0`
 | Analyser un autre module | Ctrl+Maj+A |
 
 En ligne de commande : `dollydbg --run <programme>`, `--attach <pid>`, `--table <fichier.cmt>`,
-`--lang fr|en|auto`, `--no-plugins`.
+`--script <fichier.lua>`, `--lang fr|en|auto`, `--no-plugins`.
 
 Le guide [docs/infos.html](docs/infos.html), à ouvrir dans un navigateur, refait pas à pas et captures à
 l'appui une table de triche complète pour un jeu dont on n'a pas le code source : vies infinies,
