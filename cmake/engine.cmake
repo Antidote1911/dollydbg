@@ -6,6 +6,7 @@ add_library(cmcore STATIC
     ${ENGINE_DIR}/i18n.cpp
     ${ENGINE_DIR}/assembler.cpp
     ${ENGINE_DIR}/symbols.cpp
+    ${ENGINE_DIR}/demangle_msvc.cpp
     ${ENGINE_DIR}/types.cpp
     ${ENGINE_DIR}/process.cpp
     ${ENGINE_DIR}/process_linux.cpp

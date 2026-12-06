@@ -233,6 +233,27 @@ static void assemblerTests()
           "<chenille_neon::game::Game>::update");
     CHECK(shortSymbolName("<chenille_neon::game::Game>::update") == "Game::update");
     CHECK(demangle("_ZN4core3ptr13drop_in_place17h0123456789abcdefE") == "core::ptr::drop_in_place");
+    // Noms MSVC (produits par clang en cible *-windows-msvc, vérifiés avec llvm-undname).
+    CHECK(demangle("?move@Entity@game@@QEAAXUVec@detail@2@PEAU342@AEBU342@@Z") ==
+          "game::Entity::move(game::detail::Vec, game::detail::Vec*, game::detail::Vec const&)");
+    CHECK(demangle("??0Entity@game@@QAE@HPBD@Z") == "game::Entity::Entity(int, char const*)");
+    CHECK(demangle("??1Entity@game@@UEAA@XZ") == "game::Entity::~Entity()");
+    CHECK(demangle("?at@?$Arr@PEAUEntity@game@@$01@game@@QEAAAEAPEAUEntity@2@H@Z") == "game::Arr<game::Entity*,2>::at(int)");
+    CHECK(demangle("??$conv@H@?$Arr@N$03@game@@QEAAHH@Z") == "game::Arr<double,4>::conv<int>(int)");
+    CHECK(demangle("?fnptr@game@@YAXP6AHHN@ZP6AXXZ@Z") == "game::fnptr(int (*)(int, double), void (*)())");
+    CHECK(demangle("?arrays@game@@YAXAEAY03HPEAY121H@Z") == "game::arrays(int (&)[4], int (*)[3][2])");
+    CHECK(demangle("?create@Entity@game@@SAPEAU12@HZZ") == "game::Entity::create(int, ...)");
+    CHECK(demangle("?hidden@?A0xF7A48BEA@game@@YAHH@Z") == "game::`anonymous namespace'::hidden(int)");
+    CHECK(demangle("?cvp@game@@YASEBQEAHPEBQEDH@Z") == "game::cvp(int const volatile* const*)");
+    CHECK(demangle("?g_vecs@game@@3PAUVec@detail@1@A") == "game::g_vecs");
+    CHECK(demangle("??_7Entity@game@@6B@") == "game::Entity::`vftable'");
+    CHECK(demangle("??_R0?AUEntity@game@@@8") == "game::Entity `RTTI Type Descriptor'");
+    CHECK(shortSymbolName(demangle("??REntity@game@@QEBAHH@Z")) == "Entity::operator()");
+    CHECK(shortSymbolName(demangle("??MOp@game@@QEBA_NAEBU01@@Z")) == "Op::operator<");
+    CHECK(shortSymbolName(demangle("?update@Entity@game@@UEAAXM@Z")) == "Entity::update");
+    CHECK(demangle("_stdfn@8") == "stdfn" && demangle("@fastfn@8") == "fastfn");
+    CHECK(demangle("__real@4000000000000000") == "__real@4000000000000000");
+    CHECK(demangle("?bad@@YAX") == "?bad@@YAX" && demangle("?dtor$2@?0?main@4HA") == "?dtor$2@?0?main@4HA");
     CHECK(parseHexBytes("83 E8 00") == parseHexBytes("83e800") && parseHexBytes("0x83,0xE8,0")->size() == 3);
     CHECK(!parseHexBytes("zz") && !parseHexBytes("123") && !parseHexBytes(""));
     if (disassemblerAvailable())

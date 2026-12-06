@@ -61,7 +61,8 @@ private:
     std::map<uint64_t, std::string> labels_;
 };
 
-// Nom lisible d'un symbole décoré (Rust v0 « _R… », Rust ancien « _ZN…17h…E », C++ Itanium).
+// Nom lisible d'un symbole décoré (Rust v0 « _R… », Rust ancien « _ZN…17h…E », C++ Itanium, C++ MSVC « ?… »,
+// C 32 bits « _f@8 »).
 // Retourne le nom tel quel s'il n'est pas décoré ou pas reconnu.
 std::string demangle(std::string_view name);
 // Nom court pour l'affichage : sans paramètres génériques ni chemin de crate, deux derniers éléments.

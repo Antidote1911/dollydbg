@@ -1,5 +1,6 @@
 #include "symbols.hpp"
 
+#include "demangle_msvc.hpp"
 #include "pdb.hpp"
 #include "process.hpp"
 
@@ -345,6 +346,21 @@ std::string stripGroups(const std::string& s, char open, char close)
     int depth = 0;
     for (size_t i = 0; i < s.size(); ++i) {
         char c = s[i];
+        // Nom d'opérateur C++ (« operator() », « operator< ») : ses symboles ne sont pas des groupes.
+        if (depth == 0 && out.size() >= 8 && out.compare(out.size() - 8, 8, "operator") == 0) {
+            static constexpr std::string_view ops = "<>=!+-*/%^&|~,";
+            if ((c == '(' && i + 1 < s.size() && s[i + 1] == ')') || (c == '[' && i + 1 < s.size() && s[i + 1] == ']')) {
+                out += s.substr(i, 2);
+                ++i;
+                continue;
+            }
+            if (ops.find(c) != std::string_view::npos) {
+                while (i < s.size() && ops.find(s[i]) != std::string_view::npos && (s[i] != '<' || out.back() != '>'))
+                    out += s[i++];
+                --i;
+                continue;
+            }
+        }
         if (c == open) {
             if (depth++ == 0 && out.size() >= 2 && out.compare(out.size() - 2, 2, "::") == 0) out.resize(out.size() - 2);
             continue;
@@ -369,7 +385,9 @@ std::string demangle(std::string_view name)
             return std::string(name);
         }
     }
+    if (!name.empty() && name[0] == '?') return demangleMsvc(name).value_or(std::string(name));
     if (auto r = rustLegacy(name)) return *r;
+    if (auto r = undecorateC(name)) return *r;
 #ifdef CM_HAVE_CXXABI
     if (name.rfind("_Z", 0) == 0) {
         int status = 0;

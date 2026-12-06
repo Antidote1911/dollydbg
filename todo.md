@@ -32,7 +32,9 @@ Ce qui reste de la feuille de route et des manques relevés en construisant la t
 - [x] **PDB** : symboles et lignes des fichiers PDB avec *raw_pdb*, sous Windows et sous Wine (testé sous Wine avec
       un exécutable clang/lld ; sous Windows, moteur compilé avec MinGW mais pas essayé). Suivi des `execve` (script → wine → .exe).
 - [x] **Lancer un .exe directement** (Ctrl+L, `--run jeu.exe`) : wine automatique, arrêt au point d'entrée du .exe.
-- [ ] **Noms C++ MSVC** (`?fonction@@YAXH@Z`) des symboles publics PDB : à décoder (les fonctions détaillées sont déjà lisibles).
+- [x] **Noms C++ MSVC** (`?fonction@@YAXH@Z`) : décodeur maison (`demangle_msvc.cpp`) pour les symboles publics PDB
+      et les exports — fonctions, constructeurs, opérateurs, modèles, variables, vftable, RTTI ; noms C 32 bits
+      `_f@8` / `@f@8`. Vérifié contre llvm-undname sur des noms produits par clang (32 et 64 bits).
 - [x] **Code 32 bits sous Wine (nouveau WoW64)** : Wine relance le .exe 32 bits dans un nouveau processus
       (start.exe, double fork) ; la session suit les processus créés par Wine et bascule sur celui qui exécute le
       .exe. Détection déterministe (PTRACE_SYSCALL jusqu'au prctl(PR_SET_NAME) de Wine, avant le point d'entrée).
