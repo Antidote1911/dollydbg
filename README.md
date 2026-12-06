@@ -51,6 +51,20 @@ game state, the annotated switch cases, the registers and the stack.*
   an automatically generated unique signature.
 - Speedhack (64-bit Linux games) and **standalone trainer** generator for Linux and Windows.
 
+**Hex editor**
+- Files of any size and the live memory of the debugged process, with undo/redo, insert and overwrite modes,
+  modified bytes highlighted, bookmarks and byte colors by value.
+- Data inspector: integers of every width, floats (16/32/64), characters and strings, LEB128, dates (time_t,
+  FILETIME, DOS), GUID, colors; every value can be edited in place.
+- **Templates** in a C-like language that mixes the best of 010 Editor and ImHex: structs, unions, enums,
+  bitfields, arrays, `@` placement, conditions and loops, attributes (`[[color]]`, `[[comment]]`…). Fields are
+  colored in the editor and editable from the tree; ELF, PE, PNG, BMP and WAV examples included.
+- Search: hex with `??` wildcards, text, UTF-16, numbers; find all, replace.
+- Entropy graph, byte histogram, file type, CRC32/MD5/SHA hashes; side-by-side comparison of two files.
+- Selection operations (fill, XOR/AND/OR, add, rotate, byte swap), copy as C, Python, Rust, Java or Base64.
+
+![Hex editor: ELF template, data inspector and search](docs/screenshot-hex.webp)
+
 **Windows programs**
 - On Windows, native debugging (Debug API).
 - On Linux, a `.exe` can be launched directly: DollyDbg runs it through Wine and stops at the program's own
@@ -60,7 +74,7 @@ game state, the annotated switch cases, the registers and the stack.*
 - **Lua** console: memory, symbols, disassembly, cheat table, debugger, analysis; Tab completion, startup scripts
   (`autorun` folder, `--script`).
 - Qt **plugins** that add their own panels.
-- Debug, Memory, Cheat and Analysis pages, each with its own layout; every tool is a panel that can be
+- Debug, Memory, Cheat, Analysis and Hex pages, each with its own layout; every tool is a panel that can be
   placed on any page.
 - **English** or **French** interface (View › Language, or `--lang en`).
 
@@ -87,9 +101,10 @@ Attaching to a process that is already running requires `kernel.yama.ptrace_scop
 | Run to cursor / toggle breakpoint | F4 / F5 |
 | Cross-references / graph / comment / label (in the CPU view) | X / G / ; / N |
 | Analyze another module | Ctrl+Shift+A |
+| Open a file in the hex editor / run a template | Ctrl+Shift+H / F5 |
 
 Command line: `dollydbg --run <program>`, `--attach <pid>`, `--table <file.cmt>`, `--script <file.lua>`,
-`--lang en|fr|auto`, `--no-plugins`.
+`--lang en|fr|auto`, `--no-plugins`, `--hex <file>` (or just the file names).
 
 The guide [docs/infos.html](docs/infos.html) (in French, open it in a browser) walks step by step, with
 screenshots, through building a complete cheat table for a game without its source code: infinite lives,
@@ -160,7 +175,7 @@ DollyDbg is released under the [GPL-3.0](LICENSE) license.
 The engine, memory scanner and trainers come from [CheatMagic](https://github.com/Antidote1911/cheatmagic)
 (MIT), integrated into the project. The theme comes from [Hydra64](https://github.com/Antidote1911/Hydra64).
 DollyDbg uses Qt, Qt Advanced Docking System, Capstone, Lua, elfutils, raw_pdb and libxm: see
-[THIRD-PARTY.md](THIRD-PARTY.md). edb-debugger served as a reading reference only; no code was taken from it.
+[THIRD-PARTY.md](THIRD-PARTY.md). edb-debugger, ImHex and 010 Editor served as references only; no code was taken from them.
 
 > The software was previously named *Dollydebug*: on first launch, its settings and sessions
 > (`~/.config/Dollydebug`, `~/.local/share/Dollydebug`) are migrated to the new name.

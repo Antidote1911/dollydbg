@@ -27,12 +27,14 @@ public:
     explicit MainWindow(QWidget* parent = nullptr);
     ~MainWindow() override;
 
-    enum Page { PageDebug, PageMemory, PageCheat, PageAnalysis, PageCount };
+    enum Page { PageDebug, PageMemory, PageCheat, PageAnalysis, PageHex, PageCount };
 
     // Ligne de commande : --attach <pid>, --run <programme>, --table <fichier>.
     void attachTo(uint32_t pid);
     void run(const QString& path);
     bool openTable(const QString& path);
+    // Ouvre un fichier dans l'éditeur hexa (--hex).
+    void openHexFile(const QString& path);
     // Scripts Lua de démarrage : ceux du dossier autorun, puis 'files' (--script).
     void runStartupScripts(const QStringList& files);
 

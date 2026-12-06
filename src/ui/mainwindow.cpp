@@ -16,6 +16,8 @@
 #include "theme.h"
 #include "toolregistry.h"
 #include "workspace.h"
+#include "hexeditor.h"
+#include "hextools.h"
 
 #include <DockAreaWidget.h>
 #include <DockManager.h>
@@ -45,7 +47,7 @@
 using namespace cm;
 
 namespace {
-constexpr int LayoutVersion = 5; // format des dispositions enregistrées : l'incrémenter les efface toutes
+constexpr int LayoutVersion = 6; // format des dispositions enregistrées : l'incrémenter les efface toutes
 
 // Tailles des zones partagées par le séparateur qui contient 'area' dans le sens donné.
 void setSplitSizes(ads::CDockAreaWidget* area, Qt::Orientation o, const QList<int>& sizes)
@@ -131,6 +133,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), ws_(new Workspace
     connect(ws_, &Workspace::resultsReady, this, [this] { showDock("results"); });
     connect(ws_, &Workspace::historyRequested, this, [this] { showDock("history"); });
     connect(ws_, &Workspace::graphRequested, this, [this] { showDock("graph"); });
+    connect(ws_, &Workspace::toolRequested, this, &MainWindow::showDock);
     connect(ws_, &Workspace::analysisStarted, this, [this](const QString& m) { statusBar()->showMessage(tr("Analyse de %1…").arg(m)); });
     connect(ws_, &Workspace::logMessage, this, [this](const QString& m) { statusBar()->showMessage(m.section(QStringLiteral("  "), 1), 6000); });
     connect(ws_, &Workspace::debugEvent, this, [this](const StopEvent& e) {
@@ -194,6 +197,13 @@ void MainWindow::createActions()
     launchAct_ = fileMenu->addAction(theme::icon("launch"), tr("Lancer un programme…"), QKeySequence(tr("Ctrl+L")), this, &MainWindow::launchProgram);
     launchAct_->setToolTip(tr("Démarre un programme sous le débogueur, arrêté à son point d'entrée."));
     closeAct_ = fileMenu->addAction(theme::icon("close"), tr("Fermer le processus"), this, [this] { ws_->closeProcess(); });
+    fileMenu->addSeparator();
+    fileMenu->addAction(theme::icon("file"), tr("Ouvrir dans l'éditeur hexa…"), QKeySequence(tr("Ctrl+Shift+H")), this, [this] {
+        const QStringList paths = QFileDialog::getOpenFileNames(this, tr("Ouvrir dans l'éditeur hexa"), QSettings().value("hex/lastDir").toString());
+        for (const QString& p : paths) openHexFile(p);
+        if (!paths.isEmpty()) QSettings().setValue("hex/lastDir", QFileInfo(paths.first()).absolutePath());
+    });
+    fileMenu->addAction(theme::icon("new"), tr("Nouveau document hexa"), this, [this] { HexHub::of(*ws_)->newDocument({}, {}); });
     fileMenu->addSeparator();
     fileMenu->addAction(tr("Quitter"), QKeySequence::Quit, this, &QWidget::close);
 
@@ -402,6 +412,7 @@ QWidget* MainWindow::createPageBar()
         {PageMemory, "memory", tr("Mémoire"), QStringLiteral("Shift+2")},
         {PageCheat, "search", tr("Triche"), QStringLiteral("Shift+3")},
         {PageAnalysis, "analysis", tr("Analyse"), QStringLiteral("Shift+4")},
+        {PageHex, "hex", tr("Hexa"), QStringLiteral("Shift+5")},
     };
     for (const auto& [page, icon, label, key] : pages) {
         auto* btn = new QToolButton;
@@ -468,7 +479,8 @@ void MainWindow::applyDefaultLayout(Page page)
         dm_->addDockWidget(ads::BottomDockWidgetArea, dock("cpu"), hex);
         ads::CDockAreaWidget* log = dm_->addDockWidget(ads::BottomDockWidgetArea, dock("log"), map);
         tabs(log, {"console", "patches", "notes", "registers", "stack", "breakpoints", "threads"});
-        visible = {"memorymap", "modules", "hex", "cpu", "log", "console", "patches", "notes"};
+        tabs(map, {"inspector", "bookmarks", "templates", "hexsearch"});
+        visible = {"memorymap", "modules", "hex", "cpu", "log", "console", "patches", "notes", "inspector", "bookmarks", "templates", "hexsearch"};
         break;
     }
     case PageCheat: {
@@ -481,6 +493,19 @@ void MainWindow::applyDefaultLayout(Page page)
         ads::CDockAreaWidget* table = dm_->addDockWidget(ads::BottomDockWidgetArea, dock("cheattable"), scan);
         tabs(table, {"registers", "stack", "breakpoints", "threads", "modules"});
         visible = {"scanner", "cheattable", "hex", "memorymap", "cpu", "history", "speedhack", "log", "console"};
+        break;
+    }
+    case PageHex: {
+        // Éditeur hexa : fichiers (et mémoire) à gauche ; inspecteur, signets et informations à droite au-dessus des
+        // modèles ; en bas la recherche, la comparaison et le journal.
+        ads::CDockAreaWidget* files = dm_->addDockWidget(ads::LeftDockWidgetArea, dock("hexfiles"));
+        tabs(files, {"hex"});
+        ads::CDockAreaWidget* insp = dm_->addDockWidget(ads::RightDockWidgetArea, dock("inspector"));
+        tabs(insp, {"bookmarks", "hexinfo"});
+        dm_->addDockWidget(ads::BottomDockWidgetArea, dock("templates"), insp);
+        ads::CDockAreaWidget* search = dm_->addDockWidget(ads::BottomDockWidgetArea, dock("hexsearch"), files);
+        tabs(search, {"hexcompare", "log", "console"});
+        visible = {"hexfiles", "hex", "inspector", "bookmarks", "hexinfo", "templates", "hexsearch", "hexcompare", "log", "console"};
         break;
     }
     case PageAnalysis: {
@@ -516,6 +541,12 @@ void MainWindow::applyDefaultLayout(Page page)
     dock("functions")->setAsCurrentTab();
     dock("results")->setAsCurrentTab();
     if (page == PageAnalysis) dock("results")->setAsCurrentTab();
+    if (page == PageHex) {
+        dock("hexfiles")->setAsCurrentTab();
+        dock("inspector")->setAsCurrentTab();
+        dock("hexsearch")->setAsCurrentTab();
+    }
+    if (page == PageMemory) dock("memorymap")->setAsCurrentTab();
 
     // Proportions posées une fois la géométrie calculée ; les zones sont relues à ce moment.
     const int generation = ++layoutGeneration_;
@@ -537,6 +568,11 @@ void MainWindow::applyDefaultLayout(Page page)
             const int left = std::max(380, int(w * 0.27));
             setSplitSizes(dock("functions")->dockAreaWidget(), Qt::Horizontal, {left, w - left});
             setSplitSizes(dock("cpu")->dockAreaWidget(), Qt::Vertical, {int(h * 0.62), h - int(h * 0.62)});
+        } else if (page == PageHex) {
+            const int right = std::max(420, int(w * 0.33));
+            setSplitSizes(dock("hexfiles")->dockAreaWidget(), Qt::Horizontal, {w - right, right});
+            setSplitSizes(dock("hexfiles")->dockAreaWidget(), Qt::Vertical, {int(h * 0.68), h - int(h * 0.68)});
+            setSplitSizes(dock("inspector")->dockAreaWidget(), Qt::Vertical, {int(h * 0.45), h - int(h * 0.45)});
         } else if (page == PageCheat) {
             const int left = std::max(700, int(w * 0.58));
             setSplitSizes(dock("scanner")->dockAreaWidget(), Qt::Horizontal, {left, w - left});
@@ -564,7 +600,9 @@ void MainWindow::showDock(const QString& id)
     // Panneau absent de la page courante mais qui a sa page : y aller plutôt que de l'ajouter ici.
     static const QHash<QString, Page> home{{"scanner", PageCheat},   {"cheattable", PageCheat}, {"history", PageCheat},
                                            {"speedhack", PageCheat}, {"functions", PageAnalysis}, {"strings", PageAnalysis},
-                                           {"results", PageAnalysis}, {"graph", PageAnalysis}};
+                                           {"results", PageAnalysis}, {"graph", PageAnalysis}, {"hexfiles", PageHex},
+                                           {"inspector", PageHex},  {"templates", PageHex},   {"bookmarks", PageHex},
+                                           {"hexsearch", PageHex},  {"hexinfo", PageHex},     {"hexcompare", PageHex}};
     if (d->isClosed())
         if (auto it = home.find(id); it != home.end() && *it != page_) {
             setPage(*it);
@@ -669,7 +707,7 @@ void MainWindow::startTrace()
 
 void MainWindow::closeEvent(QCloseEvent* e)
 {
-    if (!maybeSave()) {
+    if (!maybeSave() || !HexHub::of(*ws_)->confirmCloseAll(this)) {
         e->ignore();
         return;
     }
@@ -685,6 +723,12 @@ void MainWindow::closeEvent(QCloseEvent* e)
 }
 
 // ------------------------------------------------------------------ triche
+
+void MainWindow::openHexFile(const QString& path)
+{
+    QString err;
+    if (!HexHub::of(*ws_)->openFile(path, &err)) QMessageBox::warning(this, tr("Ouvrir dans l'éditeur hexa"), QStringLiteral("%1\n\n%2").arg(path, err));
+}
 
 bool MainWindow::requireProcess()
 {

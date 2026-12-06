@@ -57,3 +57,15 @@ Ce qui reste de la feuille de route et des manques relevés en construisant la t
       scripts de démarrage (dossier `autorun`, option `--script`, menu « Démarrage » de la console).
 - [ ] **Lua en anglais** : le texte de help() et les messages d'erreur de l'API Lua ne passent pas encore par la
       table de traduction.
+
+## Éditeur hexadécimal
+
+- [x] **Éditeur hexa complet** (page Hexa, Maj+5), inspiré de 010 Editor et d'ImHex sans en reprendre de code :
+      fichiers (insertion, suppression, enregistrement sûr) et mémoire du processus, annuler / rétablir, signets,
+      inspecteur de données modifiable, modèles (langage commun 010 / ImHex), recherche avec jokers et
+      remplacement, entropie, histogramme, sommes, comparaison, opérations sur la sélection, copie en C / Python /
+      Rust / Java / Base64. Tests : `hex_test`.
+- [ ] **Modèles** : `#include`, fonctions définies par l'utilisateur, `struct` paramétrées (ImHex) ; exporter
+      l'arbre (JSON / CSV).
+- [ ] **Gros fichiers** : ouverture par projection mémoire au-delà de quelques centaines de Mio (aujourd'hui le
+      fichier est lu entièrement).

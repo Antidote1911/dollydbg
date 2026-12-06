@@ -9,7 +9,7 @@ LIT = r'"(?:[^"\\]|\\.)*"'
 table = open("src/engine/i18n_en.inc", encoding="utf-8").read()
 keys = set(m.group(1) for m in re.finditer(r"^\{(" + LIT + r"), ", table, re.M))
 missing = []
-for path in sorted(sum((glob.glob(f"src/{d}/*.{e}") for d in ("app", "ui", "views", "tools") for e in ("cpp", "h")), []) + ["src/main.cpp"]):
+for path in sorted(sum((glob.glob(f"src/{d}/*.{e}") for d in ("app", "ui", "views", "tools", "hex") for e in ("cpp", "h")), []) + ["src/main.cpp"]):
     src = open(path, encoding="utf-8").read()
     for m in re.finditer(r"\btr\(\s*((?:" + LIT + r"\s*)+)", src):
         text = '"' + "".join(p[1:-1] for p in re.findall(LIT, m.group(1))) + '"'
@@ -18,7 +18,7 @@ for path in sorted(sum((glob.glob(f"src/{d}/*.{e}") for d in ("app", "ui", "view
             continue
         missing.append((path, text))
 # Messages du moteur : T("…").
-for path in sorted(glob.glob("src/engine/*.cpp")):
+for path in sorted(glob.glob("src/engine/*.cpp") + glob.glob("src/hex/*.cpp")):
     src = open(path, encoding="utf-8").read()
     for m in re.finditer(r"\bT\(\s*((?:" + LIT + r"\s*)+)\)", src):
         text = '"' + "".join(p[1:-1] for p in re.findall(LIT, m.group(1))) + '"'

@@ -52,6 +52,22 @@ change l'état du jeu, les cas du switch annotés, les registres et la pile.*
   pointeur, signature unique générée automatiquement.
 - Speedhack (jeux Linux 64 bits) et générateur de **trainers autonomes** Linux et Windows.
 
+**Éditeur hexadécimal**
+- Fichiers de toute taille et mémoire vivante du processus débogué : annuler / rétablir, modes insertion et
+  remplacement, octets modifiés surlignés, signets, couleurs selon la valeur des octets.
+- Inspecteur de données : entiers de toutes tailles, flottants (16/32/64), caractères et chaînes, LEB128, dates
+  (time_t, FILETIME, DOS), GUID, couleurs ; chaque valeur se modifie sur place.
+- **Modèles** dans un langage proche du C qui réunit le meilleur de 010 Editor et d'ImHex : struct, union, enum,
+  champs de bits, tableaux, placement `@`, conditions et boucles, attributs (`[[color]]`, `[[comment]]`…). Les
+  champs sont colorés dans l'éditeur et modifiables depuis l'arbre ; exemples ELF, PE, PNG, BMP et WAV.
+- Recherche : hexa avec jokers `??`, texte, UTF-16, nombres ; tout trouver, remplacer.
+- Graphe d'entropie, histogramme des octets, type de fichier, sommes CRC32 / MD5 / SHA ; comparaison de deux
+  fichiers côte à côte.
+- Opérations sur la sélection (remplir, XOR / AND / OR, addition, rotation, permutation), copie en C, Python,
+  Rust, Java ou Base64.
+
+![Éditeur hexa : modèle ELF, inspecteur de données et recherche](docs/screenshot-hex.webp)
+
 **Programmes Windows**
 - Sous Windows, débogage natif (Debug API).
 - Sous Linux, un `.exe` se lance directement : DollyDbg passe par Wine et s'arrête au point d'entrée du
@@ -61,7 +77,7 @@ change l'état du jeu, les cas du switch annotés, les registres et la pile.*
 - Console **Lua** : mémoire, symboles, désassemblage, table de triche, débogueur, analyse ; complétion par Tab,
   scripts de démarrage (dossier `autorun`, `--script`).
 - **Greffons** Qt qui ajoutent leurs propres panneaux.
-- Pages Débogage, Mémoire, Triche et Analyse, chacune avec sa disposition ; chaque outil est un panneau
+- Pages Débogage, Mémoire, Triche, Analyse et Hexa, chacune avec sa disposition ; chaque outil est un panneau
   utilisable sur n'importe quelle page.
 - Interface en **français** ou en **anglais**.
 
@@ -88,9 +104,10 @@ S'attacher à un processus déjà lancé demande `kernel.yama.ptrace_scope = 0`
 | Exécuter jusqu'au curseur / point d'arrêt | F4 / F5 |
 | Références croisées / graphe / commentaire / étiquette (dans le CPU) | X / G / ; / N |
 | Analyser un autre module | Ctrl+Maj+A |
+| Ouvrir un fichier dans l'éditeur hexa / exécuter un modèle | Ctrl+Maj+H / F5 |
 
 En ligne de commande : `dollydbg --run <programme>`, `--attach <pid>`, `--table <fichier.cmt>`,
-`--script <fichier.lua>`, `--lang fr|en|auto`, `--no-plugins`.
+`--script <fichier.lua>`, `--lang fr|en|auto`, `--no-plugins`, `--hex <fichier>` (ou simplement les noms de fichiers).
 
 Le guide [docs/infos.html](docs/infos.html), à ouvrir dans un navigateur, refait pas à pas et captures à
 l'appui une table de triche complète pour un jeu dont on n'a pas le code source : vies infinies,
@@ -161,7 +178,7 @@ DollyDbg est distribué sous licence [GPL-3.0](LICENSE).
 Le moteur, la recherche de valeurs et les trainers viennent de [CheatMagic](https://github.com/Antidote1911/cheatmagic)
 (MIT), intégré au projet. Le thème vient de [Hydra64](https://github.com/Antidote1911/Hydra64). DollyDbg
 utilise Qt, Qt Advanced Docking System, Capstone, Lua, elfutils, raw_pdb et libxm : voir
-[THIRD-PARTY.md](THIRD-PARTY.md). edb-debugger a servi de référence de lecture ; aucun code n'en est repris.
+[THIRD-PARTY.md](THIRD-PARTY.md). edb-debugger, ImHex et 010 Editor ont servi de références ; aucun code n'en est repris.
 
 > Le logiciel s'appelait auparavant *Dollydebug* : au premier lancement, ses réglages et ses sessions
 > (`~/.config/Dollydebug`, `~/.local/share/Dollydebug`) sont repris sous le nouveau nom.

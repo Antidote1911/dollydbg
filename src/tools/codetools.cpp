@@ -7,7 +7,6 @@
 #include "disasmtools.h"
 #include "disasmview.h"
 #include "expression.hpp"
-#include "hexview.h"
 #include "process.hpp"
 #include "theme.h"
 #include "types.hpp"
@@ -245,35 +244,4 @@ void CpuTool::onDebugEvent()
     if (ws_.stopped())
         if (auto r = ws_.debugger()->registers(ws_.debugger()->currentThread())) view_->reveal(r->rip);
     view_->viewport()->update();
-}
-
-// ====================================================================== Hexa
-
-HexTool::HexTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws)
-{
-    auto* lay = new QVBoxLayout(this);
-    lay->setContentsMargins(0, 0, 0, 0);
-    lay->setSpacing(0);
-    lay->addWidget(strip(goto_, tr("Aller à : adresse, module+décalage, [rsp+8]…")));
-    view_ = new HexView(ws.process());
-    lay->addWidget(view_, 1);
-    connect(goto_, &QLineEdit::returnPressed, this, [this] {
-        if (auto a = evaluate(this, ws_, goto_->text())) view_->setAddress(*a);
-    });
-    connect(&ws, &Workspace::dataRequested, this, [this](uint64_t a) {
-        view_->setAddress(a);
-        view_->setFocus();
-    });
-    connect(&ws, &Workspace::processChanged, this, [this] {
-        if (ws_.isOpen()) view_->setAddress(ws_.defaultCodeAddress());
-        view_->viewport()->update();
-    });
-    connect(&ws, &Workspace::stopStateChanged, view_->viewport(), qOverload<>(&QWidget::update));
-    connect(view_, &HexView::showCode, &ws, &Workspace::codeRequested);
-    connect(view_, &HexView::watch, &ws, &Workspace::watchRequested);
-    connect(view_, &HexView::dissect, &ws, [this](uint64_t a) { emit ws_.dissectRequested(QString::fromStdString(hexAddress(a))); });
-    connect(view_, &HexView::addToTable, &ws, [this](uint64_t a, ValueType t) {
-        ws_.addEntry(tr("Sans description"), QString::fromStdString(hexAddress(a)), t);
-    });
-    connect(view_, &HexView::dataBreakpoint, this, [this](uint64_t a, WatchKind k) { ws_.addBreakpoint(a, k, 4, true); });
 }

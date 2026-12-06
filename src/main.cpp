@@ -98,6 +98,9 @@ int main(int argc, char** argv)
     cli.addOption(table);
     cli.addOption(scriptOpt);
     cli.addOption(langOpt);
+    QCommandLineOption hexOpt(QStringLiteral("hex"), QString::fromUtf8(cm::T("Ouvre <fichier> dans l'éditeur hexa (option répétable).")), QStringLiteral("fichier"));
+    cli.addOption(hexOpt);
+    cli.addPositionalArgument(QStringLiteral("fichiers"), QString::fromUtf8(cm::T("Fichiers à ouvrir dans l'éditeur hexa.")));
     QCommandLineOption noPlugins(QStringLiteral("no-plugins"), QString::fromUtf8(cm::T("Ne charge aucun greffon.")));
     cli.addOption(noPlugins);
     cli.process(app);
@@ -112,6 +115,8 @@ int main(int argc, char** argv)
         else if (cli.isSet(run)) w.run(cli.value(run));
         if (cli.isSet(table)) w.openTable(cli.value(table));
         w.runStartupScripts(cli.values(scriptOpt));
+        // Fichiers à éditer : la page Hexa s'ouvre sur le dernier.
+        for (const QString& f : cli.values(hexOpt) + cli.positionalArguments()) w.openHexFile(f);
     });
     return app.exec();
 }

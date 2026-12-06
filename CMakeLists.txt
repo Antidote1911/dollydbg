@@ -87,7 +87,6 @@ qt_add_executable(dollydbg WIN32
     src/ui/toolregistry.cpp src/ui/toolregistry.h
     src/ui/pluginloader.cpp src/ui/pluginloader.h src/plugin/dollydbgplugin.h
     src/views/disasmview.cpp src/views/disasmview.h
-    src/views/hexview.cpp src/views/hexview.h
     src/views/debuggerpanels.cpp src/views/debuggerpanels.h
     src/views/disasmtools.cpp src/views/disasmtools.h
     src/views/patchdialog.cpp src/views/patchdialog.h
@@ -108,6 +107,9 @@ qt_add_executable(dollydbg WIN32
     src/app/luaengine.cpp src/app/luaengine.h
     src/tools/debugtools.cpp src/tools/debugtools.h
     src/tools/processtools.cpp src/tools/processtools.h
+    src/hex/hexeditor.cpp src/hex/hexeditor.h
+    src/hex/hextools.cpp src/hex/hextools.h
+    src/hex/templatetool.cpp
 )
 # Icône de l'application.
 qt_add_resources(dollydbg appicon PREFIX /icons BASE resources/icons FILES resources/icons/dollydbg.svg)
@@ -118,8 +120,8 @@ endif()
 qt_add_resources(dollydbg style PREFIX /style BASE resources/style FILES
     resources/style/check.svg resources/style/check-disabled.svg resources/style/partial.svg resources/style/chevron-down.svg
     resources/style/chevron-down-hover.svg resources/style/chevron-down-disabled.svg)
-target_include_directories(dollydbg PRIVATE src/app src/ui src/views src/tools src/plugin)
-target_link_libraries(dollydbg PRIVATE Qt6::Widgets Qt6::Svg Qt6::Concurrent ads::qtadvanceddocking-qt6 cmcore cmdisasm dd_lua)
+target_include_directories(dollydbg PRIVATE src/app src/ui src/views src/tools src/plugin src/hex)
+target_link_libraries(dollydbg PRIVATE Qt6::Widgets Qt6::Svg Qt6::Concurrent ads::qtadvanceddocking-qt6 cmcore cmdisasm hexcore dd_lua)
 target_compile_definitions(dollydbg PRIVATE DOLLYDBG_VERSION="${PROJECT_VERSION}")
 if(NOT MSVC)
     target_compile_options(dollydbg PRIVATE -Wall -Wextra)
@@ -190,6 +192,9 @@ if(DOLLYDBG_BUILD_TESTS)
         enable_testing()
         add_test(NAME engine COMMAND core_test $<TARGET_FILE:testgame>)
         set_tests_properties(engine PROPERTIES TIMEOUT 90)
+        add_executable(hex_test tests/hex_test.cpp)
+        target_link_libraries(hex_test PRIVATE hexcore)
+        add_test(NAME hex COMMAND hex_test)
 
         # PDB : testgame.exe compilé par clang + lld (format CodeView), si la cible MinGW est disponible.
         find_program(DD_CLANGXX clang++)

@@ -5,6 +5,7 @@
 #include "consoletool.h"
 #include "debugtools.h"
 #include "graphtool.h"
+#include "hextools.h"
 #include "historytool.h"
 #include "processtools.h"
 #include "toolregistry.h"
@@ -27,7 +28,7 @@ void registerBuiltins()
     add({"strings", tr("Chaînes"), "string", analysis, [](Workspace& ws) { return new StringsTool(ws); }});
     add({"results", tr("Résultats"), "results", analysis, [](Workspace& ws) { return new ResultsTool(ws); }});
     add({"graph", tr("Graphe"), "graph", analysis, createGraphTool});
-    add({"hex", tr("Hexa"), "hex", memory, [](Workspace& ws) { return new HexTool(ws); }});
+    add({"hex", tr("Hexa (mémoire)"), "hex", memory, createHexMemoryTool});
     add({"memorymap", tr("Carte mémoire"), "memory", memory, createMemoryMapTool});
     add({"modules", tr("Modules"), "modules", process, createModulesTool});
     add({"patches", tr("Patchs"), "patch", memory, createPatchesTool});
@@ -38,6 +39,14 @@ void registerBuiltins()
     add({"cheattable", tr("Table de triche"), "table", cheat, [](Workspace& ws) { return new CheatTableTool(ws); }});
     add({"speedhack", tr("Speedhack"), "speed", cheat, createSpeedhackTool});
     add({"history", tr("Historique des valeurs"), "history", cheat, createHistoryTool});
+    const QString hexGroup = tr("Éditeur hexa");
+    add({"hexfiles", tr("Fichiers hexa"), "file", hexGroup, createHexFilesTool});
+    add({"inspector", tr("Inspecteur de données"), "inspect", hexGroup, createInspectorTool});
+    add({"templates", tr("Modèles"), "template", hexGroup, createTemplatesTool});
+    add({"bookmarks", tr("Signets"), "bookmark", hexGroup, createBookmarksTool});
+    add({"hexsearch", tr("Rechercher (hexa)"), "search", hexGroup, createHexSearchTool});
+    add({"hexinfo", tr("Informations"), "info", hexGroup, createHexInfoTool});
+    add({"hexcompare", tr("Comparer"), "compare", hexGroup, createHexCompareTool});
 }
 
 } // namespace tools

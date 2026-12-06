@@ -40,6 +40,16 @@ else()
     target_compile_options(cmcore PRIVATE -Wall -Wextra)
 endif()
 
+# Éditeur hexadécimal, partie sans interface : sources, recherche, inspecteur, modèles de données.
+add_library(hexcore STATIC ${CMAKE_CURRENT_SOURCE_DIR}/src/hex/hexcore.cpp ${CMAKE_CURRENT_SOURCE_DIR}/src/hex/hexpattern.cpp)
+target_include_directories(hexcore PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src/hex)
+target_link_libraries(hexcore PUBLIC cmcore)
+if(NOT MSVC)
+    target_compile_options(hexcore PRIVATE -Wall -Wextra)
+else()
+    target_compile_options(hexcore PRIVATE /utf-8)
+endif()
+
 # Désassembleur et débogueur (Capstone).
 if(DOLLYDBG_BUILD_GUI OR DOLLYDBG_BUILD_TESTS)
     add_library(cmdisasm STATIC ${ENGINE_DIR}/disasm.cpp ${ENGINE_DIR}/debugger.cpp ${ENGINE_DIR}/callstack.cpp

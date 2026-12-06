@@ -163,6 +163,7 @@ signals:
     void analysisStarted(const QString& module);
     void analysisFinished(uint64_t moduleBase); // prête (ou abandonnée) : les vues se redessinent
     void resultsReady(const QString& title, const QList<Workspace::ResultRow>& rows);
+    void toolRequested(const QString& id); // montrer ce panneau (et sa page)
 
 private:
     void onEvent(const cm::StopEvent& e);
