@@ -1,12 +1,11 @@
 name: Build
 
-# Compilation Windows et Linux à chaque push ; une étiquette v* (git tag v0.2.0 && git push --tags)
-# publie en plus une release GitHub avec l'archive Windows et l'AppImage Linux.
+# Se déclenche seulement sur une étiquette de version (git tag v0.3.0 && git push origin v0.3.0) :
+# compilation Windows et Linux, puis release GitHub avec l'archive Windows et l'AppImage Linux.
+# Un lancement manuel (onglet Actions, « Run workflow ») compile sans publier de release.
 on:
   push:
-    branches: ['**']
     tags: ['v*']
-  pull_request:
   workflow_dispatch:
 
 permissions:

@@ -12,7 +12,6 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Antidote1911/dollydbg/actions/workflows/build.yml"><img src="https://github.com/Antidote1911/dollydbg/actions/workflows/build.yml/badge.svg" alt="Build"></a>
   <a href="https://github.com/Antidote1911/dollydbg/releases/latest"><img src="https://img.shields.io/github/v/release/Antidote1911/dollydbg?include_prereleases&label=release" alt="Release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-orange" alt="License GPL-3.0"></a>
   <img src="https://img.shields.io/badge/C%2B%2B20-Qt%206-blue" alt="C++20 / Qt 6">
@@ -73,9 +72,6 @@ Prebuilt versions are on the [Releases](https://github.com/Antidote1911/dollydbg
 | Linux x86-64 | `DollyDbg-<version>-x86_64.AppImage` | `chmod +x DollyDbg-*.AppImage`, then run it |
 | Windows x64 | `DollyDbg-<version>-windows-x64.zip` | Unzip, then run `dollydbg.exe` |
 
-Builds of every commit are also available as artifacts in the
-[Actions](https://github.com/Antidote1911/dollydbg/actions) tab.
-
 **Linux: debugging permissions.** Launching a program from DollyDbg (Ctrl+L) works out of the box.
 Attaching to a process that is already running requires `kernel.yama.ptrace_scope = 0`
 (`sudo sysctl kernel.yama.ptrace_scope=0`) or the `CAP_SYS_PTRACE` capability.
@@ -126,8 +122,9 @@ cmake --build build
 CMake options: `DOLLYDBG_BUILD_TESTS`, `DOLLYDBG_WINDOWS_STUB` (Windows trainers built from Linux with MinGW),
 `DOLLYDBG_BUNDLED_LUA` (Lua 5.4 built with the project), `DOLLYDBG_BUILD_EXAMPLE_PLUGINS`.
 
-The [workflow](.github/workflows/build.yml) builds Windows and Linux on every push. A `v*` tag
-(`git tag v0.3.0 && git push origin v0.3.0`) also publishes a release with the AppImage and the Windows archive.
+Releases are built by the [workflow](.github/workflows/build.yml): pushing a `v*` tag
+(`git tag v0.3.0 && git push origin v0.3.0`) builds Windows and Linux and publishes a release with the AppImage and
+the Windows archive. It can also be started by hand from the Actions tab (build only, no release).
 
 ## Architecture
 

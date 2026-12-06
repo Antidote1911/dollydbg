@@ -12,7 +12,6 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Antidote1911/dollydbg/actions/workflows/build.yml"><img src="https://github.com/Antidote1911/dollydbg/actions/workflows/build.yml/badge.svg" alt="Build"></a>
   <a href="https://github.com/Antidote1911/dollydbg/releases/latest"><img src="https://img.shields.io/github/v/release/Antidote1911/dollydbg?include_prereleases&label=release" alt="Release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/licence-GPL--3.0-orange" alt="Licence GPL-3.0"></a>
   <img src="https://img.shields.io/badge/C%2B%2B20-Qt%206-blue" alt="C++20 / Qt 6">
@@ -74,9 +73,6 @@ Les versions compilées sont sur la page [Releases](https://github.com/Antidote1
 | Linux x86-64 | `DollyDbg-<version>-x86_64.AppImage` | `chmod +x DollyDbg-*.AppImage`, puis l'exécuter |
 | Windows x64 | `DollyDbg-<version>-windows-x64.zip` | Décompresser, puis lancer `dollydbg.exe` |
 
-Les compilations de chaque commit sont aussi disponibles dans l'onglet
-[Actions](https://github.com/Antidote1911/dollydbg/actions), en artefacts.
-
 **Linux : droits de débogage.** Lancer un programme depuis DollyDbg (Ctrl+L) fonctionne tel quel.
 S'attacher à un processus déjà lancé demande `kernel.yama.ptrace_scope = 0`
 (`sudo sysctl kernel.yama.ptrace_scope=0`) ou la capacité `CAP_SYS_PTRACE`.
@@ -127,8 +123,9 @@ cmake --build build
 Options CMake : `DOLLYDBG_BUILD_TESTS`, `DOLLYDBG_WINDOWS_STUB` (trainers Windows depuis Linux avec MinGW),
 `DOLLYDBG_BUNDLED_LUA` (Lua 5.4 compilé avec le projet), `DOLLYDBG_BUILD_EXAMPLE_PLUGINS`.
 
-Le [workflow](.github/workflows/build.yml) compile Windows et Linux à chaque push. Une étiquette `v*`
-(`git tag v0.3.0 && git push origin v0.3.0`) publie en plus une release avec l'AppImage et l'archive Windows.
+Les releases sont produites par le [workflow](.github/workflows/build.yml) : pousser une étiquette `v*`
+(`git tag v0.3.0 && git push origin v0.3.0`) compile Windows et Linux et publie une release avec l'AppImage et
+l'archive Windows. Il peut aussi être lancé à la main depuis l'onglet Actions (compilation seule, sans release).
 
 ## Architecture
 
