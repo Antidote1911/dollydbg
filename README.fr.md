@@ -76,7 +76,13 @@ change l'état du jeu, les cas du switch annotés, les registres et la pile.*
 **Et aussi**
 - Console **Lua** : mémoire, symboles, désassemblage, table de triche, débogueur, analyse ; complétion par Tab,
   scripts de démarrage (dossier `autorun`, `--script`).
-- **Greffons** Qt qui ajoutent leurs propres panneaux.
+- **Greffons** Qt qui ajoutent leurs propres panneaux. Trois sont fournis :
+  - **Traceur d'appels** — note les appels à des fonctions choisies (malloc, fopen, CreateFileW…) avec leurs
+    arguments et l'appelant, sans arrêter le programme.
+  - **Fiche de sécurité** — les protections d'un module (PIE, NX, RELRO, canari, FORTIFY, CET ; ASLR, DEP, CFG,
+    SafeSEH), et ses segments avec leurs droits et leur entropie.
+  - **Gadgets ROP** — cherche les gadgets ROP du code exécutable, avec filtre, exclusion d'octets interdits et
+    export Python.
 - Pages Débogage, Mémoire, Triche, Analyse et Hexa, chacune avec sa disposition ; chaque outil est un panneau
   utilisable sur n'importe quelle page.
 - Interface en **français** ou en **anglais**.

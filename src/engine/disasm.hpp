@@ -58,6 +58,16 @@ std::optional<uint64_t> effectiveAddress(const Instruction& ins, const CpuRegist
 
 bool disassemblerAvailable();
 std::vector<Instruction> disassemble(const uint8_t* data, size_t len, uint64_t address, bool is64, size_t maxCount);
+
+// Décodage rapide d'une seule instruction, sans construire de texte (balayage ROP, décodage arrière en
+// masse) : seulement la longueur et la nature. length == 0 : octet indécodable.
+struct FastInsn {
+    uint8_t length = 0;
+    bool ret = false;         // ret / retf (fin possible d'un gadget)
+    bool syscall = false;     // syscall / sysenter
+    bool controlFlow = false; // saut, appel, ret, int, iret, syscall… (interdit au milieu d'un gadget)
+};
+FastInsn decodeFast(const uint8_t* data, size_t len, bool is64);
 std::vector<Instruction> disassemble(const Process& proc, uint64_t address, size_t maxCount);
 std::optional<Instruction> disassembleOne(const Process& proc, uint64_t address);
 // Retrouve l'instruction qui se termine juste avant 'address' (heuristique de décodage arrière).

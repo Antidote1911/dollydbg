@@ -69,3 +69,18 @@ Ce qui reste de la feuille de route et des manques relevés en construisant la t
       l'arbre (JSON / CSV).
 - [ ] **Gros fichiers** : ouverture par projection mémoire au-delà de quelques centaines de Mio (aujourd'hui le
       fichier est lu entièrement).
+
+## Greffons livrés
+
+- [x] **Traceur d'appels** (`plugins/calltrace`) : points d'arrêt « journal » (non bloquants) sur des fonctions
+      choisies ; heure, thread, arguments décodés (System V / Windows x64, pile en 32 bits) et appelant résolu ;
+      jeux par défaut POSIX et Windows. Double-clic : aller à l'appelant.
+- [x] **Fiche de sécurité** (`plugins/checksec`) : protections ELF (PIE, NX, RELRO, canari, FORTIFY, CET) et PE
+      (ASLR, haute entropie, DEP, CFG, SEH, signature) lues dans les en-têtes ; segments du module avec droits et
+      entropie. Double-clic sur un segment : vue hexa.
+- [x] **Gadgets ROP** (`plugins/gadgets`) : balayage arrière du code exécutable avec cache d'une instruction par
+      position (`cm::decodeFast`, sans allocation ni texte) ; filtre, octets interdits, export Python ; recherche
+      en arrière-plan. Terminé par ret (et éventuellement syscall).
+- [ ] **Gadgets** : option « jmp/call reg » (gadgets JOP), tri par longueur, dédoublonnage par texte.
+- [ ] **Traceur d'appels** : valeur de retour (point d'arrêt sur l'adresse de retour) et profil d'arguments par
+      fonction (nombre d'arguments typés).

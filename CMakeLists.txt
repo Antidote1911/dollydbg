@@ -153,9 +153,18 @@ endfunction()
 option(DOLLYDBG_BUILD_EXAMPLE_PLUGINS "Construire les greffons d'exemple (calculatrice)" ON)
 if(DOLLYDBG_BUILD_EXAMPLE_PLUGINS)
     dollydbg_add_plugin(dd_calculator examples/plugins/calculator/calculator.cpp)
-    if(NOT WIN32) # sous Windows, le greffon se lie à dollydbg.exe : la dépendance va dans l'autre sens
-        add_dependencies(dollydbg dd_calculator)
-    endif()
+endif()
+
+# Greffons livrés avec DollyDbg.
+dollydbg_add_plugin(dd_checksec plugins/checksec/checksec.cpp)
+dollydbg_add_plugin(dd_calltrace plugins/calltrace/calltrace.cpp)
+dollydbg_add_plugin(dd_gadgets plugins/gadgets/gadgets.cpp)
+if(NOT WIN32) # sous Windows, un greffon se lie à dollydbg.exe : la dépendance va dans l'autre sens
+    foreach(plugin dd_calculator dd_checksec dd_calltrace dd_gadgets)
+        if(TARGET ${plugin})
+            add_dependencies(dollydbg ${plugin})
+        endif()
+    endforeach()
 endif()
 if(TARGET cmspeed)
     add_dependencies(dollydbg cmspeed)

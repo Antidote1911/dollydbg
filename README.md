@@ -73,7 +73,12 @@ game state, the annotated switch cases, the registers and the stack.*
 **And also**
 - **Lua** console: memory, symbols, disassembly, cheat table, debugger, analysis; Tab completion, startup scripts
   (`autorun` folder, `--script`).
-- Qt **plugins** that add their own panels.
+- Qt **plugins** that add their own panels. Three are bundled:
+  - **Call tracer** — logs calls to chosen functions (malloc, fopen, CreateFileW…) with their arguments and
+    caller, without stopping the program.
+  - **Binary security** — a module's protections (PIE, NX, RELRO, canary, FORTIFY, CET; ASLR, DEP, CFG, SafeSEH),
+    plus its segments with permissions and entropy.
+  - **ROP gadgets** — finds ROP gadgets in executable code, with a filter, bad-byte exclusion and Python export.
 - Debug, Memory, Cheat, Analysis and Hex pages, each with its own layout; every tool is a panel that can be
   placed on any page.
 - **English** or **French** interface (View › Language, or `--lang en`).

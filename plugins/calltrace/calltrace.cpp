@@ -1,0 +1,270 @@
+// Greffon : traceur d'appels (façon ltrace / API Monitor).
+//
+// On choisit des fonctions (par nom : malloc, fopen, send… ou, sous Wine, CreateFileW, VirtualProtect…).
+// DollyDbg pose sur chacune un point d'arrêt qui note l'appel puis laisse le programme continuer, sans
+// l'arrêter. Chaque appel est enregistré avec l'heure, le thread, les premiers arguments (décodés selon la
+// convention d'appel) et l'appelant. Double-clic sur une ligne : aller à l'appelant dans le désassembleur.
+//
+// Les points d'arrêt « journal » appellent leur fonction dans le fil du débogueur ; on marshalle vers
+// l'interface par un signal Qt en file d'attente.
+#include "debugger.hpp"
+#include "dollydbgplugin.h"
+#include "process.hpp"
+#include "symbols.hpp"
+#include "watcher.hpp"
+#include "workspace.h"
+
+#include <QCheckBox>
+#include <QHBoxLayout>
+#include <QHeaderView>
+#include <QLabel>
+#include <QLineEdit>
+#include <QPushButton>
+#include <QRegularExpression>
+#include <QTime>
+#include <QTreeWidget>
+#include <QVBoxLayout>
+
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace {
+
+// Jeux de fonctions proposés par défaut.
+const char* kPosix[] = {"malloc", "free", "calloc", "realloc", "memcpy", "strcmp", "strlen", "open", "read",
+                        "write", "fopen", "fread", "send", "recv", "connect", nullptr};
+const char* kWindows[] = {"CreateFileW", "CreateFileA", "ReadFile", "WriteFile", "VirtualProtect", "VirtualAlloc",
+                          "LoadLibraryW", "GetProcAddress", "send", "recv", "RegOpenKeyExW", nullptr};
+
+class CallTraceTool : public QWidget {
+    Q_OBJECT
+public:
+    explicit CallTraceTool(Workspace& ws) : ws_(ws)
+    {
+        auto* lay = new QVBoxLayout(this);
+        lay->setContentsMargins(8, 8, 8, 8);
+
+        auto* top = new QHBoxLayout;
+        input_ = new QLineEdit;
+        input_->setPlaceholderText(tr("Fonctions séparées par des espaces (nom ou adresse)"));
+        top->addWidget(input_, 1);
+        startB_ = new QPushButton(tr("Tracer"));
+        clearB_ = new QPushButton(tr("Vider"));
+        top->addWidget(startB_);
+        top->addWidget(clearB_);
+        lay->addLayout(top);
+
+        status_ = new QLabel;
+        lay->addWidget(status_);
+
+        table_ = new QTreeWidget;
+        table_->setColumnCount(5);
+        table_->setHeaderLabels({tr("Heure"), tr("Thread"), tr("Fonction"), tr("Arguments"), tr("Appelé depuis")});
+        table_->setRootIsDecorated(false);
+        table_->setUniformRowHeights(true);
+        table_->header()->setStretchLastSection(true);
+        lay->addWidget(table_, 1);
+
+        connect(startB_, &QPushButton::clicked, this, [this] { tracing_ ? stop() : start(); });
+        connect(clearB_, &QPushButton::clicked, this, [this] { table_->clear(); count_ = 0; });
+        connect(table_, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem* it) {
+            bool ok = false;
+            const qulonglong a = it->data(4, Qt::UserRole).toULongLong(&ok);
+            if (ok) emit ws_.codeRequested(a);
+        });
+        connect(this, &CallTraceTool::called, this, &CallTraceTool::onCalled, Qt::QueuedConnection);
+        connect(&ws_, &Workspace::processChanged, this, [this] { stop(); proposeDefaults(); });
+        connect(&ws_, &Workspace::debugStateChanged, this, [this] { if (!ws_.attached()) stop(); });
+        proposeDefaults();
+    }
+
+    ~CallTraceTool() override { stop(); }
+
+signals:
+    void called(QString function, quint32 tid, QString args, quint64 caller);
+
+private:
+    void proposeDefaults()
+    {
+        if (!input_->text().trimmed().isEmpty()) return;
+        const bool windows = isWindows();
+        QStringList names;
+        for (const char** p = windows ? kWindows : kPosix; *p; ++p) names << QString::fromUtf8(*p);
+        input_->setText(names.join(' '));
+    }
+
+    bool isWindows() const
+    {
+        if (!ws_.isOpen()) return false;
+        const std::string path = ws_.process().path();
+        if (path.size() >= 4 && path.compare(path.size() - 4, 4, ".exe") == 0) return true;
+        for (const auto& m : ws_.process().modules())
+            if (m.name.size() >= 4 && (m.name.compare(m.name.size() - 4, 4, ".dll") == 0
+                                       || m.name.compare(m.name.size() - 4, 4, ".exe") == 0))
+                return true;
+        return false;
+    }
+
+    void start()
+    {
+        if (!ws_.isOpen()) {
+            status_->setText(tr("Ouvrez un processus."));
+            return;
+        }
+        if (!ws_.attached()) {
+            QString err;
+            if (!ws_.attach(&err)) {
+                status_->setText(tr("Le débogueur doit être attaché : %1").arg(err));
+                return;
+            }
+        }
+        cm::DebugSession* dbg = ws_.debugger();
+        if (!dbg) return;
+        windows_ = isWindows();
+        is64_ = ws_.process().is64Bit();
+
+        int ok = 0, fail = 0;
+        const QStringList names = input_->text().split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts);
+        for (const QString& name : names) {
+            auto addr = resolve(name);
+            if (!addr) {
+                ++fail;
+                continue;
+            }
+            const QString label = name;
+            std::string err;
+            // Point d'arrêt « journal » : note l'appel puis laisse continuer (non bloquant).
+            const int id = dbg->addBreakpoint(*addr, cm::WatchKind::Execute, 1, false, &err, cm::BreakpointAction::Log,
+                                              [this, label](const cm::CpuRegisters& regs, uint32_t tid) { onHit(label, regs, tid); });
+            if (id) {
+                ids_.push_back(id);
+                ++ok;
+            } else {
+                ++fail;
+            }
+        }
+        if (ok == 0) {
+            status_->setText(tr("Aucune fonction trouvée (symboles chargés ?)."));
+            return;
+        }
+        tracing_ = true;
+        startB_->setText(tr("Arrêter"));
+        input_->setEnabled(false);
+        status_->setText(tr("Traçage de %1 fonction(s)%2.").arg(ok).arg(fail ? tr(", %1 introuvable(s)").arg(fail) : QString()));
+    }
+
+    void stop()
+    {
+        if (!tracing_) return;
+        if (cm::DebugSession* dbg = ws_.debugger())
+            for (int id : ids_) dbg->removeBreakpoint(id);
+        ids_.clear();
+        tracing_ = false;
+        startB_->setText(tr("Tracer"));
+        input_->setEnabled(true);
+    }
+
+    std::optional<uint64_t> resolve(const QString& name)
+    {
+        if (auto a = ws_.symbols()->addressOf(name.toStdString())) return a;
+        return ws_.resolve(name).has_value() ? ws_.resolve(name) : std::nullopt;
+    }
+
+    // Appelé dans le fil du débogueur : le processus est arrêté sur le point d'arrêt, la lecture est sûre.
+    void onHit(const QString& label, const cm::CpuRegisters& regs, uint32_t tid)
+    {
+        const uint64_t sp = regs.rsp;
+        const uint64_t caller = ws_.process().readPointer(sp).value_or(0); // [rsp] = adresse de retour
+        QStringList args;
+        for (int i = 0; i < 4; ++i) args << describeArg(argValue(regs, sp, i));
+        emit called(label, tid, args.join(QStringLiteral(", ")), caller);
+    }
+
+    uint64_t argValue(const cm::CpuRegisters& r, uint64_t sp, int i)
+    {
+        if (is64_) {
+            if (windows_) { // Windows x64 : rcx, rdx, r8, r9
+                switch (i) { case 0: return r.rcx; case 1: return r.rdx; case 2: return r.r8; case 3: return r.r9; }
+            } else { // System V : rdi, rsi, rdx, rcx, r8, r9
+                switch (i) { case 0: return r.rdi; case 1: return r.rsi; case 2: return r.rdx; case 3: return r.rcx; }
+            }
+            return 0;
+        }
+        // 32 bits : arguments sur la pile, après l'adresse de retour ([esp+4], [esp+8]…).
+        return ws_.process().readPointer(sp + 4 + static_cast<uint64_t>(i) * 4).value_or(0)
+               & (is64_ ? ~0ULL : 0xFFFFFFFFULL);
+    }
+
+    QString describeArg(uint64_t v)
+    {
+        QString s = QStringLiteral("0x%1").arg(v, 0, 16);
+        // Si la valeur pointe vers du texte lisible, le montrer (utile pour les noms de fichiers, URL…).
+        if (v > 0x10000) {
+            char buf[49];
+            const size_t n = ws_.process().read(v, buf, sizeof buf - 1);
+            if (n >= 2) {
+                buf[n] = 0;
+                int printable = 0, total = 0;
+                for (size_t i = 0; i < n && buf[i]; ++i) {
+                    ++total;
+                    if (buf[i] >= 0x20 && static_cast<unsigned char>(buf[i]) < 0x7F) ++printable;
+                }
+                if (total >= 2 && printable == total)
+                    s += QStringLiteral(" \"%1\"").arg(QString::fromLatin1(buf, static_cast<int>(total)));
+            }
+        }
+        return s;
+    }
+
+    void onCalled(QString function, quint32 tid, QString args, quint64 caller)
+    {
+        QString from = QStringLiteral("0x%1").arg(caller, 0, 16);
+        if (caller) {
+            if (auto sym = ws_.symbols()->lookup(caller))
+                from = QString::fromStdString(sym->shortName)
+                       + (sym->offset ? QStringLiteral("+%1").arg(sym->offset, 0, 16) : QString());
+            else if (auto m = ws_.process().moduleAt(caller))
+                from = QStringLiteral("%1+%2").arg(QString::fromStdString(m->name)).arg(caller - m->base, 0, 16);
+        }
+        auto* it = new QTreeWidgetItem(table_, {QTime::currentTime().toString(QStringLiteral("HH:mm:ss.zzz")),
+                                                QString::number(tid), function, args, from});
+        it->setData(4, Qt::UserRole, QVariant::fromValue<qulonglong>(caller));
+        // Garde au plus 5000 lignes (les plus anciennes partent).
+        if (++count_ > 5000) {
+            delete table_->takeTopLevelItem(0);
+            --count_;
+        }
+        table_->scrollToBottom();
+    }
+
+    Workspace& ws_;
+    QLineEdit* input_ = nullptr;
+    QPushButton* startB_ = nullptr;
+    QPushButton* clearB_ = nullptr;
+    QLabel* status_ = nullptr;
+    QTreeWidget* table_ = nullptr;
+    std::vector<int> ids_;
+    bool tracing_ = false, windows_ = false, is64_ = true;
+    int count_ = 0;
+};
+
+} // namespace
+
+class CallTracePlugin : public QObject, public DollyDbgPlugin {
+    Q_OBJECT
+    Q_PLUGIN_METADATA(IID DollyDbgPlugin_iid)
+    Q_INTERFACES(DollyDbgPlugin)
+
+public:
+    QString name() const override { return QStringLiteral("Traceur d'appels"); }
+    QString description() const override { return QStringLiteral("Note les appels à des fonctions choisies, sans arrêter le programme."); }
+    void registerTools() override
+    {
+        tools::add({QStringLiteral("calltrace"), QObject::tr("Traceur d'appels"), QStringLiteral("trace"),
+                    QObject::tr("Greffons"), [](Workspace& ws) { return new CallTraceTool(ws); }});
+    }
+};
+
+#include "calltrace.moc"

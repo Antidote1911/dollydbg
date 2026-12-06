@@ -112,9 +112,52 @@ std::vector<Instruction> disassemble(const uint8_t* data, size_t len, uint64_t a
     return out;
 }
 
+FastInsn decodeFast(const uint8_t* data, size_t len, bool is64)
+{
+    FastInsn fi;
+    thread_local Handle h64(true), h32(false);
+    Handle& h = is64 ? h64 : h32;
+    if (!h.ok || len == 0) return fi;
+    // Un cs_insn réutilisé par thread : pas d'allocation par appel.
+    thread_local cs_insn* insn64 = h64.ok ? cs_malloc(h64.h) : nullptr;
+    thread_local cs_insn* insn32 = h32.ok ? cs_malloc(h32.h) : nullptr;
+    cs_insn* insn = is64 ? insn64 : insn32;
+    if (!insn) return fi;
+    const uint8_t* code = data;
+    size_t size = len;
+    uint64_t addr = 0;
+    if (!cs_disasm_iter(h.h, &code, &size, &addr, insn)) return fi; // indécodable : length reste 0
+    fi.length = static_cast<uint8_t>(insn->size);
+    // Nature d'après les groupes (détail activé) et l'identifiant.
+    if (insn->detail) {
+        for (uint8_t i = 0; i < insn->detail->groups_count; ++i) {
+            const uint8_t g = insn->detail->groups[i];
+            if (g == CS_GRP_JUMP || g == CS_GRP_CALL || g == CS_GRP_RET || g == CS_GRP_INT || g == CS_GRP_IRET)
+                fi.controlFlow = true;
+        }
+    }
+    switch (insn->id) {
+    case X86_INS_RET:
+    case X86_INS_RETF:
+    case X86_INS_RETFQ:
+        fi.ret = true;
+        fi.controlFlow = true;
+        break;
+    case X86_INS_SYSCALL:
+    case X86_INS_SYSENTER:
+        fi.syscall = true;
+        fi.controlFlow = true;
+        break;
+    default:
+        break;
+    }
+    return fi;
+}
+
 #else
 
 bool disassemblerAvailable() { return false; }
+FastInsn decodeFast(const uint8_t*, size_t, bool) { return {}; }
 std::vector<Instruction> disassemble(const uint8_t* data, size_t len, uint64_t address, bool, size_t maxCount)
 {
     std::vector<Instruction> out;

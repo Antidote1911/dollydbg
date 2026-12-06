@@ -263,6 +263,18 @@ static void assemblerTests()
             auto ins = b ? disassemble(b->data(), b->size(), 0x1000, true, 2) : std::vector<Instruction>{};
             CHECK(ins.size() == 1 && ins[0].text() == text);
         }
+    // decodeFast : longueur et nature, sans texte (balayage ROP des greffons).
+    if (disassemblerAvailable()) {
+        auto f = [](std::initializer_list<uint8_t> b) {
+            std::vector<uint8_t> v(b);
+            return decodeFast(v.data(), v.size(), true);
+        };
+        CHECK(f({0xC3}).length == 1 && f({0xC3}).ret && f({0xC3}).controlFlow);
+        CHECK(f({0xC2, 0x08, 0x00}).length == 3 && f({0xC2, 0x08, 0x00}).ret); // ret 8
+        CHECK(f({0x5F}).length == 1 && !f({0x5F}).controlFlow && !f({0x5F}).ret); // pop rdi
+        CHECK(f({0xFF, 0xE0}).length == 2 && f({0xFF, 0xE0}).controlFlow && !f({0xFF, 0xE0}).ret); // jmp rax
+        CHECK(f({0x0F, 0x05}).length == 2 && f({0x0F, 0x05}).syscall && f({0x0F, 0x05}).controlFlow); // syscall
+    }
 }
 
 int main(int argc, char** argv)

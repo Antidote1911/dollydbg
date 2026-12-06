@@ -9,7 +9,8 @@ LIT = r'"(?:[^"\\]|\\.)*"'
 table = open("src/engine/i18n_en.inc", encoding="utf-8").read()
 keys = set(m.group(1) for m in re.finditer(r"^\{(" + LIT + r"), ", table, re.M))
 missing = []
-for path in sorted(sum((glob.glob(f"src/{d}/*.{e}") for d in ("app", "ui", "views", "tools", "hex") for e in ("cpp", "h")), []) + ["src/main.cpp"]):
+plugin_sources = sorted(glob.glob("plugins/*/*.cpp"))
+for path in sorted(sum((glob.glob(f"src/{d}/*.{e}") for d in ("app", "ui", "views", "tools", "hex") for e in ("cpp", "h")), []) + ["src/main.cpp"]) + plugin_sources:
     src = open(path, encoding="utf-8").read()
     for m in re.finditer(r"\btr\(\s*((?:" + LIT + r"\s*)+)", src):
         text = '"' + "".join(p[1:-1] for p in re.findall(LIT, m.group(1))) + '"'
