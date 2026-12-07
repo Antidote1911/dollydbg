@@ -1198,6 +1198,7 @@ Assistant& LuaEngine::assistant()
     };
     connect(assistant_, &Assistant::textAdded, this, [this](const QString& chunk) { aiAnswer_ += chunk; });
     connect(assistant_, &Assistant::toolCalled, this, [this](const QString&, const QString&, const QString&) { aiAnswer_.clear(); });
+    connect(assistant_, &Assistant::revising, this, [this] { aiAnswer_.clear(); });
     connect(assistant_, &Assistant::finished, this, [answer] { answer(QString()); });
     connect(assistant_, &Assistant::failed, this, [answer](const QString& error) { answer(error.isEmpty() ? QStringLiteral("?") : error); });
     return *assistant_;

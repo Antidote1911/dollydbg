@@ -6,6 +6,7 @@
 #include "expression.hpp"
 #include "i18n.hpp"
 #include "process.hpp"
+#include "sourcelines.hpp"
 #include "symbols.hpp"
 #include "workspace.h"
 
@@ -84,6 +85,7 @@ void Assistant::clear()
 {
     stop();
     messages_ = {};
+    hashNotes_.clear();
 }
 
 void Assistant::stop()
@@ -106,6 +108,8 @@ void Assistant::ask(const QString& question)
     }
     messages_.append(QJsonObject{{"role", "user"}, {"content", question}});
     rounds_ = 0;
+    verified_ = false;
+    draft_.clear();
     send();
 }
 
@@ -119,7 +123,11 @@ QString Assistant::context() const
         "To find where the program checks or uses something, look for the texts it shows (list_strings; they may be in another language than the question, so list them all when a filter finds nothing), then xrefs on a string to reach the code that uses it. In a program with a window, the interesting code is usually in a callback function, not in main or _start: keep following calls and references until you have read the code that does the work. "
         "When the expected value is not stored in clear but built from constants (XOR/add loop over immediate bytes), do not try to compute it in your head: pass the stored bytes to decode_bytes and read the result. Give the immediates in memory order with size tags (q:/d:/w:/b:). "
         "Only when the question is about the recorded trace, start from trace_summary and answer from what it shows as a whole (functions executed, memory written and its values), not from the first lines of the trace. Be concise and concrete; quote the addresses you rely on. If the tools do not show something, say that you "
-        "do not know. You cannot modify the program. Never compute XOR, sums or hashes by hand: use the notes of disassemble or the decode_bytes tool. "
+        "do not know. You cannot modify the program. Never compute XOR, sums or hashes by hand: use the notes of disassemble, decode_bytes (XOR/add obfuscation) or hash_text (hashes of a text). When a value depends on what the user types (a serial computed from a name), find the algorithm, then compute it for the user's input with these tools. For a value formatted by printf/snprintf on x86-64 Linux, the arguments after the format are, in order: rcx, r8, r9, then the stack; follow each register back to the hash and the part (high or low 16 bits) it holds. "
+        "Do not write explanations between tool calls: call the tools you need, then answer once. "
+        "For a crash, an abort or a hang, do not stop at the instruction where it happens: that is the symptom. Find the cause: read the callers in the call stack "
+        "(disassemble shows the source lines when the program has debug information), find which function produced the bad value (a null pointer, a zero, a size) "
+        "or should have changed the variable, and name that function, the variable and the values involved. "
         "Give the result first, in a few lines, without showing your calculations. Answer in the same language as the user's question (a question in French gets an answer in French).\n\nCurrent state:\n");
     Process& proc = ws_.process();
     if (!proc.isOpen()) return s + QStringLiteral("- No process is open.\n");
@@ -248,8 +256,31 @@ void Assistant::onDone()
     if (!toolCalls_.isEmpty()) message.insert("tool_calls", toolCalls_);
     messages_.append(message);
     if (toolCalls_.isEmpty()) {
-        if (answer_.trimmed().isEmpty()) emit failed(tr("Le modèle n'a rien répondu (il a pu épuiser son contexte en réflexion). Reposez la question ou essayez un autre modèle."));
-        else emit finished();
+        // Un petit modèle s'arrête volontiers au symptôme (« n vaut zéro, probablement parce que… ») : une fois par
+        // question, il lui est demandé de vérifier avec les outils ce qui reste supposé, puis de tout redonner.
+        if (!verified_ && !answer_.trimmed().isEmpty() && !qEnvironmentVariableIsSet("DOLLYDBG_AI_NOVERIFY")) {
+            verified_ = true;
+            draft_ = answer_;
+            messages_.append(QJsonObject{
+                {"role", "user"},
+                {"content", QStringLiteral(
+                                "Before this answer is shown, check it. List for yourself what in it is still a guess or left open (\"probably\", \"it seems\", "
+                                "\"one should look at\"). For each point, call the tools now to get the fact: for a wrong value (null, zero, a size), read the "
+                                "caller that passed it and find which function produced it and why; for a variable that never changes, use xrefs to find the "
+                                "code that writes it, then find why that code does not run. Then write the complete final answer, short, in the language of "
+                                "my question: it replaces the previous one. If nothing was a guess, repeat your answer unchanged.")}});
+            emit revising();
+            send();
+            return;
+        }
+        if (answer_.trimmed().isEmpty() && !draft_.isEmpty()) {
+            // La vérification n'a rien donné : le premier jet tient lieu de réponse.
+            emit textAdded(draft_);
+            emit finished();
+        } else if (answer_.trimmed().isEmpty())
+            emit failed(tr("Le modèle n'a rien répondu (il a pu épuiser son contexte en réflexion). Reposez la question ou essayez un autre modèle."));
+        else
+            emit finished();
         return;
     }
     if (++rounds_ > kMaxRounds) {
@@ -298,6 +329,12 @@ QJsonArray Assistant::toolSchemas()
              "Data-flow slice of the recorded trace from the line 'index': with direction 'backward', the earlier instructions that produced the values it reads (where does this value come from); with 'forward', the later instructions that depend on what it writes (what is this value used for).",
              {{"index", param("integer", "Line index in the trace.")}, {"direction", param("string", "'backward' (default) or 'forward'.")}}, {"index"}),
         tool("known_constants", "Constants of known algorithms found in the code and data (CRC32, FNV-1a, AES, SHA-256, MD5…), with their address.", {}),
+        tool("hash_text",
+             "Compute hashes of a text exactly, as a key generator does from a user name: djb2 (h=5381; h=h*33+c), djb2-xor (h=h*33^c), sdbm, FNV-1 and FNV-1a (32 and 64 bits), CRC32. Each value is shown in hex with its high and low 16 bits, ready for a format like %04X-%04X. Apply first the same changes as the program (upper case, trimming). Never compute a hash by hand: use this tool.",
+             {{"text", param("string", "The text to hash (for example the user name).")},
+              {"case", param("string", "\"upper\", \"lower\" or \"as is\" (default): change of case applied before hashing, as the program does.")},
+              {"trim", param("boolean", "Remove spaces at both ends first (QString::trimmed). Default false.")}},
+             {"text"}),
         tool("decode_bytes",
              "Transform a byte sequence and show the result as text, to undo a simple obfuscation (rolling XOR, Caesar add/sub) without running the program. Many crackmes store the expected password XORed and decode it only at compare time; give the stored bytes here and read the plaintext. You cannot compute this by hand reliably — always use this tool.",
              {{"bytes", param("string", "The bytes to transform. Either raw hex (\"22511a30470edbfc\"), or little-endian immediates assembled in order with size tags: \"q:fcdb0e47301a5122 d:f8cbada1 w:879a b:41\" (q=8 bytes, d=4, w=2, b=1) — the order you give them is the memory order.")},
@@ -354,7 +391,11 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
         bool code = false;
         for (const auto& r : regions)
             if (a >= r.base && a < r.end()) code = r.executable;
-        if (!code) return QString::fromStdString(proc.describeAddress(a));
+        if (!code) {
+            if (symbols)
+                if (auto v = symbols->variableAt(a)) return QString::fromStdString(v->shortName) + (v->offset ? QStringLiteral("+%1").arg(hex(v->offset)) : QString());
+            return QString::fromStdString(proc.describeAddress(a));
+        }
         // Début d'une fonction nommée par l'analyse (strcmp@plt, main, _start) : ce nom d'abord.
         if (an)
             if (auto* f = an->functionAt(a); f && f->start == a && f->named()) return QString::fromStdString(f->displayName());
@@ -363,6 +404,16 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
         if (an)
             if (auto* f = an->functionAt(a)) return QString::fromStdString(f->displayName()) + (a != f->start ? QStringLiteral("+%1").arg(hex(a - f->start)) : QString());
         return QString::fromStdString(proc.describeAddress(a));
+    };
+    // « fichier.cpp:17 » et le texte de la ligne, si le programme a ses informations de débogage.
+    SourceLines* sources = ws_.sources();
+    auto sourceOf = [&](uint64_t a, QString* text = nullptr) -> QString {
+        if (!sources) return {};
+        auto line = sources->lineAt(a);
+        if (!line) return {};
+        if (text)
+            if (auto t = sources->sourceText(*line)) *text = QString::fromStdString(*t).trimmed();
+        return QStringLiteral("%1:%2").arg(QString::fromStdString(line->file).section(QLatin1Char('/'), -1)).arg(line->line);
     };
     QString error;
     auto address = [&](const char* key) -> std::optional<uint64_t> {
@@ -415,6 +466,9 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
         QHash<int, QList<uint64_t>> keyInits;          // famille -> valeurs chargées (« mov ecx, 0x5a »)
         QHash<int, QList<int64_t>> keySteps;           // famille -> pas ajoutés (« add ecx, 7 »)
         QSet<int> xorKeys;                             // familles utilisées comme clé (« xor edx, ecx »)
+        QStringList hashFamilies;                      // algorithmes reconnus dans la fonction (djb2, FNV-1a…)
+        QString lastLocation;                          // dernière ligne source écrite (« fichier.cpp:17 »)
+        std::vector<Instruction> seen;                 // instructions de la fonction, pour reconnaître les variantes
         QMap<QString, QList<std::pair<qint64, QString>>> pieces;  // « compared at [rax » -> (décalage, texte)
         // Octets de 'v' dans l'ordre de la mémoire s'ils sont imprimables (au moins deux, puis des zéros).
         auto asciiOf = [](uint64_t v, int size) {
@@ -501,11 +555,25 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
                 }
             }
             if (an)
-                if (auto* k = an->constantAt(ins->address)) comment += (comment.isEmpty() ? QString() : QStringLiteral(" ; ")) + QString::fromStdString(k->name);
+                if (auto* k = an->constantAt(ins->address)) {
+                    comment += (comment.isEmpty() ? QString() : QStringLiteral(" ; ")) + QString::fromStdString(k->name);
+                    const QString family = QString::fromStdString(k->name).section(QLatin1Char(' '), 0, 0);
+                    if (!hashFamilies.contains(family)) hashFamilies << family;
+                }
+            {
+                QString text;
+                const QString location = sourceOf(at, &text);
+                if (!location.isEmpty() && location != lastLocation) {
+                    out << QStringLiteral("; %1    %2").arg(location, text);
+                    lastLocation = location;
+                }
+            }
             out << QStringLiteral("%1  %2%3").arg(hex(at), QString::fromStdString(ins->text()), comment.isEmpty() ? QString() : QStringLiteral("    ; ") + comment);
+            seen.push_back(*ins);
             at = ins->end();
         }
         if (stop && at < stop) out << QStringLiteral("… (function continues to %1; call again with address=%2)").arg(hex(stop), hex(at));
+        const qsizetype bodyEnd = out.size(); // les notes qui suivent seront placées en tête (le texte peut être tronqué)
         // Texte reconstitué : les blocs sont posés à leur décalage ; ils peuvent se chevaucher.
         for (auto it = pieces.begin(); it != pieces.end(); ++it) {
             if (it->size() < 2) continue;
@@ -524,6 +592,38 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
         // Suites d'octets constants (au moins 6) : données d'un secret chiffré. Avec une clé glissante relevée dans
         // la même fonction (« mov ecx, K » … « xor edx, ecx » … « add ecx, N »), le texte décodé est donné : le
         // modèle n'a pas à le calculer.
+        if (!hashFamilies.isEmpty())
+            out << QStringLiteral("note: this code hashes data with %1. To get the value for a given text (a user name), call hash_text; never compute it by hand.").arg(hashFamilies.join(QLatin1String(", ")));
+        // Variante exacte d'après la boucle qui suit la valeur initiale : djb2 avec « xor h, c » ou « add h, c » ;
+        // FNV-1a (xor puis multiplication) ou FNV-1 (multiplication puis xor). Le registre qui reçoit la valeur
+        // initiale garde le résultat.
+        for (size_t k = 0; an && k < seen.size(); ++k) {
+            const KnownConstant* c = an->constantAt(seen[k].address);
+            if (!c || c->data) continue;
+            const QString cname = QString::fromStdString(c->name);
+            const bool djb2 = cname.startsWith(QLatin1String("djb2")), fnvBase = cname.startsWith(QLatin1String("FNV")) && cname.contains(QLatin1String("base"));
+            if (!djb2 && !fnvBase) continue;
+            const QString reg = QString::fromStdString(seen[k].operands).section(QLatin1String(", "), 0, 0);
+            const int f = registerFamily(reg.toStdString());
+            if (f < 0) continue;
+            QString variant;
+            for (size_t j = k + 1; j < seen.size() && j < k + 24 && variant.isEmpty(); ++j) {
+                const Instruction& i = seen[j];
+                const QString ops = QString::fromStdString(i.operands);
+                if (registerFamily(ops.section(QLatin1String(", "), 0, 0).toStdString()) != f) continue;
+                if (djb2) {
+                    if (i.mnemonic == "xor") variant = QStringLiteral("djb2-xor (h=(h*33)^c)");
+                } else if (i.mnemonic == "xor") variant = QStringLiteral("fnv1a-32 (xor, then multiply)");
+                else if (i.mnemonic == "imul") variant = QStringLiteral("fnv1-32 (multiply, then xor)");
+            }
+            if (djb2 && variant.isEmpty()) variant = QStringLiteral("djb2 (h=h*33+c)");
+            if (!variant.isEmpty()) {
+                const QString note = QStringLiteral("note: the hash started at %1 is %2; its result is in %3 after the loop. In hash_text, read the line %4.")
+                                         .arg(hex(seen[k].address), variant, reg, variant.section(QLatin1Char(' '), 0, 0));
+                out << note;
+                if (!hashNotes_.contains(note)) hashNotes_ << note;
+            }
+        }
         // Seulement si la fonction combine des octets avec une clé en registre : sinon ce sont des initialisations.
         for (auto it = stored.begin(); !xorKeys.isEmpty() && it != stored.end(); ++it) {
             const auto& bytes = it.value();
@@ -563,6 +663,13 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
                 if (!decoded) out << QStringLiteral("note: if a loop decodes these bytes, call decode_bytes with bytes=\"%1\" and the key you see").arg(hexRun);
             }
         }
+        // Notes juste après l'en-tête de la fonction : une longue fonction est tronquée à la fin.
+        if (out.size() > bodyEnd) {
+            const QStringList notes = out.mid(bodyEnd);
+            out = out.mid(0, bodyEnd);
+            const qsizetype at = !out.isEmpty() && out.front().startsWith(QLatin1String("function ")) ? 1 : 0;
+            for (qsizetype k = 0; k < notes.size(); ++k) out.insert(at + k, notes[k]);
+        }
         return finish();
     }
     if (name == QLatin1String("list_functions") || name == QLatin1String("list_strings") || name == QLatin1String("known_constants")) {
@@ -596,7 +703,12 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
         if (refs.empty()) return QStringLiteral("no reference to %1 (%2)").arg(hex(*a), where(*a));
         for (size_t i = 0; i < refs.size() && i < 100; ++i) {
             auto ins = disassembleOne(proc, refs[i].from);
-            out << QStringLiteral("%1  %2  %3  in %4").arg(hex(refs[i].from), QLatin1String(refKindName(refs[i].kind)), ins ? QString::fromStdString(ins->text()) : QStringLiteral("??"), where(refs[i].from));
+            const RefKind k = refs[i].kind;
+            const char* kind = k == RefKind::Call ? "call" : k == RefKind::Write ? "WRITE" : k == RefKind::Read ? "read" : k == RefKind::Address ? "address taken" : k == RefKind::Case ? "switch case" : "jump";
+            QString text;
+            const QString location = sourceOf(refs[i].from, &text);
+            out << QStringLiteral("%1  %2  %3  in %4%5").arg(hex(refs[i].from), QLatin1String(kind), ins ? QString::fromStdString(ins->text()) : QStringLiteral("??"), where(refs[i].from),
+                                                           location.isEmpty() ? QString() : QStringLiteral("    %1:  %2").arg(location, text));
         }
         if (refs.size() > 100) out << QStringLiteral("… %1 more").arg(refs.size() - 100);
         return finish();
@@ -616,6 +728,49 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
             }
             out << QStringLiteral("%1  %2 %3").arg(hex(*a + i), hexPart.leftJustified(48), ascii);
         }
+        return finish();
+    }
+    if (name == QLatin1String("hash_text")) {
+        if (hashNotes_.isEmpty())
+            return QStringLiteral("error: first disassemble the function that computes the value (find it from the texts shown to the user and xrefs). "
+                                  "Its notes say which hash variant is used and which register holds the result; then call hash_text again.");
+        QString text = args.value("text").toString();
+        if (args.value("trim").toBool()) text = text.trimmed();
+        const QString kase = args.value("case").toString().toLower();
+        if (kase.startsWith(QLatin1String("up"))) text = text.toUpper();
+        else if (kase.startsWith(QLatin1String("low"))) text = text.toLower();
+        const QByteArray data = text.toUtf8();
+        uint32_t djb2 = 5381, djb2x = 5381, sdbm = 0, fnv1 = 0x811C9DC5u, fnv1a = 0x811C9DC5u, crc = 0xFFFFFFFFu;
+        uint64_t fnv1a64 = 0xCBF29CE484222325ull;
+        for (char ch : data) {
+            const uint8_t c = static_cast<uint8_t>(ch);
+            djb2 = djb2 * 33 + c;
+            djb2x = (djb2x * 33) ^ c;
+            sdbm = c + (sdbm << 6) + (sdbm << 16) - sdbm;
+            fnv1 = (fnv1 * 0x01000193u) ^ c;
+            fnv1a = (fnv1a ^ c) * 0x01000193u;
+            fnv1a64 = (fnv1a64 ^ c) * 0x100000001B3ull;
+            crc ^= c;
+            for (int k = 0; k < 8; ++k) crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
+        }
+        crc = ~crc;
+        auto hx = [](uint64_t v, int width) { return QStringLiteral("%1").arg(v, width, 16, QLatin1Char('0')).toUpper(); };
+        auto line = [&](const char* label, const char* how, uint32_t v) {
+            out << QStringLiteral("%1 %2 = %3   high16=%4 low16=%5")
+                       .arg(QString::fromLatin1(label).leftJustified(9), QString::fromLatin1(how).leftJustified(34), hx(v, 8), hx(v >> 16, 4), hx(v & 0xFFFF, 4));
+        };
+        out << QStringLiteral("text hashed: \"%1\" (%2 bytes, UTF-8). These values are exact: quote them as is.").arg(text).arg(data.size());
+        line("djb2", "h=5381; h=h*33+c", djb2);
+        line("djb2-xor", "h=5381; h=(h*33)^c", djb2x);
+        line("sdbm", "h=c+(h<<6)+(h<<16)-h", sdbm);
+        line("fnv1-32", "h=0x811c9dc5; h=(h*0x1000193)^c", fnv1);
+        line("fnv1a-32", "h=0x811c9dc5; h=(h^c)*0x1000193", fnv1a);
+        line("crc32", "standard (zlib)", crc);
+        out << QStringLiteral("fnv1a-64  h=0xcbf29ce484222325; h=(h^c)*0x100000001b3 = %1").arg(hx(fnv1a64, 16));
+        out << QStringLiteral("What the program uses (from disassemble):");
+        for (const QString& n : std::as_const(hashNotes_)) out << QStringLiteral("  ") + n.mid(6);
+        out << QStringLiteral("Build the result in the order of the printf/snprintf arguments (rcx, r8, r9, then the stack), "
+                              "following each register back to the hash register and the part it keeps (shr 0x10: high16; movzx …w: low16).");
         return finish();
     }
     if (name == QLatin1String("decode_bytes")) {
@@ -794,7 +949,7 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
         DebugSession* dbg = ws_.debugger();
         const uint32_t tid = dbg->currentThread();
         if (auto stop = dbg->lastStop()) {
-            out << QStringLiteral("stopped: %1").arg(QString::fromStdString(stop->message));
+            out << QStringLiteral("stopped: %1").arg(stop->message.empty() ? QStringLiteral("paused by the user while it was running (no crash)") : QString::fromStdString(stop->message));
             if (stop->faultAddress) out << QStringLiteral("fault address: %1").arg(hex(stop->faultAddress));
         } else
             out << QStringLiteral("stopped");
@@ -803,7 +958,15 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
             out << QString::fromStdString(regs->toString(proc.is64Bit()));
             if (auto ins = disassembleOne(proc, regs->rip)) out << QStringLiteral("next instruction: %1  %2  (%3)").arg(hex(regs->rip), QString::fromStdString(ins->text()), where(regs->rip));
             out << QStringLiteral("call stack (innermost first):");
-            for (const CallFrame& f : callStack(proc, symbols, *regs, 24)) out << QStringLiteral("  %1  %2").arg(hex(f.address), where(f.address));
+            int depth = 0;
+            for (const CallFrame& f : callStack(proc, symbols, *regs, 24)) {
+                // Cadre appelant : l'adresse de retour suit l'appel ; la ligne est celle de l'appel.
+                QString text;
+                const QString location = sourceOf(depth ? f.address - 1 : f.address, &text);
+                out << QStringLiteral("  #%1 %2  %3%4").arg(depth).arg(hex(f.address), where(f.address), location.isEmpty() ? QString() : QStringLiteral("    %1:  %2").arg(location, text));
+                ++depth;
+            }
+            out << QStringLiteral("The cause is often not in frame #0: read the callers (the frames of the program itself) to see which value they passed.");
         }
         return finish();
     }

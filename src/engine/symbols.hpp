@@ -54,6 +54,8 @@ public:
     // (Game::update, tally), puis sans tenir compte de la casse. Le programme principal est cherché
     // en premier, puis les bibliothèques.
     std::optional<uint64_t> addressOf(std::string_view name);
+    // Variable globale (symbole de données) qui contient 'address' : nom court et décalage dans la variable.
+    std::optional<SymbolHit> variableAt(uint64_t address);
     // Oublie tout (processus changé, modules rechargés). Les étiquettes de l'utilisateur sont conservées.
     void clear();
     // Étiquettes de l'utilisateur (adresse -> nom) : prioritaires sur les symboles du module, elles

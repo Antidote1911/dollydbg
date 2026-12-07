@@ -44,6 +44,9 @@ signals:
     void modelsListed(const QStringList& names);
     void textAdded(const QString& chunk);
     void thinking(); // le modèle réfléchit (rien à afficher encore)
+    // La réponse donnée jusqu'ici n'est qu'un premier jet : le modèle la vérifie avec les outils et la redonne
+    // en entier. Ce qui a été affiché de cette réponse est à retirer.
+    void revising();
     void toolCalled(const QString& name, const QString& arguments, const QString& result);
     void finished();
     void failed(const QString& error);
@@ -64,4 +67,9 @@ private:
     QJsonArray toolCalls_;  // appels demandés par la réponse en cours
     QString streamError_;
     int rounds_ = 0;        // allers-retours d'outils pour la question en cours
+    bool verified_ = false; // la vérification de la réponse a été demandée pour cette question
+    QString draft_;         // premier jet, redonné si la vérification ne produit rien
+    // Variantes de hachage relevées par disassemble dans cette conversation : hash_text les rappelle, et refuse
+    // de calculer tant que le modèle n'a pas lu la fonction qui hache (il prenait une ligne au hasard).
+    mutable QStringList hashNotes_;
 };

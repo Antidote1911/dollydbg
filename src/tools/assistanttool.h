@@ -33,6 +33,7 @@ private:
     QToolButton* sendBtn_;
     QToolButton* stopBtn_;
     bool answering_ = false; // la réponse en cours a déjà son bloc de texte
+    int answerStart_ = -1;   // position du début de la réponse en cours dans la conversation (-1 : aucune)
 };
 
 QWidget* createAssistantTool(Workspace& ws);

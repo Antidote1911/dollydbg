@@ -300,8 +300,25 @@ suit. Classé par ordre d'utilité.
       de tête (et se trompait : « x0r_1sw »), n'a plus qu'à le citer. Consignes : ne jamais calculer à la main,
       réponse courte d'abord, dans la langue de la question. dollytest02 : « x0r_1s_w34k_42 » trois fois sur
       trois avec `qwen3-coder:30b`. Aucune note sur testgame, dollytest03 et dollytest05.
+- [x] **Banc d'essai de l'assistant** (`tests/assistant/run.sh [essais] [modèle] [défi…]`, serveur Ollama
+      requis, hors CTest) : cinq petits programmes à déboguer (pointeur nul, division par zéro, débordement de
+      pile, blocage, débordement d'entier), une question et des mots attendus pour chacun. Avec
+      `qwen3-coder:30b`, trois essais par défi : 2/5 au départ, 9/15 avec le code source et les variables
+      nommées, 15/15 avec la passe de vérification (environ 14 s par réponse au lieu de 5).
+  - `disassemble` intercale les lignes du code source (DWARF) ; la pile d'appels de `debug_state` donne
+    fichier, ligne et texte de chaque appel ; les variables globales sont nommées (`SymbolTable::variableAt`) ;
+    `xrefs` dit `WRITE` / `read` et la ligne source.
+  - Passe de vérification : après sa première réponse, le modèle doit vérifier avec les outils ce qui reste
+    supposé, puis redonner la réponse entière ; le premier jet est retiré du panneau
+    (`DOLLYDBG_AI_NOVERIFY=1` la désactive).
+- [x] **Outil `hash_text`** (djb2, djb2-xor, sdbm, FNV-1, FNV-1a, CRC32 d'un texte) ; `disassemble` dit quelle
+      variante le code utilise et dans quel registre ; notes placées en tête. dollytest03, serial d'ANTIDOTE :
+      juste deux fois sur trois avant la passe de vérification (non remesuré depuis).
 - [ ] **Assistant, suite** :
   - outils sur les types (structures DWARF) ;
+  - banc d'essai : défis plus durs (plusieurs threads, tas corrompu, programme sans symboles), jugement
+    par mots-clés à remplacer par mieux, crackmes dollytest à y ajouter ;
+  - variables locales et arguments (DWARF) dans `debug_state` ;
   - annotation du même texte ASCII dans le CPU ; relance automatique quand le modèle annonce une action
     sans appeler d'outil ;
   - trace : le modèle ne peut pas l'enregistrer lui-même ; essai sur dollytest06 à faire ;

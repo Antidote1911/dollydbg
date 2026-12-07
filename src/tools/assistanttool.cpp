@@ -139,6 +139,7 @@ AssistantTool::AssistantTool(Workspace& ws, QWidget* parent) : QWidget(parent), 
     connect(assistant_, &Assistant::thinking, this, [this] { status_->setText(tr("réflexion…")); });
     connect(assistant_, &Assistant::textAdded, this, [this](const QString& chunk) {
         status_->setText(tr("réponse…"));
+        if (!answering_) answerStart_ = output_->document()->characterCount() - 1;
         append(chunk, theme::surfaces().Text, !answering_);
         answering_ = true;
     });
@@ -147,6 +148,19 @@ AssistantTool::AssistantTool(Workspace& ws, QWidget* parent) : QWidget(parent), 
         append(QStringLiteral("→ %1 %2  (%3)").arg(name, args == QLatin1String("{}") ? QString() : args, tr("%n ligne(s)", nullptr, int(result.count('\n')) + 1)),
                theme::surfaces().TextDim);
         status_->setText(tr("outil : %1").arg(name));
+    });
+    // Premier jet remplacé : la réponse vérifiée arrive ensuite.
+    connect(assistant_, &Assistant::revising, this, [this] {
+        if (answering_ && answerStart_ >= 0) {
+            QTextCursor c(output_->document());
+            c.setPosition(std::min(answerStart_, output_->document()->characterCount() - 1));
+            c.movePosition(QTextCursor::End, QTextCursor::KeepAnchor);
+            c.removeSelectedText();
+        }
+        answering_ = false;
+        answerStart_ = -1;
+        append(tr("vérification de la réponse…"), theme::surfaces().TextDim);
+        status_->setText(tr("vérification…"));
     });
     connect(assistant_, &Assistant::finished, this, [this] { setBusy(false); });
     connect(assistant_, &Assistant::failed, this, [this](const QString& error) {
@@ -174,6 +188,7 @@ void AssistantTool::setBusy(bool busy)
     sendBtn_->setEnabled(!busy);
     stopBtn_->setEnabled(busy);
     answering_ = false;
+    answerStart_ = -1;
     if (!busy) status_->setText(QString());
 }
 

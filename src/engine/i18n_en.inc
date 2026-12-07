@@ -1584,3 +1584,5 @@
 {"            ai.tool(nom[, {arguments}]) → texte : outil de l'assistant (disassemble, list_functions, xrefs, debug_state…)", "            ai.tool(name[, {arguments}]) → text: assistant tool (disassemble, list_functions, xrefs, debug_state…)"},
 {"            ai.model([nom]) → modèle utilisé, ai.context([jetons]) → taille du contexte, ai.clear() : nouvelle conversation", "            ai.model([name]) → model in use, ai.context([tokens]) → context size, ai.clear(): new conversation"},
 {"Le modèle n'a rien répondu (il a pu épuiser son contexte en réflexion). Reposez la question ou essayez un autre modèle.", "The model answered nothing (it may have used up its context thinking). Ask again or try another model."},
+{"vérification de la réponse…", "checking the answer…"},
+{"vérification…", "checking…"},

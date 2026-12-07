@@ -896,6 +896,23 @@ std::optional<uint64_t> SymbolTable::addressOf(std::string_view name)
     return loose;
 }
 
+std::optional<SymbolHit> SymbolTable::variableAt(uint64_t address)
+{
+    std::lock_guard lock(mtx_);
+    Module* m = moduleFor(address);
+    if (!m) return std::nullopt;
+    for (const auto& s : m->vars) {
+        // Taille inconnue : la variable ne couvre que son adresse.
+        if (address < s.start || address >= s.start + (s.size ? s.size : 1)) continue;
+        if (s.name.empty()) {
+            s.name = demangle(s.raw);
+            s.shortName = shortSymbolName(s.name);
+        }
+        return SymbolHit{s.name, s.shortName, s.start, address - s.start};
+    }
+    return std::nullopt;
+}
+
 std::vector<FunctionSymbol> SymbolTable::moduleFunctions(uint64_t address)
 {
     std::lock_guard lock(mtx_);
