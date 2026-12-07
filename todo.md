@@ -283,6 +283,12 @@ suit. Classé par ordre d'utilité.
       de 8 octets). Appel d'outil annoncé après une phrase (bloc ```json) reconnu. Modèle conseillé :
       `qwen3-coder:30b` (appels d'outils natifs, plusieurs par tour, environ 80 jetons/s, 15 Go) — il trouve
       seul la fonction de vérification de dollytest01 et les deux morceaux du mot de passe.
+- [x] **Méthode et texte reconstitué** : le message système indique de partir des textes affichés (toutes les
+      chaînes, puis `xrefs`) et de suivre jusqu'au rappel qui fait le travail ; les outils de trace ne sont
+      proposés que s'il y a une trace ; `disassemble` assemble les blocs ASCII comparés ou écrits à des
+      décalages d'un même registre (`"OpenSesa"` en +0 et `"same2024"` en +6 : `"OpenSesame2024"`).
+      Sur dollytest01 avec `qwen3-coder:30b`, depuis le point d'entrée : bonne fonction et bon mot de passe
+      quatre fois sur quatre, en 3 à 11 s.
 - [ ] **Assistant, suite** :
   - outils sur les types (structures DWARF) ;
   - annotation du même texte ASCII dans le CPU ; relance automatique quand le modèle annonce une action

@@ -9,7 +9,9 @@
 #include "symbols.hpp"
 #include "workspace.h"
 
+#include <QHash>
 #include <QJsonDocument>
+#include <QMap>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
@@ -113,6 +115,7 @@ QString Assistant::context() const
         "You are the assistant built into DollyDbg, an x86/x64 debugger and reverse-engineering tool. You help the user "
         "understand and debug the program that is open. Use the tools to look at the program instead of guessing: "
         "disassemble before explaining code, read memory before stating a value. Addresses are hexadecimal. "
+        "To find where the program checks or uses something, look for the texts it shows (list_strings; they may be in another language than the question, so list them all when a filter finds nothing), then xrefs on a string to reach the code that uses it. In a program with a window, the interesting code is usually in a callback function, not in main or _start: keep following calls and references until you have read the code that does the work. "
         "Only when the question is about the recorded trace, start from trace_summary and answer from what it shows as a whole (functions executed, memory written and its values), not from the first lines of the trace. Be concise and concrete; quote the addresses you rely on. If the tools do not show something, say that you "
         "do not know. You cannot modify the program. Answer in the language of the user's question.\n\nCurrent state:\n");
     Process& proc = ws_.process();
@@ -147,9 +150,14 @@ void Assistant::send()
     QJsonArray messages;
     messages.append(QJsonObject{{"role", "system"}, {"content", system}});
     for (const auto& m : std::as_const(messages_)) messages.append(m);
+    // Sans trace enregistrée, les outils de trace ne sont pas proposés : le modèle n'a pas à en réclamer une.
+    QJsonArray tools;
+    const bool traced = ws_.attached() && !ws_.debugger()->traceLog().empty();
+    for (const auto& t : toolSchemas())
+        if (traced || !t.toObject().value("function").toObject().value("name").toString().startsWith(QLatin1String("trace_"))) tools.append(t);
     const QJsonObject body{{"model", model()},
                            {"messages", messages},
-                           {"tools", toolSchemas()},
+                           {"tools", tools},
                            {"stream", true},
                            {"options", QJsonObject{{"num_ctx", contextTokens()}, {"temperature", 0.2}}}};
     QNetworkRequest request(QUrl(serverUrl() + QStringLiteral("/api/chat")));
@@ -359,6 +367,20 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
                 }
         }
         count = std::min(count, 400);
+        QHash<QString, QString> loaded;                           // registre -> texte ASCII qu'il contient
+        QMap<QString, QList<std::pair<qint64, QString>>> pieces;  // « compared at [rax » -> (décalage, texte)
+        // Octets de 'v' dans l'ordre de la mémoire s'ils sont imprimables (au moins deux, puis des zéros).
+        auto asciiOf = [](uint64_t v, int size) {
+            QString text;
+            int n = 0;
+            for (; n < size && n < 8; ++n) {
+                const uint8_t c = static_cast<uint8_t>(v >> (8 * n));
+                if (c < 0x20 || c > 0x7E) break;
+                text += QChar(c);
+            }
+            const uint64_t rest = n >= 8 ? 0 : (v >> (8 * n)) & (size >= 8 ? ~0ull : (1ull << (8 * size)) - 1);
+            return n >= 2 && (n == size || rest == 0) ? text : QString();
+        };
         for (int i = 0; i < count && (!stop || at < stop); ++i) {
             auto ins = disassembleOne(proc, at);
             if (!ins) {
@@ -386,12 +408,45 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
                 }
                 if (n >= 4 && (n == 8 || (v >> (8 * n)) == 0)) comment = QStringLiteral("ASCII \"%1\" (bytes in memory order)").arg(text);
             }
+            // Blocs de texte comparés ou écrits à des décalages d'un même registre (« cmp [rax], … » puis
+            // « cmp [rax+6], … ») : relevés pour être assemblés en fin de liste.
+            {
+                const QString ops = QString::fromStdString(ins->operands);
+                const QString dst = ops.section(QLatin1String(", "), 0, 0), src = ops.section(QLatin1String(", "), 1);
+                const bool compare = ins->mnemonic == "cmp", store = ins->mnemonic == "mov" && ins->mem.present && ins->mem.write;
+                if (!ins->mem.present && ins->imm && (ins->mnemonic == "movabs" || ins->mnemonic == "mov")) {
+                    const QString text = asciiOf(static_cast<uint64_t>(*ins->imm), 8);
+                    if (text.isEmpty()) loaded.remove(dst);
+                    else loaded.insert(dst, text);
+                } else if ((compare || store) && ins->mem.present && ins->mem.base != kNoReg && ins->mem.base != kRegRip && ins->mem.index == kNoReg) {
+                    const QString text = ins->imm ? asciiOf(static_cast<uint64_t>(*ins->imm), ins->mem.size ? ins->mem.size : 4) : loaded.value(src).left(ins->mem.size ? ins->mem.size : 8);
+                    if (!text.isEmpty()) {
+                        const QString base = (compare ? QStringLiteral("compared at [") : QStringLiteral("written at [")) + dst.section(QLatin1Char('['), 1).section(QLatin1Char(' '), 0, 0).remove(QLatin1Char(']'));
+                        pieces[base].append({ins->mem.disp, text});
+                    }
+                }
+            }
             if (an)
                 if (auto* k = an->constantAt(ins->address)) comment += (comment.isEmpty() ? QString() : QStringLiteral(" ; ")) + QString::fromStdString(k->name);
             out << QStringLiteral("%1  %2%3").arg(hex(at), QString::fromStdString(ins->text()), comment.isEmpty() ? QString() : QStringLiteral("    ; ") + comment);
             at = ins->end();
         }
         if (stop && at < stop) out << QStringLiteral("… (function continues to %1; call again with address=%2)").arg(hex(stop), hex(at));
+        // Texte reconstitué : les blocs sont posés à leur décalage ; ils peuvent se chevaucher.
+        for (auto it = pieces.begin(); it != pieces.end(); ++it) {
+            if (it->size() < 2) continue;
+            QMap<qint64, QChar> bytes;
+            bool consistent = true;
+            for (const auto& [disp, text] : *it)
+                for (int k = 0; k < text.size(); ++k) {
+                    if (bytes.contains(disp + k) && bytes[disp + k] != text[k]) consistent = false;
+                    bytes[disp + k] = text[k];
+                }
+            if (!consistent || bytes.lastKey() - bytes.firstKey() + 1 != bytes.size()) continue; // contradiction ou trou
+            QString whole;
+            for (QChar c : std::as_const(bytes)) whole += c;
+            out << QStringLiteral("note: the %1 ASCII blocks %2+offset] are parts of one text; placed at their offsets (they may overlap) they read \"%3\"").arg(it->size()).arg(it.key(), whole);
+        }
         return finish();
     }
     if (name == QLatin1String("list_functions") || name == QLatin1String("list_strings") || name == QLatin1String("known_constants")) {
