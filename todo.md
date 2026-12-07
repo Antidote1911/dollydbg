@@ -232,8 +232,13 @@ suit. Classé par ordre d'utilité.
 ### 4. Lua
 
 - [x] `dbg.stealth()`, `dbg.runToUnpacked()`, `dumpModule()`, `dbg.trace()`, `dbg.traceLog()`.
-- [ ] **API manquantes** : régions mémoire, points d'arrêt sur les données, fin de script
-      (`quit()`), exécution sans interface. But : scripter un niveau entier.
+- [x] **Scripter un niveau entier** : `regions()`, `launch(chemin)`, `dbg.kill()`, `dbg.watch(a[, taille[, "w" |
+      "rw"]])` / `dbg.unwatch(a)` (points d'arrêt sur les données), `dbg.onStop(function(ev) … end)` pour tout
+      arrêt et la fin du programme, `quit([code])`. Option `--headless` : fenêtre hors écran, `print()` et le
+      journal sur la sortie standard. Test : `tests/lua_headless.lua` (CTest `lua_headless`).
+- [ ] **Lua, suite** : noms de variables globales (`g_world`) dans les expressions, politique des signaux
+      (`dbg.signal`), saisie dans le programme lancé (arguments, entrée standard), `--headless` sans toucher aux
+      préférences de l'utilisateur (historique du journal).
 
 ### 5. Analyse, moins prioritaire
 

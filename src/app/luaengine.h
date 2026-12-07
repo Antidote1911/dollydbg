@@ -40,10 +40,10 @@ public:
 
     // Utilisés par les fonctions de l'API.
     Workspace& workspace() { return ws_; }
-    void emitOutput(const QString& text, bool error = false)
-    {
-        if (output) output(text, error);
-    }
+    void emitOutput(const QString& text, bool error = false);
+    // Mode sans interface (--headless) : print(), résultats et erreurs vont aussi sur la sortie standard
+    // (les erreurs sur la sortie d'erreur).
+    static void setConsoleEcho(bool on);
     int addTimer(int ms, int callbackRef);
     bool stopTimer(int id);
 

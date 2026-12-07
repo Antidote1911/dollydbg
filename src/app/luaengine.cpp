@@ -12,6 +12,7 @@
 #include "types.hpp"
 #include "workspace.h"
 
+#include <QApplication>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QRegularExpression>
@@ -20,6 +21,7 @@
 #include <QTimer>
 
 #include <algorithm>
+#include <csignal>
 #include <cstdio>
 #include <set>
 #include <cstring>
@@ -89,6 +91,66 @@ int writeT(lua_State* L)
     else v = static_cast<T>(lua_isinteger(L, 2) ? lua_tointeger(L, 2) : static_cast<lua_Integer>(luaL_checknumber(L, 2)));
     lua_pushboolean(L, openProcess(L).write(a, &v, sizeof v));
     return 1;
+}
+
+bool gConsoleEcho = false; // mode sans interface (LuaEngine::setConsoleEcho)
+bool consoleEcho() { return gConsoleEcho; }
+
+// regions() → {{base, size, read, write, exec, image, shared, file}…} : zones de mémoire du processus.
+int l_regions(lua_State* L)
+{
+    const auto regions = openProcess(L).regions();
+    lua_createtable(L, int(regions.size()), 0);
+    int i = 1;
+    for (const MemoryRegion& r : regions) {
+        lua_createtable(L, 0, 8);
+        lua_pushinteger(L, lua_Integer(r.base));
+        lua_setfield(L, -2, "base");
+        lua_pushinteger(L, lua_Integer(r.size));
+        lua_setfield(L, -2, "size");
+        lua_pushboolean(L, r.readable);
+        lua_setfield(L, -2, "read");
+        lua_pushboolean(L, r.writable);
+        lua_setfield(L, -2, "write");
+        lua_pushboolean(L, r.executable);
+        lua_setfield(L, -2, "exec");
+        lua_pushboolean(L, r.image);
+        lua_setfield(L, -2, "image");
+        lua_pushboolean(L, r.shared);
+        lua_setfield(L, -2, "shared");
+        lua_pushstring(L, r.file.c_str());
+        lua_setfield(L, -2, "file");
+        lua_rawseti(L, -2, i++);
+    }
+    return 1;
+}
+
+// launch(chemin) : lance un programme sous le débogueur ; il s'arrête à son point d'entrée (voir dbg.onStop).
+int l_launch(lua_State* L)
+{
+    QString err;
+    if (!ws(L).launch(QString::fromUtf8(luaL_checkstring(L, 1)), &err)) return luaL_error(L, "%s", err.toUtf8().constData());
+    lua_pushinteger(L, lua_Integer(ws(L).process().pid()));
+    return 1;
+}
+
+// quit([code]) : ferme DollyDbg une fois le script rendu (fin d'un script lancé avec --headless).
+int l_quit(lua_State* L)
+{
+    const int code = int(luaL_optinteger(L, 1, 0));
+    Workspace* w = &ws(L);
+    QTimer::singleShot(0, qApp, [code, w] {
+        if (consoleEcho()) {
+            // Sans interface : le débogueur est détaché, puis sortie directe (la destruction de la fenêtre hors
+            // écran n'est pas sûre : conteneurs flottants détruits deux fois par la plateforme virtuelle).
+            w->closeProcess();
+            std::fflush(nullptr);
+            std::exit(code);
+        }
+        QApplication::closeAllWindows(); // enregistre la disposition, détache le débogueur
+        QCoreApplication::exit(code);
+    });
+    return 0;
 }
 
 int l_print(lua_State* L)
@@ -430,6 +492,41 @@ int l_dbgBreakpoint(lua_State* L)
     lua_pushboolean(L, ws(L).addBreakpoint(a, WatchKind::Execute, 1, lua_toboolean(L, 2)));
     return 1;
 }
+// dbg.watch(a[, taille[, "w" | "rw"]]) → vrai : point d'arrêt matériel sur les données (1, 2, 4 ou 8 octets),
+// en écriture ("w", par défaut) ou en lecture et écriture ("rw").
+int l_dbgWatch(lua_State* L)
+{
+    const uint64_t a = checkAddress(L, 1);
+    const int size = int(luaL_optinteger(L, 2, 4));
+    if (size != 1 && size != 2 && size != 4 && size != 8) return luaL_error(L, T("taille de surveillance : 1, 2, 4 ou 8 octets"));
+    const std::string mode = luaL_optstring(L, 3, "w");
+    if (mode != "w" && mode != "rw") return luaL_error(L, T("mode de surveillance : \"w\" ou \"rw\""));
+    attachedDebugger(L);
+    lua_pushboolean(L, ws(L).addBreakpoint(a, mode == "w" ? WatchKind::Write : WatchKind::Access, size, true));
+    return 1;
+}
+// dbg.unwatch(a) → vrai si une surveillance de données à cette adresse a été retirée.
+int l_dbgUnwatch(lua_State* L)
+{
+    const uint64_t a = checkAddress(L, 1);
+    DebugSession& d = attachedDebugger(L);
+    bool removed = false;
+    for (const Breakpoint& b : d.breakpoints())
+        if (b.address == a && b.kind != WatchKind::Execute) removed = d.removeBreakpoint(b.id) || removed;
+    if (removed) emit ws(L).breakpointsChanged();
+    lua_pushboolean(L, removed);
+    return 1;
+}
+// dbg.kill() : tue le programme débogué.
+int l_dbgKill(lua_State* L)
+{
+#ifndef _WIN32
+    lua_pushboolean(L, ws(L).isOpen() && ::kill(static_cast<pid_t>(ws(L).process().pid()), SIGKILL) == 0);
+#else
+    lua_pushboolean(L, false);
+#endif
+    return 1;
+}
 int l_dbgRemoveBreakpoint(lua_State* L)
 {
     const uint64_t a = checkAddress(L, 1);
@@ -675,12 +772,15 @@ int l_help(lua_State* L)
         "Adresses    address(expr) → entier, describe(a), hex(n), disassemble(a) → texte, taille",
         "            a : entier ou expression « module+décalage », « [pgame]+18C », symbole",
         "Processus   process() → {pid, name, is64}, modules() → {{name, path, base, size}…}",
+        "            regions() → {{base, size, read, write, exec, image, shared, file}…}, launch(chemin) → pid, dbg.kill()",
         "            dumpModule(a, chemin) → taille : image mémoire du module en fichier ELF (Linux)",
         "Table       tableEntries(), setActive(e[, on]), getValue(e), setValue(e, v), addValue(desc, adr[, type])",
         "            e : numéro de ligne ou description exacte",
         "Débogueur   dbg.pause(), dbg.continue(), dbg.step(), dbg.stepOver(), dbg.stepOut(), dbg.detach()",
         "            dbg.breakpoint(a[, matériel]), dbg.removeBreakpoint(a), dbg.stopped(), dbg.registers()",
         "            dbg.setRegister(nom, valeur), dbg.onBreak(function(regs) … return true pour continuer end)",
+        "            dbg.watch(a[, taille[, \"w\" | \"rw\"]]), dbg.unwatch(a) : point d'arrêt matériel sur des données",
+        "            dbg.onStop(function(ev) … end) ; ev : {reason, address, thread, message, signal, breakpoint}",
         "            dbg.trace(n[, sansEntrer[, dansLeModule]]) puis dbg.traceLog([premier[, nombre]]) → {{address, text, regs, mem}…}",
         "            dbg.traceSlice(i[, {backward, address, size, addresses}]) → indices des instructions qui dépendent de l'entrée i",
         "            dbg.stealth([actif]) → état : cache le débogueur (ptrace(TRACEME), TracerPid)",
@@ -690,7 +790,7 @@ int l_help(lua_State* L)
         "            dbg.onSyscall(function(appel, regs) … return true pour continuer end) ; appel : {name, nr, exit, text, thread}",
         "Analyse     functions([a]), xrefs(a), fieldUses(décalage[, a])",
         "Minuteurs   id = every(ms, fonction), stopTimer(id)",
-        "Divers      print(…), log(texte) → Journal, help()",
+        "Divers      print(…), log(texte) → Journal, help(), quit([code]) : ferme DollyDbg (scripts --headless)",
         "Console     Tab : compléter un nom (« dbg. » puis Tab : ses fonctions)",
         "Démarrage   les scripts .lua du dossier autorun et ceux de « dollydbg --script fichier.lua »"};
     QString help;
@@ -708,6 +808,20 @@ int l_dbgOnBreak(lua_State* L)
         lua_pushvalue(L, 1);
     }
     lua_setfield(L, LUA_REGISTRYINDEX, "dollydbg.onBreak");
+    return 0;
+}
+
+// dbg.onStop(fonction | nil) : appelée à chaque arrêt signalé (pas, pause, point d'arrêt, signal, trace,
+// appel système) et à la fin du programme, avec {reason, address, thread, message, signal, breakpoint}.
+int l_dbgOnStop(lua_State* L)
+{
+    if (lua_isnoneornil(L, 1)) {
+        lua_pushnil(L);
+    } else {
+        luaL_checktype(L, 1, LUA_TFUNCTION);
+        lua_pushvalue(L, 1);
+    }
+    lua_setfield(L, LUA_REGISTRYINDEX, "dollydbg.onStop");
     return 0;
 }
 
@@ -833,6 +947,43 @@ LuaEngine::LuaEngine(Workspace& ws, QObject* parent) : QObject(parent), ws_(ws)
         }
         return cont;
     });
+    // Tout arrêt signalé : dbg.onStop(événement).
+    connect(&ws_, &Workspace::debugEvent, this, [this](const StopEvent& ev) {
+        if (!L_) return;
+        lua_getfield(L_, LUA_REGISTRYINDEX, "dollydbg.onStop");
+        if (!lua_isfunction(L_, -1)) {
+            lua_pop(L_, 1);
+            return;
+        }
+        static constexpr const char* reasons[] = {"breakpoint", "step", "pause", "trace", "exited", "detached", "signal", "newprocess", "syscall"};
+        lua_createtable(L_, 0, 6);
+        lua_pushstring(L_, reasons[static_cast<size_t>(ev.reason)]);
+        lua_setfield(L_, -2, "reason");
+        lua_pushinteger(L_, lua_Integer(ev.address));
+        lua_setfield(L_, -2, "address");
+        lua_pushinteger(L_, ev.threadId);
+        lua_setfield(L_, -2, "thread");
+        lua_pushstring(L_, ev.message.c_str());
+        lua_setfield(L_, -2, "message");
+        lua_pushinteger(L_, ev.signal);
+        lua_setfield(L_, -2, "signal");
+        lua_pushinteger(L_, ev.breakpoint);
+        lua_setfield(L_, -2, "breakpoint");
+        protectedCall(L_, *this, 1, 0);
+    });
+}
+
+void LuaEngine::setConsoleEcho(bool on) { gConsoleEcho = on; }
+
+void LuaEngine::emitOutput(const QString& text, bool error)
+{
+    if (gConsoleEcho) {
+        std::FILE* f = error ? stderr : stdout;
+        std::fputs(text.toUtf8().constData(), f);
+        std::fputc('\n', f);
+        std::fflush(f);
+    }
+    if (output) output(text, error);
 }
 
 LuaEngine::~LuaEngine()
@@ -877,6 +1028,9 @@ void LuaEngine::open()
         {"disassemble", l_disassemble},
         {"process", l_process},
         {"modules", l_modules},
+        {"regions", l_regions},
+        {"launch", l_launch},
+        {"quit", l_quit},
         {"dumpModule", l_dumpModule},
         {"tableEntries", l_tableEntries},
         {"setActive", l_setActive},
@@ -912,6 +1066,10 @@ void LuaEngine::open()
         {"traceSlice", l_dbgTraceSlice},
         {"setRegister", l_dbgSetRegister},
         {"onBreak", l_dbgOnBreak},
+        {"onStop", l_dbgOnStop},
+        {"watch", l_dbgWatch},
+        {"unwatch", l_dbgUnwatch},
+        {"kill", l_dbgKill},
         {"catchSyscall", l_dbgCatchSyscall},
         {"uncatchSyscall", l_dbgUncatchSyscall},
         {"syscallCatches", l_dbgSyscallCatches},

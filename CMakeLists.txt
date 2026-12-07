@@ -240,6 +240,11 @@ if(DOLLYDBG_BUILD_TESTS)
                  COMMAND ${CMAKE_COMMAND} -E env QT_QPA_PLATFORM=offscreen QT_QPA_PLATFORMTHEME=none
                          $<TARGET_FILE:dollydbg> --self-test)
         set_tests_properties(ui_plugins PROPERTIES TIMEOUT 30)
+        # Script Lua sans interface : lancement, point d'arrêt, surveillance de données, fin (quit()).
+        add_test(NAME lua_headless
+                 COMMAND ${CMAKE_COMMAND} -DDOLLYDBG=$<TARGET_FILE:dollydbg> -DTESTGAME=$<TARGET_FILE:testgame>
+                         -DSCRIPT=${CMAKE_SOURCE_DIR}/tests/lua_headless.lua -P ${CMAKE_SOURCE_DIR}/tests/lua_headless.cmake)
+        set_tests_properties(lua_headless PROPERTIES TIMEOUT 60)
         add_executable(stealthprobe examples/stealthprobe.cpp)
         add_executable(timeprobe examples/timeprobe.cpp)
         target_link_libraries(timeprobe PRIVATE Threads::Threads)

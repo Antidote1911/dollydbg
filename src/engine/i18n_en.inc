@@ -1484,3 +1484,11 @@
 {"Temps caché : horloges du programme corrigées (vDSO retiré), rdtsc émulée.", "Hidden time: program clocks corrected (vDSO removed), rdtsc emulated."},
 {"Temps caché : horloges du programme corrigées (vDSO retiré) ; rdtsc n'a pas pu être interceptée.", "Hidden time: program clocks corrected (vDSO removed); rdtsc could not be intercepted."},
 {"Mode furtif : nom du débogueur masqué dans ", "Stealth mode: debugger name hidden in "},
+// ---- Lua : régions, surveillances, arrêts, mode sans interface
+{"            regions() → {{base, size, read, write, exec, image, shared, file}…}, launch(chemin) → pid, dbg.kill()", "            regions() → {{base, size, read, write, exec, image, shared, file}…}, launch(path) → pid, dbg.kill()"},
+{"            dbg.watch(a[, taille[, \"w\" | \"rw\"]]), dbg.unwatch(a) : point d'arrêt matériel sur des données", "            dbg.watch(a[, size[, \"w\" | \"rw\"]]), dbg.unwatch(a): hardware breakpoint on data"},
+{"            dbg.onStop(function(ev) … end) ; ev : {reason, address, thread, message, signal, breakpoint}", "            dbg.onStop(function(ev) … end); ev: {reason, address, thread, message, signal, breakpoint}"},
+{"Divers      print(…), log(texte) → Journal, help(), quit([code]) : ferme DollyDbg (scripts --headless)", "Misc        print(…), log(text) → Log, help(), quit([code]): closes DollyDbg (--headless scripts)"},
+{"taille de surveillance : 1, 2, 4 ou 8 octets", "watch size: 1, 2, 4 or 8 bytes"},
+{"mode de surveillance : \"w\" ou \"rw\"", "watch mode: \"w\" or \"rw\""},
+{"Sans fenêtre : exécute les scripts (--script), écrit print() et le journal sur la sortie standard ; le script termine par quit().", "No window: runs the scripts (--script), writes print() and the log to standard output; the script ends with quit()."},

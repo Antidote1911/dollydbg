@@ -32,6 +32,8 @@ public:
     // Ligne de commande : --attach <pid>, --run <programme>, --table <fichier>.
     void attachTo(uint32_t pid);
     void run(const QString& path);
+    // Mode sans interface (--headless) : journal sur la sortie standard, aucun dialogue bloquant au lancement.
+    void setHeadless(bool on);
     bool openTable(const QString& path);
     // Ouvre un fichier dans l'éditeur hexa (--hex).
     void openHexFile(const QString& path);
@@ -82,6 +84,7 @@ private:
     bool requireProcess();
 
     Workspace* ws_;
+    bool headless_ = false;
     ads::CDockManager* dm_ = nullptr;
     QHash<QString, ads::CDockWidget*> docks_;
     QButtonGroup* pageButtons_ = nullptr;

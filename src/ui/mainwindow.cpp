@@ -22,6 +22,7 @@
 #include "hexeditor.h"
 #include "hextools.h"
 
+#include <cstdio>
 #include <DockAreaWidget.h>
 #include <DockManager.h>
 #include <DockSplitter.h>
@@ -1019,7 +1020,24 @@ void MainWindow::attachTo(uint32_t pid)
 void MainWindow::run(const QString& path)
 {
     QString err;
-    if (!ws_->launch(path, &err)) QMessageBox::warning(this, tr("Lancer un programme"), err);
+    if (ws_->launch(path, &err)) return;
+    if (headless_) { // pas de dialogue : personne ne le fermerait
+        std::fprintf(stderr, "%s\n", err.toUtf8().constData());
+        QCoreApplication::exit(1);
+        return;
+    }
+    QMessageBox::warning(this, tr("Lancer un programme"), err);
+}
+
+void MainWindow::setHeadless(bool on)
+{
+    headless_ = on;
+    if (!on) return;
+    // Le journal va sur la sortie standard.
+    connect(ws_, &Workspace::logMessage, this, [](const QString& line) {
+        std::fprintf(stdout, "%s\n", line.toUtf8().constData());
+        std::fflush(stdout);
+    });
 }
 
 void MainWindow::launchProgram()

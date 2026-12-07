@@ -1,4 +1,5 @@
 #include "i18n.hpp"
+#include "luaengine.h"
 #include "mainwindow.h"
 #include "pluginloader.h"
 #include "theme.h"
@@ -16,6 +17,7 @@
 #include <QTranslator>
 
 #include <cstdlib>
+#include <cstring>
 
 #ifdef DOLLYDBG_UI_TESTS
 int runUiAppearanceTest(QApplication& app);
@@ -68,6 +70,10 @@ void migrateOldName()
 
 int main(int argc, char** argv)
 {
+    // Sans interface : la fenêtre est construite hors écran, les scripts pilotent tout et finissent par quit().
+    bool headless = false;
+    for (int i = 1; i < argc; ++i) headless = headless || std::strcmp(argv[i], "--headless") == 0;
+    if (headless) qputenv("QT_QPA_PLATFORM", "offscreen");
     QApplication app(argc, argv);
     QApplication::setApplicationName(QStringLiteral("DollyDbg"));
     QApplication::setOrganizationName(QStringLiteral("DollyDbg"));
@@ -111,6 +117,10 @@ int main(int argc, char** argv)
     cli.addOption(noPlugins);
     QCommandLineOption selfTest(QStringLiteral("self-test"), QString::fromUtf8(cm::T("Construit l'interface et quitte après le test.")));
     cli.addOption(selfTest);
+    QCommandLineOption headlessOpt(QStringLiteral("headless"),
+                                   QString::fromUtf8(cm::T("Sans fenêtre : exécute les scripts (--script), écrit print() et le journal sur la sortie "
+                                                           "standard ; le script termine par quit().")));
+    cli.addOption(headlessOpt);
     cli.process(app);
 
     plugins::setEnabled(!cli.isSet(noPlugins));
@@ -118,7 +128,9 @@ int main(int argc, char** argv)
     if (cli.isSet(selfTest)) return runUiAppearanceTest(app);
 #endif
     theme::apply(app);
+    LuaEngine::setConsoleEcho(headless);
     MainWindow w;
+    w.setHeadless(headless);
     w.show();
     if (cli.isSet(selfTest)) {
         // Smoke test : les conteneurs ADS flottants peuvent être détruits deux fois par certaines
