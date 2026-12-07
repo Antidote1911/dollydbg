@@ -11,6 +11,7 @@
 #include "scanner.hpp"
 #include "script.hpp"
 #include "symbols.hpp"
+#include "syscalls.hpp"
 #include "trainer.hpp"
 #include "watcher.hpp"
 
@@ -1051,6 +1052,99 @@ int main(int argc, char** argv)
             const std::string hidden = "tracerpid=0 traceme=0 traceme2=-1 tracerpid2=" + std::to_string(getpid()) + ppid;
             CHECK(probe(true, false) == hidden);
             CHECK(probe(true, true) == hidden); // pas à pas sur les appels système : mêmes corrections
+
+            // Arrêt sur appel système : openat arrête à l'entrée puis à la sortie, ptrace et exit_group vont au journal.
+            {
+                CHECK(syscallNumber("openat") == 257 && syscallName(257) == "openat" && syscallNumber("0x101") == 257);
+                CHECK(syscallNumber("pas_un_appel") == -1 && syscallName(99999) == "syscall_99999");
+                CHECK(formatSyscall(syscallNumber("openat"), {static_cast<uint64_t>(-100), 0, 0x80000, 0, 0, 0}) ==
+                      "openat(AT_FDCWD, NULL, 0x80000, 0)");
+                CHECK(formatSyscallResult(static_cast<uint64_t>(-2)) == "-2 (ENOENT)" && formatSyscallResult(3) == "3");
+                std::mutex m;
+                std::condition_variable cv;
+                std::vector<StopEvent> cev;
+                std::vector<std::string> logs;
+                Process cp;
+                DebugSession cd(cp);
+                cd.setListener([&](const StopEvent& ev) {
+                    std::lock_guard lock(m);
+                    cev.push_back(ev);
+                    cv.notify_all();
+                });
+                cd.setLogListener([&](const std::string& l) {
+                    std::lock_guard lock(m);
+                    logs.push_back(l);
+                });
+                auto next = [&]() -> std::optional<StopEvent> {
+                    std::unique_lock lock(m);
+                    if (!cv.wait_for(lock, std::chrono::seconds(20), [&] { return !cev.empty(); })) return std::nullopt;
+                    StopEvent ev = cev.front();
+                    cev.erase(cev.begin());
+                    return ev;
+                };
+                ::unsetenv("STEALTHPROBE_SIGNAL");
+                ::setenv("STEALTHPROBE_OUT", "/dev/null", 1);
+                std::string cerr2;
+                const uint32_t cpid = cd.launch(argv[2], {}, &cerr2);
+                CHECK(cpid != 0 && cp.open(cpid));
+                cd.runToEntry();
+                CHECK(next().has_value());
+                const long openat = syscallNumber("openat");
+                cd.setSyscallCatches({{openat, true}, {syscallNumber("ptrace"), false}, {syscallNumber("exit_group"), false}});
+                CHECK(cd.syscallCatches().size() == 3);
+                cd.resume();
+                // Les premiers openat sont ceux de la libc ; celui de la sonde lit /proc/self/status.
+                std::optional<StopEvent> entry;
+                for (int i = 0; i < 200; ++i) {
+                    auto ev = next();
+                    if (!ev || ev->reason != StopReason::Syscall) break;
+                    if (!ev->syscallExit && ev->message.find("\"/proc/self/status\"") != std::string::npos) {
+                        entry = ev;
+                        break;
+                    }
+                    cd.resume();
+                }
+                CHECK(entry && entry->syscall == openat);
+                if (entry) {
+                    std::cout << "     " << entry->message << "\n";
+                    const auto regs = cd.registers(entry->threadId);
+                    char path[32] = {};
+                    CHECK(regs && cp.read(regs->rsi, path, 17) == 17 && std::string(path) == "/proc/self/status");
+                    cd.resume();
+                    auto ret = next();
+                    CHECK(ret && ret->reason == StopReason::Syscall && ret->syscallExit && ret->syscall == openat);
+                    if (ret) {
+                        const auto after = cd.registers(ret->threadId);
+                        CHECK(after && static_cast<int64_t>(after->rax) >= 3 &&
+                              ret->message.find("\"/proc/self/status\", ") != std::string::npos &&
+                              ret->message.find(") = " + std::to_string(after->rax)) != std::string::npos);
+                        std::cout << "     " << ret->message << "\n";
+                        // Pas à pas depuis la sortie de l'appel, puis plus aucun arrêt : seulement le journal.
+                        cd.stepInto();
+                        auto st = next();
+                        CHECK(st && st->reason == StopReason::Step);
+                    }
+                }
+                cd.setSyscallCatches({{syscallNumber("ptrace"), false}, {syscallNumber("exit_group"), false}});
+                cd.resume();
+                auto end = next();
+                CHECK(end && end->reason == StopReason::Exited);
+                if (!end || end->reason != StopReason::Exited) {
+                    cd.detach();
+                    ::kill(static_cast<pid_t>(cpid), SIGKILL);
+                }
+                int st = 0;
+                ::waitpid(static_cast<pid_t>(cpid), &st, 0);
+                std::lock_guard lock(m);
+                int traceme = 0, exits = 0;
+                for (const std::string& l : logs) {
+                    if (l.find("ptrace(0, 0, NULL, NULL) = -1 (EPERM)") != std::string::npos) ++traceme;
+                    if (l.find("exit_group(0)") != std::string::npos) ++exits;
+                }
+                CHECK(traceme == 2 && exits == 1);
+                std::cout << "     journal : " << logs.size() << " lignes, dont " << traceme << " ptrace(TRACEME) et " << exits
+                          << " exit_group\n";
+            }
         }
 
         std::cout << "  -- programme compressé (UPX) : image en mémoire, point d'entrée d'origine, dump ELF\n";

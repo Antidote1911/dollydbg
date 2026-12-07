@@ -20,6 +20,7 @@ add_library(cmcore STATIC
     ${ENGINE_DIR}/trainer.cpp
     ${ENGINE_DIR}/watcher.cpp
     ${ENGINE_DIR}/pdb.cpp
+    ${ENGINE_DIR}/syscalls.cpp
 )
 # Lecture des fichiers PDB (raw_pdb, BSD-2, copie non modifiée).
 file(GLOB RAW_PDB_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/third_party/raw_pdb/*.cpp)

@@ -124,6 +124,7 @@ DebugSession* Workspace::debugger()
         });
         applySignalPolicies();
         debugger_->setStealth(stealth());
+        debugger_->setSyscallCatches(syscallCatches_);
     }
     return debugger_.get();
 }
@@ -340,7 +341,7 @@ void Workspace::setBreakHandler(const void* owner, BreakHandler handler)
 
 void Workspace::onEvent(const StopEvent& e)
 {
-    if (e.reason == StopReason::Breakpoint && !breakHandlers_.empty() && debugger_) {
+    if ((e.reason == StopReason::Breakpoint || e.reason == StopReason::Syscall) && !breakHandlers_.empty() && debugger_) {
         bool resume = false;
         for (auto& [owner, h] : breakHandlers_) resume |= h(e);
         if (resume) {
@@ -398,6 +399,7 @@ void Workspace::onEvent(const StopEvent& e)
             (e.faultAddress ? tr(" (adresse fautive %1)").arg(QString::fromStdString(hexAddress(e.faultAddress))) : QString()));
         break;
     case StopReason::Pause:
+    case StopReason::Syscall: // décrit par e.message
     case StopReason::Step: break;
     }
     // Modules chargés depuis (dlopen) : points d'arrêt et étiquettes de la session en attente. Liste relue à
@@ -441,6 +443,12 @@ void Workspace::setStealth(bool on)
 {
     QSettings().setValue(QStringLiteral("debugger/stealth"), on);
     if (debugger_) debugger_->setStealth(on);
+}
+
+void Workspace::setSyscallCatches(std::vector<SyscallCatch> catches)
+{
+    syscallCatches_ = std::move(catches);
+    if (debugger_) debugger_->setSyscallCatches(syscallCatches_);
 }
 
 // ====================================================================== analyse statique

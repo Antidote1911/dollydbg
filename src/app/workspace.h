@@ -117,6 +117,10 @@ public:
     // Mode furtif du débogueur (DebugSession::setStealth), enregistré dans les préférences.
     bool stealth() const;
     void setStealth(bool on);
+    // Appels système surveillés (DebugSession::setSyscallCatches) ; gardés d'une session de débogage à l'autre
+    // tant que la fenêtre est ouverte.
+    const std::vector<cm::SyscallCatch>& syscallCatches() const { return syscallCatches_; }
+    void setSyscallCatches(std::vector<cm::SyscallCatch> catches);
 
     // ---------------------------------------------------------------- analyse statique
     // Analyse du module qui contient 'address' si elle est prête (nul sinon). Le module principal est
@@ -201,6 +205,7 @@ private:
     std::unique_ptr<cm::SymbolTable> symbols_;
     std::unique_ptr<cm::SourceLines> sources_;
     std::unique_ptr<cm::DebugSession> debugger_;
+    std::vector<cm::SyscallCatch> syscallCatches_;
     CheatTableModel* table_;
     uint32_t launchedPid_ = 0;
     uint64_t codeCursor_ = 0;

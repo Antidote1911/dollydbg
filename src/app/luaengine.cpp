@@ -8,6 +8,7 @@
 #include "i18n.hpp"
 #include "process.hpp"
 #include "symbols.hpp"
+#include "syscalls.hpp"
 #include "types.hpp"
 #include "workspace.h"
 
@@ -350,6 +351,59 @@ int l_dbgStealth(lua_State* L)
     lua_pushboolean(L, ws(L).stealth());
     return 1;
 }
+// dbg.catchSyscall(nom | numéro | "*"[, arrêter = true]) : surveille un appel système (ou tous) ; arrêt à
+// l'entrée et à la sortie de l'appel, ou simple ligne au journal si 'arrêter' est faux.
+int l_dbgCatchSyscall(lua_State* L)
+{
+    long nr = -1;
+    if (lua_type(L, 1) == LUA_TNUMBER) {
+        nr = long(luaL_checkinteger(L, 1));
+    } else {
+        const std::string name = luaL_checkstring(L, 1);
+        if (name != "*" && (nr = syscallNumber(name)) < 0) return luaL_error(L, T("appel système inconnu : %s"), name.c_str());
+    }
+    const bool stop = lua_isnoneornil(L, 2) || lua_toboolean(L, 2);
+    auto list = ws(L).syscallCatches();
+    list.erase(std::remove_if(list.begin(), list.end(), [nr](const SyscallCatch& c) { return c.nr == nr; }), list.end());
+    list.push_back({nr, stop});
+    ws(L).setSyscallCatches(std::move(list));
+    return 0;
+}
+// dbg.uncatchSyscall([nom | numéro | "*"]) : retire une surveillance ; sans argument, toutes.
+int l_dbgUncatchSyscall(lua_State* L)
+{
+    auto list = ws(L).syscallCatches();
+    if (lua_isnoneornil(L, 1)) {
+        list.clear();
+    } else {
+        long nr = -1;
+        if (lua_type(L, 1) == LUA_TNUMBER) nr = long(luaL_checkinteger(L, 1));
+        else if (const std::string name = luaL_checkstring(L, 1); name != "*") {
+            if ((nr = syscallNumber(name)) < 0) return luaL_error(L, T("appel système inconnu : %s"), name.c_str());
+        }
+        list.erase(std::remove_if(list.begin(), list.end(), [nr](const SyscallCatch& c) { return c.nr == nr; }), list.end());
+    }
+    ws(L).setSyscallCatches(std::move(list));
+    return 0;
+}
+// dbg.syscallCatches() → {{name, nr, stop}…} ; name vaut "*" et nr -1 pour « tous les appels ».
+int l_dbgSyscallCatches(lua_State* L)
+{
+    const auto& list = ws(L).syscallCatches();
+    lua_createtable(L, int(list.size()), 0);
+    int i = 1;
+    for (const SyscallCatch& c : list) {
+        lua_createtable(L, 0, 3);
+        lua_pushstring(L, c.nr < 0 ? "*" : syscallName(c.nr).c_str());
+        lua_setfield(L, -2, "name");
+        lua_pushinteger(L, c.nr);
+        lua_setfield(L, -2, "nr");
+        lua_pushboolean(L, c.stop);
+        lua_setfield(L, -2, "stop");
+        lua_rawseti(L, -2, i++);
+    }
+    return 1;
+}
 // dbg.runToUnpacked() : reprend jusqu'au point d'entrée du programme décompressé en mémoire (UPX…).
 int l_dbgRunToUnpacked(lua_State* L) { attachedDebugger(L).runToUnpacked(); return 0; }
 int l_dbgDetach(lua_State* L)
@@ -624,6 +678,8 @@ int l_help(lua_State* L)
         "            dbg.traceSlice(i[, {backward, address, size, addresses}]) → indices des instructions qui dépendent de l'entrée i",
         "            dbg.stealth([actif]) → état : cache le débogueur (ptrace(TRACEME), TracerPid)",
         "            dbg.runToUnpacked() : jusqu'au point d'entrée du programme décompressé en mémoire (UPX…)",
+        "            dbg.catchSyscall(nom | numéro | \"*\"[, arrêter]), dbg.uncatchSyscall([nom]), dbg.syscallCatches()",
+        "            dbg.onSyscall(function(appel, regs) … return true pour continuer end) ; appel : {name, nr, exit, text, thread}",
         "Analyse     functions([a]), xrefs(a), fieldUses(décalage[, a])",
         "Minuteurs   id = every(ms, fonction), stopTimer(id)",
         "Divers      print(…), log(texte) → Journal, help()",
@@ -644,6 +700,19 @@ int l_dbgOnBreak(lua_State* L)
         lua_pushvalue(L, 1);
     }
     lua_setfield(L, LUA_REGISTRYINDEX, "dollydbg.onBreak");
+    return 0;
+}
+
+// dbg.onSyscall(fonction | nil) : appelée à chaque arrêt sur un appel système surveillé.
+int l_dbgOnSyscall(lua_State* L)
+{
+    if (lua_isnoneornil(L, 1)) {
+        lua_pushnil(L);
+    } else {
+        luaL_checktype(L, 1, LUA_TFUNCTION);
+        lua_pushvalue(L, 1);
+    }
+    lua_setfield(L, LUA_REGISTRYINDEX, "dollydbg.onSyscall");
     return 0;
 }
 
@@ -724,18 +793,33 @@ LuaEngine::LuaEngine(Workspace& ws, QObject* parent) : QObject(parent), ws_(ws)
 {
     open();
     // Arrêt sur point d'arrêt : appelle dbg.onBreak(regs) ; vrai en retour = reprendre aussitôt.
+    // Arrêt sur appel système : dbg.onSyscall(appel, regs), même convention.
     ws_.setBreakHandler(this, [this](const StopEvent& ev) {
         if (!L_) return false;
-        lua_getfield(L_, LUA_REGISTRYINDEX, "dollydbg.onBreak");
+        const bool sys = ev.reason == StopReason::Syscall;
+        lua_getfield(L_, LUA_REGISTRYINDEX, sys ? "dollydbg.onSyscall" : "dollydbg.onBreak");
         if (!lua_isfunction(L_, -1)) {
             lua_pop(L_, 1);
             return false;
+        }
+        if (sys) {
+            lua_createtable(L_, 0, 5);
+            lua_pushstring(L_, syscallName(long(ev.syscall)).c_str());
+            lua_setfield(L_, -2, "name");
+            lua_pushinteger(L_, ev.syscall);
+            lua_setfield(L_, -2, "nr");
+            lua_pushboolean(L_, ev.syscallExit);
+            lua_setfield(L_, -2, "exit");
+            lua_pushstring(L_, ev.message.c_str());
+            lua_setfield(L_, -2, "text");
+            lua_pushinteger(L_, ev.threadId);
+            lua_setfield(L_, -2, "thread");
         }
         auto r = ws_.debugger() ? ws_.debugger()->registers(ev.threadId) : std::nullopt;
         if (r) pushRegisters(L_, *r);
         else lua_pushnil(L_);
         bool cont = false;
-        if (protectedCall(L_, *this, 1, 1)) {
+        if (protectedCall(L_, *this, sys ? 2 : 1, 1)) {
             cont = lua_toboolean(L_, -1);
             lua_pop(L_, 1);
         }
@@ -819,6 +903,10 @@ void LuaEngine::open()
         {"traceSlice", l_dbgTraceSlice},
         {"setRegister", l_dbgSetRegister},
         {"onBreak", l_dbgOnBreak},
+        {"catchSyscall", l_dbgCatchSyscall},
+        {"uncatchSyscall", l_dbgUncatchSyscall},
+        {"syscallCatches", l_dbgSyscallCatches},
+        {"onSyscall", l_dbgOnSyscall},
         {nullptr, nullptr},
     };
     luaL_newlib(L_, dbg);

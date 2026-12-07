@@ -148,9 +148,14 @@ suit. Classé par ordre d'utilité.
 - [x] **Option « Cacher le débogueur »** (menu Débogueur, `dbg.stealth()` en Lua, réglage enregistré), avec les
       corrections signalées au Journal. Tests : `examples/stealthprobe.cpp` dans `core_test` ; le contrôle de
       dollytest04 (`ad::token()` + `cm4::check`) accepte `07A5-D4A2` sous le débogueur.
-- [ ] **Arrêt sur appel système** pour l'utilisateur (équivalent de `catch syscall`) : s'arrêter ou journaliser
-      à l'entrée et à la sortie d'appels choisis, avec arguments et valeur de retour. Le suivi existe dans le
-      moteur ; restent le motif d'arrêt, la liste des appels, l'interface et Lua.
+- [x] **Arrêt sur appel système** (équivalent de `catch syscall`, menu Débogueur › Appels système…) : pour des
+      appels choisis ou pour tous, arrêt à l'entrée puis à la sortie (`StopReason::Syscall`), ou ligne au
+      journal `openat(AT_FDCWD, "/proc/self/status", 0x0, 0) = 3`. Noms des 385 appels x86-64, arguments
+      décodés pour les plus courants (`syscalls.cpp`). Lua : `dbg.catchSyscall`, `dbg.uncatchSyscall`,
+      `dbg.syscallCatches`, `dbg.onSyscall(function(appel, regs) … end)`. Test : `core_test` sur stealthprobe.
+- [ ] **Appels système, suite** : programmes 32 bits (`int 0x80`, table i386), filtre du noyau (seccomp) pour
+      ne pas arrêter le programme à chaque appel non surveillé, décodage des drapeaux (`O_RDONLY`, `PROT_*`),
+      liste enregistrée d'une session à l'autre.
 - [ ] **Contrôles de temps** : `prctl(PR_SET_TSC, PR_TSC_SIGSEGV)` via `remoteSyscall` pour émuler `rdtsc` ;
       pour `clock_gettime` (vDSO, pas d'appel système), retirer `AT_SYSINFO_EHDR` au lancement puis retrancher
       le temps passé à l'arrêt ou en pas à pas. Attention : les échéances absolues (`futex`, `clock_nanosleep`,
@@ -216,7 +221,7 @@ suit. Classé par ordre d'utilité.
 ### 4. Lua
 
 - [x] `dbg.stealth()`, `dbg.runToUnpacked()`, `dumpModule()`, `dbg.trace()`, `dbg.traceLog()`.
-- [ ] **API manquantes** : régions mémoire, appels système, points d'arrêt sur les données, fin de script
+- [ ] **API manquantes** : régions mémoire, points d'arrêt sur les données, fin de script
       (`quit()`), exécution sans interface. But : scripter un niveau entier.
 
 ### 5. Analyse, moins prioritaire

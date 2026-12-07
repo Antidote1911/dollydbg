@@ -56,7 +56,8 @@ struct Breakpoint {
 // NewProcess : le programme lancé a créé le processus qui exécute réellement le .exe (Wine, programme
 // 32 bits) ; la session le suit désormais (threadId : son PID). Le processus doit être rouvert avec ce PID,
 // puis runToEntry() rappelé pour s'arrêter au point d'entrée du .exe.
-enum class StopReason : uint8_t { Breakpoint, Step, Pause, Trace, Exited, Detached, Signal, NewProcess };
+// Syscall : arrêt à l'entrée ou à la sortie d'un appel système choisi (setSyscallCatches).
+enum class StopReason : uint8_t { Breakpoint, Step, Pause, Trace, Exited, Detached, Signal, NewProcess, Syscall };
 
 struct StopEvent {
     StopReason reason = StopReason::Pause;
@@ -65,6 +66,8 @@ struct StopEvent {
     int breakpoint = 0;   // identifiant du point d'arrêt atteint
     uint32_t signal = 0;  // Signal : numéro du signal (Linux) ou code d'exception (Windows)
     uint64_t faultAddress = 0; // Signal : adresse fautive (accès mémoire), si connue
+    int64_t syscall = -1;      // Syscall : numéro de l'appel
+    bool syscallExit = false;  // Syscall : arrêt à la sortie de l'appel (sinon à l'entrée)
     std::string message;
 };
 
@@ -80,6 +83,13 @@ struct SignalInfo {
     const char* name = "";   // SIGSEGV, EXCEPTION_ACCESS_VIOLATION…
     const char* description = "";
     SignalPolicy defaults;
+};
+
+// Arrêt sur appel système (Linux x86-64), équivalent de « catch syscall ».
+struct SyscallCatch {
+    long nr = -1;     // numéro de l'appel (cm::syscallNumber) ; -1 : tous les appels
+    bool stop = true; // vrai : le programme s'arrête à l'entrée puis à la sortie de l'appel ;
+                      // faux : une ligne « nom(arguments) = résultat » au journal, sans arrêt
 };
 
 struct TraceEntry {
@@ -173,6 +183,13 @@ public:
     // en cours de session. Sans effet sous Windows.
     void setStealth(bool on);
     bool stealth() const;
+
+    // Appels système à surveiller (Linux, programmes 64 bits). Un appel nommé l'emporte sur « tous » (nr == -1).
+    // Arrêt : StopReason::Syscall à l'entrée (arguments dans rdi, rsi, rdx, r10, r8, r9 ; rip suit l'instruction
+    // syscall) puis à la sortie (résultat dans rax) ; StopEvent::message décrit l'appel. Journal : une ligne à
+    // la sortie de l'appel (à l'entrée pour exit et exit_group). Réglable à tout moment. Sans effet sous Windows.
+    void setSyscallCatches(std::vector<SyscallCatch> catches);
+    std::vector<SyscallCatch> syscallCatches() const;
 
     // Programme qui se décompresse en mémoire (UPX…), Linux : reprend l'exécution et s'arrête au point d'entrée
     // du programme d'origine, dès que son image ELF apparaît (module « nom.mem »). Sans effet sous Windows.

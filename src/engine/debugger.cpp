@@ -5,6 +5,7 @@
 #include "i18n.hpp"
 #include "process.hpp"
 #include "process_impl.hpp"
+#include "syscalls.hpp"
 #include "types.hpp"
 
 #include <algorithm>
@@ -215,6 +216,10 @@ struct DebugSession::Impl {
     bool workerAlive = false; // sous qMtx
     std::atomic<bool> isAttached{false}, isStopped{false};
     std::atomic<bool> stealth{false}; // mode furtif (setStealth)
+    std::atomic<bool> catching{false}; // des appels système sont surveillés (setSyscallCatches)
+    std::vector<SyscallCatch> catches; // sous mtx
+    // Les threads avancent d'appel système en appel système (PTRACE_SYSCALL).
+    bool followSyscalls() const { return stealth || catching; }
     int unpackBp = 0;                 // point d'arrêt interne de runToUnpacked() (0 : aucun), sous mtx
 
     // Partagé avec les autres fils (lectures masquées, interface) : sous mtx.
@@ -268,6 +273,18 @@ struct DebugSession::Impl {
     bool armUnpackedEntry();            // vrai si l'image existe et que le point d'arrêt est posé
     int idlePolls = 0;                  // tours de boucle sans événement (attente courte tant qu'il est petit)
     bool onSyscallStop(pid_t tid);      // vrai en sortie d'appel système
+    void fixSyscallExit(pid_t tid);     // mode furtif, décompression : corrections en sortie d'appel
+    // Appels surveillés : arrêt demandé par le dernier onSyscallStop() (message vide : aucun).
+    struct SysStop {
+        std::string message;
+        long nr = -1;
+        bool exit = false;
+    } sysStop;
+    const SyscallCatch* catchFor(long nr) const; // sous mtx
+    void catchSyscallEntry(pid_t tid, long nr, const std::array<uint64_t, 6>& args);
+    void catchSyscallExit(pid_t tid);
+    void logSysStop();                  // l'arrêt demandé n'aura pas lieu : il va au journal
+    void followSyscallsChanged(bool was);
     void hideTracerPid(pid_t tid, user_regs_struct& r);
     bool atSyscallInsn(uint64_t rip) const;
     void finishSyscallStep(pid_t tid);  // sortie de l'appel système d'un pas (LThread::sysStep)
@@ -352,7 +369,7 @@ struct DebugSession::Impl {
                 // Mode furtif : même cadence tant que les appels système s'enchaînent, puis attente normale.
 #ifndef _WIN32
                 idlePolls = busy ? 0 : std::min(idlePolls + 1, 1000);
-                const bool quick = !peWatch.empty() || unpackWatch || (stealth && idlePolls < 200);
+                const bool quick = !peWatch.empty() || unpackWatch || (followSyscalls() && idlePolls < 200);
 #else
                 const bool quick = !peWatch.empty();
 #endif
@@ -465,7 +482,8 @@ struct DebugSession::Impl {
 
     // ---------------------------------------------------------------- arrêts
 
-    void report(StopReason reason, uint32_t tid, int bp, std::string message = {}, uint32_t signal = 0, uint64_t fault = 0)
+    void report(StopReason reason, uint32_t tid, int bp, std::string message = {}, uint32_t signal = 0, uint64_t fault = 0,
+                int64_t sysNr = -1, bool sysExit = false)
     {
         clearTemps();
         mode = Mode::None;
@@ -479,6 +497,8 @@ struct DebugSession::Impl {
         e.breakpoint = bp;
         e.signal = signal;
         e.faultAddress = fault;
+        e.syscall = sysNr;
+        e.syscallExit = sysExit;
         e.message = std::move(message);
         std::function<void(const StopEvent&)> l;
         {
@@ -777,8 +797,10 @@ struct DebugSession::Impl {
         bool rfOnResume = false;   // repartir sans redéclencher le point d'arrêt matériel d'exécution
         uint64_t reinsertAt = 0;   // int3 retiré le temps d'un pas
         bool pendingStep = false;  // pas terminé pendant un arrêt général : à traiter à la reprise
-        bool inSyscall = false;    // mode furtif : arrêté ou reparti depuis une entrée d'appel système
-        bool sysStep = false;      // mode furtif : pas sur un appel système, mené par PTRACE_SYSCALL
+        bool inSyscall = false;    // appels suivis : arrêté ou reparti depuis une entrée d'appel système
+        bool sysStep = false;      // appels suivis : pas sur un appel système, mené par PTRACE_SYSCALL
+        long sysNr = -1;           // appel surveillé en cours (catchSyscallEntry)
+        std::string sysText;       // « nom(arguments) » relevé à son entrée
     };
     std::map<pid_t, LThread> threads;
     bool silentWasStopped = false;
@@ -1153,18 +1175,34 @@ SignalPolicy DebugSession::signalPolicy(uint32_t code) const { return d->policyF
 
 void DebugSession::setStealth(bool on)
 {
+    const bool was = d->followSyscalls();
     if (d->stealth.exchange(on) == on) return;
 #ifndef _WIN32
-    // En cours d'exécution : arrêt invisible, pour que les threads repartent avec la bonne requête ptrace.
-    d->post([this] {
-        if (!d->isAttached) return;
-        for (auto& [tid, t] : d->threads) t.inSyscall = false;
-        if (!d->isStopped) {
-            d->silentStop();
-            d->silentResume();
-        }
-    });
+    d->post([this, was] { d->followSyscallsChanged(was); });
+#else
+    (void)was;
 #endif
+}
+
+void DebugSession::setSyscallCatches(std::vector<SyscallCatch> catches)
+{
+    const bool was = d->followSyscalls();
+    {
+        std::lock_guard lock(d->mtx);
+        d->catching = !catches.empty();
+        d->catches = std::move(catches);
+    }
+#ifndef _WIN32
+    d->post([this, was] { d->followSyscallsChanged(was); });
+#else
+    (void)was;
+#endif
+}
+
+std::vector<SyscallCatch> DebugSession::syscallCatches() const
+{
+    std::lock_guard lock(d->mtx);
+    return d->catches;
 }
 
 bool DebugSession::stealth() const { return d->stealth; }
@@ -1592,7 +1630,7 @@ bool DebugSession::Impl::armPeEntry()
 
 __ptrace_request DebugSession::Impl::resumeRequest() const
 {
-    return peWatch.empty() && !stealth && !unpackWatch ? PTRACE_CONT : PTRACE_SYSCALL;
+    return peWatch.empty() && !followSyscalls() && !unpackWatch ? PTRACE_CONT : PTRACE_SYSCALL;
 }
 
 // ---------------------------------------------------------------- mode furtif
@@ -1618,15 +1656,114 @@ bool DebugSession::Impl::onSyscallStop(pid_t tid)
     __ptrace_syscall_info info{};
     if (::ptrace(PTRACE_GET_SYSCALL_INFO, tid, reinterpret_cast<void*>(sizeof info), &info) <= 0) return false;
     auto it = threads.find(tid);
+    sysStop = {};
     if (info.op == PTRACE_SYSCALL_INFO_ENTRY) {
-        if (it != threads.end()) it->second.inSyscall = true;
+        if (it != threads.end()) {
+            it->second.inSyscall = true;
+            it->second.sysNr = -1;
+            it->second.sysText.clear();
+        }
+        if (catching && info.arch == AUDIT_ARCH_X86_64) {
+            std::array<uint64_t, 6> args{};
+            for (size_t i = 0; i < 6; ++i) args[i] = info.entry.args[i];
+            catchSyscallEntry(tid, static_cast<long>(info.entry.nr), args);
+        }
         return false;
     }
     if (info.op != PTRACE_SYSCALL_INFO_EXIT) return false;
     if (it != threads.end()) it->second.inSyscall = false;
-    if ((!stealth && !unpackWatch) || info.arch != AUDIT_ARCH_X86_64) return true;
+    if (info.arch != AUDIT_ARCH_X86_64) return true;
+    if (stealth || unpackWatch) fixSyscallExit(tid);
+    if (catching) catchSyscallExit(tid);
+    return true;
+}
+
+// Changement de la façon dont les threads repartent (PTRACE_CONT ou PTRACE_SYSCALL). En cours d'exécution : arrêt
+// invisible, pour qu'ils repartent avec la bonne requête ptrace.
+void DebugSession::Impl::followSyscallsChanged(bool was)
+{
+    if (!isAttached || followSyscalls() == was) return;
+    if (!followSyscalls())
+        for (auto& [tid, t] : threads) t.inSyscall = false; // plus d'arrêt en sortie d'appel pour le remettre à zéro
+    if (!isStopped) {
+        silentStop();
+        silentResume();
+    }
+}
+
+const SyscallCatch* DebugSession::Impl::catchFor(long nr) const
+{
+    const SyscallCatch* all = nullptr;
+    for (const SyscallCatch& c : catches) {
+        if (c.nr == nr) return &c;
+        if (c.nr < 0) all = &c;
+    }
+    return all;
+}
+
+void DebugSession::Impl::logSysStop()
+{
+    if (!sysStop.message.empty()) stealthLog(sysStop.message);
+    sysStop = {};
+}
+
+void DebugSession::Impl::catchSyscallEntry(pid_t tid, long nr, const std::array<uint64_t, 6>& args)
+{
+    bool stop = false;
+    {
+        std::lock_guard lock(mtx);
+        const SyscallCatch* c = catchFor(nr);
+        if (!c) return;
+        stop = c->stop;
+    }
+    const std::string text = formatSyscall(nr, args, [this](uint64_t a, size_t max, std::string& out) {
+        out.assign(max, '\0');
+        // Lecture par morceaux : la chaîne peut finir juste avant une page illisible.
+        size_t got = 0;
+        while (got < max) {
+            const size_t n = std::min<size_t>(max - got, 0x1000 - ((a + got) & 0xFFF));
+            const size_t r = proc.readRaw(a + got, out.data() + got, n);
+            got += r;
+            if (r != n || std::memchr(out.data() + got - r, 0, r)) break;
+        }
+        out.resize(got);
+        if (const size_t z = out.find('\0'); z != std::string::npos) out.resize(z);
+        return got != 0;
+    });
+    if (auto it = threads.find(tid); it != threads.end()) {
+        it->second.sysNr = nr;
+        it->second.sysText = text;
+    }
+    const std::string where = " (thread " + std::to_string(tid) + ")";
+    if (stop) sysStop = {std::string(T("Appel système : ")) + text + where, nr, false};
+    else if (nr == SYS_exit || nr == SYS_exit_group) stealthLog(std::string(T("Appel système : ")) + text + where);
+}
+
+void DebugSession::Impl::catchSyscallExit(pid_t tid)
+{
     user_regs_struct r{};
-    if (::ptrace(PTRACE_GETREGS, tid, nullptr, &r) != 0) return true;
+    if (::ptrace(PTRACE_GETREGS, tid, nullptr, &r) != 0) return;
+    const long nr = static_cast<long>(r.orig_rax);
+    bool stop = false;
+    {
+        std::lock_guard lock(mtx);
+        const SyscallCatch* c = catchFor(nr);
+        if (!c) return;
+        stop = c->stop;
+    }
+    std::string text;
+    if (auto it = threads.find(tid); it != threads.end() && it->second.sysNr == nr) text = std::exchange(it->second.sysText, {});
+    // Surveillance posée pendant l'appel : arguments relus dans les registres, que le noyau conserve.
+    if (text.empty()) text = formatSyscall(nr, {r.rdi, r.rsi, r.rdx, r.r10, r.r8, r.r9});
+    text += " = " + formatSyscallResult(r.rax) + " (thread " + std::to_string(tid) + ")";
+    if (stop) sysStop = {std::string(T("Retour de l'appel système : ")) + text, nr, true};
+    else stealthLog(std::string(T("Appel système : ")) + text);
+}
+
+void DebugSession::Impl::fixSyscallExit(pid_t tid)
+{
+    user_regs_struct r{};
+    if (::ptrace(PTRACE_GETREGS, tid, nullptr, &r) != 0) return;
     const long long nr = static_cast<long long>(r.orig_rax), ret = static_cast<long long>(r.rax);
     if (unpackWatch) {
         if (nr == SYS_mmap || nr == SYS_mprotect || nr == SYS_munmap) unpackCheck = true;
@@ -1635,7 +1772,7 @@ bool DebugSession::Impl::onSyscallStop(pid_t tid)
             stealthLog(T("Aucun programme décompressé en mémoire n'a été trouvé : le programme continue."));
         }
     }
-    if (!stealth) return true;
+    if (!stealth) return;
     if (nr == SYS_ptrace && r.rdi == PTRACE_TRACEME) {
         // Sans débogueur, le premier appel réussit et les suivants échouent (déjà suivi par le parent).
         const long long want = traceMeDone ? -EPERM : 0;
@@ -1649,7 +1786,6 @@ bool DebugSession::Impl::onSyscallStop(pid_t tid)
     } else if ((nr == SYS_read || nr == SYS_pread64) && ret > 0 && ret <= (1 << 16)) {
         hideTracerPid(tid, r);
     }
-    return true;
 }
 
 // Sortie de read() : si le fichier lu est /proc/<pid>/status, la ligne TracerPid est réécrite. Elle vaut 0,
@@ -2067,6 +2203,7 @@ void DebugSession::Impl::onStoppedWhileStopping(pid_t tid, int st)
             finishSyscallStep(tid);
             t.pendingStep = mode != Mode::None && static_cast<uint32_t>(tid) == stepTid;
         }
+        logSysStop(); // un autre arrêt est en cours : l'appel surveillé est seulement noté
         return;
     }
     if (ev != 0) return; // événement : pas de signal
@@ -2175,8 +2312,8 @@ void DebugSession::Impl::stepOverSoftware(pid_t tid)
     const uint64_t at = r.rip;
     auto& t = threads[tid];
     liftSw(at);
-    // Mode furtif, int3 posé sur un syscall : l'appel est suivi jusqu'à sa sortie pour être corrigé.
-    const bool viaSyscall = stealth && atSyscallInsn(at);
+    // Appels suivis, int3 posé sur un syscall : l'appel est suivi jusqu'à sa sortie pour être corrigé ou noté.
+    const bool viaSyscall = followSyscalls() && atSyscallInsn(at);
     for (int tries = 0; tries < 100; ++tries) {
         if (::ptrace(viaSyscall ? PTRACE_SYSCALL : PTRACE_SINGLESTEP, tid, nullptr, nullptr) != 0) break;
         int st = 0;
@@ -2189,7 +2326,9 @@ void DebugSession::Impl::stepOverSoftware(pid_t tid)
         if (!WIFSTOPPED(st)) break;
         const int sig = WSTOPSIG(st), ev = st >> 16;
         if (sig == (SIGTRAP | 0x80)) {
-            if (onSyscallStop(tid)) break; // sortie de l'appel : pas fait
+            const bool done = onSyscallStop(tid);
+            logSysStop();
+            if (done) break; // sortie de l'appel : pas fait
             continue;
         }
         if (ev == 0 && sig == SIGTRAP) break; // pas fait
@@ -2233,7 +2372,7 @@ void DebugSession::Impl::resumeAll(uint32_t except)
         if (static_cast<uint32_t>(tid) == except || it->second.stepping) continue;
         user_regs_struct r{};
         ::ptrace(PTRACE_GETREGS, tid, nullptr, &r);
-        if (it->second.inSyscall && stealth) {
+        if (it->second.inSyscall && followSyscalls()) {
             // Arrêté à l'entrée d'un appel système : il repart pour en sortir (l'instruction à rip suit l'appel).
         } else if (swAt(r.rip)) {
             stepOverSoftware(tid); // les autres threads sont encore arrêtés : rien ne passe à côté
@@ -2295,9 +2434,9 @@ void DebugSession::Impl::issueStep(uint32_t utid, bool overCalls)
         continueThread(utid);
         return;
     }
-    // Mode furtif : un pas sur un appel système (ou depuis son entrée) est mené par PTRACE_SYSCALL jusqu'à la
+    // Appels suivis : un pas sur un appel système (ou depuis son entrée) est mené par PTRACE_SYSCALL jusqu'à la
     // sortie de l'appel ; PTRACE_SINGLESTEP ne passerait pas par onSyscallStop().
-    const bool viaSyscall = stealth && (t.inSyscall || atSyscallInsn(r.rip));
+    const bool viaSyscall = followSyscalls() && (t.inSyscall || atSyscallInsn(r.rip));
     if (swAt(r.rip) && !(viaSyscall && t.inSyscall)) {
         liftSw(r.rip);
         t.reinsertAt = r.rip;
@@ -2446,6 +2585,7 @@ bool DebugSession::Impl::pollEvent()
         auto it = threads.find(w);
         if (it == threads.end() || !it->second.stopped || isStopped) return true;
         const bool sysExit = onSyscallStop(w);
+        const SysStop caught = std::exchange(sysStop, {}); // relevé tout de suite : d'autres arrêts peuvent suivre
         if (unpackCheck) {
             unpackCheck = false;
             armUnpackedEntry();
@@ -2455,14 +2595,24 @@ bool DebugSession::Impl::pollEvent()
         }
         if (sysExit && it->second.sysStep) {
             finishSyscallStep(w);
-            if (mode == Mode::None || static_cast<uint32_t>(w) != stepTid) { // pas abandonné entre-temps
-                continueThread(static_cast<uint32_t>(w));
+            if (mode != Mode::None && static_cast<uint32_t>(w) == stepTid) { // sinon : pas abandonné entre-temps
+                // Le pas s'arrête de toute façon ici (ou la trace continue) : l'appel surveillé est noté.
+                if (!caught.message.empty()) stealthLog(caught.message);
+                user_regs_struct r{};
+                ::ptrace(PTRACE_GETREGS, w, nullptr, &r);
+                stepped(static_cast<uint32_t>(w), toRegs(r));
                 return true;
             }
-            user_regs_struct r{};
-            ::ptrace(PTRACE_GETREGS, w, nullptr, &r);
-            stepped(static_cast<uint32_t>(w), toRegs(r));
-            return true;
+        }
+        if (!caught.message.empty()) {
+            if (mode == Mode::Trace) {
+                stealthLog(caught.message); // une trace n'est pas interrompue
+            } else {
+                mode = Mode::None;
+                stopAll();
+                report(StopReason::Syscall, static_cast<uint32_t>(w), 0, caught.message, 0, 0, caught.nr, caught.exit);
+                return true;
+            }
         }
         continueThread(static_cast<uint32_t>(w));
         return true;

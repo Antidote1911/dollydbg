@@ -12,6 +12,7 @@
 #include "process.hpp"
 #include "processdialog.h"
 #include "signalsdialog.h"
+#include "syscallsdialog.h"
 #include "symbols.hpp"
 #include "pdb.hpp"
 #include "pluginloader.h"
@@ -161,7 +162,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), ws_(new Workspace
             dlg->show();
         }
         if (e.reason == StopReason::Breakpoint || e.reason == StopReason::Step || e.reason == StopReason::Pause ||
-            e.reason == StopReason::Signal) {
+            e.reason == StopReason::Signal || e.reason == StopReason::Syscall) {
             // Graphe affiché : il reste devant (il suit l'instruction courante), sinon le CPU est montré.
             ads::CDockWidget* graph = dock("graph");
             if (!(graph && !graph->isClosed() && graph->isCurrentTab() && graph->widget()->isVisible())) showDock("cpu");
@@ -295,6 +296,13 @@ void MainWindow::createActions()
     stealth->setStatusTip(tr("Mode furtif : ptrace(PTRACE_TRACEME) réussit et TracerPid vaut 0 pour le programme débogué."));
     stealth->setToolTip(stealth->statusTip());
     connect(stealth, &QAction::toggled, this, [this](bool on) { ws_->setStealth(on); });
+    auto* sysAct = dbgMenu->addAction(tr("Appels système…"));
+    sysAct->setStatusTip(tr("Arrêter le programme ou écrire au journal quand il fait certains appels système (open, ptrace, mprotect…)."));
+    sysAct->setToolTip(sysAct->statusTip());
+    connect(sysAct, &QAction::triggered, this, [this] {
+        SyscallsDialog dlg(ws_->syscallCatches(), this);
+        if (dlg.exec() == QDialog::Accepted) ws_->setSyscallCatches(dlg.catches());
+    });
 #endif
 
     auto* anMenu = menuBar()->addMenu(tr("A&nalyse"));
@@ -968,6 +976,7 @@ void MainWindow::updateActions()
         if (auto e = ws_->debugger()->lastStop())
             why = e->reason == StopReason::Breakpoint ? tr("point d'arrêt") : e->reason == StopReason::Step ? tr("pas")
                 : e->reason == StopReason::Trace      ? tr("trace terminée")
+                : e->reason == StopReason::Syscall    ? (e->syscallExit ? tr("retour d'appel système") : tr("appel système"))
                 : e->reason == StopReason::Signal
                     ? QStringLiteral("<span style='color:%1'>%2</span>")
                           .arg(theme::Bad.name(), QString::fromStdString(DebugSession::signalName(e->signal)).section(QStringLiteral(" — "), 0, 0))
