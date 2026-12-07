@@ -326,6 +326,7 @@ struct DebugSession::Impl {
     void noteResume(pid_t tid);
     int64_t threadCpuNs(pid_t tid) const;
     void hideTracerPid(pid_t tid, user_regs_struct& r);
+    void hideParentName(pid_t tid, user_regs_struct& r); // /proc/<débogueur>/comm, cmdline, status, exe
     bool atSyscallInsn(uint64_t rip) const;
     void finishSyscallStep(pid_t tid);  // sortie de l'appel système d'un pas (LThread::sysStep)
     void stealthLog(const std::string& message) const;
@@ -2065,6 +2066,56 @@ void DebugSession::Impl::fixSyscallExit(pid_t tid)
                    std::to_string(want));
     } else if ((nr == SYS_read || nr == SYS_pread64) && ret > 0 && ret <= (1 << 16)) {
         hideTracerPid(tid, r);
+        hideParentName(tid, r);
+    } else if ((nr == SYS_readlink || nr == SYS_readlinkat) && ret > 0) {
+        hideParentName(tid, r);
+    }
+}
+
+// Le parent d'un programme lancé est le débogueur : son nom le trahit. Ce que le programme lit de
+// /proc/<débogueur>/comm, cmdline, status (ligne Name) et exe devient ce qu'il lirait lancé depuis un terminal :
+// l'interpréteur de commandes de l'utilisateur ($SHELL, sinon bash).
+void DebugSession::Impl::hideParentName(pid_t tid, user_regs_struct& r)
+{
+    const char* env = std::getenv("SHELL");
+    const std::string shell = env && *env == '/' ? env : "/usr/bin/bash";
+    const std::string name = shell.substr(shell.rfind('/') + 1).substr(0, 15);
+    const std::string me = "/proc/" + std::to_string(::getpid()) + "/";
+    const long long nr = static_cast<long long>(r.orig_rax);
+    auto give = [&](uint64_t buffer, uint64_t capacity, std::string data, const std::string& what) {
+        if (data.size() > capacity) data.resize(capacity);
+        if (!proc.writeRaw(buffer, data.data(), data.size())) return;
+        r.rax = data.size();
+        ::ptrace(PTRACE_SETREGS, tid, nullptr, &r);
+        stealthLog(std::string(T("Mode furtif : nom du débogueur masqué dans ")) + what);
+    };
+    if (nr == SYS_readlink || nr == SYS_readlinkat) {
+        // readlink(chemin, tampon, taille) ; readlinkat(dossier, chemin, tampon, taille).
+        const bool at = nr == SYS_readlinkat;
+        char path[64] = {};
+        if (proc.readRaw(at ? r.rsi : r.rdi, path, sizeof path - 1) == 0) return;
+        if (std::string(path) != me + "exe") return;
+        give(at ? r.rdx : r.rsi, at ? r.r10 : r.rdx, shell, path);
+        return;
+    }
+    char link[96] = {};
+    const std::string fd = "/proc/" + std::to_string(tid) + "/fd/" + std::to_string(static_cast<int>(r.rdi));
+    const ssize_t ln = ::readlink(fd.c_str(), link, sizeof link - 1);
+    if (ln <= 0) return;
+    const std::string target(link, static_cast<size_t>(ln));
+    if (target.rfind(me, 0) != 0) return;
+    const std::string file = target.substr(me.size());
+    std::string data(static_cast<size_t>(r.rax), '\0');
+    if (proc.readRaw(r.rsi, data.data(), data.size()) != data.size()) return;
+    if (file == "comm") {
+        if (data != name + "\n") give(r.rsi, r.rdx, name + "\n", target);
+    } else if (file == "cmdline") {
+        if (data != name + std::string(1, '\0')) give(r.rsi, r.rdx, name + std::string(1, '\0'), target);
+    } else if (file == "status" && data.rfind("Name:\t", 0) == 0) {
+        const size_t eol = data.find('\n');
+        if (eol == std::string::npos || data.compare(6, eol - 6, name) == 0) return;
+        data.replace(6, eol - 6, name);
+        give(r.rsi, r.rdx, data, target);
     }
 }
 

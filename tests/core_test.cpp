@@ -1046,9 +1046,14 @@ int main(int argc, char** argv)
                 int st = 0;
                 ::waitpid(static_cast<pid_t>(tpid), &st, 0);
             }
-            const std::string ppid = " ppid=" + std::to_string(getpid());
+            // Parent vu par le programme : core_test sans le mode furtif, l'interpréteur de commandes avec.
+            const char* shellEnv = std::getenv("SHELL");
+            const std::string shellPath = shellEnv && *shellEnv == '/' ? shellEnv : "/usr/bin/bash";
+            const std::string shellName = shellPath.substr(shellPath.rfind('/') + 1);
+            const std::string ppid = " ppid=" + std::to_string(getpid()) + " parent=" + shellName + " exe=" + shellName;
             const std::string seen = probe(false, false); // débogueur visible : TracerPid est le fil qui trace
             CHECK(seen.find("tracerpid=") == 0 && seen.find("tracerpid=0 ") != 0 && seen.find(" traceme=-1 traceme2=-1") != std::string::npos);
+            CHECK(seen.find(" parent=core_test exe=core_test") != std::string::npos);
             const std::string hidden = "tracerpid=0 traceme=0 traceme2=-1 tracerpid2=" + std::to_string(getpid()) + ppid;
             CHECK(probe(true, false) == hidden);
             CHECK(probe(true, true) == hidden); // pas à pas sur les appels système : mêmes corrections

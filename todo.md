@@ -169,9 +169,11 @@ suit. Classé par ordre d'utilité.
 - [ ] **Temps caché, suite** : processus auquel on s'attache (vDSO déjà utilisé), programmes 32 bits, Wine ;
       une paire de `rdtsc` consécutifs coûte encore ~20 000 tops ; l'horloge fait un bond au détachement ;
       `futex_waitv`, dates des fichiers (`stat`), `/proc/uptime`.
-- [ ] **Autres indices** : nom du processus parent (`/proc/<ppid>/comm` vaut « dollydbg » pour un programme
-      lancé), lecture par `readv` / `mmap` de `/proc/self/status`, `int3` et sommes de contrôle du code,
-      programmes 32 bits, équivalent Windows (`IsDebuggerPresent`, `NtQueryInformationProcess`).
+- [x] **Nom du parent** : en mode furtif, ce que le programme lit de `/proc/<débogueur>/comm`, `cmdline`,
+      `status` (ligne Name) et `exe` (readlink) devient l'interpréteur de commandes de l'utilisateur (`$SHELL`),
+      comme s'il était lancé depuis un terminal. Test : stealthprobe (`parent=zsh` au lieu de `core_test`).
+- [ ] **Autres indices** : lecture par `readv` / `mmap` de `/proc/self/status`, `int3` et sommes de contrôle
+      du code, programmes 32 bits, équivalent Windows (`IsDebuggerPresent`, `NtQueryInformationProcess`).
 
 ### 2. Décompression manuelle (dollytest05)
 

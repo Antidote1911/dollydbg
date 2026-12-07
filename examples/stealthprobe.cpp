@@ -6,6 +6,8 @@
 //   traceme2=R   résultat du second : -1 dans tous les cas
 //   tracerpid2=N TracerPid relu ensuite : le PID du parent sans débogueur
 //   ppid=N       PID du parent
+//   parent=NOM   nom du parent, lu dans /proc/<ppid>/comm
+//   exe=NOM      son exécutable, par readlink de /proc/<ppid>/exe (nom de fichier seulement)
 // Avec $STEALTHPROBE_SIGNAL, s'envoie d'abord SIGUSR1 (le test s'y arrête pour tracer la suite pas à pas).
 #include <csignal>
 #include <cstdio>
@@ -28,6 +30,28 @@ static int tracerPid()
     return p ? std::atoi(p + 10) : -1;
 }
 
+static void parentName(char* comm, size_t csize, char* exe, size_t esize)
+{
+    char path[64];
+    std::snprintf(path, sizeof path, "/proc/%d/comm", static_cast<int>(::getppid()));
+    comm[0] = exe[0] = '\0';
+    const int fd = ::open(path, O_RDONLY);
+    if (fd >= 0) {
+        const ssize_t n = ::read(fd, comm, csize - 1);
+        ::close(fd);
+        comm[n > 0 ? n : 0] = '\0';
+        if (char* nl = std::strchr(comm, '\n')) *nl = '\0';
+    }
+    char link[256];
+    std::snprintf(path, sizeof path, "/proc/%d/exe", static_cast<int>(::getppid()));
+    const ssize_t n = ::readlink(path, link, sizeof link - 1);
+    if (n > 0) {
+        link[n] = '\0';
+        const char* base = std::strrchr(link, '/');
+        std::snprintf(exe, esize, "%s", base ? base + 1 : link);
+    }
+}
+
 int main()
 {
     if (std::getenv("STEALTHPROBE_SIGNAL")) std::raise(SIGUSR1);
@@ -38,7 +62,10 @@ int main()
     const char* out = std::getenv("STEALTHPROBE_OUT");
     std::FILE* f = out ? std::fopen(out, "w") : stdout;
     if (!f) return 2;
-    std::fprintf(f, "tracerpid=%d traceme=%ld traceme2=%ld tracerpid2=%d ppid=%d\n", tp, t1, t2, tp2, static_cast<int>(::getppid()));
+    char comm[64], exe[256];
+    parentName(comm, sizeof comm, exe, sizeof exe);
+    std::fprintf(f, "tracerpid=%d traceme=%ld traceme2=%ld tracerpid2=%d ppid=%d parent=%s exe=%s\n", tp, t1, t2, tp2,
+                 static_cast<int>(::getppid()), comm, exe);
     if (f != stdout) std::fclose(f);
     return 0;
 }

@@ -1483,3 +1483,4 @@
 {"Temps caché : vDSO introuvable dans le vecteur auxiliaire, les horloges ne seront pas corrigées.", "Hidden time: vDSO not found in the auxiliary vector, clocks will not be corrected."},
 {"Temps caché : horloges du programme corrigées (vDSO retiré), rdtsc émulée.", "Hidden time: program clocks corrected (vDSO removed), rdtsc emulated."},
 {"Temps caché : horloges du programme corrigées (vDSO retiré) ; rdtsc n'a pas pu être interceptée.", "Hidden time: program clocks corrected (vDSO removed); rdtsc could not be intercepted."},
+{"Mode furtif : nom du débogueur masqué dans ", "Stealth mode: debugger name hidden in "},
