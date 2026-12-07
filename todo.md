@@ -314,6 +314,9 @@ suit. Classé par ordre d'utilité.
 - [x] **Outil `hash_text`** (djb2, djb2-xor, sdbm, FNV-1, FNV-1a, CRC32 d'un texte) ; `disassemble` dit quelle
       variante le code utilise et dans quel registre ; notes placées en tête. dollytest03, serial d'ANTIDOTE :
       juste deux fois sur trois avant la passe de vérification (non remesuré depuis).
+- [x] **Test de la boucle de l'assistant** (autotest `--self-test`, sans Ollama) : un faux serveur local rejoue
+      une conversation : appel d'outil déclaré, appel écrit en JSON dans le texte, premier jet puis passe de
+      vérification, erreur du serveur (modèle absent).
 - [ ] **Assistant, suite** :
   - outils sur les types (structures DWARF) ;
   - banc d'essai : défis plus durs (plusieurs threads, tas corrompu, programme sans symboles), jugement
@@ -325,5 +328,5 @@ suit. Classé par ordre d'utilité.
     sans appeler d'outil ;
   - trace : le modèle ne peut pas l'enregistrer lui-même ;
   - outils qui agissent (point d'arrêt, pas, étiquette, commentaire), avec confirmation ;
-  - rendu Markdown de la réponse, réglage de la taille du contexte dans le panneau ;
-  - test automatique de la boucle d'appels d'outils avec un faux serveur.
+  - rendu Markdown de la réponse, réglage de la taille du contexte dans le panneau.
+

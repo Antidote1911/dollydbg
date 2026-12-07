@@ -1,4 +1,5 @@
 #include "mainwindow.h"
+#include "assistant.h"
 #include "debugger.hpp"
 #include "debuggerpanels.h"
 #include "disasmview.h"
@@ -9,6 +10,12 @@
 #include <DockWidget.h>
 
 #include <QAccessible>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QRegularExpression>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QAction>
 #include <QKeyEvent>
 #include <QLineEdit>
@@ -26,6 +33,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <memory>
 
 static bool testAppearance(MainWindow& window)
 {
@@ -252,6 +260,82 @@ static bool testAssistantPanel(MainWindow& window)
     return true;
 }
 
+// Boucle de l'assistant contre un faux serveur Ollama qui rejoue une conversation écrite d'avance : appel d'outil
+// déclaré, appel écrit en JSON dans le texte, premier jet puis passe de vérification, enfin erreur du serveur.
+static bool testAssistantLoop(MainWindow& window)
+{
+    auto* ws = window.findChild<Workspace*>();
+    if (!ws) return false;
+    auto line = [](const QJsonObject& message) {
+        return QJsonDocument(QJsonObject{{"message", message}, {"done", false}}).toJson(QJsonDocument::Compact) + '\n';
+    };
+    auto say = [&](const QString& text) { return line(QJsonObject{{"role", "assistant"}, {"content", text}}); };
+    const QByteArray done = "{\"done\":true}\n";
+    const QList<QByteArray> script = {
+        line(QJsonObject{{"role", "assistant"}, {"content", ""},
+                         {"tool_calls", QJsonArray{QJsonObject{{"function", QJsonObject{{"name", "list_functions"}, {"arguments", QJsonObject{}}}}}}}}) + done,
+        say("Je regarde. ") + say("```json\n{\"name\": \"debug_state\", \"arguments\": {}}\n```") + done,
+        say("Premier ") + say("jet.") + done,
+        say("Réponse ") + say("vérifiée.") + done,
+    };
+    QList<QByteArray> requests; // corps reçus, dans l'ordre
+    QTcpServer server;
+    if (!server.listen(QHostAddress::LocalHost)) return false;
+    QObject::connect(&server, &QTcpServer::newConnection, &server, [&] {
+        QTcpSocket* socket = server.nextPendingConnection();
+        auto buffer = std::make_shared<QByteArray>();
+        QObject::connect(socket, &QTcpSocket::readyRead, socket, [&, socket, buffer] {
+            *buffer += socket->readAll();
+            const qsizetype head = buffer->indexOf("\r\n\r\n");
+            if (head < 0) return;
+            static const QRegularExpression length(QStringLiteral("Content-Length: *(\\d+)"), QRegularExpression::CaseInsensitiveOption);
+            const auto m = length.match(QString::fromLatin1(buffer->left(head)));
+            if (buffer->size() < head + 4 + (m.hasMatch() ? m.captured(1).toLongLong() : 0)) return;
+            requests << buffer->mid(head + 4);
+            const qsizetype n = requests.size() - 1;
+            if (n < script.size())
+                socket->write("HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nConnection: close\r\n\r\n" + script[n]);
+            else // au-delà du scénario : erreur, comme un modèle absent
+                socket->write("HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"error\":\"model 'absent' not found\"}");
+            socket->disconnectFromHost();
+        });
+        QObject::connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+    });
+    Assistant::setServerUrl(QStringLiteral("http://127.0.0.1:%1").arg(server.serverPort()));
+    Assistant::setModel(QStringLiteral("faux"));
+    Assistant assistant(*ws);
+    QString answer, error;
+    QStringList tools;
+    bool finished = false, revised = false;
+    QObject::connect(&assistant, &Assistant::textAdded, [&](const QString& t) { answer += t; });
+    QObject::connect(&assistant, &Assistant::toolCalled, [&](const QString& name, const QString&, const QString&) { tools << name; answer.clear(); });
+    QObject::connect(&assistant, &Assistant::revising, [&] { revised = true; answer.clear(); });
+    QObject::connect(&assistant, &Assistant::finished, [&] { finished = true; });
+    QObject::connect(&assistant, &Assistant::failed, [&](const QString& e) { error = e; finished = true; });
+    auto wait = [&] {
+        QElapsedTimer t;
+        t.start();
+        while (!finished && t.elapsed() < 10000) QApplication::processEvents(QEventLoop::AllEvents, 50);
+        const bool ok = finished;
+        finished = false;
+        return ok;
+    };
+    assistant.ask(QStringLiteral("Pourquoi ?"));
+    const bool ended = wait();
+    const bool verifyAsked = requests.size() == 4 && requests[3].contains("Before this answer is shown") && requests[1].contains("\"role\":\"tool\"");
+    if (!ended || !error.isEmpty() || tools != QStringList{"list_functions", "debug_state"} || !revised || answer != QStringLiteral("Réponse vérifiée.") || !verifyAsked) {
+        std::fprintf(stderr, "\nAssistant loop: ended %d, error '%s', tools '%s', revised %d, answer '%s', requests %lld, verification asked %d\n", ended,
+                     qPrintable(error), qPrintable(tools.join(',')), revised, qPrintable(answer), static_cast<long long>(requests.size()), verifyAsked);
+        return false;
+    }
+    assistant.ask(QStringLiteral("Et ensuite ?"));
+    if (!wait() || !error.contains(QStringLiteral("model 'absent' not found")) || assistant.busy()) {
+        std::fprintf(stderr, "\nAssistant loop: server error not reported ('%s')\n", qPrintable(error));
+        return false;
+    }
+    return true;
+}
+
 int runUiAppearanceTest(QApplication& app)
 {
     QTemporaryDir settings;
@@ -264,7 +348,7 @@ int runUiAppearanceTest(QApplication& app)
     MainWindow window;
     window.show();
     QTimer::singleShot(0, &window, [&] {
-        const bool ok = testAppearance(window) && testKeyboardAccess(window) && testTraceDialog() && testAssistantPanel(window);
+        const bool ok = testAppearance(window) && testKeyboardAccess(window) && testTraceDialog() && testAssistantPanel(window) && testAssistantLoop(window);
         settings.remove();
         // Comme le smoke test ADS, quitter avant la destruction des conteneurs flottants hors écran.
         std::exit(ok ? 0 : 1);
