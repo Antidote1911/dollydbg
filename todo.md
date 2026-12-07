@@ -320,13 +320,18 @@ suit. Classé par ordre d'utilité.
 - [x] **Réponse mise en forme** : à la fin de la réponse, le panneau remplace le texte brut par sa mise en
       forme (titres, listes, **gras**, `code`, blocs de code), sans les marques Markdown (`insertMarkdown`,
       testé dans l'autotest). Taille du contexte (8 k à 64 k jetons) choisie dans le panneau, sous « Arrêter ».
+- [x] **Arguments et variables locales** dans `debug_state` (DWARF, `SourceLines::variablesAt`) : nom, type
+      écrit comme en C et valeur pour les quatre premiers cadres qui ont des informations de débogage
+      (entiers, booléens, flottants, pointeurs, chaînes, tableaux de valeurs simples). Base du cadre déduite
+      de l'emplacement de l'adresse de retour du cadre appelé. Banc d'essai : 23/24.
 - [ ] **Assistant, suite** :
   - outils sur les types (structures DWARF) ;
   - banc d'essai : défis plus durs (plusieurs threads, tas corrompu, programme sans symboles), jugement
     par mots-clés à remplacer par mieux ; défis de débogage seulement ;
   - programme sans symboles (défi 8) : environ une réussite sur deux, le modèle invente souvent un
     pointeur nul dans les données au lieu de lire la chaîne en cours que montre `debug_state` ;
-  - variables locales et arguments (DWARF) dans `debug_state` ;
+  - variables : membres des structures, variables des programmes optimisés (emplacements à plusieurs
+    opérations, listes de localisation) et des PDB ; panneau « Variables locales » dans l'interface ;
   - annotation du même texte ASCII dans le CPU ; relance automatique quand le modèle annonce une action
     sans appeler d'outil ;
   - trace : le modèle ne peut pas l'enregistrer lui-même ;

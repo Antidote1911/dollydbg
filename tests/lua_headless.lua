@@ -16,6 +16,8 @@ dbg.onStop(function(ev)
     -- Outils de l'assistant (sans modèle) : désassemblage de main et état du débogueur.
     if not ai.tool("disassemble", {address = "main", count = 3}):find("push") then quit(5) end
     if not ai.tool("debug_state"):find("main") then quit(6) end
+    -- Arguments lus dans DWARF (testgame est compilé avec -g).
+    if not ai.tool("debug_state"):find("argument argc %(int%)") then quit(15) end
     if not ai.tool("disassemble", {address = "nulle_part"}):find("^error") then quit(7) end
     -- Pas de note de secret chiffré dans main de testgame (initialisations de structure, sans clé XOR).
     if ai.tool("disassemble", {address = "main"}):find("constant bytes") then quit(14) end

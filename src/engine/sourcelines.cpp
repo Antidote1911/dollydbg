@@ -6,6 +6,7 @@
 #include <fstream>
 
 #ifdef DD_HAVE_LIBDW
+#include <dwarf.h>
 #include <elfutils/libdw.h>
 #include <elfutils/libdwelf.h>
 #include <fcntl.h>
@@ -116,9 +117,241 @@ bool loadLines(const std::string& path, SourceLines::ModuleLines& out, int depth
     ::close(fd);
     return ok;
 }
+
+// Type écrit comme en C, en suivant DW_AT_type.
+std::string typeName(Dwarf_Die* die, int depth = 0)
+{
+    Dwarf_Attribute a;
+    Dwarf_Die inner;
+    const bool hasInner = dwarf_attr_integrate(die, DW_AT_type, &a) && dwarf_formref_die(&a, &inner);
+    auto innerName = [&] { return hasInner && depth < 8 ? typeName(&inner, depth + 1) : std::string("void"); };
+    const char* name = dwarf_diename(die);
+    switch (dwarf_tag(die)) {
+    case DW_TAG_pointer_type: return innerName() + "*";
+    case DW_TAG_reference_type: return innerName() + "&";
+    case DW_TAG_const_type: return "const " + innerName();
+    case DW_TAG_volatile_type: return "volatile " + innerName();
+    case DW_TAG_array_type: {
+        std::string dims;
+        Dwarf_Die child;
+        if (dwarf_child(die, &child) == 0)
+            do {
+                if (dwarf_tag(&child) != DW_TAG_subrange_type) continue;
+                Dwarf_Word n = 0;
+                Dwarf_Attribute c;
+                if (dwarf_attr_integrate(&child, DW_AT_count, &c)) dwarf_formudata(&c, &n);
+                else if (dwarf_attr_integrate(&child, DW_AT_upper_bound, &c) && dwarf_formudata(&c, &n) == 0) ++n;
+                dims += n ? "[" + std::to_string(n) + "]" : std::string("[]");
+            } while (dwarf_siblingof(&child, &child) == 0);
+        return innerName() + dims;
+    }
+    case DW_TAG_structure_type: return std::string("struct ") + (name ? name : "");
+    case DW_TAG_union_type: return std::string("union ") + (name ? name : "");
+    case DW_TAG_enumeration_type: return std::string("enum ") + (name ? name : "");
+    default: return name ? name : "?";
+    }
+}
+
+// Type sans typedef / const / volatile.
+Dwarf_Die* coreType(Dwarf_Die* die, Dwarf_Die* out)
+{
+    *out = *die;
+    for (int i = 0; i < 8; ++i) {
+        const int tag = dwarf_tag(out);
+        if (tag != DW_TAG_typedef && tag != DW_TAG_const_type && tag != DW_TAG_volatile_type) return out;
+        Dwarf_Attribute a;
+        if (!dwarf_attr_integrate(out, DW_AT_type, &a) || !dwarf_formref_die(&a, out)) return nullptr;
+    }
+    return nullptr;
+}
+
+// Genre, taille (d'un élément) et nombre d'éléments d'une valeur de ce type.
+void describeType(Dwarf_Die* type, SourceVariable& v)
+{
+    Dwarf_Die core;
+    if (!coreType(type, &core)) return;
+    Dwarf_Attribute a;
+    Dwarf_Word enc = 0;
+    switch (dwarf_tag(&core)) {
+    case DW_TAG_base_type: {
+        const int size = dwarf_bytesize(&core);
+        v.size = size > 0 ? uint32_t(size) : 0;
+        if (dwarf_attr_integrate(&core, DW_AT_encoding, &a)) dwarf_formudata(&a, &enc);
+        v.kind = enc == DW_ATE_float ? SourceVariable::Kind::Float
+               : enc == DW_ATE_boolean ? SourceVariable::Kind::Bool
+               : enc == DW_ATE_signed || enc == DW_ATE_signed_char ? SourceVariable::Kind::Signed
+               : enc == DW_ATE_unsigned || enc == DW_ATE_unsigned_char ? SourceVariable::Kind::Unsigned
+               : SourceVariable::Kind::Other;
+        break;
+    }
+    case DW_TAG_enumeration_type: {
+        const int size = dwarf_bytesize(&core);
+        v.size = size > 0 ? uint32_t(size) : 4;
+        v.kind = SourceVariable::Kind::Signed;
+        break;
+    }
+    case DW_TAG_pointer_type:
+    case DW_TAG_reference_type: {
+        v.size = 8;
+        v.kind = SourceVariable::Kind::Pointer;
+        Dwarf_Die pointee, pc;
+        if (dwarf_attr_integrate(&core, DW_AT_type, &a) && dwarf_formref_die(&a, &pointee) && coreType(&pointee, &pc) &&
+            dwarf_tag(&pc) == DW_TAG_base_type && dwarf_bytesize(&pc) == 1) {
+            Dwarf_Attribute e;
+            if (dwarf_attr_integrate(&pc, DW_AT_encoding, &e)) dwarf_formudata(&e, &enc);
+            if (enc == DW_ATE_signed_char || enc == DW_ATE_unsigned_char) v.kind = SourceVariable::Kind::CharPointer;
+        }
+        break;
+    }
+    case DW_TAG_array_type: {
+        Dwarf_Die element;
+        Dwarf_Word total = 0;
+        if (dwarf_attr_integrate(&core, DW_AT_type, &a) && dwarf_formref_die(&a, &element)) {
+            SourceVariable e;
+            describeType(&element, e);
+            if (e.count == 0 && e.size && dwarf_aggregate_size(&core, &total) == 0) {
+                v.kind = e.kind;
+                v.size = e.size;
+                v.count = uint32_t(total / e.size);
+            }
+        }
+        break;
+    }
+    default: {
+        Dwarf_Word size = 0;
+        if (dwarf_aggregate_size(&core, &size) == 0) v.size = uint32_t(size);
+        break;
+    }
+    }
+}
+
+// Emplacement d'une variable : une seule opération (cas des programmes non optimisés) est comprise.
+void locate(Dwarf_Die* die, Dwarf_Addr pc, uint64_t loadBias, SourceVariable& v)
+{
+    Dwarf_Attribute a;
+    Dwarf_Op* ops = nullptr;
+    size_t len = 0;
+    if (!dwarf_attr_integrate(die, DW_AT_location, &a) || dwarf_getlocation_addr(&a, pc, &ops, &len, 1) != 1 || len != 1) return;
+    const Dwarf_Op& op = ops[0];
+    if (op.atom == DW_OP_fbreg) {
+        v.where = SourceVariable::Where::FrameBase;
+        v.offset = int64_t(op.number);
+    } else if (op.atom >= DW_OP_reg0 && op.atom <= DW_OP_reg15) {
+        v.where = SourceVariable::Where::Register;
+        v.reg = op.atom - DW_OP_reg0;
+    } else if (op.atom == DW_OP_addr) {
+        v.where = SourceVariable::Where::Static;
+        v.address = op.number + loadBias;
+    }
+}
+
+// Ouvre le DWARF du fichier (ou de son fichier séparé) et appelle fn(dw, plus basse adresse chargée).
+template <typename Fn> bool withDwarf(const std::string& path, Fn&& fn, int depth = 0)
+{
+    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    elf_version(EV_CURRENT);
+    Elf* elf = elf_begin(fd, ELF_C_READ_MMAP, nullptr);
+    bool ok = false;
+    if (elf) {
+        const auto low = lowestLoad(elf);
+        if (Dwarf* dw = dwarf_begin_elf(elf, DWARF_C_READ, nullptr)) {
+            if (low) ok = fn(dw, *low);
+            dwarf_end(dw);
+        }
+        if (!ok && depth == 0) {
+            const void* id = nullptr;
+            const ssize_t len = dwelf_elf_gnu_build_id(elf, &id);
+            if (len > 1) {
+                auto* b = static_cast<const unsigned char*>(id);
+                std::string name = "/usr/lib/debug/.build-id/" + hexByte(b[0]) + "/";
+                for (ssize_t i = 1; i < len; ++i) name += hexByte(b[i]);
+                ok = withDwarf(name + ".debug", fn, 1);
+            }
+        }
+        elf_end(elf);
+    }
+    ::close(fd);
+    return ok;
+}
 #endif
 
 } // namespace
+
+std::optional<FrameVariables> SourceLines::variablesAt(uint64_t address)
+{
+#ifdef DD_HAVE_LIBDW
+    auto mod = proc_.moduleAt(address);
+    if (!mod || mod->path.empty()) return std::nullopt;
+    uint8_t magic[2] = {};
+    proc_.read(mod->base, magic, 2);
+    if (magic[0] == 'M' && magic[1] == 'Z') return std::nullopt; // PDB : pas de variables pour l'instant
+    std::optional<FrameVariables> result;
+    withDwarf(mod->path, [&](Dwarf* dw, uint64_t low) {
+        const Dwarf_Addr pc = address - mod->base + low;
+        const uint64_t bias = mod->base - low;
+        Dwarf_Die cu;
+        if (!dwarf_addrdie(dw, pc, &cu)) return false;
+        Dwarf_Die* scopes = nullptr;
+        const int n = dwarf_getscopes(&cu, pc, &scopes);
+        if (n <= 0) return false;
+        FrameVariables fv;
+        for (int i = 0; i < n; ++i) {
+            const int tag = dwarf_tag(&scopes[i]);
+            const bool function = tag == DW_TAG_subprogram;
+            if (!function && tag != DW_TAG_lexical_block && tag != DW_TAG_inlined_subroutine) continue;
+            Dwarf_Die child;
+            std::vector<SourceVariable> found;
+            if (dwarf_child(&scopes[i], &child) == 0)
+                do {
+                    const int ct = dwarf_tag(&child);
+                    if (ct != DW_TAG_variable && ct != DW_TAG_formal_parameter) continue;
+                    const char* name = dwarf_diename(&child);
+                    if (!name) continue;
+                    SourceVariable v;
+                    v.name = name;
+                    v.parameter = ct == DW_TAG_formal_parameter;
+                    Dwarf_Attribute a;
+                    Dwarf_Die type;
+                    if (dwarf_attr_integrate(&child, DW_AT_type, &a) && dwarf_formref_die(&a, &type)) {
+                        v.type = typeName(&type);
+                        describeType(&type, v);
+                    }
+                    locate(&child, pc, bias, v);
+                    found.push_back(std::move(v));
+                } while (dwarf_siblingof(&child, &child) == 0);
+            // Arguments en tête, dans l'ordre de la déclaration.
+            std::stable_partition(found.begin(), found.end(), [](const SourceVariable& v) { return v.parameter; });
+            if (function) fv.variables.insert(fv.variables.begin(), found.begin(), found.end());
+            else fv.variables.insert(fv.variables.end(), found.begin(), found.end());
+            if (function) {
+                if (const char* name = dwarf_diename(&scopes[i])) fv.function = name;
+                Dwarf_Addr lowPc = 0;
+                if (dwarf_lowpc(&scopes[i], &lowPc) == 0) fv.functionStart = lowPc + bias;
+                Dwarf_Attribute fb;
+                Dwarf_Op* ops = nullptr;
+                size_t len = 0;
+                if (dwarf_attr_integrate(&scopes[i], DW_AT_frame_base, &fb) && dwarf_getlocation_addr(&fb, pc, &ops, &len, 1) == 1 && len == 1) {
+                    if (ops[0].atom >= DW_OP_breg0 && ops[0].atom <= DW_OP_breg15) {
+                        fv.frameBaseReg = ops[0].atom - DW_OP_breg0;
+                        fv.frameBaseOffset = int64_t(ops[0].number);
+                    } else if (ops[0].atom >= DW_OP_reg0 && ops[0].atom <= DW_OP_reg15)
+                        fv.frameBaseReg = ops[0].atom - DW_OP_reg0;
+                }
+                break;
+            }
+        }
+        free(scopes);
+        if (fv.function.empty()) return false;
+        result = std::move(fv);
+        return true;
+    });
+    return result;
+#else
+    (void)address;
+    return std::nullopt;
+#endif
+}
 
 SourceLines::SourceLines(const Process& proc) : proc_(proc) {}
 SourceLines::~SourceLines() = default;

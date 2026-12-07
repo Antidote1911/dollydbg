@@ -23,6 +23,30 @@ struct SourceLine {
     bool statementStart = false; // première instruction de la ligne (is_stmt)
 };
 
+// Variable locale ou argument visible à une adresse (DWARF), sans sa valeur : son emplacement est relatif au cadre.
+struct SourceVariable {
+    enum class Kind : uint8_t { Signed, Unsigned, Float, Bool, Pointer, CharPointer, Other };
+    enum class Where : uint8_t { FrameBase, Register, Static, Unknown };
+    std::string name, type; // type écrit comme en C (« const char* », « int[3] »)
+    bool parameter = false;
+    Kind kind = Kind::Other;
+    uint32_t size = 0;      // taille d'une valeur (d'un élément pour un tableau)
+    uint32_t count = 0;     // tableau : nombre d'éléments ; 0 sinon
+    Where where = Where::Unknown;
+    int64_t offset = 0;     // FrameBase : décalage depuis la base du cadre
+    int reg = -1;           // Register : numéro DWARF (0 rax, 1 rdx, 2 rcx, 3 rbx, 4 rsi, 5 rdi, 6 rbp, 7 rsp, 8-15 r8-r15)
+    uint64_t address = 0;   // Static : adresse dans le processus
+};
+
+struct FrameVariables {
+    std::string function;
+    uint64_t functionStart = 0; // dans le processus
+    // Base du cadre : CFA (adresse de la pile avant l'appel) si frameBaseReg vaut -1, sinon registre + décalage.
+    int frameBaseReg = -1;
+    int64_t frameBaseOffset = 0;
+    std::vector<SourceVariable> variables; // arguments d'abord, puis variables du bloc le plus intérieur vers l'extérieur
+};
+
 class SourceLines {
 public:
     explicit SourceLines(const Process& proc);
@@ -34,6 +58,8 @@ public:
     std::optional<SourceLine> lineAt(uint64_t address);
     // Texte de la ligne dans le fichier source, s'il est lisible sur cette machine.
     std::optional<std::string> sourceText(const SourceLine& line);
+    // Arguments et variables locales visibles à 'address' (ELF avec DWARF seulement).
+    std::optional<FrameVariables> variablesAt(uint64_t address);
     void clear();
 
     struct ModuleLines;
