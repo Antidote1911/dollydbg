@@ -83,6 +83,8 @@ std::vector<Instruction> disassemble(const uint8_t* data, size_t len, uint64_t a
                 int f = registerFamily(cs_reg_name(h.h, reg));
                 return f < 0 ? kNoReg : static_cast<uint8_t>(f);
             };
+            // Capstone ne range pas loop / loope / loopne parmi les sauts : ce sont pourtant des sauts conditionnels.
+            if (insn->id == X86_INS_LOOP || insn->id == X86_INS_LOOPE || insn->id == X86_INS_LOOPNE) i.isJump = true;
             i.conditional = i.isJump && insn->id != X86_INS_JMP && insn->id != X86_INS_LJMP;
             for (uint8_t k = 0; k < x.op_count; ++k) {
                 const auto& op = x.operands[k];
@@ -274,6 +276,58 @@ std::optional<uint64_t> effectiveAddress(const Instruction& ins, const CpuRegist
     else if (ins.mem.base != kNoReg) a += registerValue(regs, ins.mem.base);
     if (ins.mem.index != kNoReg) a += registerValue(regs, ins.mem.index) * ins.mem.scale;
     return is64 ? a : (a & 0xFFFFFFFFull);
+}
+
+std::optional<bool> branchTaken(const Instruction& ins, const CpuRegisters& regs, bool is64)
+{
+    if (!ins.conditional) return std::nullopt;
+    const std::string_view m = ins.mnemonic;
+    const uint64_t f = regs.rflags;
+    const bool cf = f & 0x1, pf = f & 0x4, zf = f & 0x40, sf = f & 0x80, of = f & 0x800;
+    // Compteur : rcx, ecx ou cx selon la mnémonique (jrcxz / jecxz / jcxz) ou le mode (loop).
+    if (m == "jrcxz") return regs.rcx == 0;
+    if (m == "jecxz") return (regs.rcx & 0xFFFFFFFFull) == 0;
+    if (m == "jcxz") return (regs.rcx & 0xFFFFull) == 0;
+    if (m.rfind("loop", 0) == 0) {
+        const uint64_t mask = is64 ? ~0ull : 0xFFFFFFFFull;
+        const bool counting = ((regs.rcx - 1) & mask) != 0; // loop décrémente avant de tester
+        if (m == "loop") return counting;
+        if (m == "loope" || m == "loopz") return counting && zf;
+        if (m == "loopne" || m == "loopnz") return counting && !zf;
+        return std::nullopt;
+    }
+    if (m.empty() || m[0] != 'j') return std::nullopt;
+    std::string_view c = m.substr(1);
+    bool negate = false;
+    // jne, jnz, jnc… : négation de la condition, sauf les formes qui ont un sens propre (jnae = jb…).
+    static const std::pair<std::string_view, std::string_view> aliases[] = {
+        {"z", "e"},   {"nae", "b"}, {"c", "b"},   {"nb", "ae"}, {"nc", "ae"}, {"na", "be"}, {"nbe", "a"},
+        {"pe", "p"},  {"po", "np"}, {"nge", "l"}, {"nl", "ge"}, {"ng", "le"}, {"nle", "g"}, {"nz", "ne"},
+    };
+    for (auto& [from, to] : aliases)
+        if (c == from) {
+            c = to;
+            break;
+        }
+    if (c == "ne" || c == "no" || c == "ns" || c == "np") {
+        negate = true;
+        c = c.substr(1);
+    }
+    bool r;
+    if (c == "e") r = zf;
+    else if (c == "o") r = of;
+    else if (c == "s") r = sf;
+    else if (c == "p") r = pf;
+    else if (c == "b") r = cf;
+    else if (c == "ae") r = !cf;
+    else if (c == "be") r = cf || zf;
+    else if (c == "a") r = !cf && !zf;
+    else if (c == "l") r = sf != of;
+    else if (c == "ge") r = sf == of;
+    else if (c == "le") r = zf || sf != of;
+    else if (c == "g") r = !zf && sf == of;
+    else return std::nullopt;
+    return negate ? !r : r;
 }
 
 namespace {

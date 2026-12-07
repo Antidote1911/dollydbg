@@ -55,6 +55,9 @@ int registerFamily(std::string_view name);
 uint64_t registerValue(const CpuRegisters& regs, uint8_t family);
 // Adresse visée par l'opérande mémoire, d'après les registres avant l'exécution de l'instruction.
 std::optional<uint64_t> effectiveAddress(const Instruction& ins, const CpuRegisters& regs, bool is64);
+// Saut conditionnel (jcc, jrcxz, loop…) : vrai s'il sera pris d'après les registres avant son exécution,
+// vide pour une autre instruction.
+std::optional<bool> branchTaken(const Instruction& ins, const CpuRegisters& regs, bool is64);
 
 // Registres lus et écrits par une instruction, opérandes implicites compris (Capstone). Bits 0-15 : familles
 // rax…r15 ; bit 16 : drapeaux ; bits 32-47 : xmm0…xmm15 (ou ymm / zmm).

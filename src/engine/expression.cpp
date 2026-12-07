@@ -117,7 +117,11 @@ private:
             if (auto s = proc->symbol(low)) return s;
             if (auto m = proc->findModule(name)) return m->base;
         }
-        if (auto r = resolver()) return (*r)(name);
+        if (auto r = resolver())
+            if (auto v = (*r)(name)) return v;
+        // Fonction sans symbole nommée par l'analyse : sub_<adresse en hexadécimal> (« sub_55C4341E47D0+190 »).
+        if (low.size() > 4 && low.rfind("sub_", 0) == 0 && low.find_first_not_of("0123456789abcdef", 4) == std::string::npos)
+            if (auto v = parseInt(low.substr(4), true)) return static_cast<uint64_t>(*v);
         return std::nullopt;
     }
 

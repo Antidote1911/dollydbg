@@ -68,6 +68,8 @@ static void unitTests()
     CHECK(evaluateAddress(nullptr, "#100+8", &e) == 108);
     SymbolMap syms{{"base", 0x1000}};
     CHECK(evaluateAddress(nullptr, "base+20", &e, &syms) == 0x1020);
+    CHECK(evaluateAddress(nullptr, "sub_55C4341E47D0+190", &e) == 0x55C4341E4960ull); // étiquette de la marge du CPU
+    CHECK(!evaluateAddress(nullptr, "sub_xyz", &e));
     CHECK(!evaluateAddress(nullptr, "", &e) && !evaluateAddress(nullptr, "[[", &e) && !evaluateAddress(nullptr, "1+", &e));
 
     // Tampon d'instantané : RAM et fichier mappé se comportent pareil, le déplacement transfère la propriété.
@@ -670,6 +672,35 @@ int main(int argc, char** argv)
             bool fmt = false;
             for (auto& st : an->strings) fmt |= st.text.find("Vie: %d") != std::string::npos && an->refCount(st.address) > 0;
             CHECK(fmt);
+        }
+        // Saut pris ou non d'après les drapeaux et rcx.
+        {
+            auto one = [](std::initializer_list<uint8_t> b) {
+                std::vector<uint8_t> v(b);
+                return disassemble(v.data(), v.size(), 0x1000, true, 1).at(0);
+            };
+            CpuRegisters rg{};
+            rg.rflags = 0x40; // ZF
+            CHECK(branchTaken(one({0x74, 0x10}), rg, true) == true);   // je
+            CHECK(branchTaken(one({0x75, 0x10}), rg, true) == false);  // jne
+            CHECK(branchTaken(one({0x7E, 0x10}), rg, true) == true);   // jle
+            CHECK(branchTaken(one({0x7F, 0x10}), rg, true) == false);  // jg
+            rg.rflags = 0x880; // SF et OF
+            CHECK(branchTaken(one({0x7D, 0x10}), rg, true) == true);   // jge
+            CHECK(branchTaken(one({0x7C, 0x10}), rg, true) == false);  // jl
+            rg.rflags = 0x1;   // CF
+            CHECK(branchTaken(one({0x72, 0x10}), rg, true) == true);   // jb
+            CHECK(branchTaken(one({0x77, 0x10}), rg, true) == false);  // ja
+            CHECK(branchTaken(one({0x76, 0x10}), rg, true) == true);   // jbe
+            rg.rcx = 1;
+            CHECK(branchTaken(one({0xE2, 0x10}), rg, true) == false);  // loop (rcx devient 0)
+            CHECK(branchTaken(one({0xE3, 0x10}), rg, true) == false);  // jrcxz
+            rg.rcx = 0x100000000ull;
+            CHECK(branchTaken(one({0x67, 0xE3, 0x10}), rg, true) == true); // jecxz
+            rg.rcx = 2;
+            CHECK(branchTaken(one({0xE2, 0x10}), rg, true) == true);   // loop
+            CHECK(branchTaken(one({0xE1, 0x10}), rg, true) == false);  // loope (ZF à 0)
+            CHECK(!branchTaken(one({0xEB, 0x10}), rg, true));          // jmp : pas de condition
         }
         // Patchs de saut conditionnel (rel8 et rel32).
         const uint8_t jz8[] = {0x74, 0x10}, jz32[] = {0x0F, 0x84, 0x00, 0x01, 0x00, 0x00};
