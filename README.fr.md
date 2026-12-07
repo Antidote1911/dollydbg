@@ -166,7 +166,7 @@ Pour compiler uniquement le moteur et ses tests sans Qt :
 `-DDOLLYDBG_BUILD_GUI=OFF -DDOLLYDBG_ENGINE_TESTS_ONLY=ON`.
 
 Les releases sont produites par le [workflow](.github/workflows/build.yml) : pousser une étiquette `v*`
-(`git tag v0.3.0 && git push origin v0.3.0`) compile Windows et Linux et publie une release avec l'AppImage et
+(`git tag v0.4.0 && git push origin v0.4.0`) compile Windows et Linux et publie une release avec l'AppImage et
 l'archive Windows. Il peut aussi être lancé à la main depuis l'onglet Actions (compilation seule, sans release).
 
 ## Architecture
