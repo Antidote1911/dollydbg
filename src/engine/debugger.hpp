@@ -86,6 +86,17 @@ struct TraceEntry {
     uint64_t address = 0; // instruction sur le point de s'exécuter
     uint32_t threadId = 0;
     CpuRegisters regs;    // registres avant son exécution
+    // Octets de l'instruction au moment de son exécution (code qui se modifie, machine virtuelle).
+    std::array<uint8_t, 15> bytes{};
+    uint8_t length = 0;
+    // Accès mémoire de l'instruction : opérande mémoire, ou sommet de pile pour push / pop / call / ret.
+    // memSize == 0 : aucun (ou adresse inconnue : segment fs / gs). Valeurs sur 8 octets au plus.
+    uint64_t memAddress = 0;
+    uint8_t memSize = 0;
+    bool memWrite = false;
+    bool memDone = false;   // memAfter relevé (instruction exécutée)
+    uint64_t memBefore = 0; // valeur avant l'instruction
+    uint64_t memAfter = 0;  // valeur après (écriture)
 };
 
 struct XmmRegisters {

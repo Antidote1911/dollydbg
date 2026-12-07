@@ -404,6 +404,58 @@ int l_dbgRegisters(lua_State* L)
     return 1;
 }
 
+// dbg.trace(n[, sansEntrerDansLesAppels]) : exécute n instructions pas à pas en les enregistrant ; le programme
+// s'arrête à la fin (dbg.stopped()), le résultat se lit avec dbg.traceLog().
+int l_dbgTrace(lua_State* L)
+{
+    if (!ws(L).attached() || !ws(L).stopped()) return luaL_error(L, T("le programme doit être arrêté par le débogueur"));
+    ws(L).debugger()->trace(static_cast<int>(luaL_checkinteger(L, 1)), lua_toboolean(L, 2));
+    return 0;
+}
+
+// dbg.traceLog([premier[, nombre]]) → {{address, thread, text, regs, mem = {address, size, write, before, after}}…}
+int l_dbgTraceLog(lua_State* L)
+{
+    if (!ws(L).attached()) return luaL_error(L, T("le programme doit être arrêté par le débogueur"));
+    const std::vector<TraceEntry> log = ws(L).debugger()->traceLog();
+    const lua_Integer first = std::max<lua_Integer>(luaL_optinteger(L, 1, 1), 1);
+    const lua_Integer count = luaL_optinteger(L, 2, static_cast<lua_Integer>(log.size()));
+    const bool is64 = ws(L).process().is64Bit();
+    lua_newtable(L);
+    int out = 1;
+    for (lua_Integer i = first - 1; i < static_cast<lua_Integer>(log.size()) && out <= count; ++i) {
+        const TraceEntry& e = log[static_cast<size_t>(i)];
+        lua_createtable(L, 0, 5);
+        lua_pushinteger(L, static_cast<lua_Integer>(e.address));
+        lua_setfield(L, -2, "address");
+        lua_pushinteger(L, e.threadId);
+        lua_setfield(L, -2, "thread");
+        auto ins = e.length ? disassemble(e.bytes.data(), e.length, e.address, is64, 1) : std::vector<Instruction>();
+        lua_pushstring(L, ins.empty() ? "??" : ins.front().text().c_str());
+        lua_setfield(L, -2, "text");
+        pushRegisters(L, e.regs);
+        lua_setfield(L, -2, "regs");
+        if (e.memSize) {
+            lua_createtable(L, 0, 5);
+            lua_pushinteger(L, static_cast<lua_Integer>(e.memAddress));
+            lua_setfield(L, -2, "address");
+            lua_pushinteger(L, e.memSize);
+            lua_setfield(L, -2, "size");
+            lua_pushboolean(L, e.memWrite);
+            lua_setfield(L, -2, "write");
+            lua_pushinteger(L, static_cast<lua_Integer>(e.memBefore));
+            lua_setfield(L, -2, "before");
+            if (e.memDone) {
+                lua_pushinteger(L, static_cast<lua_Integer>(e.memAfter));
+                lua_setfield(L, -2, "after");
+            }
+            lua_setfield(L, -2, "mem");
+        }
+        lua_rawseti(L, -2, out++);
+    }
+    return 1;
+}
+
 int l_dbgSetRegister(lua_State* L)
 {
     if (!ws(L).attached() || !ws(L).stopped()) return luaL_error(L, T("le programme doit être arrêté par le débogueur"));
@@ -531,6 +583,7 @@ int l_help(lua_State* L)
         "Débogueur   dbg.pause(), dbg.continue(), dbg.step(), dbg.stepOver(), dbg.stepOut(), dbg.detach()",
         "            dbg.breakpoint(a[, matériel]), dbg.removeBreakpoint(a), dbg.stopped(), dbg.registers()",
         "            dbg.setRegister(nom, valeur), dbg.onBreak(function(regs) … return true pour continuer end)",
+        "            dbg.trace(n[, sansEntrer]) puis dbg.traceLog([premier[, nombre]]) → {{address, text, regs, mem}…}",
         "            dbg.stealth([actif]) → état : cache le débogueur (ptrace(TRACEME), TracerPid)",
         "            dbg.runToUnpacked() : jusqu'au point d'entrée du programme décompressé en mémoire (UPX…)",
         "Analyse     functions([a]), xrefs(a), fieldUses(décalage[, a])",
@@ -723,6 +776,8 @@ void LuaEngine::open()
         {"breakpoint", l_dbgBreakpoint},
         {"removeBreakpoint", l_dbgRemoveBreakpoint},
         {"registers", l_dbgRegisters},
+        {"trace", l_dbgTrace},
+        {"traceLog", l_dbgTraceLog},
         {"setRegister", l_dbgSetRegister},
         {"onBreak", l_dbgOnBreak},
         {nullptr, nullptr},

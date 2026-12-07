@@ -584,6 +584,50 @@ struct DebugSession::Impl {
         return 0;
     }
 
+    // Trace : relève ce que l'instruction précédente a écrit, puis enregistre celle qui va s'exécuter avec ses
+    // octets et son accès mémoire. Les lectures se font hors de mtx (elles passent par maskRead).
+    void traceRecord(uint32_t tid, const CpuRegisters& regs)
+    {
+        uint64_t prevAddress = 0;
+        uint8_t prevSize = 0;
+        {
+            std::lock_guard lock(mtx);
+            if (!traceLog.empty() && traceLog.back().memSize && !traceLog.back().memDone && traceLog.back().threadId == tid)
+                prevAddress = traceLog.back().memAddress, prevSize = traceLog.back().memSize;
+        }
+        uint64_t after = 0;
+        const bool gotAfter = prevSize && proc.read(prevAddress, &after, prevSize) == prevSize;
+        TraceEntry e;
+        e.address = regs.rip;
+        e.threadId = tid;
+        e.regs = regs;
+        if (auto ins = disassembleOne(proc, regs.rip)) {
+            e.length = static_cast<uint8_t>(std::min<size_t>(ins->bytes.size(), e.bytes.size()));
+            std::copy_n(ins->bytes.begin(), e.length, e.bytes.begin());
+            const uint8_t word = is64 ? 8 : 4;
+            const uint64_t mask = is64 ? ~0ull : 0xFFFFFFFFull;
+            if (auto ea = effectiveAddress(*ins, regs, is64); ea && ins->mem.size && ins->mnemonic != "lea" && ins->mnemonic != "nop") {
+                e.memAddress = *ea;
+                e.memSize = std::min<uint8_t>(ins->mem.size, 8);
+                e.memWrite = ins->mem.write;
+            } else if (ins->mnemonic == "push" || ins->isCall) {
+                e.memAddress = (regs.rsp - word) & mask;
+                e.memSize = word;
+                e.memWrite = true;
+            } else if (ins->mnemonic == "pop" || ins->isRet) {
+                e.memAddress = regs.rsp & mask;
+                e.memSize = word;
+            }
+            if (e.memSize && proc.read(e.memAddress, &e.memBefore, e.memSize) != e.memSize) e.memSize = 0;
+        }
+        std::lock_guard lock(mtx);
+        if (gotAfter && !traceLog.empty()) {
+            traceLog.back().memAfter = after;
+            traceLog.back().memDone = true;
+        }
+        traceLog.push_back(e);
+    }
+
     // Pas terminé pour 'tid' : décide de la suite selon le mode.
     void stepped(uint32_t tid, const CpuRegisters& regs)
     {
@@ -602,10 +646,7 @@ struct DebugSession::Impl {
             issueStep(tid, true);
             return;
         case Mode::Trace: {
-            {
-                std::lock_guard lock(mtx);
-                traceLog.push_back({regs.rip, tid, regs});
-            }
+            traceRecord(tid, regs);
             if (--traceLeft <= 0) {
                 stopAll();
                 report(StopReason::Trace, tid, 0);
@@ -633,9 +674,13 @@ struct DebugSession::Impl {
         stepTid = tid;
         stepCount = 0;
         if (m == Mode::Trace) {
-            std::lock_guard lock(mtx);
-            traceLog.clear();
-            traceLog.push_back({regsCache[tid].rip, tid, regsCache[tid]});
+            CpuRegisters first;
+            {
+                std::lock_guard lock(mtx);
+                traceLog.clear();
+                first = regsCache[tid];
+            }
+            traceRecord(tid, first);
         }
         if (m == Mode::Trace && traceLeft <= 0) {
             report(StopReason::Trace, tid, 0);

@@ -15,16 +15,22 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QInputDialog>
+#include <QFile>
+#include <QFileDialog>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMenu>
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSplitter>
+#include <QTabWidget>
 #include <QTableWidget>
+#include <QTextStream>
 #include <QVBoxLayout>
 
 #include <cstring>
+#include <map>
 
 using namespace cm;
 
@@ -465,39 +471,132 @@ TraceDialog::TraceDialog(Process& proc, SymbolTable* symbols, std::vector<TraceE
 {
     setAttribute(Qt::WA_DeleteOnClose);
     setWindowTitle(tr("Trace : %n instruction(s)", nullptr, static_cast<int>(log_.size())));
-    resize(900, 600);
+    resize(1000, 640);
     auto* lay = new QVBoxLayout(this);
+    auto* bar = new QHBoxLayout;
+    auto* filter = new QLineEdit;
+    filter->setPlaceholderText(tr("Filtrer : texte cherché dans l'adresse, l'instruction, les registres ou la mémoire"));
+    filter->setClearButtonEnabled(true);
+    bar->addWidget(filter, 1);
+    auto* shown = new QLabel;
+    bar->addWidget(shown);
+    auto* exportButton = new QPushButton(tr("Exporter en CSV…"));
+    bar->addWidget(exportButton);
+    lay->addLayout(bar);
+    auto* tabs = new QTabWidget;
     auto* split = new QSplitter(Qt::Vertical);
-    table_ = makeTable({tr("#"), tr("Adresse"), tr("Instruction"), tr("Registres modifiés")});
+    table_ = makeTable({tr("#"), tr("Adresse"), tr("Instruction"), tr("Registres modifiés"), tr("Mémoire")});
     split->addWidget(table_);
     regs_ = new QPlainTextEdit;
     regs_->setReadOnly(true);
     regs_->setFont(monospaceFont());
     split->addWidget(regs_);
-    split->setSizes({400, 180});
-    lay->addWidget(split);
+    split->setSizes({420, 180});
+    tabs->addTab(split, tr("Instructions"));
+    auto* hot = makeTable({tr("Passages"), tr("Adresse"), tr("Instruction")});
+    tabs->addTab(hot, tr("Adresses les plus exécutées"));
+    lay->addWidget(tabs);
     auto changes = [](const CpuRegisters& a, const CpuRegisters& b) {
         QStringList out;
         for (auto& def : kRegs)
             if (def.field != &CpuRegisters::rip && def.field != &CpuRegisters::rflags && a.*def.field != b.*def.field)
-                out << QString::fromLatin1(def.n64).toLower();
+                out << QStringLiteral("%1=%2").arg(QString::fromLatin1(def.n64).toLower()).arg(b.*def.field, 0, 16).toUpper().replace(QLatin1Char('R'), QLatin1Char('r'));
         return out.join(' ');
     };
-    table_->setRowCount(static_cast<int>(log_.size()));
-    for (int i = 0; i < static_cast<int>(log_.size()); ++i) {
-        const auto& e = log_[static_cast<size_t>(i)];
+    const bool is64 = proc_.is64Bit();
+    // Instruction telle qu'elle était à son exécution (octets enregistrés), sinon relue en mémoire.
+    auto textOf = [&](const TraceEntry& e) -> QString {
+        if (e.length) {
+            auto ins = disassemble(e.bytes.data(), e.length, e.address, is64, 1);
+            if (!ins.empty()) return QString::fromStdString(ins.front().text());
+        }
         auto ins = disassembleOne(proc_, e.address);
+        return ins ? QString::fromStdString(ins->text()) : QStringLiteral("??");
+    };
+    auto whereOf = [&](uint64_t address) {
         QString where;
         if (symbols)
-            if (auto s = symbols->lookup(e.address))
+            if (auto s = symbols->lookup(address))
                 where = QString::fromStdString(s->shortName) + (s->offset ? QStringLiteral("+%1").arg(s->offset, 0, 16).toUpper() : QString());
-        if (where.isEmpty()) where = QString::fromStdString(proc_.describeAddress(e.address));
+        return where.isEmpty() ? QString::fromStdString(proc_.describeAddress(address)) : where;
+    };
+    // « [adresse] valeur » pour une lecture, « [adresse] avant → après » pour une écriture.
+    auto memoryOf = [](const TraceEntry& e) -> QString {
+        if (!e.memSize) return {};
+        const int digits = e.memSize * 2;
+        const QString at = QStringLiteral("[%1]").arg(e.memAddress, 0, 16).toUpper();
+        const QString before = QStringLiteral("%1").arg(e.memBefore, digits, 16, QLatin1Char('0')).toUpper();
+        if (!e.memWrite) return at + QLatin1Char(' ') + before;
+        if (!e.memDone) return at + QLatin1Char(' ') + before + QStringLiteral(" → ?");
+        return at + QLatin1Char(' ') + before + QStringLiteral(" → ") + QStringLiteral("%1").arg(e.memAfter, digits, 16, QLatin1Char('0')).toUpper();
+    };
+    table_->setRowCount(static_cast<int>(log_.size()));
+    std::map<uint64_t, std::pair<int, QString>> counts; // adresse → (passages, instruction)
+    for (int i = 0; i < static_cast<int>(log_.size()); ++i) {
+        const auto& e = log_[static_cast<size_t>(i)];
+        const QString text = textOf(e);
         setCell(table_, i, 0, QString::number(i + 1), Colors::Dim);
-        setCell(table_, i, 1, where, proc_.moduleAt(e.address) ? Colors::Static : QColor());
-        setCell(table_, i, 2, ins ? QString::fromStdString(ins->text()) : QStringLiteral("??"));
+        setCell(table_, i, 1, whereOf(e.address), proc_.moduleAt(e.address) ? Colors::Static : QColor());
+        setCell(table_, i, 2, text);
         // Effet de l'instruction : registres modifiés avant l'entrée suivante.
         if (i + 1 < static_cast<int>(log_.size())) setCell(table_, i, 3, changes(e.regs, log_[static_cast<size_t>(i) + 1].regs), Colors::Changed);
+        else setCell(table_, i, 3, QString());
+        setCell(table_, i, 4, memoryOf(e), e.memWrite ? Colors::Changed : QColor());
+        auto& c = counts[e.address];
+        ++c.first;
+        if (c.second.isEmpty()) c.second = text;
     }
+    // Adresses les plus exécutées : dans un flot de contrôle aplati ou une machine virtuelle, le répartiteur
+    // et les gestionnaires ressortent en tête.
+    std::vector<std::pair<uint64_t, std::pair<int, QString>>> ranked(counts.begin(), counts.end());
+    std::stable_sort(ranked.begin(), ranked.end(), [](auto& a, auto& b) { return a.second.first > b.second.first; });
+    if (ranked.size() > 5000) ranked.resize(5000);
+    hot->setRowCount(static_cast<int>(ranked.size()));
+    for (int i = 0; i < static_cast<int>(ranked.size()); ++i) {
+        setCell(hot, i, 0, QString::number(ranked[static_cast<size_t>(i)].second.first));
+        setCell(hot, i, 1, whereOf(ranked[static_cast<size_t>(i)].first), Colors::Static);
+        setCell(hot, i, 2, ranked[static_cast<size_t>(i)].second.second);
+        hot->item(i, 1)->setData(Qt::UserRole, QVariant::fromValue<qulonglong>(ranked[static_cast<size_t>(i)].first));
+    }
+    connect(hot, &QTableWidget::cellDoubleClicked, this, [this, hot](int r, int) {
+        if (auto* item = hot->item(r, 1)) emit showDisassembly(item->data(Qt::UserRole).toULongLong());
+    });
+    auto applyFilter = [this, shown](const QString& needle) {
+        int visible = 0;
+        for (int r = 0; r < table_->rowCount(); ++r) {
+            bool match = needle.isEmpty();
+            for (int c = 1; c < table_->columnCount() && !match; ++c)
+                if (auto* item = table_->item(r, c)) match = item->text().contains(needle, Qt::CaseInsensitive);
+            table_->setRowHidden(r, !match);
+            visible += match;
+        }
+        shown->setText(needle.isEmpty() ? QString() : tr("%1 sur %2").arg(visible).arg(table_->rowCount()));
+    };
+    connect(filter, &QLineEdit::textChanged, this, applyFilter);
+    connect(exportButton, &QPushButton::clicked, this, [this] {
+        const QString path = QFileDialog::getSaveFileName(this, tr("Exporter la trace"), QStringLiteral("trace.csv"), tr("CSV (*.csv)"));
+        if (path.isEmpty()) return;
+        QFile f(path);
+        if (!f.open(QIODevice::WriteOnly | QIODevice::Text)) {
+            QMessageBox::warning(this, tr("Exporter la trace"), f.errorString());
+            return;
+        }
+        // Lignes visibles seulement : l'export suit le filtre.
+        QTextStream out(&f);
+        QStringList head;
+        for (int c = 0; c < table_->columnCount(); ++c) head << table_->horizontalHeaderItem(c)->text();
+        out << head.join(';') << '\n';
+        for (int r = 0; r < table_->rowCount(); ++r) {
+            if (table_->isRowHidden(r)) continue;
+            QStringList cells;
+            for (int c = 0; c < table_->columnCount(); ++c) {
+                QString t = table_->item(r, c) ? table_->item(r, c)->text() : QString();
+                if (t.contains(';') || t.contains('"')) t = '"' + t.replace('"', QStringLiteral("\"\"")) + '"';
+                cells << t;
+            }
+            out << cells.join(';') << '\n';
+        }
+    });
     connect(table_, &QTableWidget::currentCellChanged, this, [this](int r) {
         if (r < 0 || r >= static_cast<int>(log_.size())) return;
         regs_->setPlainText(tr("Avant l'instruction %1 (thread %2) :\n\n").arg(r + 1).arg(log_[static_cast<size_t>(r)].threadId) +

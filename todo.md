@@ -185,19 +185,29 @@ suit. Classé par ordre d'utilité.
 
 ### 3. Trace d'exécution (dollytest05, dollytest06)
 
-- [ ] **Accès mémoire dans la trace** : lectures et écritures de chaque instruction (adresse, valeur avant et
-      après).
-- [ ] **Filtres, recherche et export** : plage d'adresses, module, type d'instruction (`cmp`…), « quand ce
-      registre change », recherche d'une valeur, export CSV / texte.
-- [ ] **Traçage de VM** : assistant « tracer le dispatcher » — point d'arrêt journal sur le `switch`, qui note
+- [x] **Accès mémoire dans la trace** : opérande mémoire de chaque instruction (adresse, valeur avant, valeur
+      après pour une écriture) et sommet de pile pour push / pop / call / ret ; octets de l'instruction
+      enregistrés à son exécution (code qui se modifie).
+- [x] **Fenêtre de trace** : colonne Mémoire, valeurs des registres modifiés, filtre par texte, export CSV des
+      lignes visibles, onglet « Adresses les plus exécutées » (le répartiteur d'une machine virtuelle ou d'un
+      flot de contrôle aplati ressort en tête).
+- [x] **Lua** : `dbg.trace(n[, sansEntrer])`, `dbg.traceLog([premier[, nombre]])`. Essayé sur la machine
+      virtuelle de dollytest05 (`beast::run` en ligne de commande) : répartiteur en tête des adresses, et
+      `cmp eax, ecx` qui montre la valeur calculée face à la valeur attendue.
+- [ ] **Accès non relevés** : opérandes `fs:` / `gs:`, instructions de chaînes (`movs`, `stos`, `cmps`), second
+      opérande mémoire, valeurs de plus de 8 octets (SSE / AVX).
+- [ ] **Filtres structurés** : plage d'adresses ou module, type d'instruction, « quand ce registre change » ;
+      trace limitée à un module (les appels vers les bibliothèques sont franchis d'un coup).
+- [ ] **Grandes traces** : la fenêtre construit une ligne par instruction (lent au-delà de quelques centaines
+      de milliers) ; passer à un modèle paresseux.
+- [ ] **Traçage de VM** : assistant « tracer le répartiteur » — point d'arrêt journal sur le `switch`, qui note
       l'opcode et l'état de la VM à chaque tour.
-- [ ] **Histogramme des adresses exécutées** : fait ressortir les vrais blocs d'un flot de contrôle aplati
-      (Tigress).
 
 ### 4. Lua
 
-- [ ] **API manquantes** : régions mémoire, trace (`dbg.trace(n, function(e) … end)`), appels système, points
-      d'arrêt matériels et sur les données, enregistrement d'un dump. But : scripter un niveau entier.
+- [x] `dbg.stealth()`, `dbg.runToUnpacked()`, `dumpModule()`, `dbg.trace()`, `dbg.traceLog()`.
+- [ ] **API manquantes** : régions mémoire, appels système, points d'arrêt sur les données, fin de script
+      (`quit()`), exécution sans interface. But : scripter un niveau entier.
 
 ### 5. Analyse, moins prioritaire
 

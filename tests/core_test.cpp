@@ -990,6 +990,18 @@ int main(int argc, char** argv)
                 if (ob.size() > 64) std::memcpy(&entry, ob.data() + 24, 8);
                 CHECK(image && atEntry && entry && atEntry->address == image->base + entry);
                 CHECK(ud.breakpoints().empty()); // le point d'arrêt interne a disparu
+                // Trace depuis _start : octets de chaque instruction et accès mémoire (pop rsi lit argc, push rax écrit rax).
+                ud.trace(12, false);
+                auto traced = next();
+                CHECK(traced && traced->reason == StopReason::Trace);
+                bool popOk = false, pushOk = false;
+                const auto tlog = ud.traceLog();
+                for (const TraceEntry& e : tlog) {
+                    if (e.length == 1 && e.bytes[0] == 0x5E) popOk = e.memSize == 8 && !e.memWrite && e.memBefore == 1 && e.memAddress == e.regs.rsp;
+                    if (e.length == 1 && e.bytes[0] == 0x50)
+                        pushOk = e.memSize == 8 && e.memWrite && e.memDone && e.memAfter == e.regs.rax && e.memAddress == e.regs.rsp - 8;
+                }
+                CHECK(tlog.size() == 12 && popOk && pushOk);
                 const std::string dump = "/tmp/dollydbg_dump_" + std::to_string(getpid()) + ".elf";
                 std::string derr;
                 const uint64_t n = image ? dumpElfImage(up, *image, dump, &derr) : 0;
