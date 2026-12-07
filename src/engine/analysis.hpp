@@ -71,6 +71,18 @@ struct FoundString {
     uint32_t length = 0; // octets occupés dans le processus
 };
 
+// Constante d'un algorithme connu : valeur immédiate d'une instruction (base FNV-1a, polynôme CRC32, delta de
+// TEA…) ou début d'une table dans les données (table CRC32, S-box AES, constantes SHA-256…).
+struct KnownConstant {
+    uint64_t address = 0; // l'instruction, ou le début de la table
+    std::string name;     // « FNV-1a : base (32 bits) »
+    bool data = false;    // table dans les données
+};
+
+// Nom de l'algorithme auquel appartient une valeur immédiate (nul : aucune). 'mnemonic' écarte les petites
+// valeurs ambiguës (5381 de djb2 : seulement chargée par un mov).
+const char* knownImmediate(uint64_t value, const std::string& mnemonic);
+
 class ModuleAnalysis {
 public:
     ModuleInfo module;
@@ -80,6 +92,7 @@ public:
     std::vector<FieldUse> fields;            // triés par décalage puis adresse
     std::vector<JumpTable> jumpTables;       // triées par adresse du jmp
     std::vector<FoundString> strings;        // triées par adresse
+    std::vector<KnownConstant> constants;    // triées par adresse
 
     bool contains(uint64_t a) const { return a >= module.base && a < module.end(); }
     const AnalyzedFunction* functionAt(uint64_t address) const;
@@ -90,6 +103,7 @@ public:
     // Cas d'une table de sauts qui mènent à 'target' : (jmp, numéros des cas).
     std::vector<std::pair<uint64_t, std::vector<int>>> casesAt(uint64_t target) const;
     const FoundString* stringAt(uint64_t address) const;
+    const KnownConstant* constantAt(uint64_t address) const;
 
 private:
     friend std::shared_ptr<ModuleAnalysis> analyzeModule(const Process&, SymbolTable*, const ModuleInfo&,

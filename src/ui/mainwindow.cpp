@@ -1,3 +1,5 @@
+#include "analysis.hpp"
+#include "i18n.hpp"
 #include "mainwindow.h"
 
 #include "cheattable.h"
@@ -347,6 +349,20 @@ void MainWindow::createActions()
     });
     anMenu->addAction(theme::icon("string"), tr("Chaînes"), this, [this] { showDock("strings"); });
     anMenu->addAction(theme::icon("results"), tr("Résultats"), this, [this] { showDock("results"); });
+    auto* constants = anMenu->addAction(theme::icon("search"), tr("Constantes connues"), this, [this] {
+        if (!requireProcess()) return;
+        const auto an = ws_->analysis(ws_->codeCursor() ? ws_->codeCursor() : ws_->defaultCodeAddress());
+        if (!an) {
+            statusBar()->showMessage(tr("Module non analysé : Analyse › Analyser le module du CPU."), 6000);
+            return;
+        }
+        QList<Workspace::ResultRow> rows;
+        for (const KnownConstant& c : an->constants)
+            rows.push_back({c.address, (c.data ? tr("table") + QStringLiteral(" — ") : QString()) + QString::fromUtf8(T(c.name.c_str()))});
+        ws_->showResults(tr("Constantes connues de %1").arg(QString::fromStdString(an->module.name)), rows);
+    });
+    constants->setStatusTip(tr("Constantes d'algorithmes reconnus dans le module : FNV-1a, djb2, CRC32, TEA, MD5, SHA, AES, générateurs aléatoires…"));
+    constants->setToolTip(constants->statusTip());
     anMenu->addSeparator();
     auto* gotoSymbol = anMenu->addAction(theme::icon("search"), tr("Aller au symbole ou à l'adresse…"), this, [this] {
         if (!requireProcess()) return;

@@ -704,6 +704,28 @@ int l_functions(lua_State* L)
     return 1;
 }
 
+// constants([a]) → {{address, name, data}…} : constantes d'algorithmes connus (FNV-1a, CRC32, AES…) trouvées
+// dans le module ; data : table dans les données, sinon valeur immédiate d'une instruction.
+int l_constants(lua_State* L)
+{
+    const uint64_t a = lua_isnoneornil(L, 1) ? ws(L).defaultCodeAddress() : checkAddress(L, 1);
+    auto an = ws(L).analysis(a);
+    if (!an) return luaL_error(L, T("module non analysé (Analyse › Analyser le module du CPU)"));
+    lua_createtable(L, int(an->constants.size()), 0);
+    int i = 1;
+    for (const KnownConstant& c : an->constants) {
+        lua_createtable(L, 0, 3);
+        lua_pushinteger(L, lua_Integer(c.address));
+        lua_setfield(L, -2, "address");
+        lua_pushstring(L, T(c.name.c_str()));
+        lua_setfield(L, -2, "name");
+        lua_pushboolean(L, c.data);
+        lua_setfield(L, -2, "data");
+        lua_rawseti(L, -2, i++);
+    }
+    return 1;
+}
+
 int l_xrefs(lua_State* L)
 {
     const uint64_t a = checkAddress(L, 1);
@@ -788,7 +810,7 @@ int l_help(lua_State* L)
         "            dbg.runToUnpacked() : jusqu'au point d'entrée du programme décompressé en mémoire (UPX…)",
         "            dbg.catchSyscall(nom | numéro | \"*\"[, arrêter]), dbg.uncatchSyscall([nom]), dbg.syscallCatches()",
         "            dbg.onSyscall(function(appel, regs) … return true pour continuer end) ; appel : {name, nr, exit, text, thread}",
-        "Analyse     functions([a]), xrefs(a), fieldUses(décalage[, a])",
+        "Analyse     functions([a]), xrefs(a), fieldUses(décalage[, a]), constants([a]) → {{address, name, data}…}",
         "Minuteurs   id = every(ms, fonction), stopTimer(id)",
         "Divers      print(…), log(texte) → Journal, help(), quit([code]) : ferme DollyDbg (scripts --headless)",
         "Console     Tab : compléter un nom (« dbg. » puis Tab : ses fonctions)",
@@ -1029,6 +1051,7 @@ void LuaEngine::open()
         {"process", l_process},
         {"modules", l_modules},
         {"regions", l_regions},
+        {"constants", l_constants},
         {"launch", l_launch},
         {"quit", l_quit},
         {"dumpModule", l_dumpModule},

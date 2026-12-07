@@ -370,6 +370,93 @@ std::optional<TableCandidate> matchJumpTable(const std::deque<Instruction>& prev
 
 } // namespace
 
+namespace {
+
+struct ImmConstant {
+    uint64_t value;
+    const char* name;
+    bool movOnly = false; // petite valeur : seulement comme opérande d'un mov
+};
+
+const ImmConstant kImmConstants[] = {
+    {0x811C9DC5, "FNV-1a : base (32 bits)"},
+    {0x01000193, "FNV-1a : nombre premier (32 bits)"},
+    {0xCBF29CE484222325, "FNV-1a : base (64 bits)"},
+    {0x100000001B3, "FNV-1a : nombre premier (64 bits)"},
+    {0x1505, "djb2 : valeur initiale 5381", true},
+    {0xEDB88320, "CRC32 : polynôme (réfléchi)"},
+    {0x04C11DB7, "CRC32 : polynôme"},
+    {0x82F63B78, "CRC32C : polynôme (réfléchi)"},
+    {0x9E3779B9, "TEA / nombre d'or : delta"},
+    {0x61C88647, "TEA / nombre d'or : delta (opposé)"},
+    {0x9E3779B1, "hachage multiplicatif de Knuth / xxHash32"},
+    {0x85EBCA77, "xxHash32 : nombre premier"},
+    {0xC2B2AE3D, "xxHash32 : nombre premier"},
+    {0x67452301, "MD5 / SHA-1 : état initial A"},
+    {0xEFCDAB89, "MD5 / SHA-1 : état initial B"},
+    {0x98BADCFE, "MD5 / SHA-1 : état initial C"},
+    {0x10325476, "MD5 / SHA-1 : état initial D"},
+    {0xC3D2E1F0, "SHA-1 : état initial E"},
+    {0xD76AA478, "MD5 : première constante de tour"},
+    {0x5A827999, "SHA-1 : constante de tour"},
+    {0x6A09E667, "SHA-256 : état initial"},
+    {0x428A2F98, "SHA-256 : première constante de tour"},
+    {0xCC9E2D51, "MurmurHash3 : c1"},
+    {0x1B873593, "MurmurHash3 : c2"},
+    {0x85EBCA6B, "MurmurHash3 : mélange final"},
+    {0xC2B2AE35, "MurmurHash3 : mélange final"},
+    {0x5BD1E995, "MurmurHash2 : multiplicateur"},
+    {0x41C64E6D, "générateur congruentiel (rand de la libc) : multiplicateur"},
+    {0x343FD, "générateur congruentiel (rand de MSVC) : multiplicateur"},
+    {0x269EC3, "générateur congruentiel (rand de MSVC) : incrément"},
+    {0x19660D, "générateur congruentiel (Numerical Recipes) : multiplicateur"},
+    {0x3C6EF35F, "générateur congruentiel (Numerical Recipes) : incrément"},
+    {0x6C078965, "Mersenne Twister : initialisation"},
+    {0x9908B0DF, "Mersenne Twister : matrice"},
+    {0x61707865, "ChaCha / Salsa20 : « expa »"},
+    {0x3320646E, "ChaCha / Salsa20 : « nd 3 »"},
+    {0x243F6A88, "Blowfish : première sous-clé (pi)"},
+    {0x736F6D6570736575, "SipHash : « somepseu »"},
+    {0x5F3759DF, "inverse de racine carrée rapide"},
+};
+
+struct DataConstant {
+    const char* name;
+    size_t size;
+    uint8_t bytes[16];
+};
+
+const DataConstant kDataConstants[] = {
+    {"CRC32 : table", 16, {0x00, 0x00, 0x00, 0x00, 0x96, 0x30, 0x07, 0x77, 0x2C, 0x61, 0x0E, 0xEE, 0xBA, 0x51, 0x09, 0x99}},
+    {"CRC32C : table", 16, {0x00, 0x00, 0x00, 0x00, 0x03, 0x83, 0x6B, 0xF2, 0xF7, 0x70, 0x3B, 0xE1, 0xF4, 0xF3, 0x50, 0x13}},
+    {"AES : S-box", 16, {0x63, 0x7C, 0x77, 0x7B, 0xF2, 0x6B, 0x6F, 0xC5, 0x30, 0x01, 0x67, 0x2B, 0xFE, 0xD7, 0xAB, 0x76}},
+    {"AES : S-box inverse", 16, {0x52, 0x09, 0x6A, 0xD5, 0x30, 0x36, 0xA5, 0x38, 0xBF, 0x40, 0xA3, 0x9E, 0x81, 0xF3, 0xD7, 0xFB}},
+    {"SHA-256 : constantes de tour", 16, {0x98, 0x2F, 0x8A, 0x42, 0x91, 0x44, 0x37, 0x71, 0xCF, 0xFB, 0xC0, 0xB5, 0xA5, 0xDB, 0xB5, 0xE9}},
+    {"MD5 : constantes de tour", 16, {0x78, 0xA4, 0x6A, 0xD7, 0x56, 0xB7, 0xC7, 0xE8, 0xDB, 0x70, 0x20, 0x24, 0xEE, 0xCE, 0xBD, 0xC1}},
+    {"Base64 : alphabet", 16, {'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P'}},
+};
+
+} // namespace
+
+const char* knownImmediate(uint64_t value, const std::string& mnemonic)
+{
+    // Une constante de 32 bits peut arriver étendue en signe (imul rax, rax, -0x7EE3623B).
+    const uint64_t low = value & 0xFFFFFFFFull;
+    const bool narrow = (value >> 32) == 0 || (value >> 32) == 0xFFFFFFFFull;
+    for (const ImmConstant& c : kImmConstants) {
+        if (c.movOnly && mnemonic != "mov") continue;
+        if (value == c.value || (narrow && c.value <= 0xFFFFFFFFull && low == c.value && c.value > 0xFFFF)) return c.name;
+    }
+    return nullptr;
+}
+
+const KnownConstant* ModuleAnalysis::constantAt(uint64_t address) const
+{
+    auto it = std::lower_bound(constants.begin(), constants.end(), address,
+                               [](const KnownConstant& c, uint64_t a) { return c.address < a; });
+    return it != constants.end() && it->address == address ? &*it : nullptr;
+}
+
 std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* symbols, const ModuleInfo& module,
                                               const SweepOptions& options)
 {
@@ -428,6 +515,9 @@ std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* 
             hints.push_back(pendingHints.front());
             pendingHints.erase(pendingHints.begin());
         }
+        if (i.imm && !i.target)
+            if (const char* name = knownImmediate(static_cast<uint64_t>(*i.imm), i.mnemonic))
+                a->constants.push_back({i.address, name, false});
         if (i.target) {
             RefKind k = i.isCall ? RefKind::Call : i.conditional ? RefKind::Branch : RefKind::Jump;
             a->refs.push_back({i.address, *i.target, k});
@@ -684,6 +774,39 @@ std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* 
     }
     a->strings.reserve(strings.size());
     for (auto& [at, s] : strings) a->strings.push_back(std::move(s));
+
+    // Tables d'algorithmes connus, dans les données comme dans le code (anciens éditeurs de liens).
+    for (auto* spans : {&data, &code})
+        for (auto& [from, to] : *spans) {
+            std::vector<uint8_t> buf(1 << 16);
+            for (uint64_t at = from; at < to; at += buf.size() - 16) { // recouvrement : une table à cheval est vue
+                const size_t got = proc.read(at, buf.data(), std::min<uint64_t>(buf.size(), to - at));
+                if (got < 16) break;
+                for (const DataConstant& c : kDataConstants) {
+                    const uint8_t* end = buf.data() + got;
+                    for (const uint8_t* p = buf.data(); (p = std::search(p, end, c.bytes, c.bytes + c.size)) != end; ++p) {
+                        const uint64_t hit = at + static_cast<uint64_t>(p - buf.data());
+                        // Deux segments ELF qui se partagent une page de fichier la projettent chacun : la même
+                        // table apparaît alors une page plus loin, au même décalage. Seule la première compte.
+                        bool twin = false;
+                        for (const KnownConstant& k : a->constants) {
+                            if (!k.data || k.name != c.name || k.address == hit || ((k.address ^ hit) & 0xFFF)) continue;
+                            uint8_t x[64], y[64];
+                            twin = twin || (proc.read(k.address, x, sizeof x) == sizeof x && proc.read(hit, y, sizeof y) == sizeof y &&
+                                            std::memcmp(x, y, sizeof x) == 0);
+                        }
+                        if (!twin) a->constants.push_back({hit, c.name, true});
+                    }
+                }
+                if (got < buf.size()) break;
+            }
+        }
+    std::sort(a->constants.begin(), a->constants.end(), [](const KnownConstant& x, const KnownConstant& y) {
+        return x.address != y.address ? x.address < y.address : x.name < y.name;
+    });
+    a->constants.erase(std::unique(a->constants.begin(), a->constants.end(),
+                                   [](const KnownConstant& x, const KnownConstant& y) { return x.address == y.address; }),
+                       a->constants.end());
     return a;
 }
 

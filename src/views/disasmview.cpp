@@ -1,4 +1,5 @@
 // Désassembleur (repris de CheatMagic, licence MIT).
+#include "i18n.hpp"
 #include "disasmview.h"
 
 #include "analysis.hpp"
@@ -294,6 +295,9 @@ QString DisasmView::autoComment(const Instruction& ins) const
         if (auto f = plausibleFloat(static_cast<uint64_t>(*ins.imm), ins.immOperandSize))
             parts << QStringLiteral("%1 = %2%3").arg(QString::number(static_cast<uint64_t>(*ins.imm) & (ins.immOperandSize == 4 ? 0xFFFFFFFFull : ~0ull), 16).toUpper(),
                                                      QString::fromStdString(*f), ins.immOperandSize == 4 ? QStringLiteral("f") : QString());
+    // Constante d'un algorithme connu (base FNV-1a, polynôme CRC32…).
+    if (an)
+        if (const KnownConstant* c = an->constantAt(ins.address)) parts << QString::fromUtf8(T(c->name.c_str()));
     // Références vers cette instruction (sauts, appels, cas) : point d'arrivée visible.
     if (an)
         if (size_t n = an->refCount(ins.address)) parts << tr("← %n réf.", nullptr, static_cast<int>(n));

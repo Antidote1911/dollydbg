@@ -244,8 +244,11 @@ suit. Classé par ordre d'utilité.
 
 ### 5. Analyse, moins prioritaire
 
-- [ ] **Constantes connues** : annoter CRC32, FNV-1a (`0x811C9DC5`, `0x01000193`), djb2 (`5381`), TEA, S-box
-      AES… (dollytest03).
+- [x] **Constantes connues** (Analyse › Constantes connues, commentaire dans le CPU, `constants([a])` en Lua) :
+      valeurs immédiates (FNV-1a, djb2, CRC32, TEA, xxHash, Murmur, MD5, SHA-1, SHA-256, générateurs
+      congruentiels, Mersenne Twister, ChaCha, Blowfish, SipHash) et tables dans les données (CRC32, CRC32C,
+      S-box AES, constantes MD5 et SHA-256, alphabet Base64). Sur dollytest03 : `mov r8d, 0x1505` (djb2),
+      `mov r9d, 0x811c9dc5` et `imul r9d, r9d, 0x1000193` (FNV-1a), rien d'autre.
 - [ ] **Tables de données** : repérer les tableaux d'octets ou de pointeurs (`PROG`, `K`, `EXP`) et proposer de
       les ouvrir avec un modèle dans l'éditeur hexa.
 - [ ] **Programmes qui vérifient leur code** : points d'arrêt matériels par défaut en option, et signalement

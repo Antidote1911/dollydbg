@@ -1228,6 +1228,41 @@ int main(int argc, char** argv)
                           << " : " << line << "\n";
                 return pr;
             };
+            // Constantes connues : FNV-1a, djb2 et la table CRC32 de la sonde, vues par l'analyse.
+            {
+                CHECK(std::string(knownImmediate(0x811C9DC5, "mov")) == "FNV-1a : base (32 bits)");
+                CHECK(knownImmediate(0xFFFFFFFF811C9DC5ull, "xor") && !knownImmediate(0x1505, "add") && !knownImmediate(42, "mov"));
+                Process kp;
+                DebugSession kd(kp);
+                std::string kerr;
+                ::setenv("TIMEPROBE_OUT", "/dev/null", 1);
+                const uint32_t kpid = kd.launch(argv[3], {}, &kerr);
+                CHECK(kpid != 0 && kp.open(kpid));
+                if (kpid && kp.isOpen()) {
+                    SymbolTable ksyms(kp);
+                    const auto kmod = kp.mainModule();
+                    const auto kan = kmod ? analyzeModule(kp, &ksyms, *kmod) : nullptr;
+                    CHECK(kan != nullptr);
+                    std::set<std::string> found;
+                    bool crcData = false;
+                    int crcTables = 0; // une seule : la page de fichier projetée deux fois ne compte pas double
+                    if (kan)
+                        for (const KnownConstant& c : kan->constants) {
+                            found.insert(c.name);
+                            if (c.name == "CRC32 : table") {
+                                ++crcTables;
+                                crcData = c.data && ksyms.addressOf("kCrcTable") == std::optional<uint64_t>(c.address);
+                            }
+                        }
+                    CHECK(found.count("FNV-1a : base (32 bits)") && found.count("FNV-1a : nombre premier (32 bits)") &&
+                          found.count("djb2 : valeur initiale 5381") && crcData && crcTables == 1);
+                    std::cout << "     constantes connues de timeprobe : " << found.size() << "\n";
+                    kd.detach();
+                    ::kill(static_cast<pid_t>(kpid), SIGKILL);
+                    int st = 0;
+                    ::waitpid(static_cast<pid_t>(kpid), &st, 0);
+                }
+            }
             auto about50ms = [](long long us) { return us >= 45'000 && us < 150'000; };
             const Probe plain = probe(false, false);
             CHECK(!plain.hidden && plain.vdso == 1 && plain.loopUs >= 0 && about50ms(plain.sleepUs));

@@ -22,11 +22,30 @@
 
 using Clock = std::chrono::steady_clock;
 
+// Constantes d'algorithmes connus, pour le test de l'analyse (« Constantes connues ») : FNV-1a, djb2 et le début
+// de la table CRC32.
+__attribute__((noinline)) static uint32_t fnv1a(const char* s)
+{
+    uint32_t h = 0x811C9DC5u;
+    for (; *s; ++s) h = (h ^ static_cast<unsigned char>(*s)) * 0x01000193u;
+    return h;
+}
+__attribute__((noinline)) static uint32_t djb2(const char* s)
+{
+    uint32_t h = 5381;
+    for (; *s; ++s) h = h * 33 + static_cast<unsigned char>(*s);
+    return h;
+}
+extern const uint32_t kCrcTable[8];
+const uint32_t kCrcTable[8] = {0x00000000, 0x77073096, 0xEE0E612C, 0x990951BA, 0x076DC419, 0x706AF48F, 0xE963A535, 0x9E6495A3};
+
 static long long us(Clock::duration d) { return std::chrono::duration_cast<std::chrono::microseconds>(d).count(); }
 
 int main()
 {
     const bool vdso = ::getauxval(AT_SYSINFO_EHDR) != 0;
+    volatile uint32_t sink = fnv1a(std::getenv("TIMEPROBE_OUT") ? "a" : "b") ^ djb2(std::getenv("TIMEPROBE_SIGNAL") ? "c" : "dd") ^ kCrcTable[vdso ? 3 : 5];
+    (void)sink;
     if (std::getenv("TIMEPROBE_SIGNAL")) std::raise(SIGUSR1);
     const auto t0 = Clock::now();
     const uint64_t c0 = __rdtsc();
