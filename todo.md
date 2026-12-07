@@ -184,7 +184,8 @@ suit. Classé par ordre d'utilité.
 - [x] **Analyse** : souches PLT nommées `fonction@plt` dans la liste des fonctions ; fonctions atteintes par
       pointeur (cibles de `lea`, pointeurs rangés dans les données) ; `main` reconnue par l'appel à
       `__libc_start_main`. dollytest05 : 45 fonctions dont 37 nommées (`ptrace@plt`, `read@plt`, `main`…).
-- [ ] **Point d'entrée** nommé (`_start`, d'après `e_entry`) dans la liste des fonctions.
+- [x] **Point d'entrée** nommé (`_start`, d'après `e_entry` lu dans l'en-tête ELF en mémoire) dans la liste des
+      fonctions, quand aucun symbole ne le nomme. Test : image décompressée de `testgame.upx`.
 - [ ] **Autres compresseurs** : arrêt à la première exécution d'une page écrite puis rendue exécutable (cas
       sans en-tête ELF en mémoire) ; signature UPX modifiée dans un PE.
 

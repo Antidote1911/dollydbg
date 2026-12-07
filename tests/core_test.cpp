@@ -1190,6 +1190,13 @@ int main(int argc, char** argv)
                 if (ob.size() > 64) std::memcpy(&entry, ob.data() + 24, 8);
                 CHECK(image && atEntry && entry && atEntry->address == image->base + entry);
                 CHECK(ud.breakpoints().empty()); // le point d'arrêt interne a disparu
+                // Analyse de l'image : son point d'entrée est une fonction nommée _start.
+                if (image && atEntry) {
+                    SymbolTable usyms(up);
+                    const auto uan = analyzeModule(up, &usyms, *image);
+                    const AnalyzedFunction* start = uan ? uan->functionAt(atEntry->address) : nullptr;
+                    CHECK(start && start->start == atEntry->address && start->shortName == "_start");
+                }
                 // Trace depuis _start : octets de chaque instruction et accès mémoire (pop rsi lit argc, push rax écrit rax).
                 ud.trace(12, false);
                 auto traced = next();

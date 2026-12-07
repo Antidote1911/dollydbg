@@ -515,6 +515,24 @@ std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* 
             for (auto* list : {&a->functions, &extra})
                 for (auto& f : *list)
                     if (f.start == mainAddress && !f.named()) f.name = f.shortName = "main";
+        // Point d'entrée d'un ELF (e_entry, relatif à la base pour une image déplaçable) : « _start », souvent sans
+        // symbole (programme sans table des symboles, image décompressée en mémoire).
+        uint8_t eh[64] = {};
+        if (proc.read(module.base, eh, sizeof eh) == sizeof eh && std::memcmp(eh, "\x7f" "ELF", 4) == 0) {
+            uint64_t entry = 0;
+            std::memcpy(&entry, eh + 24, eh[4] == 2 ? 8 : 4);
+            if (entry && eh[16] == 3 /* ET_DYN */) entry += module.base;
+            if (inCode(entry)) {
+                bool known = false;
+                for (auto* list : {&a->functions, &extra})
+                    for (auto& f : *list)
+                        if (f.start == entry) {
+                            known = true;
+                            if (!f.named()) f.name = f.shortName = "_start";
+                        }
+                if (!known) extra.push_back({entry, 0, "_start", "_start", 0});
+            }
+        }
         a->functions.insert(a->functions.end(), extra.begin(), extra.end());
         std::sort(a->functions.begin(), a->functions.end(), [](auto& x, auto& y) { return x.start < y.start; });
         a->functions.erase(std::unique(a->functions.begin(), a->functions.end(),
