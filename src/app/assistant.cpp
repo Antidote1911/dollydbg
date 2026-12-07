@@ -12,6 +12,7 @@
 #include <QHash>
 #include <QJsonDocument>
 #include <QMap>
+#include <QSet>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
@@ -118,7 +119,8 @@ QString Assistant::context() const
         "To find where the program checks or uses something, look for the texts it shows (list_strings; they may be in another language than the question, so list them all when a filter finds nothing), then xrefs on a string to reach the code that uses it. In a program with a window, the interesting code is usually in a callback function, not in main or _start: keep following calls and references until you have read the code that does the work. "
         "When the expected value is not stored in clear but built from constants (XOR/add loop over immediate bytes), do not try to compute it in your head: pass the stored bytes to decode_bytes and read the result. Give the immediates in memory order with size tags (q:/d:/w:/b:). "
         "Only when the question is about the recorded trace, start from trace_summary and answer from what it shows as a whole (functions executed, memory written and its values), not from the first lines of the trace. Be concise and concrete; quote the addresses you rely on. If the tools do not show something, say that you "
-        "do not know. You cannot modify the program. Answer in the language of the user's question.\n\nCurrent state:\n");
+        "do not know. You cannot modify the program. Never compute XOR, sums or hashes by hand: use the notes of disassemble or the decode_bytes tool. "
+        "Give the result first, in a few lines, without showing your calculations. Answer in the same language as the user's question (a question in French gets an answer in French).\n\nCurrent state:\n");
     Process& proc = ws_.process();
     if (!proc.isOpen()) return s + QStringLiteral("- No process is open.\n");
     s += QStringLiteral("- Process: %1 (pid %2, %3-bit)\n").arg(QString::fromStdString(proc.name())).arg(proc.pid()).arg(proc.is64Bit() ? 64 : 32);
@@ -406,6 +408,13 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
         }
         count = std::min(count, 400);
         QHash<QString, QString> loaded;                           // registre -> texte ASCII qu'il contient
+        // Octets constants écrits dans la pile (ou à des décalages d'un même registre), pour un secret construit
+        // à partir d'immédiats puis décodé par une boucle (XOR glissant de dollytest02).
+        QHash<int, uint64_t> regValue;                 // famille de registre -> valeur immédiate qu'il contient
+        QMap<QString, QMap<qint64, uint8_t>> stored;   // registre de base -> décalage -> octet
+        QHash<int, QList<uint64_t>> keyInits;          // famille -> valeurs chargées (« mov ecx, 0x5a »)
+        QHash<int, QList<int64_t>> keySteps;           // famille -> pas ajoutés (« add ecx, 7 »)
+        QSet<int> xorKeys;                             // familles utilisées comme clé (« xor edx, ecx »)
         QMap<QString, QList<std::pair<qint64, QString>>> pieces;  // « compared at [rax » -> (décalage, texte)
         // Octets de 'v' dans l'ordre de la mémoire s'ils sont imprimables (au moins deux, puis des zéros).
         auto asciiOf = [](uint64_t v, int size) {
@@ -464,6 +473,33 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
                     }
                 }
             }
+            {
+                const QString ops = QString::fromStdString(ins->operands);
+                const QString dst = ops.section(QLatin1String(", "), 0, 0), src = ops.section(QLatin1String(", "), 1);
+                const int fdst = ins->mem.present && ins->mem.write ? -1 : registerFamily(dst.toStdString());
+                const int fsrc = registerFamily(src.toStdString());
+                const bool mov = ins->mnemonic == "mov" || ins->mnemonic == "movabs";
+                if (ins->isCall) {
+                    regValue.clear(); // registres écrasés par l'appel
+                } else if (mov && !ins->mem.present && ins->imm && fdst >= 0 && fdst < 16) {
+                    regValue[fdst] = static_cast<uint64_t>(*ins->imm);
+                    keyInits[fdst].append(static_cast<uint64_t>(*ins->imm));
+                } else if (mov && ins->mem.present && ins->mem.write && ins->mem.base != kNoReg && ins->mem.base != kRegRip && ins->mem.index == kNoReg && ins->mem.size) {
+                    std::optional<uint64_t> v;
+                    if (ins->imm) v = static_cast<uint64_t>(*ins->imm);
+                    else if (fsrc >= 0 && regValue.contains(fsrc)) v = regValue.value(fsrc);
+                    const QString base = dst.section(QLatin1Char('['), 1).section(QLatin1Char(' '), 0, 0).remove(QLatin1Char(']'));
+                    auto& bytes = stored[base];
+                    for (int k = 0; k < ins->mem.size; ++k)
+                        if (v) bytes[ins->mem.disp + k] = static_cast<uint8_t>(*v >> (8 * k));
+                        else bytes.remove(ins->mem.disp + k); // valeur inconnue : l'octet ne compte plus
+                } else {
+                    if ((ins->mnemonic == "add" || ins->mnemonic == "sub") && ins->imm && fdst >= 0)
+                        keySteps[fdst].append(ins->mnemonic == "add" ? *ins->imm : -*ins->imm);
+                    if (ins->mnemonic == "xor" && fsrc >= 0 && fsrc != fdst) xorKeys.insert(fsrc);
+                    if (fdst >= 0 && ins->mnemonic != "cmp" && ins->mnemonic != "test" && ins->mnemonic != "push") regValue.remove(fdst);
+                }
+            }
             if (an)
                 if (auto* k = an->constantAt(ins->address)) comment += (comment.isEmpty() ? QString() : QStringLiteral(" ; ")) + QString::fromStdString(k->name);
             out << QStringLiteral("%1  %2%3").arg(hex(at), QString::fromStdString(ins->text()), comment.isEmpty() ? QString() : QStringLiteral("    ; ") + comment);
@@ -484,6 +520,48 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
             QString whole;
             for (QChar c : std::as_const(bytes)) whole += c;
             out << QStringLiteral("note: the %1 ASCII blocks %2+offset] are parts of one text; placed at their offsets (they may overlap) they read \"%3\"").arg(it->size()).arg(it.key(), whole);
+        }
+        // Suites d'octets constants (au moins 6) : données d'un secret chiffré. Avec une clé glissante relevée dans
+        // la même fonction (« mov ecx, K » … « xor edx, ecx » … « add ecx, N »), le texte décodé est donné : le
+        // modèle n'a pas à le calculer.
+        // Seulement si la fonction combine des octets avec une clé en registre : sinon ce sont des initialisations.
+        for (auto it = stored.begin(); !xorKeys.isEmpty() && it != stored.end(); ++it) {
+            const auto& bytes = it.value();
+            for (auto b = bytes.begin(); b != bytes.end();) {
+                auto e = b;
+                std::vector<uint8_t> run;
+                qint64 next = b.key();
+                for (; e != bytes.end() && e.key() == next; ++e, ++next) run.push_back(e.value());
+                const qint64 first = b.key();
+                b = e;
+                if (run.size() < 6) continue;
+                QString hexRun;
+                for (uint8_t c : run) hexRun += QStringLiteral("%1").arg(c, 2, 16, QLatin1Char('0'));
+                out << QStringLiteral("note: %1 constant bytes are written at [%2+0x%3 … +0x%4]: %5")
+                           .arg(run.size()).arg(it.key()).arg(first, 0, 16).arg(first + qint64(run.size()) - 1, 0, 16).arg(hexRun);
+                bool decoded = false;
+                for (int f : std::as_const(xorKeys)) {
+                    QList<int64_t> steps = keySteps.value(f);
+                    if (steps.isEmpty()) steps.append(0);
+                    for (uint64_t k0 : keyInits.value(f))
+                        for (int64_t step : std::as_const(steps)) {
+                            QString text;
+                            for (size_t i = 0; i < run.size(); ++i) {
+                                const uint8_t c = run[i] ^ static_cast<uint8_t>(k0 + static_cast<uint64_t>(step) * i);
+                                if (c < 0x20 || c > 0x7E) {
+                                    text.clear();
+                                    break;
+                                }
+                                text += QChar(c);
+                            }
+                            if (text.isEmpty()) continue;
+                            out << QStringLiteral("note: decoded with the rolling XOR key found in this function (start 0x%1, %2%3 per byte), these bytes read \"%4\" — this is computed, quote it as is")
+                                       .arg(k0 & 0xFF, 0, 16).arg(step >= 0 ? "+" : "").arg(step).arg(text);
+                            decoded = true;
+                        }
+                }
+                if (!decoded) out << QStringLiteral("note: if a loop decodes these bytes, call decode_bytes with bytes=\"%1\" and the key you see").arg(hexRun);
+            }
         }
         return finish();
     }

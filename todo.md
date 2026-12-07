@@ -294,6 +294,12 @@ suit. Classé par ordre d'utilité.
       étiquetés (`q:` `d:` `w:` `b:`). Sur dollytest02 (mot de passe chiffré par XOR glissant, clé 0x5a, pas 7),
       `qwen3-coder:30b` lit les immédiats, appelle l'outil et donne « x0r_1s_w34k_42 » (deux fois sur deux). Le
       modèle ne calcule plus de tête (il inventait « dollytest02 »).
+- [x] **Secret chiffré décodé dans le désassemblage** : `disassemble` relève les octets constants écrits à la
+      suite (immédiats, y compris par un registre) et, si la fonction contient une clé XOR glissante
+      (`mov ecx, K` … `xor edx, ecx` … `add ecx, N`), ajoute le texte décodé. Le modèle, qui préférait calculer
+      de tête (et se trompait : « x0r_1sw »), n'a plus qu'à le citer. Consignes : ne jamais calculer à la main,
+      réponse courte d'abord, dans la langue de la question. dollytest02 : « x0r_1s_w34k_42 » trois fois sur
+      trois avec `qwen3-coder:30b`. Aucune note sur testgame, dollytest03 et dollytest05.
 - [ ] **Assistant, suite** :
   - outils sur les types (structures DWARF) ;
   - annotation du même texte ASCII dans le CPU ; relance automatique quand le modèle annonce une action
