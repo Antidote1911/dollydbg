@@ -14,6 +14,8 @@ struct lua_State;
 class QTimer;
 class Workspace;
 
+class Assistant;
+
 class LuaEngine : public QObject {
 public:
     explicit LuaEngine(Workspace& ws, QObject* parent = nullptr);
@@ -45,6 +47,8 @@ public:
     // (les erreurs sur la sortie d'erreur).
     static void setConsoleEcho(bool on);
     int addTimer(int ms, int callbackRef);
+    // Assistant (modèle local) des fonctions ai.* ; créé à la demande.
+    Assistant& assistant();
     bool stopTimer(int id);
 
 private:
@@ -54,4 +58,6 @@ private:
     lua_State* L_ = nullptr;
     std::map<int, std::pair<QTimer*, int>> timers_; // id -> (minuteur, référence de la fonction)
     int nextTimer_ = 1;
+    Assistant* assistant_ = nullptr;
+    QString aiAnswer_; // réponse en cours de ai.ask
 };

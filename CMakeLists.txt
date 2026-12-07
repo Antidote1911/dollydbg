@@ -52,7 +52,7 @@ if(NOT DOLLYDBG_BUILD_GUI AND DOLLYDBG_ENGINE_TESTS_ONLY AND DOLLYDBG_BUILD_TEST
     return()
 endif()
 
-find_package(Qt6 REQUIRED COMPONENTS Widgets Svg Concurrent)
+find_package(Qt6 REQUIRED COMPONENTS Widgets Svg Concurrent Network)
 qt_standard_project_setup()
 
 # ---------------------------------------------------------------- Qt Advanced Docking System
@@ -136,6 +136,8 @@ qt_add_executable(dollydbg WIN32
     src/tools/graphtool.cpp src/tools/graphtool.h
     src/tools/consoletool.cpp src/tools/consoletool.h
     src/app/luaengine.cpp src/app/luaengine.h
+    src/app/assistant.cpp src/app/assistant.h
+    src/tools/assistanttool.cpp src/tools/assistanttool.h
     src/tools/debugtools.cpp src/tools/debugtools.h
     src/tools/processtools.cpp src/tools/processtools.h
     src/hex/hexeditor.cpp src/hex/hexeditor.h
@@ -152,7 +154,7 @@ qt_add_resources(dollydbg style PREFIX /style BASE resources/style FILES
     resources/style/check.svg resources/style/check-disabled.svg resources/style/partial.svg resources/style/chevron-down.svg
     resources/style/chevron-down-hover.svg resources/style/chevron-down-disabled.svg)
 target_include_directories(dollydbg PRIVATE src/app src/ui src/views src/tools src/plugin src/hex)
-target_link_libraries(dollydbg PRIVATE Qt6::Widgets Qt6::Svg Qt6::Concurrent ads::qtadvanceddocking-qt6 cmcore cmdisasm hexcore dd_lua)
+target_link_libraries(dollydbg PRIVATE Qt6::Widgets Qt6::Svg Qt6::Concurrent Qt6::Network ads::qtadvanceddocking-qt6 cmcore cmdisasm hexcore dd_lua)
 target_compile_definitions(dollydbg PRIVATE DOLLYDBG_VERSION="${PROJECT_VERSION}")
 if(NOT MSVC)
     target_compile_options(dollydbg PRIVATE -Wall -Wextra)

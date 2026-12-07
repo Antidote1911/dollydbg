@@ -1,0 +1,204 @@
+#include "assistanttool.h"
+
+#include "assistant.h"
+#include "theme.h"
+#include "workspace.h"
+
+#include <QComboBox>
+#include <QHBoxLayout>
+#include <QInputDialog>
+#include <QKeyEvent>
+#include <QLabel>
+#include <QPlainTextEdit>
+#include <QScrollBar>
+#include <QSplitter>
+#include <QTextBlock>
+#include <QToolButton>
+#include <QVBoxLayout>
+
+AssistantTool::AssistantTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws), assistant_(new Assistant(ws, this))
+{
+    setObjectName("AssistantTool");
+    auto* lay = new QVBoxLayout(this);
+    lay->setContentsMargins(4, 4, 4, 4);
+    auto* bar = new QHBoxLayout;
+    models_ = new QComboBox;
+    models_->setAccessibleName(tr("Modèle"));
+    models_->setToolTip(tr("Modèle installé sur le serveur local (ollama pull <nom> pour en ajouter)"));
+    models_->setMinimumContentsLength(18);
+    auto* refreshBtn = theme::iconButton("refresh", tr("Relire la liste des modèles"));
+    auto* serverBtn = new QToolButton;
+    serverBtn->setText(tr("Serveur…"));
+    serverBtn->setToolTip(tr("Adresse du serveur de modèles (Ollama)"));
+    auto* explainBtn = new QToolButton;
+    explainBtn->setText(tr("Expliquer la fonction"));
+    explainBtn->setToolTip(tr("Demande ce que fait la fonction affichée dans le CPU"));
+    auto* whyBtn = new QToolButton;
+    whyBtn->setText(tr("Pourquoi cet arrêt ?"));
+    whyBtn->setToolTip(tr("Demande d'expliquer l'arrêt courant du programme (plantage, signal, point d'arrêt)"));
+    auto* newBtn = new QToolButton;
+    newBtn->setText(tr("Effacer"));
+    newBtn->setToolTip(tr("Nouvelle conversation"));
+    status_ = new QLabel;
+    status_->setObjectName("Dim");
+    // Deux rangées : le panneau reste utilisable dans une colonne étroite.
+    bar->addWidget(models_, 1);
+    bar->addWidget(refreshBtn);
+    bar->addWidget(serverBtn);
+    bar->addWidget(newBtn);
+    lay->addLayout(bar);
+    auto* quick = new QHBoxLayout;
+    quick->addWidget(explainBtn);
+    quick->addWidget(whyBtn);
+    quick->addStretch();
+    quick->addWidget(status_);
+    lay->addLayout(quick);
+    setMinimumWidth(340);
+
+    auto* split = new QSplitter(Qt::Vertical);
+    output_ = new QPlainTextEdit;
+    output_->setAccessibleName(tr("Conversation avec l'assistant"));
+    output_->setReadOnly(true);
+    output_->setFont(theme::monospaceFont());
+    auto* bottom = new QWidget;
+    auto* row = new QHBoxLayout(bottom);
+    row->setContentsMargins(0, 0, 0, 0);
+    input_ = new QPlainTextEdit;
+    input_->setAccessibleName(tr("Question à l'assistant"));
+    input_->setPlaceholderText(tr("Question — Entrée : envoyer, Maj+Entrée : nouvelle ligne"));
+    input_->installEventFilter(this);
+    sendBtn_ = new QToolButton;
+    sendBtn_->setText(tr("Envoyer"));
+    stopBtn_ = new QToolButton;
+    stopBtn_->setText(tr("Arrêter"));
+    stopBtn_->setEnabled(false);
+    auto* buttons = new QVBoxLayout;
+    buttons->addWidget(sendBtn_);
+    buttons->addWidget(stopBtn_);
+    buttons->addStretch();
+    row->addWidget(input_, 1);
+    row->addLayout(buttons);
+    split->addWidget(output_);
+    split->addWidget(bottom);
+    split->setStretchFactor(0, 4);
+    split->setStretchFactor(1, 1);
+    lay->addWidget(split, 1);
+
+    append(tr("Assistant local : le modèle tourne sur cette machine (serveur Ollama), rien n'est envoyé ailleurs. "
+              "Il lit le programme (désassemblage, chaînes, mémoire, état du débogueur) mais ne le modifie pas. "
+              "Ses réponses peuvent être fausses : vérifiez les adresses qu'il cite."),
+           theme::surfaces().TextDim);
+
+    connect(assistant_, &Assistant::modelsListed, this, [this](const QStringList& names) {
+        const QString wanted = Assistant::model();
+        models_->blockSignals(true);
+        models_->clear();
+        models_->addItems(names);
+        models_->blockSignals(false);
+        if (names.isEmpty()) {
+            status_->setText(tr("aucun modèle installé"));
+            append(tr("Le serveur répond mais n'a aucun modèle. Installez-en un, par exemple : ollama pull qwen2.5-coder:14b"), theme::Bad);
+            return;
+        }
+        // Sans choix enregistré : un modèle spécialisé dans le code s'il y en a un.
+        int at = names.indexOf(wanted);
+        for (int i = 0; at < 0 && i < names.size(); ++i)
+            if (names[i].contains(QLatin1String("coder"), Qt::CaseInsensitive)) at = i;
+        models_->setCurrentIndex(at >= 0 ? at : 0);
+        Assistant::setModel(models_->currentText());
+        status_->setText(QString());
+    });
+    connect(models_, &QComboBox::currentTextChanged, this, [](const QString& name) {
+        if (!name.isEmpty()) Assistant::setModel(name);
+    });
+    connect(refreshBtn, &QToolButton::clicked, assistant_, &Assistant::listModels);
+    connect(serverBtn, &QToolButton::clicked, this, [this] {
+        bool ok = false;
+        const QString url = QInputDialog::getText(this, tr("Serveur de modèles"), tr("Adresse du serveur Ollama :"), QLineEdit::Normal, Assistant::serverUrl(), &ok);
+        if (!ok || url.trimmed().isEmpty()) return;
+        Assistant::setServerUrl(url);
+        assistant_->listModels();
+    });
+    connect(newBtn, &QToolButton::clicked, this, [this] {
+        assistant_->clear();
+        output_->clear();
+        setBusy(false);
+    });
+    connect(sendBtn_, &QToolButton::clicked, this, [this] { send(input_->toPlainText()); });
+    connect(stopBtn_, &QToolButton::clicked, this, [this] {
+        assistant_->stop();
+        append(tr("(arrêté)"), theme::surfaces().TextDim);
+        setBusy(false);
+    });
+    connect(explainBtn, &QToolButton::clicked, this, [this] {
+        const uint64_t at = ws_.codeCursor() ? ws_.codeCursor() : ws_.defaultCodeAddress();
+        send(tr("Explique ce que fait la fonction qui contient l'adresse %1 : son rôle, ses arguments, ce qu'elle renvoie.").arg(at, 0, 16));
+    });
+    connect(whyBtn, &QToolButton::clicked, this, [this] { send(tr("Pourquoi le programme est-il arrêté ici ? Regarde l'état du débogueur et le code autour.")); });
+
+    connect(assistant_, &Assistant::thinking, this, [this] { status_->setText(tr("réflexion…")); });
+    connect(assistant_, &Assistant::textAdded, this, [this](const QString& chunk) {
+        status_->setText(tr("réponse…"));
+        append(chunk, theme::surfaces().Text, !answering_);
+        answering_ = true;
+    });
+    connect(assistant_, &Assistant::toolCalled, this, [this](const QString& name, const QString& args, const QString& result) {
+        answering_ = false;
+        append(QStringLiteral("→ %1 %2  (%3)").arg(name, args == QLatin1String("{}") ? QString() : args, tr("%n ligne(s)", nullptr, int(result.count('\n')) + 1)),
+               theme::surfaces().TextDim);
+        status_->setText(tr("outil : %1").arg(name));
+    });
+    connect(assistant_, &Assistant::finished, this, [this] { setBusy(false); });
+    connect(assistant_, &Assistant::failed, this, [this](const QString& error) {
+        append(error, theme::Bad);
+        setBusy(false);
+    });
+    assistant_->listModels();
+}
+
+void AssistantTool::append(const QString& text, const QColor& color, bool newBlock)
+{
+    auto* bar = output_->verticalScrollBar();
+    const bool atEnd = bar->value() >= bar->maximum() - 4;
+    QTextCharFormat f;
+    f.setForeground(color);
+    QTextCursor c(output_->document());
+    c.movePosition(QTextCursor::End);
+    if (newBlock && !output_->document()->isEmpty()) c.insertBlock();
+    c.insertText(text, f);
+    if (atEnd) bar->setValue(bar->maximum()); // ne ramène pas en bas quelqu'un qui relit plus haut
+}
+
+void AssistantTool::setBusy(bool busy)
+{
+    sendBtn_->setEnabled(!busy);
+    stopBtn_->setEnabled(busy);
+    answering_ = false;
+    if (!busy) status_->setText(QString());
+}
+
+void AssistantTool::send(const QString& question)
+{
+    const QString q = question.trimmed();
+    if (q.isEmpty() || assistant_->busy()) return;
+    if (question == input_->toPlainText()) input_->clear();
+    append(QString(), theme::Accent);
+    append(QStringLiteral("> ") + q, theme::Accent);
+    setBusy(true);
+    status_->setText(tr("envoi…"));
+    assistant_->ask(q);
+}
+
+bool AssistantTool::eventFilter(QObject* obj, QEvent* e)
+{
+    if (obj == input_ && e->type() == QEvent::KeyPress) {
+        auto* k = static_cast<QKeyEvent*>(e);
+        if ((k->key() == Qt::Key_Return || k->key() == Qt::Key_Enter) && !(k->modifiers() & Qt::ShiftModifier)) {
+            send(input_->toPlainText());
+            return true;
+        }
+    }
+    return QWidget::eventFilter(obj, e);
+}
+
+QWidget* createAssistantTool(Workspace& ws) { return new AssistantTool(ws); }

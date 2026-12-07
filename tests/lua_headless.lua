@@ -13,6 +13,11 @@ dbg.onStop(function(ev)
     dbg.continue()
   elseif stage == 2 then
     dbg.removeBreakpoint("main")
+    -- Outils de l'assistant (sans modèle) : désassemblage de main et état du débogueur.
+    if not ai.tool("disassemble", {address = "main", count = 3}):find("push") then quit(5) end
+    if not ai.tool("debug_state"):find("main") then quit(6) end
+    if not ai.tool("disassemble", {address = "nulle_part"}):find("^error") then quit(7) end
+    print("outils de l'assistant : ok")
     print("g_world avant : " .. hex(readQword(G_WORLD)))
     print("watch g_world : " .. tostring(dbg.watch(G_WORLD, 8, "w")))
     dbg.continue()

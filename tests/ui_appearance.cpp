@@ -4,6 +4,7 @@
 #include "disasmview.h"
 #include "process.hpp"
 #include "theme.h"
+#include "workspace.h"
 
 #include <DockWidget.h>
 
@@ -13,6 +14,8 @@
 #include <QLineEdit>
 #include <QApplication>
 #include <QButtonGroup>
+#include <QComboBox>
+#include <QPlainTextEdit>
 #include <QElapsedTimer>
 #include <QTableView>
 #include <QTableWidget>
@@ -227,6 +230,28 @@ static bool testTraceDialog()
     return true;
 }
 
+// Panneau Assistant : présent, avec sa liste de modèles et sa zone de question. $DOLLYDBG_GRAB : dossier où
+// enregistrer une image du panneau.
+static bool testAssistantPanel(MainWindow& window)
+{
+    QWidget* panel = nullptr; // cherché parmi tous les widgets : un panneau fermé n'est pas forcément dans la fenêtre
+    for (QWidget* w : QApplication::allWidgets())
+        if (w->objectName() == "AssistantTool") panel = w;
+    if (!panel || !panel->findChild<QComboBox*>() || panel->findChildren<QPlainTextEdit*>().size() != 2) {
+        std::fprintf(stderr, "\nAssistant panel missing or incomplete (panel %d, combo %d, text areas %d)\n", panel != nullptr,
+                     panel && panel->findChild<QComboBox*>(), panel ? int(panel->findChildren<QPlainTextEdit*>().size()) : 0);
+        return false;
+    }
+    const QByteArray dir = qgetenv("DOLLYDBG_GRAB");
+    if (!dir.isEmpty()) {
+        if (auto* ws = window.findChild<Workspace*>()) emit ws->toolRequested("assistant");
+        QApplication::processEvents();
+        panel->grab().save(QString::fromLocal8Bit(dir) + "/assistant.png");
+        window.grab().save(QString::fromLocal8Bit(dir) + "/window.png");
+    }
+    return true;
+}
+
 int runUiAppearanceTest(QApplication& app)
 {
     QTemporaryDir settings;
@@ -239,7 +264,7 @@ int runUiAppearanceTest(QApplication& app)
     MainWindow window;
     window.show();
     QTimer::singleShot(0, &window, [&] {
-        const bool ok = testAppearance(window) && testKeyboardAccess(window) && testTraceDialog();
+        const bool ok = testAppearance(window) && testKeyboardAccess(window) && testTraceDialog() && testAssistantPanel(window);
         settings.remove();
         // Comme le smoke test ADS, quitter avant la destruction des conteneurs flottants hors écran.
         std::exit(ok ? 0 : 1);

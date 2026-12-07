@@ -1,5 +1,7 @@
 #include "luaengine.h"
 
+#include "assistant.h"
+
 #include "analysis.hpp"
 #include "cheattable.h"
 #include "debugger.hpp"
@@ -18,6 +20,7 @@
 #include <QRegularExpression>
 #include <QStandardPaths>
 #include <QStringList>
+#include <QJsonObject>
 #include <QTimer>
 
 #include <algorithm>
@@ -726,6 +729,64 @@ int l_constants(lua_State* L)
     return 1;
 }
 
+// ai.tool(nom[, {arguments}]) → texte : exécute un outil de l'assistant (ceux que le modèle peut appeler).
+int l_aiTool(lua_State* L)
+{
+    const char* name = luaL_checkstring(L, 1);
+    QJsonObject args;
+    if (lua_istable(L, 2)) {
+        lua_pushnil(L);
+        while (lua_next(L, 2)) {
+            if (lua_type(L, -2) == LUA_TSTRING) {
+                const QString key = QString::fromUtf8(lua_tostring(L, -2));
+                if (lua_isinteger(L, -1)) args.insert(key, qint64(lua_tointeger(L, -1)));
+                else if (lua_type(L, -1) == LUA_TNUMBER) args.insert(key, lua_tonumber(L, -1));
+                else if (lua_type(L, -1) == LUA_TSTRING) args.insert(key, QString::fromUtf8(lua_tostring(L, -1)));
+            }
+            lua_pop(L, 1);
+        }
+    }
+    lua_pushstring(L, engine(L).assistant().callTool(QString::fromUtf8(name), args).toUtf8().constData());
+    return 1;
+}
+
+// ai.ask(question, function(réponse, erreur) … end) : pose une question au modèle local ; la fonction reçoit la
+// réponse entière, ou nil et le message d'erreur.
+int l_aiAsk(lua_State* L)
+{
+    const char* question = luaL_checkstring(L, 1);
+    luaL_checktype(L, 2, LUA_TFUNCTION);
+    Assistant& a = engine(L).assistant();
+    if (a.busy()) return luaL_error(L, T("l'assistant répond déjà à une question"));
+    lua_pushvalue(L, 2);
+    lua_setfield(L, LUA_REGISTRYINDEX, "dollydbg.aiAsk");
+    a.ask(QString::fromUtf8(question));
+    return 0;
+}
+
+// ai.model([nom]) → nom du modèle utilisé ; avec un argument, le choisit.
+int l_aiModel(lua_State* L)
+{
+    if (!lua_isnoneornil(L, 1)) Assistant::setModel(QString::fromUtf8(luaL_checkstring(L, 1)));
+    lua_pushstring(L, Assistant::model().toUtf8().constData());
+    return 1;
+}
+
+// ai.context([jetons]) → taille du contexte demandée au serveur ; avec un argument, la change.
+int l_aiContext(lua_State* L)
+{
+    if (!lua_isnoneornil(L, 1)) Assistant::setContextTokens(int(luaL_checkinteger(L, 1)));
+    lua_pushinteger(L, Assistant::contextTokens());
+    return 1;
+}
+
+// ai.clear() : oublie la conversation en cours.
+int l_aiClear(lua_State* L)
+{
+    engine(L).assistant().clear();
+    return 0;
+}
+
 int l_xrefs(lua_State* L)
 {
     const uint64_t a = checkAddress(L, 1);
@@ -811,6 +872,9 @@ int l_help(lua_State* L)
         "            dbg.catchSyscall(nom | numéro | \"*\"[, arrêter]), dbg.uncatchSyscall([nom]), dbg.syscallCatches()",
         "            dbg.onSyscall(function(appel, regs) … return true pour continuer end) ; appel : {name, nr, exit, text, thread}",
         "Analyse     functions([a]), xrefs(a), fieldUses(décalage[, a]), constants([a]) → {{address, name, data}…}",
+        "Assistant   ai.ask(question, function(réponse, erreur) … end) : question au modèle local (Ollama)",
+        "            ai.tool(nom[, {arguments}]) → texte : outil de l'assistant (disassemble, list_functions, xrefs, debug_state…)",
+        "            ai.model([nom]) → modèle utilisé, ai.context([jetons]) → taille du contexte, ai.clear() : nouvelle conversation",
         "Minuteurs   id = every(ms, fonction), stopTimer(id)",
         "Divers      print(…), log(texte) → Journal, help(), quit([code]) : ferme DollyDbg (scripts --headless)",
         "Console     Tab : compléter un nom (« dbg. » puis Tab : ses fonctions)",
@@ -1101,6 +1165,42 @@ void LuaEngine::open()
     };
     luaL_newlib(L_, dbg);
     lua_setglobal(L_, "dbg");
+    static const luaL_Reg ai[] = {
+        {"tool", l_aiTool}, {"ask", l_aiAsk}, {"model", l_aiModel}, {"context", l_aiContext}, {"clear", l_aiClear}, {nullptr, nullptr},
+    };
+    luaL_newlib(L_, ai);
+    lua_setglobal(L_, "ai");
+}
+
+Assistant& LuaEngine::assistant()
+{
+    if (assistant_) return *assistant_;
+    assistant_ = new Assistant(ws_, this);
+    // Réponse (ou erreur) rendue à la fonction donnée à ai.ask.
+    auto answer = [this](const QString& error) {
+        if (!L_) return;
+        lua_getfield(L_, LUA_REGISTRYINDEX, "dollydbg.aiAsk");
+        if (!lua_isfunction(L_, -1)) {
+            lua_pop(L_, 1);
+            return;
+        }
+        lua_pushnil(L_);
+        lua_setfield(L_, LUA_REGISTRYINDEX, "dollydbg.aiAsk");
+        if (error.isEmpty()) {
+            lua_pushstring(L_, aiAnswer_.toUtf8().constData());
+            lua_pushnil(L_);
+        } else {
+            lua_pushnil(L_);
+            lua_pushstring(L_, error.toUtf8().constData());
+        }
+        aiAnswer_.clear();
+        protectedCall(L_, *this, 2, 0);
+    };
+    connect(assistant_, &Assistant::textAdded, this, [this](const QString& chunk) { aiAnswer_ += chunk; });
+    connect(assistant_, &Assistant::toolCalled, this, [this](const QString&, const QString&, const QString&) { aiAnswer_.clear(); });
+    connect(assistant_, &Assistant::finished, this, [answer] { answer(QString()); });
+    connect(assistant_, &Assistant::failed, this, [answer](const QString& error) { answer(error.isEmpty() ? QStringLiteral("?") : error); });
+    return *assistant_;
 }
 
 void LuaEngine::close()

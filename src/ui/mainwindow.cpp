@@ -825,9 +825,9 @@ void MainWindow::applyDefaultLayout(Page page)
         tabs(stack, {"callstack", "notes"});
         ads::CDockAreaWidget* hex = dm_->addDockWidget(ads::BottomDockWidgetArea, dock("hex"), cpu);
         ads::CDockAreaWidget* bps = dm_->addDockWidget(ads::RightDockWidgetArea, dock("breakpoints"), hex);
-        tabs(bps, {"threads", "log", "console"});
+        tabs(bps, {"threads", "log", "console", "assistant"});
         tabs(hex, {"memorymap", "modules", "patches"});
-        visible = {"cpu", "registers", "stack", "callstack", "hex", "breakpoints", "threads", "notes", "patches", "log", "console"};
+        visible = {"cpu", "registers", "stack", "callstack", "hex", "breakpoints", "threads", "notes", "patches", "log", "console", "assistant"};
         break;
     }
     case PageMemory: {
@@ -875,8 +875,8 @@ void MainWindow::applyDefaultLayout(Page page)
         ads::CDockAreaWidget* cpu = dm_->addDockWidget(ads::RightDockWidgetArea, dock("cpu"), fns);
         tabs(cpu, {"graph"});
         ads::CDockAreaWidget* res = dm_->addDockWidget(ads::BottomDockWidgetArea, dock("results"), cpu);
-        tabs(res, {"hex", "log", "console", "notes"});
-        visible = {"functions", "strings", "cpu", "graph", "results", "hex", "log", "console", "notes"};
+        tabs(res, {"hex", "log", "console", "assistant", "notes"});
+        visible = {"functions", "strings", "cpu", "graph", "results", "hex", "log", "console", "assistant", "notes"};
         break;
     }
     default: break;

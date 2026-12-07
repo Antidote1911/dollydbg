@@ -258,3 +258,23 @@ suit. Classé par ordre d'utilité.
       des lectures du programme dans son propre code (recherche de `0xCC`, sommes de contrôle).
 - [ ] **Exécution symbolique ou émulation** (Unicorn, Triton) pour les MBA et prédicats opaques de dollytest06 :
       gros chantier, à évaluer en dernier.
+
+## Assistant (modèle de langage local)
+
+- [x] **Panneau Assistant** (Affichage › Assistant ; onglet des pages Débogage et Analyse) : questions à un
+      modèle local servi par Ollama (`http://localhost:11434`, réglable), rien ne sort de la machine. Le modèle
+      interroge DollyDbg par sept outils en lecture seule : `debug_state`, `disassemble`, `list_functions`,
+      `list_strings`, `xrefs`, `read_memory`, `known_constants`. Boutons « Expliquer la fonction » et
+      « Pourquoi cet arrêt ? ». Lua : `ai.ask`, `ai.tool`, `ai.model`, `ai.context`, `ai.clear`.
+      Essayé sur dollytest03 avec `qwen2.5-coder:14b` : trouve djb2 et FNV-1a par `known_constants` et situe
+      les boucles ; `mimo-v2.6:9b` s'y perd (réflexion sans réponse).
+- [ ] **Assistant, suite** :
+  - fonctions mal découpées dans un programme sans symboles : le code de démarrage (`deregister_tm_clones`…)
+    et une fonction appelée seulement par pointeur (lambda Qt de dollytest03) sont rendus comme une seule
+    fonction de 1712 octets, et le modèle décrit le tout comme l'algorithme ; couper aux `ret` suivis de
+    remplissage ou d'un prologue ;
+  - noms des fonctions importées (PLT) : `call _init+80` au lieu de `call strcmp` ;
+  - outils sur la trace (résumé, suivi de données) et les types (structures DWARF) ;
+  - outils qui agissent (point d'arrêt, pas, étiquette, commentaire), avec confirmation ;
+  - rendu Markdown de la réponse, réglage de la taille du contexte dans le panneau ;
+  - test automatique de la boucle d'appels d'outils avec un faux serveur.
