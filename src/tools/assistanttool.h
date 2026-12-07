@@ -9,6 +9,7 @@ class QColor;
 class QComboBox;
 class QLabel;
 class QPlainTextEdit;
+class QTextCursor;
 class QToolButton;
 class Workspace;
 
@@ -37,3 +38,7 @@ private:
 };
 
 QWidget* createAssistantTool(Workspace& ws);
+
+// Écrit à 'cursor' la réponse du modèle mise en forme : le Markdown courant (titres, listes, **gras**, `code`,
+// blocs ```) devient des formats de caractères, sans ses marques. Le reste est écrit tel quel.
+void insertMarkdown(QTextCursor& cursor, const QString& markdown);

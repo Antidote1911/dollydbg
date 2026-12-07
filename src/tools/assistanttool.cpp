@@ -10,6 +10,7 @@
 #include <QKeyEvent>
 #include <QLabel>
 #include <QPlainTextEdit>
+#include <QRegularExpression>
 #include <QScrollBar>
 #include <QSplitter>
 #include <QTextBlock>
@@ -162,12 +163,90 @@ AssistantTool::AssistantTool(Workspace& ws, QWidget* parent) : QWidget(parent), 
         append(tr("vérification de la réponse…"), theme::surfaces().TextDim);
         status_->setText(tr("vérification…"));
     });
-    connect(assistant_, &Assistant::finished, this, [this] { setBusy(false); });
+    connect(assistant_, &Assistant::finished, this, [this] {
+        // Réponse complète : le texte brut affiché au fil de l'eau est remplacé par sa mise en forme.
+        if (answering_ && answerStart_ >= 0) {
+            QTextCursor c(output_->document());
+            c.setPosition(std::min(answerStart_, output_->document()->characterCount() - 1));
+            c.movePosition(QTextCursor::End, QTextCursor::KeepAnchor);
+            QString text = c.selectedText();
+            text.replace(QChar::ParagraphSeparator, QLatin1Char('\n'));
+            c.removeSelectedText();
+            if (c.position() > 0) c.insertBlock(); // la sélection commençait par le retour à la ligne
+            insertMarkdown(c, text.trimmed());
+        }
+        setBusy(false);
+    });
     connect(assistant_, &Assistant::failed, this, [this](const QString& error) {
         append(error, theme::Bad);
         setBusy(false);
     });
     assistant_->listModels();
+}
+
+void insertMarkdown(QTextCursor& cursor, const QString& markdown)
+{
+    const auto& surfaces = theme::surfaces();
+    QTextCharFormat plain;
+    plain.setForeground(surfaces.Text);
+    QTextCharFormat code = plain;
+    code.setForeground(theme::code::Call);
+    QTextCharFormat block = plain; // bloc de code
+    block.setForeground(theme::Comment);
+    // Une ligne : `code`, puis **gras** hors du code. Un astérisque seul (rbp*4) reste tel quel.
+    auto inlineText = [&](const QString& line, QTextCharFormat base) {
+        bool bold = false;
+        for (qsizetype i = 0; i < line.size();) {
+            if (line[i] == QLatin1Char('`')) {
+                const qsizetype end = line.indexOf(QLatin1Char('`'), i + 1);
+                if (end > i + 1) {
+                    QTextCharFormat f = code;
+                    f.setFontWeight(bold ? QFont::Bold : QFont::Normal);
+                    cursor.insertText(line.mid(i + 1, end - i - 1), f);
+                    i = end + 1;
+                    continue;
+                }
+            }
+            if (line.mid(i, 2) == QLatin1String("**") && (bold || line.indexOf(QLatin1String("**"), i + 2) > i + 2)) {
+                bold = !bold;
+                i += 2;
+                continue;
+            }
+            qsizetype next = i + 1;
+            while (next < line.size() && line[next] != QLatin1Char('`') && line.mid(next, 2) != QLatin1String("**")) ++next;
+            QTextCharFormat f = base;
+            if (bold) f.setFontWeight(QFont::Bold);
+            cursor.insertText(line.mid(i, next - i), f);
+            i = next;
+        }
+    };
+    static const QRegularExpression heading(QStringLiteral("^#{1,6}\\s+"));
+    static const QRegularExpression bullet(QStringLiteral("^(\\s*)[-*+]\\s+"));
+    bool inCode = false, first = true;
+    for (const QString& line : markdown.split(QLatin1Char('\n'))) {
+        if (line.trimmed().startsWith(QLatin1String("```"))) {
+            inCode = !inCode; // la ligne de clôture n'est pas écrite
+            continue;
+        }
+        if (!first) cursor.insertBlock();
+        first = false;
+        if (inCode) {
+            cursor.insertText(line, block);
+            continue;
+        }
+        if (auto m = heading.match(line); m.hasMatch()) {
+            QTextCharFormat f = plain;
+            f.setFontWeight(QFont::Bold);
+            f.setForeground(theme::Accent);
+            inlineText(line.mid(m.capturedLength()), f);
+        } else if (auto b = bullet.match(line); b.hasMatch()) {
+            cursor.insertText(b.captured(1) + QStringLiteral("• "), plain);
+            inlineText(line.mid(b.capturedLength()), plain);
+        } else if (line.trimmed() == QLatin1String("---")) {
+            // trait de séparation : une ligne vide suffit
+        } else
+            inlineText(line, plain);
+    }
 }
 
 void AssistantTool::append(const QString& text, const QColor& color, bool newBlock)

@@ -317,6 +317,9 @@ suit. Classé par ordre d'utilité.
 - [x] **Test de la boucle de l'assistant** (autotest `--self-test`, sans Ollama) : un faux serveur local rejoue
       une conversation : appel d'outil déclaré, appel écrit en JSON dans le texte, premier jet puis passe de
       vérification, erreur du serveur (modèle absent).
+- [x] **Réponse mise en forme** : à la fin de la réponse, le panneau remplace le texte brut par sa mise en
+      forme (titres, listes, **gras**, `code`, blocs de code), sans les marques Markdown (`insertMarkdown`,
+      testé dans l'autotest).
 - [ ] **Assistant, suite** :
   - outils sur les types (structures DWARF) ;
   - banc d'essai : défis plus durs (plusieurs threads, tas corrompu, programme sans symboles), jugement
@@ -328,5 +331,5 @@ suit. Classé par ordre d'utilité.
     sans appeler d'outil ;
   - trace : le modèle ne peut pas l'enregistrer lui-même ;
   - outils qui agissent (point d'arrêt, pas, étiquette, commentaire), avec confirmation ;
-  - rendu Markdown de la réponse, réglage de la taille du contexte dans le panneau.
+  - réglage de la taille du contexte dans le panneau.
 

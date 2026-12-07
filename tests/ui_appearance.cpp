@@ -1,5 +1,6 @@
 #include "mainwindow.h"
 #include "assistant.h"
+#include "assistanttool.h"
 #include "debugger.hpp"
 #include "debuggerpanels.h"
 #include "disasmview.h"
@@ -16,6 +17,9 @@
 #include <QRegularExpression>
 #include <QTcpServer>
 #include <QTcpSocket>
+#include <QTextBlock>
+#include <QTextCursor>
+#include <QTextDocument>
 #include <QAction>
 #include <QKeyEvent>
 #include <QLineEdit>
@@ -336,6 +340,35 @@ static bool testAssistantLoop(MainWindow& window)
     return true;
 }
 
+// Mise en forme de la réponse : marques Markdown retirées, gras et code repérés par leur format.
+static bool testAssistantMarkdown()
+{
+    QTextDocument doc;
+    QTextCursor c(&doc);
+    insertMarkdown(c, QStringLiteral("## Cause\nLa fonction **`average`** divise par `n`, et rbp*4 reste.\n- premier\n```cpp\nint x = 0;\n```\nfin"));
+    const QString text = doc.toPlainText();
+    const QString expected = QStringLiteral("Cause\nLa fonction average divise par n, et rbp*4 reste.\n• premier\nint x = 0;\nfin");
+    bool boldCode = false;
+    for (QTextBlock b = doc.begin(); b.isValid(); b = b.next())
+        for (auto it = b.begin(); !it.atEnd(); ++it)
+            if (it.fragment().text() == QLatin1String("average")) boldCode = it.fragment().charFormat().fontWeight() == QFont::Bold;
+    if (text != expected || !boldCode) {
+        std::fprintf(stderr, "\nAssistant Markdown: got '%s', bold code %d\n", qPrintable(text), boldCode);
+        return false;
+    }
+    if (const QByteArray dir = qgetenv("DOLLYDBG_GRAB"); !dir.isEmpty()) {
+        QPlainTextEdit view;
+        view.setFont(theme::monospaceFont());
+        view.resize(560, 300);
+        QTextCursor v(view.document());
+        insertMarkdown(v, QStringLiteral("Le programme plante à cause d'une **division par zéro** dans `average`.\n\n"
+                                         "## Cause\n- `countAbove(scores, 3, 20)` renvoie **0** : aucun score ne dépasse 20.\n"
+                                         "- `main` passe ce 0 à `average` comme `n`.\n\n```cpp\nreturn sum / n;\n```\nVérifiez `n` avant de diviser."));
+        view.grab().save(QString::fromLocal8Bit(dir) + "/assistant-markdown.png");
+    }
+    return true;
+}
+
 int runUiAppearanceTest(QApplication& app)
 {
     QTemporaryDir settings;
@@ -348,7 +381,7 @@ int runUiAppearanceTest(QApplication& app)
     MainWindow window;
     window.show();
     QTimer::singleShot(0, &window, [&] {
-        const bool ok = testAppearance(window) && testKeyboardAccess(window) && testTraceDialog() && testAssistantPanel(window) && testAssistantLoop(window);
+        const bool ok = testAppearance(window) && testKeyboardAccess(window) && testTraceDialog() && testAssistantPanel(window) && testAssistantLoop(window) && testAssistantMarkdown();
         settings.remove();
         // Comme le smoke test ADS, quitter avant la destruction des conteneurs flottants hors écran.
         std::exit(ok ? 0 : 1);
