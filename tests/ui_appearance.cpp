@@ -1,5 +1,8 @@
 #include "mainwindow.h"
+#include "debugger.hpp"
+#include "debuggerpanels.h"
 #include "disasmview.h"
+#include "process.hpp"
 #include "theme.h"
 
 #include <DockWidget.h>
@@ -10,11 +13,15 @@
 #include <QLineEdit>
 #include <QApplication>
 #include <QButtonGroup>
+#include <QElapsedTimer>
+#include <QTableView>
+#include <QTableWidget>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QSettings>
 #include <QToolButton>
 
+#include <cstdio>
 #include <cstdlib>
 
 static bool testAppearance(MainWindow& window)
@@ -143,6 +150,83 @@ static bool testKeyboardAccess(MainWindow& window)
     return true;
 }
 
+// Fenêtre de trace : un million d'instructions s'ouvrent aussitôt (modèle paresseux), et les filtres structurés
+// retiennent les bonnes lignes.
+static bool testTraceDialog()
+{
+    using namespace cm;
+    // Cycle de six instructions : xor eax, ecx ; call ; mov [mémoire] (écriture) ; nop ; jne ; ret.
+    const std::vector<std::vector<uint8_t>> code = {{0x31, 0xC8}, {0xE8, 0, 0, 0, 0}, {0x89, 0x03}, {0x90}, {0x75, 0x00}, {0xC3}};
+    const size_t n = 1'000'000;
+    std::vector<TraceEntry> log(n);
+    uint64_t rax = 1;
+    for (size_t i = 0; i < n; ++i) {
+        const size_t k = i % code.size();
+        TraceEntry& e = log[i];
+        e.address = 0x401000 + k * 8;
+        e.length = static_cast<uint8_t>(code[k].size());
+        std::copy(code[k].begin(), code[k].end(), e.bytes.begin());
+        e.regs.rax = rax;
+        e.regs.rip = e.address;
+        if (k == 0) ++rax; // le xor modifie rax : visible à l'entrée suivante
+        if (k == 2) {
+            e.memAddress = 0x7FFD1000;
+            e.memSize = 4;
+            e.memWrite = e.memDone = true;
+            e.memAfter = i;
+        }
+    }
+    Process proc;
+    QElapsedTimer timer;
+    timer.start();
+    auto* dlg = new TraceDialog(proc, nullptr, std::move(log));
+    dlg->show();
+    QApplication::processEvents();
+    const qint64 openMs = timer.elapsed();
+    QTableView* table = nullptr; // la liste des instructions, pas le tableau des adresses les plus exécutées
+    for (auto* t : dlg->findChildren<QTableView*>())
+        if (!qobject_cast<QTableWidget*>(t)) table = t;
+    auto* filter = dlg->findChild<QLineEdit*>();
+    if (!table || !filter || table->model()->rowCount() != static_cast<int>(n)) {
+        std::fprintf(stderr, "\nTrace dialog: table, filter or rows missing");
+        return false;
+    }
+    if (openMs > 3000) {
+        std::fprintf(stderr, "\nTrace dialog: %lld ms to open a million instructions", static_cast<long long>(openMs));
+        return false;
+    }
+    auto cell = [&](int row, int column) { return table->model()->index(row, column).data().toString(); };
+    if (cell(0, 2) != "xor eax, ecx" || !cell(0, 3).contains("rax=2") || !cell(2, 4).startsWith("[7FFD1000]") || cell(5, 2) != "ret") {
+        std::fprintf(stderr, "\nTrace dialog: unexpected cell text '%s' / '%s' / '%s'", qPrintable(cell(0, 2)), qPrintable(cell(0, 3)), qPrintable(cell(2, 4)));
+        return false;
+    }
+    auto rowsFor = [&](const char* text) {
+        filter->setText(QString::fromUtf8(text));
+        emit filter->returnPressed();
+        QApplication::processEvents();
+        return table->model()->rowCount();
+    };
+    const int sixth = static_cast<int>(n / code.size()); // 166 666 cycles complets, plus quatre instructions
+    struct Case {
+        const char* filter;
+        int rows;
+    };
+    const Case cases[] = {{"type:call", sixth + 1}, {"type:ret", sixth}, {"type:jcc", sixth}, {"type:xor", sixth + 1},
+                          {"reg:rax", sixth + 1},   {"mem:w", sixth + 1}, {"mem:r", 0},       {"mem:7FFD1002", sixth + 1},
+                          {"addr:401000-401008", 2 * (sixth + 1)}, {"addr:401010 mem:w", sixth + 1}, {"type:call mem", 0},
+                          {"nop", sixth + 1},       {"", static_cast<int>(n)}};
+    for (const Case& c : cases) {
+        const int rows = rowsFor(c.filter);
+        if (rows != c.rows) {
+            std::fprintf(stderr, "\nTrace dialog: filter '%s' kept %d rows, expected %d", c.filter, rows, c.rows);
+            return false;
+        }
+    }
+    std::fprintf(stderr, "\nTrace dialog: %zu instructions opened in %lld ms", n, static_cast<long long>(openMs));
+    delete dlg;
+    return true;
+}
+
 int runUiAppearanceTest(QApplication& app)
 {
     QTemporaryDir settings;
@@ -155,7 +239,7 @@ int runUiAppearanceTest(QApplication& app)
     MainWindow window;
     window.show();
     QTimer::singleShot(0, &window, [&] {
-        const bool ok = testAppearance(window) && testKeyboardAccess(window);
+        const bool ok = testAppearance(window) && testKeyboardAccess(window) && testTraceDialog();
         settings.remove();
         // Comme le smoke test ADS, quitter avant la destruction des conteneurs flottants hors écran.
         std::exit(ok ? 0 : 1);

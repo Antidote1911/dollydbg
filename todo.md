@@ -216,7 +216,8 @@ suit. Classé par ordre d'utilité.
       ou un saut hors du module est franchi d'un coup jusqu'à son retour (liaison paresseuse comprise) ; la
       trace s'arrête quand l'exécution quitte le module par un `ret`. Sur la VM de dollytest05 : 687
       instructions de `main` à son `ret`, avec les 15 comparaisons calculé / attendu.
-- [ ] **Filtres structurés** : type d'instruction, « quand ce registre change », plage d'adresses libre.
+- [x] **Filtres structurés** dans la fenêtre de trace, cumulables avec le texte : `reg:rax` (le registre
+      change), `mem`, `mem:r`, `mem:w`, `mem:ADRESSE`, `addr:A-B`, `type:call|jmp|jcc|ret|<mnémonique>`.
 - [x] **Suivi de données dans la trace** (`traceSlice`, `dbg.traceSlice(i[, {backward, address, size, addresses}])`,
       clic droit dans la fenêtre de trace) : vers l'avant, les instructions qui dépendent de ce qu'une instruction
       écrit (ou d'octets de mémoire) ; vers l'arrière, celles dont dépend ce qu'elle lit. Registres lus / écrits par
@@ -224,8 +225,10 @@ suit. Classé par ordre d'utilité.
       `xor` clé, `rol`, `add` table, `cmp`, `sete`, `and` sur le drapeau de validité.
 - [ ] **Suivi de données** : accès mémoire non relevés (chaînes `rep movs`, SSE, `push [mem]`), mémoire écrite
       par le noyau (`read`), dépendances de contrôle (saut pris selon une valeur suivie).
-- [ ] **Grandes traces** : la fenêtre construit une ligne par instruction (lent au-delà de quelques centaines
-      de milliers) ; passer à un modèle paresseux.
+- [x] **Grandes traces** : modèle paresseux (le texte d'une ligne n'est calculé qu'à son affichage) ; un
+      million d'instructions s'ouvrent en 16 ms ; « Tracer… » accepte jusqu'à 2 000 000 d'instructions (100 000
+      avant). Test hors écran dans `--self-test`. Correction au passage : registres modifiés affichés
+      `rax=2A` (et non `rAX=2A`).
 - [ ] **Traçage de VM** : assistant « tracer le répartiteur » — point d'arrêt journal sur le `switch`, qui note
       l'opcode et l'état de la VM à chaque tour.
 

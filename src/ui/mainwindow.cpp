@@ -1080,7 +1080,7 @@ void MainWindow::startTrace()
 {
     if (!ws_->stopped()) return;
     bool ok = false;
-    const int count = QInputDialog::getInt(this, tr("Tracer"), tr("Nombre d'instructions à enregistrer :"), 1000, 1, 100000, 100, &ok);
+    const int count = QInputDialog::getInt(this, tr("Tracer"), tr("Nombre d'instructions à enregistrer :"), 1000, 1, 2000000, 100, &ok);
     if (!ok) return;
     const QStringList modes = {tr("Passer par-dessus les appels (call)"), tr("Entrer dans les appels du module, franchir les bibliothèques"),
                                tr("Entrer dans tous les appels")};

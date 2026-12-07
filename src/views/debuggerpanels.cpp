@@ -25,12 +25,17 @@
 #include <QPushButton>
 #include <QSplitter>
 #include <QTabWidget>
+#include <QAbstractTableModel>
+#include <QTableView>
 #include <QTableWidget>
+#include <QTimer>
 #include <QTextStream>
 #include <QVBoxLayout>
 
 #include <cstring>
 #include <map>
+#include <optional>
+#include <unordered_map>
 
 using namespace cm;
 
@@ -466,6 +471,231 @@ void BreakpointsPanel::editLogMessage(int id)
 
 // ====================================================================== TraceDialog
 
+namespace {
+
+// Modèle paresseux de la trace : une ligne par instruction retenue, dont le texte n'est calculé que lorsqu'elle
+// est affichée (ou cherchée). Une trace d'un million d'instructions s'ouvre ainsi aussitôt.
+class TraceModel : public QAbstractTableModel {
+public:
+    TraceModel(Process& proc, SymbolTable* symbols, const std::vector<TraceEntry>& log, QObject* parent)
+        : QAbstractTableModel(parent), proc_(proc), symbols_(symbols), log_(log), is64_(proc.is64Bit())
+    {
+        rows_.resize(log_.size());
+        for (size_t i = 0; i < rows_.size(); ++i) rows_[i] = static_cast<uint32_t>(i);
+    }
+
+    struct Decoded {
+        std::array<uint8_t, 15> bytes{};
+        uint8_t length = 0;
+        QString text, mnemonic;
+        bool call = false, jump = false, ret = false, conditional = false;
+    };
+
+    int rowCount(const QModelIndex& parent = {}) const override { return parent.isValid() ? 0 : static_cast<int>(rows_.size()); }
+    int columnCount(const QModelIndex& parent = {}) const override { return parent.isValid() ? 0 : 5; }
+    QVariant headerData(int section, Qt::Orientation o, int role) const override
+    {
+        if (o != Qt::Horizontal || role != Qt::DisplayRole) return {};
+        switch (section) {
+        case 0: return QStringLiteral("#");
+        case 1: return TraceDialog::tr("Adresse");
+        case 2: return TraceDialog::tr("Instruction");
+        case 3: return TraceDialog::tr("Registres modifiés");
+        default: return TraceDialog::tr("Mémoire");
+        }
+    }
+    QVariant data(const QModelIndex& index, int role) const override
+    {
+        if (!index.isValid() || index.row() >= static_cast<int>(rows_.size())) return {};
+        const size_t i = rows_[static_cast<size_t>(index.row())];
+        if (role == Qt::DisplayRole) return cell(i, index.column());
+        if (role == Qt::ForegroundRole) {
+            switch (index.column()) {
+            case 0: return QBrush(Colors::Dim);
+            case 1: return inModule(log_[i].address) ? QVariant(QBrush(Colors::Static)) : QVariant();
+            case 3: return QBrush(Colors::Changed);
+            case 4: return log_[i].memWrite ? QVariant(QBrush(Colors::Changed)) : QVariant();
+            default: return {};
+            }
+        }
+        return {};
+    }
+
+    // Texte d'une cellule de l'entrée 'i' de la trace.
+    QString cell(size_t i, int column) const
+    {
+        const TraceEntry& e = log_[i];
+        switch (column) {
+        case 0: return QString::number(i + 1);
+        case 1: return where(e.address);
+        case 2: return decoded(e).text;
+        case 3: return i + 1 < log_.size() ? changes(e.regs, log_[i + 1].regs) : QString(); // effet de l'instruction
+        default: return memory(e);
+        }
+    }
+    // Instruction telle qu'elle était à son exécution (octets enregistrés), sinon relue en mémoire. Décodée une
+    // fois par adresse, tant que ses octets ne changent pas (code qui se modifie).
+    const Decoded& decoded(const TraceEntry& e) const
+    {
+        Decoded& d = decoded_[e.address];
+        if (!d.text.isEmpty() && d.length == e.length && d.bytes == e.bytes) return d;
+        d.bytes = e.bytes;
+        d.length = e.length;
+        std::optional<Instruction> ins;
+        if (e.length) {
+            auto list = disassemble(e.bytes.data(), e.length, e.address, is64_, 1);
+            if (!list.empty()) ins = list.front();
+        }
+        if (!ins) ins = disassembleOne(proc_, e.address);
+        d.text = ins ? QString::fromStdString(ins->text()) : QStringLiteral("??");
+        d.mnemonic = ins ? QString::fromStdString(ins->mnemonic) : QString();
+        d.call = ins && ins->isCall;
+        d.jump = ins && ins->isJump && !ins->isCall;
+        d.ret = ins && ins->isRet;
+        d.conditional = ins && ins->conditional;
+        return d;
+    }
+    QString where(uint64_t address) const
+    {
+        auto it = where_.find(address);
+        if (it != where_.end()) return it->second;
+        QString w;
+        if (symbols_)
+            if (auto s = symbols_->lookup(address))
+                w = QString::fromStdString(s->shortName) + (s->offset ? QStringLiteral("+%1").arg(s->offset, 0, 16).toUpper() : QString());
+        if (w.isEmpty()) w = QString::fromStdString(proc_.describeAddress(address));
+        return where_.emplace(address, w).first->second;
+    }
+    static QString changes(const CpuRegisters& a, const CpuRegisters& b)
+    {
+        QStringList out;
+        for (auto& def : kRegs)
+            if (def.field != &CpuRegisters::rip && def.field != &CpuRegisters::rflags && a.*def.field != b.*def.field)
+                out << QString::fromLatin1(def.n64).toLower() + QLatin1Char('=') + QString::number(b.*def.field, 16).toUpper();
+        return out.join(' ');
+    }
+    // « [adresse] valeur » pour une lecture, « [adresse] avant → après » pour une écriture.
+    static QString memory(const TraceEntry& e)
+    {
+        if (!e.memSize) return {};
+        const int digits = e.memSize * 2;
+        const QString at = QStringLiteral("[%1]").arg(e.memAddress, 0, 16).toUpper();
+        const QString before = QStringLiteral("%1").arg(e.memBefore, digits, 16, QLatin1Char('0')).toUpper();
+        if (!e.memWrite) return at + QLatin1Char(' ') + before;
+        if (!e.memDone) return at + QLatin1Char(' ') + before + QStringLiteral(" → ?");
+        return at + QLatin1Char(' ') + before + QStringLiteral(" → ") + QStringLiteral("%1").arg(e.memAfter, digits, 16, QLatin1Char('0')).toUpper();
+    }
+
+    size_t logIndex(int row) const { return rows_[static_cast<size_t>(row)]; }
+    // Ligne de l'entrée 'i' (-1 : elle n'est pas affichée).
+    int rowOf(size_t i) const
+    {
+        auto it = std::lower_bound(rows_.begin(), rows_.end(), static_cast<uint32_t>(i));
+        return it != rows_.end() && *it == i ? static_cast<int>(it - rows_.begin()) : -1;
+    }
+
+    // Lignes affichées : celles de 'slice' (vide : toutes) qui passent le filtre. Mots du filtre, tous exigés :
+    //   reg:rax          le registre change            mem  mem:r  mem:w  mem:ADRESSE   accès mémoire
+    //   addr:A  addr:A-B adresse de l'instruction      type:call|jmp|jcc|ret|<mnémonique>
+    //   tout autre mot   texte cherché dans l'adresse, l'instruction, les registres modifiés ou la mémoire
+    void setFilter(const QString& filter, const std::vector<bool>& slice)
+    {
+        struct Test {
+            enum Kind { Text, Reg, Mem, Addr, Type } kind = Text;
+            QString text;
+            uint64_t CpuRegisters::*field = nullptr;
+            uint64_t lo = 0, hi = 0;
+            int mem = 0; // 0 : tout accès, 1 : lecture, 2 : écriture, 3 : adresse lo
+        };
+        std::vector<Test> tests;
+        for (const QString& word : filter.split(QLatin1Char(' '), Qt::SkipEmptyParts)) {
+            Test t;
+            t.text = word;
+            const QString low = word.toLower();
+            bool ok = false;
+            if (low.startsWith(QLatin1String("reg:"))) {
+                for (auto& def : kRegs)
+                    if (low.mid(4) == QString::fromLatin1(def.n64).toLower() || (def.n32 && low.mid(4) == QString::fromLatin1(def.n32).toLower()))
+                        t.field = def.field;
+                if (t.field) t.kind = Test::Reg;
+            } else if (low == QLatin1String("mem") || low.startsWith(QLatin1String("mem:"))) {
+                const QString arg = low.mid(4);
+                t.kind = Test::Mem;
+                if (arg.isEmpty()) t.mem = 0;
+                else if (arg == QLatin1String("r")) t.mem = 1;
+                else if (arg == QLatin1String("w")) t.mem = 2;
+                else {
+                    t.lo = arg.toULongLong(&ok, 16);
+                    t.mem = 3;
+                    if (!ok) t.kind = Test::Text;
+                }
+            } else if (low.startsWith(QLatin1String("addr:"))) {
+                const QStringList range = low.mid(5).split(QLatin1Char('-'));
+                t.lo = range.value(0).toULongLong(&ok, 16);
+                t.hi = t.lo;
+                bool ok2 = true;
+                if (range.size() == 2) t.hi = range.at(1).toULongLong(&ok2, 16);
+                if (ok && ok2 && range.size() <= 2) t.kind = Test::Addr;
+            } else if (low.startsWith(QLatin1String("type:")) && low.size() > 5) {
+                t.kind = Test::Type;
+                t.text = low.mid(5);
+            }
+            tests.push_back(t);
+        }
+        auto matches = [&](size_t i) {
+            const TraceEntry& e = log_[i];
+            for (const Test& t : tests) {
+                bool ok = false;
+                switch (t.kind) {
+                case Test::Reg: ok = i + 1 < log_.size() && e.regs.*t.field != log_[i + 1].regs.*t.field; break;
+                case Test::Mem:
+                    ok = e.memSize != 0 && (t.mem == 0 || (t.mem == 1 && !e.memWrite) || (t.mem == 2 && e.memWrite) ||
+                                            (t.mem == 3 && t.lo >= e.memAddress && t.lo < e.memAddress + e.memSize));
+                    break;
+                case Test::Addr: ok = e.address >= t.lo && e.address <= t.hi; break;
+                case Test::Type: {
+                    const Decoded& d = decoded(e);
+                    ok = t.text == QLatin1String("call") ? d.call
+                         : t.text == QLatin1String("ret") ? d.ret
+                         : t.text == QLatin1String("jcc") ? d.conditional
+                         : t.text == QLatin1String("jmp") ? d.jump && !d.conditional
+                                                          : d.mnemonic.startsWith(t.text, Qt::CaseInsensitive);
+                    break;
+                }
+                case Test::Text:
+                    for (int c = 1; c < 5 && !ok; ++c) ok = cell(i, c).contains(t.text, Qt::CaseInsensitive);
+                    break;
+                }
+                if (!ok) return false;
+            }
+            return true;
+        };
+        beginResetModel();
+        rows_.clear();
+        for (size_t i = 0; i < log_.size(); ++i)
+            if ((slice.empty() || slice[i]) && (tests.empty() || matches(i))) rows_.push_back(static_cast<uint32_t>(i));
+        endResetModel();
+    }
+
+private:
+    bool inModule(uint64_t address) const
+    {
+        auto it = inModule_.find(address);
+        if (it != inModule_.end()) return it->second;
+        return inModule_.emplace(address, proc_.moduleAt(address).has_value()).first->second;
+    }
+    Process& proc_;
+    SymbolTable* symbols_;
+    const std::vector<TraceEntry>& log_;
+    bool is64_;
+    std::vector<uint32_t> rows_; // indices des entrées affichées, croissants
+    mutable std::unordered_map<uint64_t, Decoded> decoded_;
+    mutable std::unordered_map<uint64_t, QString> where_;
+    mutable std::unordered_map<uint64_t, bool> inModule_;
+};
+
+} // namespace
+
 TraceDialog::TraceDialog(Process& proc, SymbolTable* symbols, std::vector<TraceEntry> log, QWidget* parent)
     : QDialog(parent), proc_(proc), log_(std::move(log))
 {
@@ -475,7 +705,13 @@ TraceDialog::TraceDialog(Process& proc, SymbolTable* symbols, std::vector<TraceE
     auto* lay = new QVBoxLayout(this);
     auto* bar = new QHBoxLayout;
     auto* filter = new QLineEdit;
-    filter->setPlaceholderText(tr("Filtrer : texte cherché dans l'adresse, l'instruction, les registres ou la mémoire"));
+    filter->setPlaceholderText(tr("Filtrer : texte, ou reg:rax  mem:w  mem:7FFD1000  addr:401000-401200  type:call"));
+    filter->setToolTip(tr("Mots séparés par des espaces, tous exigés :\n"
+                          "reg:rax — l'instruction modifie ce registre\n"
+                          "mem, mem:r, mem:w, mem:ADRESSE — accès mémoire, en lecture, en écriture, à cette adresse\n"
+                          "addr:A ou addr:A-B — adresse de l'instruction (hexadécimal)\n"
+                          "type:call, type:jmp, type:jcc, type:ret, type:xor… — type ou début du mnémonique\n"
+                          "tout autre mot — texte cherché dans l'adresse, l'instruction, les registres ou la mémoire"));
     filter->setClearButtonEnabled(true);
     bar->addWidget(filter, 1);
     auto* shown = new QLabel;
@@ -485,7 +721,24 @@ TraceDialog::TraceDialog(Process& proc, SymbolTable* symbols, std::vector<TraceE
     lay->addLayout(bar);
     auto* tabs = new QTabWidget;
     auto* split = new QSplitter(Qt::Vertical);
-    table_ = makeTable({tr("#"), tr("Adresse"), tr("Instruction"), tr("Registres modifiés"), tr("Mémoire")});
+    auto* model = new TraceModel(proc_, symbols, log_, this);
+    table_ = new QTableView;
+    table_->setModel(model);
+    table_->verticalHeader()->hide();
+    table_->setSelectionBehavior(QAbstractItemView::SelectRows);
+    table_->setSelectionMode(QAbstractItemView::SingleSelection);
+    table_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    table_->setFont(monospaceFont());
+    table_->verticalHeader()->setSectionResizeMode(QHeaderView::Fixed);
+    table_->verticalHeader()->setDefaultSectionSize(QFontMetrics(monospaceFont()).height() + 4);
+    // Largeurs fixées : les ajuster au contenu ferait calculer toutes les lignes.
+    const int ch = QFontMetrics(monospaceFont()).horizontalAdvance(QLatin1Char('0'));
+    table_->setColumnWidth(0, ch * 9);
+    table_->setColumnWidth(1, ch * 30);
+    table_->setColumnWidth(2, ch * 44);
+    table_->setColumnWidth(3, ch * 30);
+    table_->horizontalHeader()->setStretchLastSection(true);
+    table_->setWordWrap(false);
     split->addWidget(table_);
     regs_ = new QPlainTextEdit;
     regs_->setReadOnly(true);
@@ -496,98 +749,69 @@ TraceDialog::TraceDialog(Process& proc, SymbolTable* symbols, std::vector<TraceE
     auto* hot = makeTable({tr("Passages"), tr("Adresse"), tr("Instruction")});
     tabs->addTab(hot, tr("Adresses les plus exécutées"));
     lay->addWidget(tabs);
-    auto changes = [](const CpuRegisters& a, const CpuRegisters& b) {
-        QStringList out;
-        for (auto& def : kRegs)
-            if (def.field != &CpuRegisters::rip && def.field != &CpuRegisters::rflags && a.*def.field != b.*def.field)
-                out << QStringLiteral("%1=%2").arg(QString::fromLatin1(def.n64).toLower()).arg(b.*def.field, 0, 16).toUpper().replace(QLatin1Char('R'), QLatin1Char('r'));
-        return out.join(' ');
-    };
-    const bool is64 = proc_.is64Bit();
-    // Instruction telle qu'elle était à son exécution (octets enregistrés), sinon relue en mémoire.
-    auto textOf = [&](const TraceEntry& e) -> QString {
-        if (e.length) {
-            auto ins = disassemble(e.bytes.data(), e.length, e.address, is64, 1);
-            if (!ins.empty()) return QString::fromStdString(ins.front().text());
-        }
-        auto ins = disassembleOne(proc_, e.address);
-        return ins ? QString::fromStdString(ins->text()) : QStringLiteral("??");
-    };
-    auto whereOf = [&](uint64_t address) {
-        QString where;
-        if (symbols)
-            if (auto s = symbols->lookup(address))
-                where = QString::fromStdString(s->shortName) + (s->offset ? QStringLiteral("+%1").arg(s->offset, 0, 16).toUpper() : QString());
-        return where.isEmpty() ? QString::fromStdString(proc_.describeAddress(address)) : where;
-    };
-    // « [adresse] valeur » pour une lecture, « [adresse] avant → après » pour une écriture.
-    auto memoryOf = [](const TraceEntry& e) -> QString {
-        if (!e.memSize) return {};
-        const int digits = e.memSize * 2;
-        const QString at = QStringLiteral("[%1]").arg(e.memAddress, 0, 16).toUpper();
-        const QString before = QStringLiteral("%1").arg(e.memBefore, digits, 16, QLatin1Char('0')).toUpper();
-        if (!e.memWrite) return at + QLatin1Char(' ') + before;
-        if (!e.memDone) return at + QLatin1Char(' ') + before + QStringLiteral(" → ?");
-        return at + QLatin1Char(' ') + before + QStringLiteral(" → ") + QStringLiteral("%1").arg(e.memAfter, digits, 16, QLatin1Char('0')).toUpper();
-    };
-    table_->setRowCount(static_cast<int>(log_.size()));
-    std::map<uint64_t, std::pair<int, QString>> counts; // adresse → (passages, instruction)
-    for (int i = 0; i < static_cast<int>(log_.size()); ++i) {
-        const auto& e = log_[static_cast<size_t>(i)];
-        const QString text = textOf(e);
-        setCell(table_, i, 0, QString::number(i + 1), Colors::Dim);
-        setCell(table_, i, 1, whereOf(e.address), proc_.moduleAt(e.address) ? Colors::Static : QColor());
-        setCell(table_, i, 2, text);
-        // Effet de l'instruction : registres modifiés avant l'entrée suivante.
-        if (i + 1 < static_cast<int>(log_.size())) setCell(table_, i, 3, changes(e.regs, log_[static_cast<size_t>(i) + 1].regs), Colors::Changed);
-        else setCell(table_, i, 3, QString());
-        setCell(table_, i, 4, memoryOf(e), e.memWrite ? Colors::Changed : QColor());
-        auto& c = counts[e.address];
-        ++c.first;
-        if (c.second.isEmpty()) c.second = text;
-    }
+
     // Adresses les plus exécutées : dans un flot de contrôle aplati ou une machine virtuelle, le répartiteur
     // et les gestionnaires ressortent en tête.
-    std::vector<std::pair<uint64_t, std::pair<int, QString>>> ranked(counts.begin(), counts.end());
-    std::stable_sort(ranked.begin(), ranked.end(), [](auto& a, auto& b) { return a.second.first > b.second.first; });
+    std::unordered_map<uint64_t, std::pair<int, size_t>> counts; // adresse → (passages, première entrée)
+    for (size_t i = 0; i < log_.size(); ++i) {
+        auto [it, fresh] = counts.try_emplace(log_[i].address, 0, i);
+        ++it->second.first;
+    }
+    std::vector<std::pair<uint64_t, std::pair<int, size_t>>> ranked(counts.begin(), counts.end());
+    std::sort(ranked.begin(), ranked.end(), [](auto& a, auto& b) {
+        return a.second.first != b.second.first ? a.second.first > b.second.first : a.first < b.first;
+    });
     if (ranked.size() > 5000) ranked.resize(5000);
     hot->setRowCount(static_cast<int>(ranked.size()));
     for (int i = 0; i < static_cast<int>(ranked.size()); ++i) {
-        setCell(hot, i, 0, QString::number(ranked[static_cast<size_t>(i)].second.first));
-        setCell(hot, i, 1, whereOf(ranked[static_cast<size_t>(i)].first), Colors::Static);
-        setCell(hot, i, 2, ranked[static_cast<size_t>(i)].second.second);
-        hot->item(i, 1)->setData(Qt::UserRole, QVariant::fromValue<qulonglong>(ranked[static_cast<size_t>(i)].first));
+        const auto& r = ranked[static_cast<size_t>(i)];
+        setCell(hot, i, 0, QString::number(r.second.first));
+        setCell(hot, i, 1, model->where(r.first), Colors::Static);
+        setCell(hot, i, 2, model->decoded(log_[r.second.second]).text);
+        hot->item(i, 1)->setData(Qt::UserRole, QVariant::fromValue<qulonglong>(r.first));
     }
     connect(hot, &QTableWidget::cellDoubleClicked, this, [this, hot](int r, int) {
         if (auto* item = hot->item(r, 1)) emit showDisassembly(item->data(Qt::UserRole).toULongLong());
     });
-    // Lignes visibles : celles du suivi de données en cours, puis le filtre de texte.
-    auto applyFilter = [this, shown, filter] {
-        const QString needle = filter->text();
-        int visible = 0;
-        for (int r = 0; r < table_->rowCount(); ++r) {
-            bool match = slice_.empty() || slice_[static_cast<size_t>(r)];
-            if (match && !needle.isEmpty()) {
-                match = false;
-                for (int c = 1; c < table_->columnCount() && !match; ++c)
-                    if (auto* item = table_->item(r, c)) match = item->text().contains(needle, Qt::CaseInsensitive);
-            }
-            table_->setRowHidden(r, !match);
-            visible += match;
+    // Lignes visibles : celles du suivi de données en cours, puis le filtre. L'entrée choisie le reste si elle
+    // est encore affichée.
+    auto applyFilter = [this, model, shown, filter] {
+        const QModelIndex current = table_->currentIndex();
+        const qint64 keep = current.isValid() ? static_cast<qint64>(model->logIndex(current.row())) : -1;
+        QApplication::setOverrideCursor(Qt::WaitCursor);
+        model->setFilter(filter->text(), slice_);
+        QApplication::restoreOverrideCursor();
+        shown->setText(filter->text().trimmed().isEmpty() && slice_.empty() ? QString() : tr("%1 sur %2").arg(model->rowCount()).arg(log_.size()));
+        int row = keep >= 0 ? model->rowOf(static_cast<size_t>(keep)) : -1;
+        if (row < 0 && model->rowCount() > 0) row = 0;
+        if (row >= 0) {
+            table_->selectRow(row);
+            table_->scrollTo(model->index(row, 0), QAbstractItemView::PositionAtCenter);
         }
-        shown->setText(needle.isEmpty() && slice_.empty() ? QString() : tr("%1 sur %2").arg(visible).arg(table_->rowCount()));
     };
-    connect(filter, &QLineEdit::textChanged, this, applyFilter);
+    // Le filtre parcourt toute la trace : il attend la fin de la frappe.
+    auto* debounce = new QTimer(this);
+    debounce->setSingleShot(true);
+    debounce->setInterval(250);
+    connect(debounce, &QTimer::timeout, this, applyFilter);
+    connect(filter, &QLineEdit::textChanged, debounce, qOverload<>(&QTimer::start));
+    connect(filter, &QLineEdit::returnPressed, this, [debounce, applyFilter] {
+        debounce->stop();
+        applyFilter();
+    });
     // Suivi de données : ne garde que les instructions liées à celle de la ligne choisie.
+    const bool is64 = proc_.is64Bit();
     table_->setContextMenuPolicy(Qt::CustomContextMenu);
-    connect(table_, &QTableWidget::customContextMenuRequested, this, [this, applyFilter, is64](const QPoint& pos) {
+    connect(table_, &QWidget::customContextMenuRequested, this, [this, model, applyFilter, is64](const QPoint& pos) {
         const int row = table_->rowAt(pos.y());
         QMenu menu(this);
         auto follow = [&](bool backward, bool throughAddresses) {
+            const size_t seed = model->logIndex(row);
+            table_->setCurrentIndex(model->index(row, 0));
             slice_.assign(log_.size(), false);
-            for (size_t i : traceSlice(log_, static_cast<size_t>(row), is64, backward, 0, 0, throughAddresses)) slice_[i] = true;
+            for (size_t i : traceSlice(log_, seed, is64, backward, 0, 0, throughAddresses)) slice_[i] = true;
+            slice_[seed] = true;
             applyFilter();
-            table_->scrollToItem(table_->item(row, 0));
         };
         if (row >= 0) {
             menu.addAction(tr("Suivre ce que cette instruction écrit"), this, [&] { follow(false, true); });
@@ -598,14 +822,14 @@ TraceDialog::TraceDialog(Process& proc, SymbolTable* symbols, std::vector<TraceE
         if (!slice_.empty()) {
             menu.addSeparator();
             menu.addAction(tr("Afficher toute la trace"), this, [&] {
+                if (row >= 0) table_->setCurrentIndex(model->index(row, 0));
                 slice_.clear();
                 applyFilter();
-                if (row >= 0) table_->scrollToItem(table_->item(row, 0));
             });
         }
         if (!menu.isEmpty()) menu.exec(table_->viewport()->mapToGlobal(pos));
     });
-    connect(exportButton, &QPushButton::clicked, this, [this] {
+    connect(exportButton, &QPushButton::clicked, this, [this, model] {
         const QString path = QFileDialog::getSaveFileName(this, tr("Exporter la trace"), QStringLiteral("trace.csv"), tr("CSV (*.csv)"));
         if (path.isEmpty()) return;
         QFile f(path);
@@ -616,26 +840,26 @@ TraceDialog::TraceDialog(Process& proc, SymbolTable* symbols, std::vector<TraceE
         // Lignes visibles seulement : l'export suit le filtre.
         QTextStream out(&f);
         QStringList head;
-        for (int c = 0; c < table_->columnCount(); ++c) head << table_->horizontalHeaderItem(c)->text();
+        for (int c = 0; c < model->columnCount(); ++c) head << model->headerData(c, Qt::Horizontal, Qt::DisplayRole).toString();
         out << head.join(';') << '\n';
-        for (int r = 0; r < table_->rowCount(); ++r) {
-            if (table_->isRowHidden(r)) continue;
+        for (int r = 0; r < model->rowCount(); ++r) {
             QStringList cells;
-            for (int c = 0; c < table_->columnCount(); ++c) {
-                QString t = table_->item(r, c) ? table_->item(r, c)->text() : QString();
+            for (int c = 0; c < model->columnCount(); ++c) {
+                QString t = model->cell(model->logIndex(r), c);
                 if (t.contains(';') || t.contains('"')) t = '"' + t.replace('"', QStringLiteral("\"\"")) + '"';
                 cells << t;
             }
             out << cells.join(';') << '\n';
         }
     });
-    connect(table_, &QTableWidget::currentCellChanged, this, [this](int r) {
-        if (r < 0 || r >= static_cast<int>(log_.size())) return;
-        regs_->setPlainText(tr("Avant l'instruction %1 (thread %2) :\n\n").arg(r + 1).arg(log_[static_cast<size_t>(r)].threadId) +
-                            QString::fromStdString(log_[static_cast<size_t>(r)].regs.toString(proc_.is64Bit())));
+    connect(table_->selectionModel(), &QItemSelectionModel::currentRowChanged, this, [this, model](const QModelIndex& current) {
+        if (!current.isValid()) return;
+        const size_t i = model->logIndex(current.row());
+        regs_->setPlainText(tr("Avant l'instruction %1 (thread %2) :\n\n").arg(i + 1).arg(log_[i].threadId) +
+                            QString::fromStdString(log_[i].regs.toString(proc_.is64Bit())));
     });
-    connect(table_, &QTableWidget::cellDoubleClicked, this, [this](int r, int) {
-        if (r >= 0 && r < static_cast<int>(log_.size())) emit showDisassembly(log_[static_cast<size_t>(r)].address);
+    connect(table_, &QTableView::doubleClicked, this, [this, model](const QModelIndex& index) {
+        if (index.isValid()) emit showDisassembly(log_[model->logIndex(index.row())].address);
     });
     if (!log_.empty()) table_->selectRow(0);
 }
