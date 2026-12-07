@@ -189,8 +189,12 @@ MainWindow::~MainWindow()
 {
     qApp->removeEventFilter(this);
     // Les panneaux sont détruits après la fenêtre et l'annoncent : plus rien de la fenêtre ne doit être appelé.
-    if (const auto* manager = findChild<ads::CDockManager*>())
+    if (auto* manager = findChild<ads::CDockManager*>()) {
         for (ads::CDockWidget* d : manager->dockWidgetsMap()) disconnect(d, nullptr, this, nullptr);
+        // Les panneaux tiennent une référence sur l'espace de travail (LuaEngine s'y désinscrit
+        // à sa destruction) : ils doivent disparaître avant lui, qui est un enfant créé plus tôt.
+        delete manager;
+    }
 }
 
 void MainWindow::createDocks()
@@ -776,6 +780,7 @@ QWidget* MainWindow::createPageBar()
     for (const auto& [page, icon, label, key] : pages) {
         auto* btn = new QToolButton;
         btn->setCheckable(true);
+        btn->setFocusPolicy(Qt::NoFocus); // sinon le cadre de focus reste sur la première page : un clic ne le déplace pas
         btn->setIcon(theme::icon(icon));
         btn->setIconSize(QSize(22, 22));
         btn->setText(label);
