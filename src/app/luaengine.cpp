@@ -343,6 +343,15 @@ int l_dbgContinue(lua_State* L) { attachedDebugger(L).resume(); return 0; }
 int l_dbgStep(lua_State* L) { attachedDebugger(L).stepInto(); return 0; }
 int l_dbgStepOver(lua_State* L) { attachedDebugger(L).stepOver(); return 0; }
 int l_dbgStepOut(lua_State* L) { attachedDebugger(L).stepOut(); return 0; }
+// dbg.stealth([actif]) → état : mode furtif (cache le débogueur au programme).
+int l_dbgStealth(lua_State* L)
+{
+    if (!lua_isnoneornil(L, 1)) ws(L).setStealth(lua_toboolean(L, 1));
+    lua_pushboolean(L, ws(L).stealth());
+    return 1;
+}
+// dbg.runToUnpacked() : reprend jusqu'au point d'entrée du programme décompressé en mémoire (UPX…).
+int l_dbgRunToUnpacked(lua_State* L) { attachedDebugger(L).runToUnpacked(); return 0; }
 int l_dbgDetach(lua_State* L)
 {
     ws(L).detach();
@@ -411,6 +420,20 @@ int l_dbgSetRegister(lua_State* L)
 }
 
 // --- Analyse ---
+
+// dumpModule(a, chemin) → taille : enregistre en ELF l'image mémoire du module qui contient 'a'.
+int l_dumpModule(lua_State* L)
+{
+    const uint64_t a = checkAddress(L, 1);
+    const char* path = luaL_checkstring(L, 2);
+    auto mod = openProcess(L).moduleAt(a);
+    if (!mod) return luaL_error(L, T("aucun module à cette adresse"));
+    std::string err;
+    const uint64_t n = dumpElfImage(openProcess(L), *mod, path, &err);
+    if (!n) return luaL_error(L, "%s", err.c_str());
+    lua_pushinteger(L, lua_Integer(n));
+    return 1;
+}
 
 int l_functions(lua_State* L)
 {
@@ -502,11 +525,14 @@ int l_help(lua_State* L)
         "Adresses    address(expr) → entier, describe(a), hex(n), disassemble(a) → texte, taille",
         "            a : entier ou expression « module+décalage », « [pgame]+18C », symbole",
         "Processus   process() → {pid, name, is64}, modules() → {{name, path, base, size}…}",
+        "            dumpModule(a, chemin) → taille : image mémoire du module en fichier ELF (Linux)",
         "Table       tableEntries(), setActive(e[, on]), getValue(e), setValue(e, v), addValue(desc, adr[, type])",
         "            e : numéro de ligne ou description exacte",
         "Débogueur   dbg.pause(), dbg.continue(), dbg.step(), dbg.stepOver(), dbg.stepOut(), dbg.detach()",
         "            dbg.breakpoint(a[, matériel]), dbg.removeBreakpoint(a), dbg.stopped(), dbg.registers()",
         "            dbg.setRegister(nom, valeur), dbg.onBreak(function(regs) … return true pour continuer end)",
+        "            dbg.stealth([actif]) → état : cache le débogueur (ptrace(TRACEME), TracerPid)",
+        "            dbg.runToUnpacked() : jusqu'au point d'entrée du programme décompressé en mémoire (UPX…)",
         "Analyse     functions([a]), xrefs(a), fieldUses(décalage[, a])",
         "Minuteurs   id = every(ms, fonction), stopTimer(id)",
         "Divers      print(…), log(texte) → Journal, help()",
@@ -668,6 +694,7 @@ void LuaEngine::open()
         {"disassemble", l_disassemble},
         {"process", l_process},
         {"modules", l_modules},
+        {"dumpModule", l_dumpModule},
         {"tableEntries", l_tableEntries},
         {"setActive", l_setActive},
         {"getValue", l_getValue},
@@ -690,6 +717,8 @@ void LuaEngine::open()
         {"stepOver", l_dbgStepOver},
         {"stepOut", l_dbgStepOut},
         {"detach", l_dbgDetach},
+        {"stealth", l_dbgStealth},
+        {"runToUnpacked", l_dbgRunToUnpacked},
         {"stopped", l_dbgStopped},
         {"breakpoint", l_dbgBreakpoint},
         {"removeBreakpoint", l_dbgRemoveBreakpoint},

@@ -15,6 +15,7 @@
 #include "watcher.hpp"
 
 #include <signal.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -23,7 +24,9 @@
 #include <mutex>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <iostream>
+#include <iterator>
 #include <set>
 #include <thread>
 
@@ -869,6 +872,164 @@ int main(int argc, char** argv)
                 ::kill(static_cast<pid_t>(lpid), SIGKILL);
                 int st = 0;
                 CHECK(::waitpid(static_cast<pid_t>(lpid), &st, 0) == static_cast<pid_t>(lpid)); // pas de zombie
+            }
+        }
+
+        std::cout << "  -- mode furtif (ptrace(TRACEME), TracerPid)\n";
+        if (argc < 3) {
+            std::cout << "  SAUTÉ : chemin de stealthprobe absent\n";
+        } else {
+            // Lance la sonde et renvoie ce qu'elle a constaté ; 'traced' : arrêt sur SIGUSR1 puis trace pas à pas.
+            auto probe = [&](bool stealth, bool traced) -> std::string {
+                const std::string out = "/tmp/dollydbg_stealthprobe_" + std::to_string(getpid()) + ".txt";
+                ::unlink(out.c_str());
+                ::setenv("STEALTHPROBE_OUT", out.c_str(), 1);
+                if (traced) ::setenv("STEALTHPROBE_SIGNAL", "1", 1);
+                else ::unsetenv("STEALTHPROBE_SIGNAL");
+                std::mutex m; // déclarés avant la session : ses rappels s'en servent jusqu'à sa destruction
+                std::condition_variable cv;
+                std::vector<StopEvent> sev;
+                std::vector<std::string> logs;
+                Process sp;
+                DebugSession sd(sp);
+                sd.setListener([&](const StopEvent& ev) {
+                    std::lock_guard lock(m);
+                    sev.push_back(ev);
+                    cv.notify_all();
+                });
+                sd.setLogListener([&](const std::string& s) {
+                    std::lock_guard lock(m);
+                    logs.push_back(s);
+                });
+                sd.setStealth(stealth);
+                sd.setSignalPolicy(SIGUSR1, {true, false});
+                std::string serr;
+                const uint32_t spid = sd.launch(argv[2], {}, &serr);
+                CHECK(spid != 0);
+                if (!spid) return {};
+                CHECK(sp.open(spid));
+                auto waitFor = [&](StopReason r) {
+                    std::unique_lock lock(m);
+                    const bool ok = cv.wait_for(lock, std::chrono::seconds(20), [&] { return !sev.empty(); });
+                    const bool match = ok && sev.front().reason == r;
+                    if (ok) sev.erase(sev.begin());
+                    return match;
+                };
+                sd.runToEntry();
+                CHECK(waitFor(StopReason::Step));
+                sd.resume();
+                if (traced) {
+                    CHECK(waitFor(StopReason::Signal));
+                    sd.trace(1'000'000, false); // toute la suite pas à pas, appels système compris, jusqu'à la fin
+                }
+                const bool exited = waitFor(StopReason::Exited);
+                CHECK(exited);
+                if (!exited) {
+                    sd.detach();
+                    ::kill(static_cast<pid_t>(spid), SIGKILL);
+                }
+                int st = 0;
+                ::waitpid(static_cast<pid_t>(spid), &st, exited ? WNOHANG : 0);
+                std::ifstream f(out);
+                std::string line;
+                std::getline(f, line);
+                ::unlink(out.c_str());
+                std::lock_guard lock(m);
+                std::cout << "     " << (stealth ? "furtif" : "normal") << (traced ? ", tracé" : "") << " : " << line << " ("
+                          << logs.size() << " corrections)\n";
+                return line;
+            };
+            const std::string ppid = " ppid=" + std::to_string(getpid());
+            const std::string seen = probe(false, false); // débogueur visible : TracerPid est le fil qui trace
+            CHECK(seen.find("tracerpid=") == 0 && seen.find("tracerpid=0 ") != 0 && seen.find(" traceme=-1 traceme2=-1") != std::string::npos);
+            const std::string hidden = "tracerpid=0 traceme=0 traceme2=-1 tracerpid2=" + std::to_string(getpid()) + ppid;
+            CHECK(probe(true, false) == hidden);
+            CHECK(probe(true, true) == hidden); // pas à pas sur les appels système : mêmes corrections
+        }
+
+        std::cout << "  -- programme compressé (UPX) : image en mémoire, point d'entrée d'origine, dump ELF\n";
+        if (argc < 4) {
+            std::cout << "  SAUTÉ : testgame.upx absent (upx non installé)\n";
+        } else {
+            std::mutex m;
+            std::condition_variable cv;
+            std::vector<StopEvent> uev;
+            Process up;
+            DebugSession ud(up);
+            ud.setListener([&](const StopEvent& ev) {
+                std::lock_guard lock(m);
+                uev.push_back(ev);
+                cv.notify_all();
+            });
+            auto next = [&]() -> std::optional<StopEvent> {
+                std::unique_lock lock(m);
+                if (!cv.wait_for(lock, std::chrono::seconds(20), [&] { return !uev.empty(); })) return std::nullopt;
+                StopEvent ev = uev.front();
+                uev.erase(uev.begin());
+                return ev;
+            };
+            std::string uerr;
+            const uint32_t upid = ud.launch(argv[3], {}, &uerr);
+            CHECK(upid != 0);
+            if (upid) {
+                CHECK(up.open(upid));
+                ud.runToEntry();
+                auto atStub = next();
+                CHECK(atStub && atStub->reason == StopReason::Step);
+                auto before = up.mainModule();
+                CHECK(before && !before->path.empty()); // encore le fichier compressé
+                ud.runToUnpacked();
+                auto atEntry = next();
+                CHECK(atEntry && atEntry->reason == StopReason::Step && !atEntry->message.empty());
+                auto image = up.mainModule();
+                CHECK(image && image->path.empty() && image->name.find(".mem") != std::string::npos);
+                // Point d'entrée et code : ceux du fichier d'origine (argv[1], non compressé).
+                std::ifstream orig(argv[1], std::ios::binary);
+                std::vector<char> ob((std::istreambuf_iterator<char>(orig)), std::istreambuf_iterator<char>());
+                uint64_t entry = 0;
+                if (ob.size() > 64) std::memcpy(&entry, ob.data() + 24, 8);
+                CHECK(image && atEntry && entry && atEntry->address == image->base + entry);
+                CHECK(ud.breakpoints().empty()); // le point d'arrêt interne a disparu
+                const std::string dump = "/tmp/dollydbg_dump_" + std::to_string(getpid()) + ".elf";
+                std::string derr;
+                const uint64_t n = image ? dumpElfImage(up, *image, dump, &derr) : 0;
+                CHECK(n > 0);
+                std::ifstream df(dump, std::ios::binary);
+                std::vector<char> db((std::istreambuf_iterator<char>(df)), std::istreambuf_iterator<char>());
+                // Segment exécutable identique à l'original.
+                bool sameCode = false;
+                uint64_t phoff = 0;
+                uint16_t phnum = 0;
+                if (ob.size() > 64) std::memcpy(&phoff, ob.data() + 32, 8), std::memcpy(&phnum, ob.data() + 56, 2);
+                for (uint16_t i = 0; i < phnum && phoff + (i + 1) * 56ull <= ob.size(); ++i) {
+                    uint32_t type = 0, flags = 0;
+                    uint64_t off = 0, filesz = 0;
+                    const char* p = ob.data() + phoff + i * 56ull;
+                    std::memcpy(&type, p, 4), std::memcpy(&flags, p + 4, 4), std::memcpy(&off, p + 8, 8), std::memcpy(&filesz, p + 32, 8);
+                    if (type == 1 && (flags & 1) && off + filesz <= ob.size() && off + filesz <= db.size())
+                        sameCode = filesz > 0 && std::memcmp(ob.data() + off, db.data() + off, filesz) == 0;
+                }
+                CHECK(sameCode);
+                std::cout << "     " << (image ? image->name : "?") << " : dump de " << n << " octets, code identique à l'original\n";
+                ud.detach();
+                ::kill(static_cast<pid_t>(upid), SIGKILL);
+                int st = 0;
+                ::waitpid(static_cast<pid_t>(upid), &st, 0);
+                // Le dump se relance comme le programme d'origine.
+                ::chmod(dump.c_str(), 0700);
+                const pid_t c = ::fork();
+                if (c == 0) {
+                    ::close(1);
+                    ::execl(dump.c_str(), dump.c_str(), "--fast", nullptr);
+                    ::_exit(127);
+                }
+                sleepMs(700);
+                CHECK(c > 0 && ::waitpid(c, &st, WNOHANG) == 0); // toujours en vie
+                if (c > 0) {
+                    ::kill(c, SIGKILL);
+                    ::waitpid(c, &st, 0);
+                }
+                ::unlink(dump.c_str());
             }
         }
     } else {

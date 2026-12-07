@@ -114,6 +114,9 @@ public:
 
     // Réglages des signaux et exceptions (enregistrés dans les préférences) appliqués au moteur.
     void applySignalPolicies();
+    // Mode furtif du débogueur (DebugSession::setStealth), enregistré dans les préférences.
+    bool stealth() const;
+    void setStealth(bool on);
 
     // ---------------------------------------------------------------- analyse statique
     // Analyse du module qui contient 'address' si elle est prête (nul sinon). Le module principal est

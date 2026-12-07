@@ -16,6 +16,7 @@
 namespace cm {
 
 class Process;
+struct ModuleInfo;
 
 struct SymbolHit {
     std::string name;      // nom complet décodé : <chenille_neon::game::Game>::update
@@ -76,5 +77,11 @@ private:
 std::string demangle(std::string_view name);
 // Nom court pour l'affichage : sans paramètres génériques ni chemin de crate, deux derniers éléments.
 std::string shortSymbolName(std::string_view demangled);
+
+// Enregistre l'image ELF d'un module telle qu'elle est en mémoire (programme décompressé, code modifié) dans
+// un fichier ELF lisible par un désassembleur : chaque segment PT_LOAD est replacé à son décalage de fichier,
+// la table des sections (absente de la mémoire) est retirée de l'en-tête. Les octets sous les points d'arrêt
+// sont ceux d'origine. Renvoie la taille écrite, 0 en cas d'échec.
+uint64_t dumpElfImage(const Process& proc, const ModuleInfo& module, const std::string& path, std::string* error);
 
 } // namespace cm

@@ -31,6 +31,7 @@
 #include <windows.h>
 #else
 #include <dirent.h>
+#include <linux/audit.h>
 #include <signal.h>
 #include <sys/prctl.h>
 #include <sys/ptrace.h>
@@ -211,6 +212,8 @@ struct DebugSession::Impl {
     std::deque<std::function<void()>> queue;
     bool workerAlive = false; // sous qMtx
     std::atomic<bool> isAttached{false}, isStopped{false};
+    std::atomic<bool> stealth{false}; // mode furtif (setStealth)
+    int unpackBp = 0;                 // point d'arrêt interne de runToUnpacked() (0 : aucun), sous mtx
 
     // Partagé avec les autres fils (lectures masquées, interface) : sous mtx.
     mutable std::mutex mtx;
@@ -250,6 +253,21 @@ struct DebugSession::Impl {
     bool namesProcess(pid_t tid) const; // arrêt en sortie de prctl(PR_SET_NAME)
     pid_t foreignHeld = 0;              // thread étranger déjà arrêté (sortie d'appel système)
     std::map<pid_t, int> foreignSig;    // signal reçu par un thread étranger pendant son arrêt
+    // Mode furtif : les threads avancent aussi d'appel système en appel système ; chaque arrêt passe par
+    // onSyscallStop(), qui corrige en sortie d'appel ce qui trahirait le débogueur.
+    bool traceMeDone = false;           // le programme a déjà appelé ptrace(PTRACE_TRACEME)
+    // runToUnpacked() : appels système suivis jusqu'à ce qu'une image ELF sans fichier apparaisse (programme
+    // qui se décompresse en mémoire) ; un point d'arrêt matériel est alors posé à son point d'entrée.
+    bool unpackWatch = false;
+    bool unpackCheck = false;           // un appel qui modifie les projections vient de se terminer
+    int unpackBudget = 0;               // appels système restants avant d'abandonner
+    bool armUnpackedEntry();            // vrai si l'image existe et que le point d'arrêt est posé
+    int idlePolls = 0;                  // tours de boucle sans événement (attente courte tant qu'il est petit)
+    bool onSyscallStop(pid_t tid);      // vrai en sortie d'appel système
+    void hideTracerPid(pid_t tid, user_regs_struct& r);
+    bool atSyscallInsn(uint64_t rip) const;
+    void finishSyscallStep(pid_t tid);  // sortie de l'appel système d'un pas (LThread::sysStep)
+    void stealthLog(const std::string& message) const;
 #endif
     std::string tempMessage;  // message du prochain arrêt sur point d'arrêt temporaire
     bool launching = false;   // launch() en cours : le processus reste arrêté au premier événement
@@ -327,7 +345,14 @@ struct DebugSession::Impl {
                 if (!peWatch.empty() && !isStopped) checkPeWatch();
                 // Lancement d'un .exe : un arrêt par appel système ; attendre 1 ms entre deux rendrait le démarrage
                 // de Wine (polices, registre…) des dizaines de fois plus lent.
-                if (!busy) waitForCommandFor(std::chrono::microseconds(peWatch.empty() ? 1000 : 20));
+                // Mode furtif : même cadence tant que les appels système s'enchaînent, puis attente normale.
+#ifndef _WIN32
+                idlePolls = busy ? 0 : std::min(idlePolls + 1, 1000);
+                const bool quick = !peWatch.empty() || unpackWatch || (stealth && idlePolls < 200);
+#else
+                const bool quick = !peWatch.empty();
+#endif
+                if (!busy) waitForCommandFor(std::chrono::microseconds(quick ? 20 : 1000));
             }
         }
         {
@@ -507,6 +532,21 @@ struct DebugSession::Impl {
             logListener = this->logListener;
         }
         if (!conditionHolds(info, regs)) return false;
+        bool unpacked = false;
+        {
+            std::lock_guard lock(mtx);
+            if ((unpacked = id == unpackBp)) {
+                bps.erase(id);
+                unpackBp = 0;
+            }
+        }
+        if (unpacked) {
+            assignSlots();
+            mode = Mode::None;
+            stopAll();
+            report(StopReason::Step, tid, 0, T("Arrêté au point d'entrée du programme décompressé."));
+            return true;
+        }
         if (info.action == BreakpointAction::Log) {
             if (onHit) onHit(regs, tid);
             if (logListener && !info.logMessage.empty()) {
@@ -665,6 +705,8 @@ struct DebugSession::Impl {
         bool rfOnResume = false;   // repartir sans redéclencher le point d'arrêt matériel d'exécution
         uint64_t reinsertAt = 0;   // int3 retiré le temps d'un pas
         bool pendingStep = false;  // pas terminé pendant un arrêt général : à traiter à la reprise
+        bool inSyscall = false;    // mode furtif : arrêté ou reparti depuis une entrée d'appel système
+        bool sysStep = false;      // mode furtif : pas sur un appel système, mené par PTRACE_SYSCALL
     };
     std::map<pid_t, LThread> threads;
     bool silentWasStopped = false;
@@ -1034,6 +1076,39 @@ void DebugSession::setOtherSignalsPolicy(SignalPolicy policy)
 
 SignalPolicy DebugSession::signalPolicy(uint32_t code) const { return d->policyFor(code); }
 
+void DebugSession::setStealth(bool on)
+{
+    if (d->stealth.exchange(on) == on) return;
+#ifndef _WIN32
+    // En cours d'exécution : arrêt invisible, pour que les threads repartent avec la bonne requête ptrace.
+    d->post([this] {
+        if (!d->isAttached) return;
+        for (auto& [tid, t] : d->threads) t.inSyscall = false;
+        if (!d->isStopped) {
+            d->silentStop();
+            d->silentResume();
+        }
+    });
+#endif
+}
+
+bool DebugSession::stealth() const { return d->stealth; }
+
+void DebugSession::runToUnpacked()
+{
+#ifndef _WIN32
+    d->post([this] {
+        if (!d->isStopped) return;
+        if (!d->armUnpackedEntry()) {
+            d->unpackWatch = true;
+            d->unpackCheck = false;
+            d->unpackBudget = 200000;
+        }
+        d->resumeCmd();
+    });
+#endif
+}
+
 bool DebugSession::signalPending() const
 {
     if (!stopped()) return false;
@@ -1245,7 +1320,7 @@ std::vector<Breakpoint> DebugSession::breakpoints() const
     std::lock_guard lock(d->mtx);
     std::vector<Breakpoint> out;
     for (auto& [id, b] : d->bps)
-        if (b.info.action != BreakpointAction::Log || !b.info.logMessage.empty()) out.push_back(b.info);
+        if (id != d->unpackBp && (b.info.action != BreakpointAction::Log || !b.info.logMessage.empty())) out.push_back(b.info);
     return out;
 }
 
@@ -1345,13 +1420,15 @@ bool DebugSession::Impl::platformAttach(std::string* error)
 {
     threads.clear();
     for (pid_t tid : taskList(pid))
-        if (::ptrace(PTRACE_SEIZE, tid, nullptr, reinterpret_cast<void*>(PTRACE_O_TRACECLONE)) == 0) threads[tid] = {};
+        if (::ptrace(PTRACE_SEIZE, tid, nullptr, reinterpret_cast<void*>(PTRACE_O_TRACECLONE | PTRACE_O_TRACESYSGOOD)) == 0)
+            threads[tid] = {};
     if (threads.empty()) {
         *error = std::string(T("ptrace impossible : ")) + std::strerror(errno) + "\n\n" +
                  T("Une surveillance « Qu'est-ce qui écrit » ou un autre débogueur est peut-être déjà attaché.") +
                  "\n\n" + permissionHint();
         return false;
     }
+    traceMeDone = false;
     assignSlots();
     stopAll();
     resumeAll(0);
@@ -1438,7 +1515,139 @@ bool DebugSession::Impl::armPeEntry()
     return true;
 }
 
-__ptrace_request DebugSession::Impl::resumeRequest() const { return peWatch.empty() ? PTRACE_CONT : PTRACE_SYSCALL; }
+__ptrace_request DebugSession::Impl::resumeRequest() const
+{
+    return peWatch.empty() && !stealth && !unpackWatch ? PTRACE_CONT : PTRACE_SYSCALL;
+}
+
+// ---------------------------------------------------------------- mode furtif
+
+void DebugSession::Impl::stealthLog(const std::string& message) const
+{
+    std::function<void(const std::string&)> l;
+    {
+        std::lock_guard lock(mtx);
+        l = logListener;
+    }
+    if (l) l(message);
+}
+
+bool DebugSession::Impl::atSyscallInsn(uint64_t rip) const
+{
+    uint8_t b[2] = {};
+    return proc.read(rip, b, 2) == 2 && b[0] == 0x0F && b[1] == 0x05; // lecture masquée : sous un int3 aussi
+}
+
+bool DebugSession::Impl::onSyscallStop(pid_t tid)
+{
+    __ptrace_syscall_info info{};
+    if (::ptrace(PTRACE_GET_SYSCALL_INFO, tid, reinterpret_cast<void*>(sizeof info), &info) <= 0) return false;
+    auto it = threads.find(tid);
+    if (info.op == PTRACE_SYSCALL_INFO_ENTRY) {
+        if (it != threads.end()) it->second.inSyscall = true;
+        return false;
+    }
+    if (info.op != PTRACE_SYSCALL_INFO_EXIT) return false;
+    if (it != threads.end()) it->second.inSyscall = false;
+    if ((!stealth && !unpackWatch) || info.arch != AUDIT_ARCH_X86_64) return true;
+    user_regs_struct r{};
+    if (::ptrace(PTRACE_GETREGS, tid, nullptr, &r) != 0) return true;
+    const long long nr = static_cast<long long>(r.orig_rax), ret = static_cast<long long>(r.rax);
+    if (unpackWatch) {
+        if (nr == SYS_mmap || nr == SYS_mprotect || nr == SYS_munmap) unpackCheck = true;
+        if (--unpackBudget <= 0) {
+            unpackWatch = unpackCheck = false;
+            stealthLog(T("Aucun programme décompressé en mémoire n'a été trouvé : le programme continue."));
+        }
+    }
+    if (!stealth) return true;
+    if (nr == SYS_ptrace && r.rdi == PTRACE_TRACEME) {
+        // Sans débogueur, le premier appel réussit et les suivants échouent (déjà suivi par le parent).
+        const long long want = traceMeDone ? -EPERM : 0;
+        traceMeDone = true;
+        if (ret != want) {
+            r.rax = static_cast<unsigned long long>(want);
+            ::ptrace(PTRACE_SETREGS, tid, nullptr, &r);
+        }
+        stealthLog(std::string(T("Mode furtif : ptrace(PTRACE_TRACEME) intercepté, résultat rendu au programme : ")) +
+                   std::to_string(want));
+    } else if ((nr == SYS_read || nr == SYS_pread64) && ret > 0 && ret <= (1 << 16)) {
+        hideTracerPid(tid, r);
+    }
+    return true;
+}
+
+// Sortie de read() : si le fichier lu est /proc/<pid>/status, la ligne TracerPid est réécrite. Elle vaut 0,
+// ou le PID du parent si le programme a lui-même appelé PTRACE_TRACEME (c'est ce qu'il lirait sans débogueur).
+void DebugSession::Impl::hideTracerPid(pid_t tid, user_regs_struct& r)
+{
+    char link[96] = {};
+    const std::string fd = "/proc/" + std::to_string(tid) + "/fd/" + std::to_string(static_cast<int>(r.rdi));
+    const ssize_t ln = ::readlink(fd.c_str(), link, sizeof link - 1);
+    if (ln <= 0) return;
+    const std::string_view target(link, static_cast<size_t>(ln));
+    if (target.rfind("/proc/", 0) != 0 || target.size() < 8 || target.substr(target.size() - 7) != "/status") return;
+    std::string data(static_cast<size_t>(r.rax), '\0');
+    if (proc.readRaw(r.rsi, data.data(), data.size()) != data.size()) return;
+    auto field = [&data](std::string_view name, size_t* from, size_t* to) {
+        size_t p = data.find(name);
+        if (p == std::string::npos || (p != 0 && data[p - 1] != '\n')) return false;
+        p += name.size();
+        while (p < data.size() && (data[p] == ' ' || data[p] == '\t')) ++p;
+        size_t e = p;
+        while (e < data.size() && data[e] >= '0' && data[e] <= '9') ++e;
+        *from = p, *to = e;
+        return e > p;
+    };
+    size_t a = 0, b = 0, pa = 0, pb = 0;
+    if (!field("TracerPid:", &a, &b)) return;
+    std::string shown = "0";
+    if (traceMeDone && field("PPid:", &pa, &pb)) shown = data.substr(pa, pb - pa);
+    if (data.compare(a, b - a, shown) == 0) return;
+    data.replace(a, b - a, shown);
+    if (data.size() > r.rdx) data.resize(r.rdx); // jamais plus que le tampon du programme
+    if (!proc.writeRaw(r.rsi, data.data(), data.size())) return;
+    r.rax = data.size();
+    ::ptrace(PTRACE_SETREGS, tid, nullptr, &r);
+    stealthLog(std::string(T("Mode furtif : TracerPid masqué dans ")) + std::string(target));
+}
+
+bool DebugSession::Impl::armUnpackedEntry()
+{
+    std::optional<ModuleInfo> image;
+    for (const auto& m : proc.modules(true))
+        if (m.path.empty() && m.name.size() > 4 && m.name.find(".mem", m.name.size() - 5) != std::string::npos) image = image ? image : m;
+    if (!image) return false;
+    // Point d'entrée : e_entry, relatif à la base pour une image déplaçable (ET_DYN).
+    uint8_t eh[64] = {};
+    if (!proc.readExact(image->base, eh, sizeof eh)) return false;
+    const bool elf64 = eh[4] == 2;
+    uint64_t entry = 0;
+    std::memcpy(&entry, eh + 24, elf64 ? 8 : 4);
+    if (!entry) return false;
+    if (eh[16] == 3) entry += image->base;
+    unpackWatch = unpackCheck = false;
+    std::string err;
+    const int id = self.addBreakpoint(entry, WatchKind::Execute, 1, true, &err);
+    if (!id) {
+        stealthLog(std::string(T("Programme décompressé trouvé, mais point d'arrêt impossible à son point d'entrée : ")) + err);
+        return true;
+    }
+    std::lock_guard lock(mtx);
+    unpackBp = id;
+    return true;
+}
+
+void DebugSession::Impl::finishSyscallStep(pid_t tid)
+{
+    auto it = threads.find(tid);
+    if (it == threads.end()) return;
+    it->second.sysStep = false;
+    if (it->second.reinsertAt) {
+        dropSw(it->second.reinsertAt);
+        it->second.reinsertAt = 0;
+    }
+}
 
 bool DebugSession::Impl::namesProcess(pid_t tid) const
 {
@@ -1678,8 +1887,9 @@ bool DebugSession::Impl::platformLaunch(const std::string& path, const std::stri
     followForks = !wine.empty();
     foreign.clear();
     foreignSig.clear();
-    const long opts = PTRACE_O_TRACECLONE | PTRACE_O_TRACEEXEC |
-                      (followForks ? PTRACE_O_TRACEFORK | PTRACE_O_TRACEVFORK | PTRACE_O_TRACESYSGOOD : 0);
+    traceMeDone = false;
+    const long opts = PTRACE_O_TRACECLONE | PTRACE_O_TRACEEXEC | PTRACE_O_TRACESYSGOOD |
+                      (followForks ? PTRACE_O_TRACEFORK | PTRACE_O_TRACEVFORK : 0);
     if (::ptrace(PTRACE_SEIZE, c, nullptr, reinterpret_cast<void*>(opts)) != 0) {
         *error = std::string(T("ptrace impossible : ")) + std::strerror(errno) + "\n\n" + permissionHint();
         ::kill(c, SIGKILL);
@@ -1776,7 +1986,15 @@ void DebugSession::Impl::onStoppedWhileStopping(pid_t tid, int st)
         if (isGroupStopSignal(sig)) t.groupStop = true;
         return;
     }
-    if (ev != 0 || sig == (SIGTRAP | 0x80)) return; // événement ou sortie d'appel système : pas de signal
+    if (sig == (SIGTRAP | 0x80)) {
+        // Appel système : corrigé comme d'habitude ; le pas qui s'y terminait sera traité à la reprise.
+        if (onSyscallStop(tid) && t.sysStep) {
+            finishSyscallStep(tid);
+            t.pendingStep = mode != Mode::None && static_cast<uint32_t>(tid) == stepTid;
+        }
+        return;
+    }
+    if (ev != 0) return; // événement : pas de signal
     if (sig != SIGTRAP) {
         t.pendingSig = sig;
         return;
@@ -1882,8 +2100,10 @@ void DebugSession::Impl::stepOverSoftware(pid_t tid)
     const uint64_t at = r.rip;
     auto& t = threads[tid];
     liftSw(at);
+    // Mode furtif, int3 posé sur un syscall : l'appel est suivi jusqu'à sa sortie pour être corrigé.
+    const bool viaSyscall = stealth && atSyscallInsn(at);
     for (int tries = 0; tries < 100; ++tries) {
-        if (::ptrace(PTRACE_SINGLESTEP, tid, nullptr, nullptr) != 0) break;
+        if (::ptrace(viaSyscall ? PTRACE_SYSCALL : PTRACE_SINGLESTEP, tid, nullptr, nullptr) != 0) break;
         int st = 0;
         if (::waitpid(tid, &st, __WALL) != tid) break;
         if (WIFEXITED(st) || WIFSIGNALED(st)) {
@@ -1893,6 +2113,10 @@ void DebugSession::Impl::stepOverSoftware(pid_t tid)
         }
         if (!WIFSTOPPED(st)) break;
         const int sig = WSTOPSIG(st), ev = st >> 16;
+        if (sig == (SIGTRAP | 0x80)) {
+            if (onSyscallStop(tid)) break; // sortie de l'appel : pas fait
+            continue;
+        }
         if (ev == 0 && sig == SIGTRAP) break; // pas fait
         if (ev == 0 && sig != SIGTRAP) t.pendingSig = sig;
     }
@@ -1934,7 +2158,9 @@ void DebugSession::Impl::resumeAll(uint32_t except)
         if (static_cast<uint32_t>(tid) == except || it->second.stepping) continue;
         user_regs_struct r{};
         ::ptrace(PTRACE_GETREGS, tid, nullptr, &r);
-        if (swAt(r.rip)) {
+        if (it->second.inSyscall && stealth) {
+            // Arrêté à l'entrée d'un appel système : il repart pour en sortir (l'instruction à rip suit l'appel).
+        } else if (swAt(r.rip)) {
             stepOverSoftware(tid); // les autres threads sont encore arrêtés : rien ne passe à côté
         } else if (it->second.rfOnResume || hwExecAt(r.rip)) {
             r.eflags |= kRF;
@@ -1993,7 +2219,10 @@ void DebugSession::Impl::issueStep(uint32_t utid, bool overCalls)
         continueThread(utid);
         return;
     }
-    if (swAt(r.rip)) {
+    // Mode furtif : un pas sur un appel système (ou depuis son entrée) est mené par PTRACE_SYSCALL jusqu'à la
+    // sortie de l'appel ; PTRACE_SINGLESTEP ne passerait pas par onSyscallStop().
+    const bool viaSyscall = stealth && (t.inSyscall || atSyscallInsn(r.rip));
+    if (swAt(r.rip) && !(viaSyscall && t.inSyscall)) {
         liftSw(r.rip);
         t.reinsertAt = r.rip;
     }
@@ -2001,7 +2230,8 @@ void DebugSession::Impl::issueStep(uint32_t utid, bool overCalls)
         r.eflags |= kRF;
         ::ptrace(PTRACE_SETREGS, tid, nullptr, &r);
     }
-    t.stepping = true;
+    t.stepping = !viaSyscall;
+    t.sysStep = viaSyscall;
     t.stopped = true;
     continueThread(utid);
 }
@@ -2138,7 +2368,27 @@ bool DebugSession::Impl::pollEvent()
         // Lancement d'un .exe : Wine vient de nommer le processus, avant d'appeler le point d'entrée.
         if (!peWatch.empty() && !isStopped && namesProcess(w)) checkPeWatch(true);
         auto it = threads.find(w);
-        if (it != threads.end() && it->second.stopped && !isStopped) continueThread(static_cast<uint32_t>(w));
+        if (it == threads.end() || !it->second.stopped || isStopped) return true;
+        const bool sysExit = onSyscallStop(w);
+        if (unpackCheck) {
+            unpackCheck = false;
+            armUnpackedEntry();
+            it = threads.find(w);
+            // L'arrêt invisible qui applique le point d'arrêt matériel a déjà relancé ce thread.
+            if (it == threads.end() || isStopped || !it->second.stopped) return true;
+        }
+        if (sysExit && it->second.sysStep) {
+            finishSyscallStep(w);
+            if (mode == Mode::None || static_cast<uint32_t>(w) != stepTid) { // pas abandonné entre-temps
+                continueThread(static_cast<uint32_t>(w));
+                return true;
+            }
+            user_regs_struct r{};
+            ::ptrace(PTRACE_GETREGS, w, nullptr, &r);
+            stepped(static_cast<uint32_t>(w), toRegs(r));
+            return true;
+        }
+        continueThread(static_cast<uint32_t>(w));
         return true;
     }
     if (sig == SIGTRAP) {

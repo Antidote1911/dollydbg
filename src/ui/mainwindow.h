@@ -67,6 +67,7 @@ private:
     void launchProgram();
     void toggleAttach();
     void startTrace();
+    QAction* unpackedAct_ = nullptr; // « Exécuter jusqu'au programme décompressé » (Linux)
 
     // Triche.
     void newTable();

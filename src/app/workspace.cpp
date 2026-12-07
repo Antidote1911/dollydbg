@@ -72,7 +72,7 @@ Workspace::Workspace(QObject* parent)
         log(tr("Le processus exécute maintenant %1.").arg(processLabel()));
         reportDebugInfo();
         emit processChanged();
-        if (auto m = proc_->findModule(proc_->name())) analyze(m->base);
+        if (auto m = proc_->mainModule()) analyze(m->base);
     });
     identity->start(1000);
 
@@ -123,6 +123,7 @@ DebugSession* Workspace::debugger()
             QMetaObject::invokeMethod(this, [this, message] { log(QString::fromStdString(message)); }, Qt::QueuedConnection);
         });
         applySignalPolicies();
+        debugger_->setStealth(stealth());
     }
     return debugger_.get();
 }
@@ -184,7 +185,7 @@ bool Workspace::launch(const QString& path, QString* error)
     loadSession();
     emit processChanged();
     emit debugStateChanged();
-    if (auto m = proc_->findModule(proc_->name())) analyze(m->base);
+    if (auto m = proc_->mainModule()) analyze(m->base);
     debugger_->runToEntry(); // l'arrêt au point d'entrée est signalé par un événement
     return true;
 }
@@ -287,7 +288,7 @@ uint64_t Workspace::defaultCodeAddress() const
     if (stopped())
         if (auto r = debugger_->registers(debugger_->currentThread())) return r->rip;
     if (!proc_->isOpen()) return 0;
-    if (auto m = proc_->findModule(proc_->name())) return m->base;
+    if (auto m = proc_->mainModule()) return m->base;
     auto mods = proc_->modules();
     return mods.empty() ? 0 : mods.front().base;
 }
@@ -362,10 +363,19 @@ void Workspace::onEvent(const StopEvent& e)
         reportDebugInfo();
         emit processChanged();
         emit debugStateChanged();
-        if (auto m = proc_->findModule(proc_->name())) analyze(m->base);
+        if (auto m = proc_->mainModule()) analyze(m->base);
         debugger_->runToEntry();
         return;
     }
+    // Programme qui s'est décompressé en mémoire depuis le dernier arrêt : son image est analysée.
+    if (proc_->isOpen())
+        if (auto m = proc_->mainModule(); m && m->path.empty()) {
+            auto it = analyses_.find(m->base);
+            if (it == analyses_.end() || it->second->module.name != m->name) {
+                log(tr("Programme décompressé en mémoire : module %1.").arg(QString::fromStdString(m->name)));
+                analyze(m->base);
+            }
+        }
     switch (e.reason) {
     case StopReason::NewProcess:
     case StopReason::Exited:
@@ -425,6 +435,14 @@ void Workspace::applySignalPolicies()
     debugger_->setOtherSignalsPolicy({s.value("other/stop", false).toBool(), s.value("other/pass", true).toBool()});
 }
 
+bool Workspace::stealth() const { return QSettings().value(QStringLiteral("debugger/stealth"), false).toBool(); }
+
+void Workspace::setStealth(bool on)
+{
+    QSettings().setValue(QStringLiteral("debugger/stealth"), on);
+    if (debugger_) debugger_->setStealth(on);
+}
+
 // ====================================================================== analyse statique
 
 std::shared_ptr<const ModuleAnalysis> Workspace::analysis(uint64_t address) const
@@ -448,7 +466,10 @@ void Workspace::analyze(uint64_t address, bool force)
     auto mod = proc_->moduleAt(address);
     if (!mod) return;
     if (analysisJobs_.contains(mod->base)) return;
-    if (!force && analyses_.count(mod->base)) return;
+    // Déjà analysé, sauf si le module a changé à la même adresse (programme décompressé en mémoire).
+    if (auto it = analyses_.find(mod->base); !force && it != analyses_.end() && it->second->module.name == mod->name &&
+                                             it->second->module.size == mod->size)
+        return;
     const QString name = QString::fromStdString(mod->name);
     log(tr("Analyse de %1…").arg(name));
     emit analysisStarted(name);

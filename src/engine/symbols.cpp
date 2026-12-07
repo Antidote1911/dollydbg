@@ -1,6 +1,7 @@
 #include "symbols.hpp"
 
 #include "demangle_msvc.hpp"
+#include "i18n.hpp"
 #include "pdb.hpp"
 #include "process.hpp"
 
@@ -9,6 +10,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <optional>
 #include <stdexcept>
 #include <tuple>
 
@@ -836,6 +838,136 @@ std::optional<std::string> SymbolTable::importAt(uint64_t slot)
     auto it = m->imports.find(slot);
     if (it == m->imports.end()) return std::nullopt;
     return shortSymbolName(demangle(it->second));
+}
+
+uint64_t dumpElfImage(const Process& proc, const ModuleInfo& module, const std::string& path, std::string* error)
+{
+    auto fail = [error](const char* message) -> uint64_t {
+        if (error) *error = message;
+        return 0;
+    };
+    auto u16 = [](const uint8_t* p) { return static_cast<uint64_t>(p[0] | p[1] << 8); };
+    auto u32 = [](const uint8_t* p) { uint32_t v; std::memcpy(&v, p, 4); return static_cast<uint64_t>(v); };
+    auto u64 = [](const uint8_t* p) { uint64_t v; std::memcpy(&v, p, 8); return v; };
+    uint8_t eh[64] = {};
+    if (!proc.readExact(module.base, eh, sizeof eh) || std::memcmp(eh, "\x7f" "ELF", 4) != 0 || eh[5] != 1)
+        return fail(T("Ce module ne commence pas par un en-tête ELF en mémoire."));
+    const bool is64 = eh[4] == 2;
+    const uint64_t type = u16(eh + 16);
+    const uint64_t phoff = is64 ? u64(eh + 32) : u32(eh + 28);
+    const uint64_t phentsize = u16(eh + (is64 ? 54 : 42)), phnum = u16(eh + (is64 ? 56 : 44));
+    if (!phnum || phnum > 128 || phentsize != (is64 ? 56u : 32u) || phoff > 0x10000) return fail(T("En-têtes de programme ELF invalides."));
+    std::vector<uint8_t> ph(phentsize * phnum);
+    if (!proc.readExact(module.base + phoff, ph.data(), ph.size())) return fail(T("En-têtes de programme ELF illisibles."));
+    struct Load { uint64_t offset, vaddr, filesz; };
+    std::vector<Load> loads;
+    uint64_t lo = ~0ull, hi = 0, fileSize = 0, dynOffset = 0, dynSize = 0;
+    for (uint64_t i = 0; i < phnum; ++i) {
+        const uint8_t* p = ph.data() + i * phentsize;
+        if (u32(p) == 2) { // PT_DYNAMIC
+            dynOffset = is64 ? u64(p + 8) : u32(p + 4);
+            dynSize = is64 ? u64(p + 32) : u32(p + 16);
+        }
+        if (u32(p) != 1) continue; // PT_LOAD
+        hi = std::max(hi, (is64 ? u64(p + 16) : u32(p + 8)) + (is64 ? u64(p + 40) : u32(p + 20)));
+        const Load l = is64 ? Load{u64(p + 8), u64(p + 16), u64(p + 32)} : Load{u32(p + 4), u32(p + 8), u32(p + 16)};
+        lo = std::min(lo, l.vaddr);
+        fileSize = std::max(fileSize, l.offset + l.filesz);
+        loads.push_back(l);
+    }
+    if (loads.empty() || fileSize > (1ull << 31)) return fail(T("En-têtes de programme ELF invalides."));
+    const uint64_t bias = type == 3 ? module.base - (lo & ~0xFFFull) : 0;
+    std::vector<uint8_t> out(fileSize, 0);
+    for (const Load& l : loads) {
+        // Page par page : une page absente (jamais touchée, libérée) reste à zéro.
+        for (uint64_t done = 0; done < l.filesz;) {
+            const uint64_t a = bias + l.vaddr + done;
+            const uint64_t n = std::min(l.filesz - done, 0x1000 - (a & 0xFFF));
+            proc.read(a, out.data() + l.offset + done, n);
+            done += n;
+        }
+    }
+    // Section .dynamic : le chargeur y a remplacé les adresses relatives par des adresses absolues (et rempli
+    // DT_DEBUG) ; elles redeviennent relatives, sinon le fichier serait décalé deux fois une fois rechargé.
+    if (bias && dynOffset + dynSize <= out.size()) {
+        const uint64_t entry = is64 ? 16 : 8, word = entry / 2;
+        for (uint64_t at = dynOffset; at + entry <= dynOffset + dynSize; at += entry) {
+            uint64_t tag = 0, value = 0;
+            std::memcpy(&tag, out.data() + at, word);
+            std::memcpy(&value, out.data() + at + word, word);
+            if (!tag) break;
+            if (tag == 21) value = 0; // DT_DEBUG
+            else if (value >= bias + (lo & ~0xFFFull) && value < bias + hi) value -= bias;
+            else continue;
+            std::memcpy(out.data() + at + word, &value, word);
+        }
+    }
+    // Cases de la GOT des fonctions importées (liaison paresseuse) : le chargeur ajoute la base à leur contenu,
+    // qui doit donc rester l'adresse relative de l'entrée de PLT. Une case non résolue y pointe encore (base
+    // comprise) ; une case déjà résolue est recalculée d'après ses voisines (entrées de PLT régulières).
+    if (bias && dynOffset + dynSize <= out.size()) {
+        const uint64_t word = is64 ? 8 : 4;
+        uint64_t jmprel = 0, pltrelsz = 0, pltrel = 0, pltgot = 0;
+        for (uint64_t at = dynOffset; at + 2 * word <= dynOffset + dynSize; at += 2 * word) {
+            uint64_t tag = 0, value = 0;
+            std::memcpy(&tag, out.data() + at, word);
+            std::memcpy(&value, out.data() + at + word, word);
+            if (!tag) break;
+            if (tag == 23) jmprel = value;
+            if (tag == 2) pltrelsz = value;
+            if (tag == 20) pltrel = value;
+            if (tag == 3) pltgot = value;
+        }
+        auto fileOffset = [&loads](uint64_t vaddr, uint64_t size) -> std::optional<uint64_t> {
+            for (const Load& l : loads)
+                if (vaddr >= l.vaddr && vaddr + size <= l.vaddr + l.filesz) return l.offset + (vaddr - l.vaddr);
+            return std::nullopt;
+        };
+        // GOT[1] et GOT[2] (module et résolveur, écrits par le chargeur) : à zéro comme dans le fichier d'origine ;
+        // une valeur non nulle ferait croire au chargeur que le fichier est déjà lié (prelink).
+        if (const auto got = pltgot ? fileOffset(pltgot, 3 * word) : std::nullopt) std::memset(out.data() + *got + word, 0, 2 * word);
+        const uint64_t relSize = (pltrel == 7 ? 3 : 2) * word;
+        const auto table = jmprel && pltrelsz ? fileOffset(jmprel, pltrelsz) : std::nullopt;
+        if (table && (pltrel == 7 || pltrel == 17)) {
+            std::vector<std::pair<uint64_t, uint64_t>> slots; // (décalage de la case dans le fichier, valeur relative ou 0)
+            for (uint64_t i = 0; i < pltrelsz / relSize; ++i) {
+                uint64_t target = 0, value = 0;
+                std::memcpy(&target, out.data() + *table + i * relSize, word);
+                const auto slot = fileOffset(target, word);
+                if (!slot) {
+                    slots.emplace_back(0, 0);
+                    continue;
+                }
+                std::memcpy(&value, out.data() + *slot, word);
+                const bool local = value >= bias + (lo & ~0xFFFull) && value < bias + hi;
+                slots.emplace_back(*slot, local ? value - bias : 0);
+            }
+            // Pas entre deux entrées de PLT, d'après deux cases non résolues.
+            int64_t step = 0;
+            for (size_t i = 0, prev = SIZE_MAX; i < slots.size() && !step; ++i) {
+                if (!slots[i].second) continue;
+                if (prev != SIZE_MAX) step = (static_cast<int64_t>(slots[i].second) - static_cast<int64_t>(slots[prev].second)) / static_cast<int64_t>(i - prev);
+                prev = i;
+            }
+            for (size_t i = 0; i < slots.size(); ++i) {
+                if (!slots[i].first) continue;
+                uint64_t value = slots[i].second;
+                if (!value && step > 0)
+                    for (size_t j = 0; j < slots.size() && !value; ++j)
+                        if (slots[j].second) value = slots[j].second + static_cast<uint64_t>(step * (static_cast<int64_t>(i) - static_cast<int64_t>(j)));
+                if (value) std::memcpy(out.data() + slots[i].first, &value, word);
+            }
+        }
+    }
+    // Table des sections : hors des segments chargés, donc absente. e_shoff, e_shnum, e_shstrndx à zéro.
+    if (out.size() >= (is64 ? 64u : 52u)) {
+        std::memset(out.data() + (is64 ? 40 : 32), 0, is64 ? 8 : 4);
+        std::memset(out.data() + (is64 ? 60 : 48), 0, 4);
+    }
+    std::ofstream f(path, std::ios::binary | std::ios::trunc);
+    if (!f || !f.write(reinterpret_cast<const char*>(out.data()), static_cast<std::streamsize>(out.size())))
+        return fail(T("Impossible d'écrire le fichier."));
+    return out.size();
 }
 
 } // namespace cm

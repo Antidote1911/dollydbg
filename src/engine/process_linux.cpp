@@ -302,6 +302,61 @@ std::vector<MemoryRegion> Process::regions() const
     return out;
 }
 
+namespace {
+
+// Images ELF sans fichier : un programme décompressé en mémoire (UPX…) laisse son en-tête ELF d'origine au
+// début d'une zone anonyme ou memfd. Chacune devient un module « <processus>.mem », étendu à ses segments
+// PT_LOAD ; les modules qu'elle recouvre (la zone memfd du code) sont retirés.
+void addMemoryImages(uint32_t pid, const std::string& procName, const std::vector<MapLine>& maps, std::vector<ModuleInfo>& mods)
+{
+    auto peek = [pid](uint64_t address, void* buffer, size_t size) {
+        iovec local{buffer, size}, remote{reinterpret_cast<void*>(address), size};
+        return ::process_vm_readv(static_cast<pid_t>(pid), &local, 1, &remote, 1, 0) == static_cast<ssize_t>(size);
+    };
+    auto u16 = [](const uint8_t* p) { return static_cast<uint64_t>(p[0] | p[1] << 8); };
+    auto u32 = [](const uint8_t* p) { uint32_t v; std::memcpy(&v, p, 4); return static_cast<uint64_t>(v); };
+    auto u64 = [](const uint8_t* p) { uint64_t v; std::memcpy(&v, p, 8); return v; };
+    int count = 0;
+    for (auto& m : maps) {
+        if (m.perms[0] != 'r' || !(m.path.empty() || m.path.rfind("/memfd:", 0) == 0)) continue;
+        uint8_t eh[64];
+        if (!peek(m.start, eh, sizeof eh) || std::memcmp(eh, "\x7f" "ELF", 4) != 0 || eh[5] != 1) continue;
+        const bool is64 = eh[4] == 2;
+        const uint64_t type = u16(eh + 16);
+        const uint64_t phoff = is64 ? u64(eh + 32) : u32(eh + 28);
+        const uint64_t phentsize = u16(eh + (is64 ? 54 : 42)), phnum = u16(eh + (is64 ? 56 : 44));
+        if ((type != 2 && type != 3) || !phnum || phnum > 64 || phentsize != (is64 ? 56u : 32u) || phoff > 0x1000) continue;
+        std::vector<uint8_t> ph(phentsize * phnum);
+        if (!peek(m.start + phoff, ph.data(), ph.size())) continue;
+        uint64_t lo = ~0ull, hi = 0;
+        for (uint64_t i = 0; i < phnum; ++i) {
+            const uint8_t* p = ph.data() + i * phentsize;
+            if (u32(p) != 1) continue; // PT_LOAD
+            const uint64_t vaddr = is64 ? u64(p + 16) : u32(p + 8), memsz = is64 ? u64(p + 40) : u32(p + 20);
+            lo = std::min(lo, vaddr);
+            hi = std::max(hi, vaddr + memsz);
+        }
+        if (hi <= lo) continue;
+        lo &= ~0xFFFull;
+        const uint64_t bias = type == 3 ? m.start - lo : 0;
+        if (bias + lo != m.start) continue; // l'en-tête n'est pas au début de l'image
+        const uint64_t end = (bias + hi + 0xFFF) & ~0xFFFull;
+        bool mapped = false, clash = false;
+        for (auto& o : maps) mapped = mapped || (o.start < end && o.end >= end);
+        for (auto& o : mods) clash = clash || (o.base < end && o.end() > m.start && !(o.base >= m.start && o.end() <= end));
+        if (!mapped || clash) continue;
+        mods.erase(std::remove_if(mods.begin(), mods.end(), [&](const ModuleInfo& o) { return o.base >= m.start && o.end() <= end; }),
+                   mods.end());
+        ModuleInfo mi;
+        mi.name = procName + (count++ ? ".mem" + std::to_string(count) : ".mem");
+        mi.base = m.start;
+        mi.size = end - m.start;
+        mods.push_back(std::move(mi));
+    }
+}
+
+} // namespace
+
 std::vector<ModuleInfo> Process::platformModules() const
 {
     std::vector<ModuleInfo> mods;
@@ -309,7 +364,8 @@ std::vector<ModuleInfo> Process::platformModules() const
     std::unordered_map<std::string, size_t> index;
     long last = -1;
     bool lastWritable = false;
-    for (auto& m : readMaps(d->pid)) {
+    const std::vector<MapLine> maps = readMaps(d->pid);
+    for (auto& m : maps) {
         bool isFile = !m.path.empty() && m.path[0] == '/' && m.path.rfind("/dev/", 0) != 0;
         if (isFile) {
             auto it = index.find(m.path);
@@ -338,6 +394,7 @@ std::vector<ModuleInfo> Process::platformModules() const
         }
         lastWritable = isFile && m.perms[1] == 'w';
     }
+    addMemoryImages(d->pid, d->name, maps, mods);
     return mods;
 }
 

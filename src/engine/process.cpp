@@ -126,6 +126,12 @@ std::optional<ModuleInfo> Process::findModule(std::string_view name) const
     return std::nullopt;
 }
 
+std::optional<ModuleInfo> Process::mainModule() const
+{
+    if (auto m = findModule(name() + ".mem")) return m;
+    return findModule(name());
+}
+
 std::optional<ModuleInfo> Process::moduleAt(uint64_t address) const
 {
     auto mods = modules();

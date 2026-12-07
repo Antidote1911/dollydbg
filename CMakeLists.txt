@@ -29,7 +29,19 @@ if(NOT DOLLYDBG_BUILD_GUI AND DOLLYDBG_ENGINE_TESTS_ONLY AND DOLLYDBG_BUILD_TEST
     if(NOT WIN32)
         add_executable(core_test tests/core_test.cpp)
         target_link_libraries(core_test PRIVATE cmcore cmdisasm)
-        add_test(NAME engine COMMAND core_test $<TARGET_FILE:testgame>)
+        add_executable(stealthprobe examples/stealthprobe.cpp)
+        # Jeu d'exemple compressé par UPX, si upx est installé : test de la décompression en mémoire.
+        find_program(UPX_EXECUTABLE upx)
+        set(TESTGAME_UPX "")
+        if(UPX_EXECUTABLE)
+            set(TESTGAME_UPX ${CMAKE_BINARY_DIR}/testgame.upx)
+            add_custom_command(OUTPUT ${TESTGAME_UPX}
+                COMMAND ${CMAKE_COMMAND} -E rm -f ${TESTGAME_UPX}
+                COMMAND ${UPX_EXECUTABLE} -q -o ${TESTGAME_UPX} $<TARGET_FILE:testgame>
+                DEPENDS testgame VERBATIM)
+            add_custom_target(testgame_upx ALL DEPENDS ${TESTGAME_UPX})
+        endif()
+        add_test(NAME engine COMMAND core_test $<TARGET_FILE:testgame> $<TARGET_FILE:stealthprobe> ${TESTGAME_UPX})
         set_tests_properties(engine PROPERTIES TIMEOUT 90)
         add_executable(hex_test tests/hex_test.cpp)
         target_link_libraries(hex_test PRIVATE hexcore)
@@ -225,7 +237,19 @@ if(DOLLYDBG_BUILD_TESTS)
                  COMMAND ${CMAKE_COMMAND} -E env QT_QPA_PLATFORM=offscreen QT_QPA_PLATFORMTHEME=none
                          $<TARGET_FILE:dollydbg> --self-test)
         set_tests_properties(ui_plugins PROPERTIES TIMEOUT 30)
-        add_test(NAME engine COMMAND core_test $<TARGET_FILE:testgame>)
+        add_executable(stealthprobe examples/stealthprobe.cpp)
+        # Jeu d'exemple compressé par UPX, si upx est installé : test de la décompression en mémoire.
+        find_program(UPX_EXECUTABLE upx)
+        set(TESTGAME_UPX "")
+        if(UPX_EXECUTABLE)
+            set(TESTGAME_UPX ${CMAKE_BINARY_DIR}/testgame.upx)
+            add_custom_command(OUTPUT ${TESTGAME_UPX}
+                COMMAND ${CMAKE_COMMAND} -E rm -f ${TESTGAME_UPX}
+                COMMAND ${UPX_EXECUTABLE} -q -o ${TESTGAME_UPX} $<TARGET_FILE:testgame>
+                DEPENDS testgame VERBATIM)
+            add_custom_target(testgame_upx ALL DEPENDS ${TESTGAME_UPX})
+        endif()
+        add_test(NAME engine COMMAND core_test $<TARGET_FILE:testgame> $<TARGET_FILE:stealthprobe> ${TESTGAME_UPX})
         set_tests_properties(engine PROPERTIES TIMEOUT 90)
         add_executable(hex_test tests/hex_test.cpp)
         target_link_libraries(hex_test PRIVATE hexcore)

@@ -90,6 +90,9 @@ public:
     // Liste des modules (mise en cache ~1 s).
     std::vector<ModuleInfo> modules(bool forceRefresh = false) const;
     std::optional<ModuleInfo> findModule(std::string_view name) const;
+    // Module du programme lui-même : son image décompressée en mémoire (« nom.mem », Linux) si elle existe,
+    // sinon le module qui porte le nom du processus.
+    std::optional<ModuleInfo> mainModule() const;
     std::optional<ModuleInfo> moduleAt(uint64_t address) const;
     // "module+offset" si l'adresse est dans un module, sinon hexadécimal.
     std::string describeAddress(uint64_t address) const;

@@ -143,6 +143,19 @@ public:
     bool signalPending() const;
     void discardSignal();
 
+    // Mode furtif (Linux, programmes 64 bits) : cache le débogueur au programme. Les appels système sont
+    // suivis (PTRACE_SYSCALL) pour corriger ce qu'ils révèlent :
+    //   - ptrace(PTRACE_TRACEME) réussit la première fois (puis échoue, comme sans débogueur) ;
+    //   - la ligne TracerPid lue dans /proc/<pid>/status vaut 0.
+    // Chaque correction est signalée au journal (setLogListener). Réglable avant launch() ou attach(), et
+    // en cours de session. Sans effet sous Windows.
+    void setStealth(bool on);
+    bool stealth() const;
+
+    // Programme qui se décompresse en mémoire (UPX…), Linux : reprend l'exécution et s'arrête au point d'entrée
+    // du programme d'origine, dès que son image ELF apparaît (module « nom.mem »). Sans effet sous Windows.
+    void runToUnpacked();
+
     // État pendant un arrêt.
     std::vector<uint32_t> threads() const;
     uint32_t currentThread() const;

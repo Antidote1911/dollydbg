@@ -270,6 +270,14 @@ void MainWindow::createActions()
                  [this] { ws_->toggleBreakpoint(ws_->codeCursor()); });
     traceAct_ = add(breakpointMenu, "trace", tr("Tracer…"), QKeySequence(), tr("Exécute N instructions pas à pas en enregistrant les registres de chacune."),
                     &MainWindow::startTrace);
+#ifndef _WIN32
+    unpackedAct_ = steppingMenu->addAction(tr("Exécuter jusqu'au programme décompressé"));
+    unpackedAct_->setStatusTip(tr("Programme compressé (UPX…) : continue et s'arrête au point d'entrée du programme d'origine, une fois décompressé en mémoire."));
+    unpackedAct_->setToolTip(unpackedAct_->statusTip());
+    connect(unpackedAct_, &QAction::triggered, this, [this] {
+        if (ws_->stopped()) ws_->debugger()->runToUnpacked();
+    });
+#endif
     dbgMenu->addSeparator();
 #ifdef _WIN32
     const QString sigTitle = tr("Exceptions…");
@@ -280,12 +288,37 @@ void MainWindow::createActions()
         SignalsDialog dlg(this);
         if (dlg.exec() == QDialog::Accepted) ws_->applySignalPolicies();
     });
+#ifndef _WIN32
+    auto* stealth = dbgMenu->addAction(tr("Cacher le débogueur"));
+    stealth->setCheckable(true);
+    stealth->setChecked(ws_->stealth());
+    stealth->setStatusTip(tr("Mode furtif : ptrace(PTRACE_TRACEME) réussit et TracerPid vaut 0 pour le programme débogué."));
+    stealth->setToolTip(stealth->statusTip());
+    connect(stealth, &QAction::toggled, this, [this](bool on) { ws_->setStealth(on); });
+#endif
 
     auto* anMenu = menuBar()->addMenu(tr("A&nalyse"));
     anMenu->addAction(theme::icon("analyze"), tr("Analyser le module du CPU"), QKeySequence(tr("Ctrl+Shift+A")), this, [this] {
         if (!requireProcess()) return;
         ws_->analyze(ws_->codeCursor() ? ws_->codeCursor() : ws_->defaultCodeAddress());
     });
+#ifndef _WIN32
+    anMenu->addAction(theme::icon("save"), tr("Enregistrer le module du CPU en ELF…"), this, [this] {
+        if (!requireProcess()) return;
+        const uint64_t at = ws_->codeCursor() ? ws_->codeCursor() : ws_->defaultCodeAddress();
+        const auto mod = ws_->process().moduleAt(at);
+        if (!mod) return;
+        const QString name = QString::fromStdString(mod->name);
+        const QString path = QFileDialog::getSaveFileName(this, tr("Enregistrer le module en ELF"),
+                                                          QSettings().value("lastDumpDir").toString() + "/" + name + ".elf");
+        if (path.isEmpty()) return;
+        QSettings().setValue("lastDumpDir", QFileInfo(path).absolutePath());
+        std::string err;
+        const uint64_t n = cm::dumpElfImage(ws_->process(), *mod, path.toStdString(), &err);
+        ws_->log(n ? tr("Module %1 enregistré en ELF : %2 (%3 octets)").arg(name, QDir::toNativeSeparators(path)).arg(n)
+                   : tr("Enregistrement de %1 impossible : %2").arg(name, QString::fromStdString(err)));
+    });
+#endif
     anMenu->addAction(theme::icon("refresh"), tr("Réanalyser (code modifié, module rechargé)"), this, [this] {
         if (!requireProcess()) return;
         ws_->analyze(ws_->codeCursor() ? ws_->codeCursor() : ws_->defaultCodeAddress(), true);
@@ -922,6 +955,7 @@ void MainWindow::updateActions()
     attachAct_->setIcon(theme::icon(attached ? "detach" : "bug"));
     pauseAct_->setEnabled(attached && !stopped);
     for (QAction* a : {runAct_, stepIntoAct_, stepOverAct_, stepOutAct_, runToAct_, traceAct_}) a->setEnabled(stopped);
+    if (unpackedAct_) unpackedAct_->setEnabled(stopped);
     passSigAct_->setEnabled(stopped && ws_->debugger()->signalPending());
     bpAct_->setEnabled(open);
 
