@@ -1586,3 +1586,6 @@
 {"Le modèle n'a rien répondu (il a pu épuiser son contexte en réflexion). Reposez la question ou essayez un autre modèle.", "The model answered nothing (it may have used up its context thinking). Ask again or try another model."},
 {"vérification de la réponse…", "checking the answer…"},
 {"vérification…", "checking…"},
+{"Taille du contexte", "Context size"},
+{"Taille du contexte du modèle, en jetons : plus grande, l'assistant garde plus de résultats d'outils, mais le modèle demande plus de mémoire à la carte graphique", "Model context size, in tokens: larger, the assistant keeps more tool results, but the model needs more graphics memory"},
+{"%1 k", "%1 k"},

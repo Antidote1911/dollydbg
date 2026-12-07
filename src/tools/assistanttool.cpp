@@ -27,6 +27,16 @@ AssistantTool::AssistantTool(Workspace& ws, QWidget* parent) : QWidget(parent), 
     models_->setAccessibleName(tr("Modèle"));
     models_->setToolTip(tr("Modèle installé sur le serveur local (ollama pull <nom> pour en ajouter)"));
     models_->setMinimumContentsLength(18);
+    // Taille du contexte : plus grande, le modèle garde plus de résultats d'outils, mais il lui faut plus de mémoire.
+    auto* context = new QComboBox;
+    context->setAccessibleName(tr("Taille du contexte"));
+    context->setToolTip(tr("Taille du contexte du modèle, en jetons : plus grande, l'assistant garde plus de résultats d'outils, "
+                           "mais le modèle demande plus de mémoire à la carte graphique"));
+    for (int k : {8, 16, 32, 64}) context->addItem(tr("%1 k").arg(k), k * 1024);
+    if (context->findData(Assistant::contextTokens()) < 0)
+        context->addItem(tr("%1 k").arg(Assistant::contextTokens() / 1024), Assistant::contextTokens());
+    context->setCurrentIndex(context->findData(Assistant::contextTokens()));
+    connect(context, &QComboBox::currentIndexChanged, this, [context] { Assistant::setContextTokens(context->currentData().toInt()); });
     auto* refreshBtn = theme::iconButton("refresh", tr("Relire la liste des modèles"));
     auto* serverBtn = new QToolButton;
     serverBtn->setText(tr("Serveur…"));
@@ -77,6 +87,7 @@ AssistantTool::AssistantTool(Workspace& ws, QWidget* parent) : QWidget(parent), 
     buttons->addWidget(sendBtn_);
     buttons->addWidget(stopBtn_);
     buttons->addStretch();
+    buttons->addWidget(context);
     row->addWidget(input_, 1);
     row->addLayout(buttons);
     split->addWidget(output_);
