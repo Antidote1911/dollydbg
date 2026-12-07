@@ -86,7 +86,7 @@ jobs:
           mkdir -p "$dist"
           cp build/dollydbg.exe LICENSE README.md README.fr.md THIRD-PARTY.md "$dist/"
           cp -r build/stubs "$dist/stubs"
-          cp -r build/plugins "$dist/plugins"
+          if [ -d build/plugins ]; then cp -r build/plugins "$dist/plugins"; fi
           # Sans les traductions de windeployqt (il lui faut lconvert) : seuls les boutons standard de Qt
           # en français sont copiés.
           windeployqt6 --release --no-translations --no-system-d3d-compiler --no-opengl-sw "$dist/dollydbg.exe"
@@ -101,7 +101,7 @@ jobs:
             done
           done
           test -e "$dist/platforms/qwindows.dll"
-          ls "$dist" "$dist/plugins" "$dist/stubs"
+          ls "$dist" "$dist/stubs"
           # Le modèle de trainer doit rester autonome : aucune DLL hors du système.
           if ldd build/stubs/trainer-stub-windows.exe | grep -i ucrt64; then
             echo "le modèle de trainer dépend de DLL MSYS2" >&2; exit 1

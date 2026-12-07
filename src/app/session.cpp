@@ -16,6 +16,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSaveFile>
+#include <QSet>
 #include <QSignalBlocker>
 #include <QStandardPaths>
 
@@ -36,7 +37,13 @@ void Workspace::snapshotModules()
 {
     if (!proc_->isOpen() || !proc_->isAlive()) return;
     auto mods = proc_->modules();
-    if (!mods.empty()) modules_ = std::move(mods);
+    if (mods.empty()) return;
+    QSet<QString> before, after;
+    for (const auto& m : modules_) before.insert(QString::fromStdString(m.name));
+    for (const auto& m : mods) after.insert(QString::fromStdString(m.name));
+    for (const QString& name : after - before) log(tr("Module chargé : %1.").arg(name));
+    for (const QString& name : before - after) log(tr("Module déchargé : %1.").arg(name));
+    modules_ = std::move(mods);
 }
 
 QString Workspace::addressExpression(uint64_t address) const
@@ -138,7 +145,7 @@ void Workspace::snapshotBreakpoints()
     if (!attached()) return;
     QList<SavedBreakpoint> list;
     for (const Breakpoint& b : debugger_->breakpoints()) {
-        if (b.action == BreakpointAction::Log) continue; // surveillances « qui écrit » : pas des points d'arrêt
+        if (b.action == BreakpointAction::Log && b.logMessage.empty()) continue; // surveillance interne
         SavedBreakpoint s;
         s.address = addressExpression(b.address);
         s.kind = static_cast<int>(b.kind);
@@ -148,6 +155,7 @@ void Workspace::snapshotBreakpoints()
         s.enabled = b.enabled;
         s.condition = QString::fromStdString(b.condition);
         s.assignments = QString::fromStdString(b.assignments);
+        s.logMessage = QString::fromStdString(b.logMessage);
         list << s;
     }
     // Ceux qui attendent encore leur module restent dans la session.
@@ -176,6 +184,8 @@ void Workspace::restoreBreakpoints()
         if (!s.condition.isEmpty()) debugger_->setBreakpointCondition(id, s.condition.toStdString(), nullptr);
         if (static_cast<BreakpointAction>(s.action) == BreakpointAction::SetRegisters && !s.assignments.isEmpty())
             debugger_->setBreakpointAssignments(id, s.assignments.toStdString(), nullptr);
+        if (static_cast<BreakpointAction>(s.action) == BreakpointAction::Log && !s.logMessage.isEmpty())
+            debugger_->setBreakpointLogMessage(id, s.logMessage.toStdString());
         if (!s.enabled) debugger_->setBreakpointEnabled(id, false);
         ++restored;
     }
@@ -252,6 +262,7 @@ void Workspace::loadSession()
         b.enabled = o.value("enabled").toBool(true);
         b.condition = o.value("condition").toString();
         b.assignments = o.value("assignments").toString();
+        b.logMessage = o.value("logMessage").toString();
         pendingBreakpoints_ << b;
     }
     breakpoints_ = pendingBreakpoints_;
@@ -290,6 +301,7 @@ bool Workspace::saveSession(QString* error)
         if (b.action) o["action"] = b.action;
         if (!b.condition.isEmpty()) o["condition"] = b.condition;
         if (!b.assignments.isEmpty()) o["assignments"] = b.assignments;
+        if (!b.logMessage.isEmpty()) o["logMessage"] = b.logMessage;
         bps.append(o);
     }
     // Patchs appliqués : octets d'origine et octets actuels (lus pendant que le processus vit encore).

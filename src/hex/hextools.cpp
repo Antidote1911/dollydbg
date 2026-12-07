@@ -6,6 +6,7 @@
 #include "icons.h"
 #include "process.hpp"
 #include "style.h"
+#include "symbols.hpp"
 #include "workspace.h"
 
 #include <QApplication>
@@ -28,6 +29,9 @@
 #include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListView>
+#include <QSortFilterProxyModel>
+#include <QStringListModel>
 #include <QMenu>
 #include <QMessageBox>
 #include <QMimeData>
@@ -74,9 +78,7 @@ QWidget* stripWidget(QHBoxLayout*& l)
 
 QToolButton* toolButton(const QString& iconName, const QString& tip)
 {
-    auto* b = new QToolButton;
-    b->setIcon(icon(iconName));
-    b->setToolTip(tip);
+    auto* b = theme::iconButton(iconName, tip);
     b->setAutoRaise(true);
     return b;
 }
@@ -108,15 +110,22 @@ public:
         lay->setContentsMargins(0, 0, 0, 0);
         lay->setSpacing(0);
         editor_ = new HexEditor(doc);
+        editor_->setAccessibleName(doc->isMemory() ? tr("Éditeur de mémoire") : tr("Éditeur de fichier hexadécimal"));
         applyViewSettings(editor_);
         if (withGoto) {
             QHBoxLayout* bar = nullptr;
             lay->addWidget(stripWidget(bar));
             goto_ = new QLineEdit;
+            goto_->setAccessibleName(doc->isMemory() ? tr("Adresse") : tr("Décalage"));
             goto_->setClearButtonEnabled(true);
             goto_->setPlaceholderText(doc->isMemory() ? tr("Aller à : adresse, module+décalage, [rsp+8]… (Ctrl+G)")
                                                       : tr("Aller à : décalage hexa, #décimal, +/-relatif, fin (Ctrl+G)"));
             bar->addWidget(goto_, 1);
+            if (!doc->isMemory()) {
+                auto* symbols = new QPushButton(tr("Symboles ELF…"));
+                bar->addWidget(symbols);
+                connect(symbols, &QPushButton::clicked, this, &EditorPane::chooseFileSymbol);
+            }
             auto* opts = toolButton("layout", tr("Affichage"));
             opts->setPopupMode(QToolButton::InstantPopup);
             opts->setMenu(optionsMenu());
@@ -189,6 +198,60 @@ private:
             });
         }
         return m;
+    }
+
+    void chooseFileSymbol()
+    {
+        const auto& src = doc_->source();
+        const auto symbols = cm::elfFileSymbols(src.size(), [&](uint64_t off, void* dst, size_t n) {
+            return src.readExact(off, dst, n);
+        });
+        if (symbols.empty()) {
+            QMessageBox::information(this, tr("Symboles ELF"), tr("Aucun symbole ELF de taille connue associé aux octets de ce fichier."));
+            return;
+        }
+
+        QDialog dialog(this);
+        dialog.setWindowTitle(tr("Symboles ELF"));
+        auto* layout = new QVBoxLayout(&dialog);
+        auto* filter = new QLineEdit;
+        filter->setPlaceholderText(tr("Filtrer…"));
+        filter->setAccessibleName(tr("Filtrer…"));
+        layout->addWidget(filter);
+        QStringList labels;
+        for (const auto& sym : symbols)
+            labels << tr("%1 — %2 (%3 octets)").arg(QString::fromStdString(sym.name), hexNum(sym.offset)).arg(sym.size);
+        QStringListModel model(labels);
+        QSortFilterProxyModel proxy;
+        proxy.setSourceModel(&model);
+        proxy.setFilterCaseSensitivity(Qt::CaseInsensitive);
+        auto* list = new QListView;
+        list->setAccessibleName(tr("Symboles ELF"));
+        list->setEditTriggers(QAbstractItemView::NoEditTriggers);
+        list->setModel(&proxy);
+        layout->addWidget(list);
+        auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+        layout->addWidget(buttons);
+        auto updateSelection = [&] {
+            auto first = proxy.index(0, 0);
+            list->setCurrentIndex(first);
+            buttons->button(QDialogButtonBox::Ok)->setEnabled(first.isValid());
+        };
+        connect(filter, &QLineEdit::textChanged, &dialog, [&](const QString& text) {
+            proxy.setFilterFixedString(text);
+            updateSelection();
+        });
+        connect(list, &QListView::activated, &dialog, &QDialog::accept);
+        connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+        connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        updateSelection();
+        dialog.resize(600, 400);
+        if (dialog.exec() != QDialog::Accepted) return;
+        const QModelIndex chosen = proxy.mapToSource(list->currentIndex());
+        if (!chosen.isValid()) return;
+        const auto& sym = symbols[chosen.row()];
+        editor_->selectRange(sym.offset, sym.offset + sym.size);
+        editor_->setFocus();
     }
 
     void gotoTyped()
@@ -495,7 +558,7 @@ public:
         for (QWidget* w : std::initializer_list<QWidget*>{newB, openB, recentB, saveB_, saveAsB_}) bar->addWidget(w);
         bar->addStretch(1);
         auto* hint = new QLabel(tr("Déposez des fichiers ici"));
-        hint->setStyleSheet(QStringLiteral("color:%1").arg(theme::TextFaint.name()));
+        hint->setObjectName("Faint");
         bar->addWidget(hint);
         tabs_ = new QTabWidget;
         tabs_->setTabsClosable(true);
@@ -504,7 +567,7 @@ public:
         lay->addWidget(tabs_, 1);
         empty_ = new QLabel(tr("Aucun fichier ouvert.\n\nFichier › Ouvrir dans l'éditeur hexa… (Ctrl+Maj+H), ou déposez un fichier ici."));
         empty_->setAlignment(Qt::AlignCenter);
-        empty_->setStyleSheet(QStringLiteral("color:%1").arg(theme::TextDim.name()));
+        empty_->setObjectName("Dim");
         lay->addWidget(empty_, 1);
 
         connect(newB, &QToolButton::clicked, this, [this] { hub_->newDocument({}, {}); });
@@ -655,7 +718,7 @@ public:
         bar->addWidget(hexInts_);
         bar->addStretch(1);
         where_ = new QLabel;
-        where_->setStyleSheet(QStringLiteral("color:%1").arg(theme::TextDim.name()));
+        where_->setObjectName("Dim");
         bar->addWidget(where_);
         table_ = new QTableWidget(0, 2);
         table_->setHorizontalHeaderLabels({tr("Type"), tr("Valeur")});
@@ -722,10 +785,10 @@ private:
             name->setData(Qt::UserRole, QString::fromStdString(row.id));
             name->setData(Qt::UserRole + 1, row.size);
             name->setData(Qt::UserRole + 2, row.editable);
-            name->setForeground(row.editable ? theme::Text : theme::TextDim);
+            name->setForeground(row.editable ? theme::surfaces().Text : theme::surfaces().TextDim);
             auto* v = table_->item(r, 1);
             v->setText(row.value.empty() ? QStringLiteral("—") : QString::fromStdString(row.value));
-            v->setForeground(row.value.empty() ? theme::TextFaint : theme::Text);
+            v->setForeground(row.value.empty() ? theme::surfaces().TextFaint : theme::surfaces().Text);
         }
     }
 
@@ -825,7 +888,7 @@ public:
         bar->addWidget(del);
         bar->addStretch(1);
         docLabel_ = new QLabel;
-        docLabel_->setStyleSheet(QStringLiteral("color:%1").arg(theme::TextDim.name()));
+        docLabel_->setObjectName("Dim");
         bar->addWidget(docLabel_);
         tree_ = new QTreeWidget;
         tree_->setHeaderLabels({tr("Nom"), tr("Début"), tr("Taille"), tr("Valeur"), tr("Commentaire")});
@@ -928,11 +991,11 @@ protected:
     {
         QPainter p(this);
         p.setRenderHint(QPainter::Antialiasing);
-        p.fillRect(rect(), theme::PanelAlt);
+        p.fillRect(rect(), theme::surfaces().PanelAlt);
         const QRectF r = QRectF(rect()).adjusted(4, 6, -4, -14);
-        p.setPen(theme::BorderSoft);
+        p.setPen(theme::surfaces().BorderSoft);
         for (double y : {0.0, 0.5, 1.0}) p.drawLine(QPointF(r.left(), r.top() + r.height() * y), QPointF(r.right(), r.top() + r.height() * y));
-        p.setPen(theme::TextFaint);
+        p.setPen(theme::surfaces().TextFaint);
         p.drawText(QRectF(r.left(), r.bottom() + 1, r.width(), 13), Qt::AlignLeft, tr("entropie (0 – 8 bits/octet)"));
         if (values.empty()) return;
         QPainterPath path;
@@ -970,9 +1033,9 @@ protected:
     void paintEvent(QPaintEvent*) override
     {
         QPainter p(this);
-        p.fillRect(rect(), theme::PanelAlt);
+        p.fillRect(rect(), theme::surfaces().PanelAlt);
         const QRectF r = QRectF(rect()).adjusted(4, 6, -4, -14);
-        p.setPen(theme::TextFaint);
+        p.setPen(theme::surfaces().TextFaint);
         p.drawText(QRectF(r.left(), r.bottom() + 1, r.width(), 13), Qt::AlignLeft, tr("répartition des octets 00 – FF (log)"));
         uint64_t mx = 0;
         for (auto c : counts) mx = std::max(mx, c);
@@ -981,7 +1044,7 @@ protected:
         const double w = r.width() / 256.0;
         for (int i = 0; i < 256; ++i) {
             const double h = r.height() * std::log1p(static_cast<double>(counts[static_cast<size_t>(i)])) / lm;
-            QColor c = i == 0 ? theme::TextFaint : (i >= 0x20 && i < 0x7F) ? theme::Accent : theme::code::Call;
+            QColor c = i == 0 ? theme::surfaces().TextFaint : (i >= 0x20 && i < 0x7F) ? theme::Accent : theme::code::Call;
             p.fillRect(QRectF(r.left() + i * w, r.bottom() - h, std::max(1.0, w - 0.3), h), c);
         }
     }
@@ -1009,7 +1072,9 @@ public:
         scope_ = new QComboBox;
         scope_->addItems({tr("Document entier (mémoire : région du curseur)"), tr("Sélection")});
         auto* run = new QPushButton(icon("analyze"), tr("Analyser"));
-        bar->addWidget(new QLabel(tr("Portée :")));
+        auto* scopeLabel = new QLabel(tr("Portée :"));
+        scopeLabel->setBuddy(scope_);
+        bar->addWidget(scopeLabel);
         bar->addWidget(scope_, 1);
         bar->addWidget(run);
         auto* scroll = new QScrollArea;
@@ -1202,11 +1267,14 @@ public:
         query_->setClearButtonEnabled(true);
         query_->setPlaceholderText(tr("DE AD ?? EF, texte, nombre…"));
         kind_ = new QComboBox;
+        kind_->setAccessibleName(tr("Type de recherche"));
         kind_->addItems({tr("Hexa (?? = joker)"), tr("Texte (UTF-8)"), tr("Texte UTF-16"), tr("Entier 8 bits"), tr("Entier 16 bits"),
                          tr("Entier 32 bits"), tr("Entier 64 bits"), tr("float"), tr("double")});
         findRow->addWidget(query_, 1);
         findRow->addWidget(kind_);
-        grid->addRow(tr("Rechercher :"), findRow);
+        auto* queryLabel = new QLabel(tr("Rechercher :"));
+        queryLabel->setBuddy(query_);
+        grid->addRow(queryLabel, findRow);
         auto* replRow = new QHBoxLayout;
         replace_ = new QLineEdit;
         replace_->setClearButtonEnabled(true);
@@ -1216,11 +1284,20 @@ public:
         auto* replAllB = new QPushButton(tr("Tout remplacer"));
         replRow->addWidget(replB);
         replRow->addWidget(replAllB);
-        grid->addRow(tr("Remplacer par :"), replRow);
+        auto* replacementLabel = new QLabel(tr("Remplacer par :"));
+        replacementLabel->setBuddy(replace_);
+        grid->addRow(replacementLabel, replRow);
         auto* optRow = new QHBoxLayout;
         caseB_ = new QCheckBox(tr("Respecter la casse"));
         bigB_ = new QCheckBox(tr("Gros-boutiste"));
         selB_ = new QCheckBox(tr("Dans la sélection"));
+        const QSettings settings;
+        query_->setText(settings.value("hex/search/query").toString());
+        replace_->setText(settings.value("hex/search/replacement").toString());
+        kind_->setCurrentIndex(std::clamp(settings.value("hex/search/kind", 0).toInt(), 0, kind_->count() - 1));
+        caseB_->setChecked(settings.value("hex/search/caseSensitive", false).toBool());
+        bigB_->setChecked(settings.value("hex/search/bigEndian", false).toBool());
+        selB_->setChecked(settings.value("hex/search/selection", false).toBool());
         optRow->addWidget(caseB_);
         optRow->addWidget(bigB_);
         optRow->addWidget(selB_);
@@ -1236,7 +1313,7 @@ public:
         lay->addWidget(top);
         info_ = new QLabel;
         info_->setContentsMargins(8, 3, 8, 3);
-        info_->setStyleSheet(QStringLiteral("color:%1").arg(theme::TextDim.name()));
+        info_->setObjectName("Dim");
         cancelB_ = new QPushButton(tr("Annuler"));
         cancelB_->hide();
         auto* infoRow = new QHBoxLayout;
@@ -1251,6 +1328,21 @@ public:
         lay->addWidget(results_, 1);
 
         connect(query_, &QLineEdit::returnPressed, this, [this] { find(false); });
+        auto saveSearch = [this] {
+            QSettings s;
+            s.setValue("hex/search/query", query_->text());
+            s.setValue("hex/search/replacement", replace_->text());
+            s.setValue("hex/search/kind", kind_->currentIndex());
+            s.setValue("hex/search/caseSensitive", caseB_->isChecked());
+            s.setValue("hex/search/bigEndian", bigB_->isChecked());
+            s.setValue("hex/search/selection", selB_->isChecked());
+        };
+        connect(query_, &QLineEdit::textChanged, this, saveSearch);
+        connect(replace_, &QLineEdit::textChanged, this, saveSearch);
+        connect(kind_, &QComboBox::currentIndexChanged, this, saveSearch);
+        connect(caseB_, &QCheckBox::toggled, this, saveSearch);
+        connect(bigB_, &QCheckBox::toggled, this, saveSearch);
+        connect(selB_, &QCheckBox::toggled, this, saveSearch);
         connect(nextB, &QPushButton::clicked, this, [this] { find(false); });
         connect(prevB, &QPushButton::clicked, this, [this] { find(true); });
         connect(allB, &QPushButton::clicked, this, &SearchTool::findAll);
@@ -1499,22 +1591,26 @@ public:
         b_ = new QComboBox;
         auto* prev = new QPushButton(tr("◀ Différence précédente"));
         auto* next = new QPushButton(tr("Différence suivante ▶"));
-        bar->addWidget(new QLabel(tr("A :")));
+        auto* aLabel = new QLabel(tr("A :"));
+        aLabel->setBuddy(a_);
+        bar->addWidget(aLabel);
         bar->addWidget(a_, 1);
-        bar->addWidget(new QLabel(tr("B :")));
+        auto* bLabel = new QLabel(tr("B :"));
+        bLabel->setBuddy(b_);
+        bar->addWidget(bLabel);
         bar->addWidget(b_, 1);
         bar->addWidget(prev);
         bar->addWidget(next);
         summary_ = new QLabel;
         summary_->setContentsMargins(8, 3, 8, 3);
-        summary_->setStyleSheet(QStringLiteral("color:%1").arg(theme::TextDim.name()));
+        summary_->setObjectName("Dim");
         lay->addWidget(summary_);
         split_ = new QSplitter(Qt::Horizontal);
         lay->addWidget(split_, 1);
         hint_ = new QLabel(tr("Ouvrez deux fichiers (ou deux copies de la mémoire : « Ouvrir la sélection comme document ») pour les comparer octet par octet."));
         hint_->setWordWrap(true);
         hint_->setAlignment(Qt::AlignCenter);
-        hint_->setStyleSheet(QStringLiteral("color:%1").arg(theme::TextDim.name()));
+        hint_->setObjectName("Dim");
         lay->addWidget(hint_, 1);
         connect(hub_, &HexHub::documentsChanged, this, &CompareTool::fillCombos);
         connect(a_, &QComboBox::currentIndexChanged, this, &CompareTool::rebuild);

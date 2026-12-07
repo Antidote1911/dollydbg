@@ -9,6 +9,7 @@ struct PluginRecord {
     QString name, description, version;
     QString error;     // vide : chargé
     QString warning;   // chargé, mais un ou plusieurs outils ont été refusés
+    bool disabled = false; // désactivé pour le prochain lancement
     QStringList tools; // identifiants des outils ajoutés
 };
 
@@ -20,4 +21,6 @@ void loadAll();
 const QList<PluginRecord>& loaded();
 // Désactive le chargement (option --no-plugins).
 void setEnabled(bool enabled);
+void setPluginEnabled(const QString& file, bool enabled);
+bool pluginEnabled(const QString& file);
 } // namespace plugins

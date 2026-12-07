@@ -7,6 +7,7 @@ BUILD_DIR=${DOLLYDBG_BUILD_DIR:-"$ROOT_DIR/build"}
 BUILD_TYPE=${CMAKE_BUILD_TYPE:-Release}
 RUN_TESTS=0
 SANITIZE=0
+NO_PLUGINS=0
 
 usage() {
     cat <<'EOF'
@@ -15,6 +16,7 @@ Usage: ./build.sh [options]
 Options:
   --debug       Construire en mode Debug
   --test        Lancer CTest après la compilation
+  --no-plugins  Compiler sans les greffons livrés ni les exemples
   --sanitize    Construire les tests moteur avec ASan et UBSan
   --clean       Utiliser build-clean comme dossier de compilation
   -h, --help    Afficher cette aide
@@ -29,6 +31,7 @@ while (($#)); do
     case "$1" in
         --debug) BUILD_TYPE=Debug ;;
         --test) RUN_TESTS=1 ;;
+        --no-plugins) NO_PLUGINS=1 ;;
         --sanitize)
             SANITIZE=1
             BUILD_TYPE=Debug
@@ -50,6 +53,10 @@ fi
 echo "== Configuration ($BUILD_TYPE, $GENERATOR)"
 CONFIGURE_ARGS=("-DCMAKE_BUILD_TYPE=$BUILD_TYPE")
 BUILD_TARGETS=()
+if ((NO_PLUGINS)); then
+    CONFIGURE_ARGS+=(-DDOLLYDBG_BUILD_PLUGINS=OFF)
+    if [[ -z "${DOLLYDBG_BUILD_DIR+x}" ]]; then BUILD_DIR="$BUILD_DIR-no-plugins"; fi
+fi
 if ((SANITIZE)); then
     CONFIGURE_ARGS+=(
         -DDOLLYDBG_BUILD_GUI=OFF

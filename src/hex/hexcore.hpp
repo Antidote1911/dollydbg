@@ -60,7 +60,7 @@ public:
     static std::unique_ptr<FileSource> open(const std::string& path, std::string* error, bool readOnly = false);
     static std::unique_ptr<FileSource> fromBytes(std::string name, std::vector<uint8_t> data);
     uint64_t base() const override { return 0; }
-    uint64_t size() const override { return data_.size(); }
+    uint64_t size() const override { return streamed_ ? size_ : data_.size(); }
     size_t read(uint64_t offset, uint8_t* out, size_t n, std::vector<bool>* ok = nullptr) const override;
     bool write(uint64_t offset, const uint8_t* data, size_t n, std::string* error) override;
     bool resizable() const override { return !readOnly_; }
@@ -77,6 +77,8 @@ public:
 private:
     std::string path_, name_;
     std::vector<uint8_t> data_;
+    uint64_t size_ = 0;
+    bool streamed_ = false;
     bool readOnly_ = false;
 };
 

@@ -6,12 +6,17 @@
 #include <QPainter>
 #include <QPalette>
 #include <QPixmap>
+#include <QSettings>
 #include <QStyleFactory>
 #include <QSvgRenderer>
+#include <QToolButton>
 
 namespace theme {
 
 namespace {
+
+SurfaceColors currentSurfaces;
+int currentPoints = DefaultFontPoints;
 
 QString hex(const QColor& c)
 {
@@ -20,8 +25,7 @@ QString hex(const QColor& c)
 }
 
 const char* kStyle = R"QSS(
-* { outline: none; }
-QWidget { color: @text; background: transparent; selection-background-color: @accentSoft; selection-color: @text; }
+QWidget { font-size: @fontSize; color: @text; background: transparent; selection-background-color: @accentSoft; selection-color: @text; }
 QMainWindow, QDialog { background: @window; }
 QMainWindow::separator { background: @border; width: 3px; height: 3px; }
 QMainWindow::separator:hover { background: @accent; }
@@ -44,14 +48,15 @@ QToolBar::separator { background: @borderSoft; width: 1px; margin: 4px 6px; }
 
 /* ---- Barre des pages (bas de l'écran, façon Resolve) ---- */
 #PageBar { background: @window; border-top: 1px solid @border; }
-#PageBar QToolButton { color: @textFaint; background: transparent; border: none; padding: 4px 18px; font-size: 11px; }
+#PageBar QToolButton { color: @textFaint; background: transparent; border: none; padding: 4px 18px; font-size: @pageFont; }
 #PageBar QToolButton:hover { color: @text; }
 #PageBar QToolButton:checked { color: @accent; }
-#Brand { color: @textDim; font-size: 15px; font-weight: 600; letter-spacing: 2px; }
-#BrandAccent { color: @accent; font-size: 15px; font-weight: 600; letter-spacing: 2px; }
+#Brand { color: @textDim; font-size: @brandFont; font-weight: 600; letter-spacing: 2px; }
+#BrandAccent { color: @accent; font-size: @brandFont; font-weight: 600; letter-spacing: 2px; }
 
 /* ---- Boutons ---- */
 QToolButton { background: transparent; border: 1px solid transparent; border-radius: 4px; padding: 3px; }
+QToolButton:focus, QPushButton:focus, #PageBar QToolButton:focus { border: 1px solid @accent; }
 QToolButton:hover { background: @raised; }
 QToolButton:pressed { background: @border; }
 QToolButton:checked { background: @accentSoft; border-color: @accent; }
@@ -129,10 +134,10 @@ ads--CDockContainerWidget > QSplitter { padding: 0; }
 ads--CDockContainerWidget ads--CDockSplitter::handle { background: @border; }
 ads--CDockContainerWidget ads--CDockSplitter::handle:hover { background: @accent; }
 ads--CDockAreaWidget { background: @panel; border: none; }
-ads--CDockAreaTitleBar { background: @header; border: none; border-bottom: 1px solid @border; min-height: 28px; max-height: 28px; }
+ads--CDockAreaTitleBar { background: @header; border: none; border-bottom: 1px solid @border; min-height: @titleHeight; }
 ads--CDockWidgetTab { background: @header; border: none; border-right: 1px solid @border; padding: 0 10px 0 8px; }
 ads--CDockWidgetTab[activeTab="true"] { background: @panel; }
-ads--CDockWidgetTab QLabel { color: @textFaint; font-size: 10px; font-weight: 600; }
+ads--CDockWidgetTab QLabel { color: @textFaint; font-size: @tabFont; font-weight: 600; }
 ads--CDockWidgetTab[activeTab="true"] QLabel { color: @textDim; }
 ads--CDockWidgetTab:hover QLabel { color: @text; }
 ads--CDockWidget { background: @panel; border: none; }
@@ -147,7 +152,7 @@ ads--CAutoHideTab:hover, ads--CAutoHideTab[activeTab="true"] { color: @text; }
 ads--CAutoHideDockContainer { background: @panel; }
 ads--CAutoHideDockContainer ads--CDockAreaTitleBar,
 ads--CAutoHideDockContainer ads--CDockAreaWidget[focused="true"] ads--CDockAreaTitleBar { background: @header; border-bottom: 1px solid @border; }
-ads--CAutoHideDockContainer #autoHideTitleLabel { color: @textDim; font-size: 10px; font-weight: 600; }
+ads--CAutoHideDockContainer #autoHideTitleLabel { color: @textDim; font-size: @tabFont; font-weight: 600; }
 ads--CResizeHandle { background: @border; }
 )QSS";
 
@@ -155,13 +160,21 @@ QString withTokens(const char* css)
 {
     QString s = QString::fromUtf8(css);
     const std::pair<const char*, QColor> tokens[] = {
-        {"@accentSoft", AccentSoft}, {"@borderSoft", BorderSoft}, {"@panelAlt", PanelAlt},
-        {"@textFaint", TextFaint},   {"@textDim", TextDim},       {"@window", Window},
-        {"@panel", Panel},           {"@header", Header},         {"@raised", Raised},
-        {"@border", Border},         {"@text", Text},             {"@accent", Accent},
+        {"@accentSoft", AccentSoft}, {"@borderSoft", currentSurfaces.BorderSoft}, {"@panelAlt", currentSurfaces.PanelAlt},
+        {"@textFaint", currentSurfaces.TextFaint},   {"@textDim", currentSurfaces.TextDim},       {"@window", currentSurfaces.Window},
+        {"@panel", currentSurfaces.Panel},           {"@header", currentSurfaces.Header},         {"@raised", currentSurfaces.Raised},
+        {"@border", currentSurfaces.Border},         {"@text", currentSurfaces.Text},             {"@accent", Accent},
         {"@bad", Bad},
     };
     for (const auto& [tok, color] : tokens) s.replace(QLatin1String(tok), hex(color));
+    auto scaled = [](int pixels) {
+        return QString::number(qRound(double(pixels * currentPoints) / DefaultFontPoints)) + QStringLiteral("px");
+    };
+    s.replace("@fontSize", scaled(12));
+    s.replace("@pageFont", scaled(11));
+    s.replace("@brandFont", scaled(15));
+    s.replace("@tabFont", scaled(10));
+    s.replace("@titleHeight", scaled(28));
     return s;
 }
 
@@ -254,34 +267,46 @@ QPixmap renderIcon(const QString& body, const QColor& color, int size, qreal dpr
 
 } // namespace
 
+const SurfaceColors& surfaces() { return currentSurfaces; }
+
 QString dockStyleSheet() { return withTokens(kDockStyle); }
 
 QFont monospaceFont()
 {
-    QFont f = QFontDatabase::systemFont(QFontDatabase::FixedFont);
-    f.setFamilies({QStringLiteral("JetBrains Mono"), QStringLiteral("DejaVu Sans Mono"), f.family()});
+    QFont f;
+    f.setFamilies({QStringLiteral("JetBrains Mono"), QStringLiteral("DejaVu Sans Mono"), QFontDatabase::systemFont(QFontDatabase::FixedFont).family()});
     f.setStyleHint(QFont::Monospace);
-    f.setPixelSize(12);
     return f;
 }
 
 QIcon icon(const QString& name)
 {
     static QHash<QString, QIcon> cache;
+    static const SurfaceColors iconColors;
     if (auto it = cache.find(name); it != cache.end()) return *it;
     const QString body = iconPaths().value(name);
     QIcon ic;
     if (!body.isEmpty())
         for (int size : {16, 18, 20, 24, 32})
             for (qreal dpr : {1.0, 2.0}) {
-                ic.addPixmap(renderIcon(body, TextDim, size, dpr), QIcon::Normal, QIcon::Off);
-                ic.addPixmap(renderIcon(body, Text, size, dpr), QIcon::Active, QIcon::Off);
-                ic.addPixmap(renderIcon(body, TextFaint, size, dpr), QIcon::Disabled, QIcon::Off);
+                ic.addPixmap(renderIcon(body, iconColors.TextDim, size, dpr), QIcon::Normal, QIcon::Off);
+                ic.addPixmap(renderIcon(body, iconColors.Text, size, dpr), QIcon::Active, QIcon::Off);
+                ic.addPixmap(renderIcon(body, iconColors.TextFaint, size, dpr), QIcon::Disabled, QIcon::Off);
                 ic.addPixmap(renderIcon(body, Accent, size, dpr), QIcon::Normal, QIcon::On);
                 ic.addPixmap(renderIcon(body, Accent, size, dpr), QIcon::Active, QIcon::On);
             }
     cache.insert(name, ic);
     return ic;
+}
+
+QToolButton* iconButton(const QString& iconName, const QString& label)
+{
+    auto* button = new QToolButton;
+    button->setIcon(icon(iconName));
+    button->setAccessibleName(label);
+    button->setToolTip(label);
+    button->setFocusPolicy(Qt::StrongFocus);
+    return button;
 }
 
 QIcon appIcon()
@@ -294,41 +319,59 @@ QIcon appIcon()
 void apply(QApplication& app)
 {
     app.setStyle(QStyleFactory::create(QStringLiteral("Fusion")));
+    applyAppearance(app);
+}
+
+void applyAppearance(QApplication& app)
+{
+    QSettings settings;
+    currentPoints = qBound(8, settings.value("ui/fontSize", DefaultFontPoints).toInt(), 24);
+    const bool highContrast = settings.value("ui/highContrast", false).toBool();
+    currentSurfaces = SurfaceColors{};
+    if (highContrast) {
+        currentSurfaces.Window = Qt::black;
+        currentSurfaces.Panel = Qt::black;
+        currentSurfaces.PanelAlt = QColor("#101010");
+        currentSurfaces.Header = QColor("#181818");
+        currentSurfaces.Raised = QColor("#252525");
+        currentSurfaces.Border = QColor("#737373");
+        currentSurfaces.BorderSoft = QColor("#888888");
+        currentSurfaces.Text = Qt::white;
+        currentSurfaces.TextDim = QColor("#ededed");
+        currentSurfaces.TextFaint = QColor("#bdbdbd");
+    }
 
     QPalette pal;
-    pal.setColor(QPalette::Window, Window);
-    pal.setColor(QPalette::WindowText, Text);
-    pal.setColor(QPalette::Base, Panel);
-    pal.setColor(QPalette::AlternateBase, PanelAlt);
-    pal.setColor(QPalette::Text, Text);
-    pal.setColor(QPalette::Button, Raised);
-    pal.setColor(QPalette::ButtonText, Text);
+    pal.setColor(QPalette::Window, currentSurfaces.Window);
+    pal.setColor(QPalette::WindowText, currentSurfaces.Text);
+    pal.setColor(QPalette::Base, currentSurfaces.Panel);
+    pal.setColor(QPalette::AlternateBase, currentSurfaces.PanelAlt);
+    pal.setColor(QPalette::Text, currentSurfaces.Text);
+    pal.setColor(QPalette::Button, currentSurfaces.Raised);
+    pal.setColor(QPalette::ButtonText, currentSurfaces.Text);
     pal.setColor(QPalette::Highlight, code::Selection);
-    pal.setColor(QPalette::HighlightedText, Text);
-    pal.setColor(QPalette::ToolTipBase, PanelAlt);
-    pal.setColor(QPalette::ToolTipText, Text);
-    pal.setColor(QPalette::PlaceholderText, TextFaint);
+    pal.setColor(QPalette::HighlightedText, currentSurfaces.Text);
+    pal.setColor(QPalette::ToolTipBase, currentSurfaces.PanelAlt);
+    pal.setColor(QPalette::ToolTipText, currentSurfaces.Text);
+    pal.setColor(QPalette::PlaceholderText, currentSurfaces.TextFaint);
     pal.setColor(QPalette::Link, Accent);
-    pal.setColor(QPalette::Mid, Border);
-    pal.setColor(QPalette::Dark, Border);
-    pal.setColor(QPalette::Shadow, Border);
+    pal.setColor(QPalette::Mid, currentSurfaces.Border);
+    pal.setColor(QPalette::Dark, currentSurfaces.Border);
+    pal.setColor(QPalette::Shadow, currentSurfaces.Border);
     for (auto role : {QPalette::WindowText, QPalette::Text, QPalette::ButtonText})
-        pal.setColor(QPalette::Disabled, role, TextFaint);
+        pal.setColor(QPalette::Disabled, role, currentSurfaces.TextFaint);
     app.setPalette(pal);
 
-    app.setStyleSheet(withTokens(kStyle));
-
-    // Police appliquée après la feuille de style, aussi aux classes que le thème de la plateforme vise.
-    QFont f;
-    f.setFamilies({QStringLiteral("Inter"), QStringLiteral("Noto Sans"), QStringLiteral("DejaVu Sans")});
-    f.setPixelSize(12);
-    f.setHintingPreference(QFont::PreferNoHinting);
-    app.setFont(f);
-    for (const char* cls : {"QLabel", "QPushButton", "QToolButton", "QCheckBox", "QRadioButton", "QComboBox",
-                            "QAbstractItemView", "QListView", "QTreeView", "QTableView", "QHeaderView", "QMenu",
-                            "QMenuBar", "QMessageBox", "QTipLabel", "QStatusBar", "QGroupBox", "QTabBar",
-                            "QLineEdit", "QTextEdit", "QSpinBox", "QToolBar", "QComboMenuItem", "QComboLineEdit"})
-        app.setFont(f, cls);
+    QFont font;
+    font.setFamilies({QStringLiteral("Inter"), QStringLiteral("Noto Sans"), QStringLiteral("DejaVu Sans")});
+    font.setPixelSize(qRound(12.0 * currentPoints / DefaultFontPoints));
+    font.setHintingPreference(QFont::PreferNoHinting);
+    app.setFont(font);
+    QString sheet = withTokens(kStyle);
+    if (highContrast)
+        sheet += QStringLiteral("QTableView::item:selected, QTreeView::item:selected, QListView::item:selected, "
+                                "QMenu::item:selected { background: #ffcf65; color: black; }");
+    app.setStyleSheet(sheet);
 }
 
 } // namespace theme

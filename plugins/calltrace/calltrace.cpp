@@ -20,11 +20,19 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMap>
+#include <QMenu>
 #include <QMessageBox>
+#include <QSet>
+#include <QFile>
+#include <QFileDialog>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QTime>
 #include <QTreeWidget>
+#include <QToolButton>
 #include <QVBoxLayout>
 
 #include <cstdint>
@@ -57,9 +65,20 @@ public:
         startB_ = new QPushButton(tr("Tracer"));
         clearB_ = new QPushButton(tr("Vider"));
         profileB_ = new QPushButton(tr("Profil"));
+        exportB_ = new QToolButton;
+        exportB_->setText(tr("Exporter"));
+        exportB_->setPopupMode(QToolButton::InstantPopup);
+        auto* exportMenu = new QMenu(exportB_);
+        exportMenu->addAction(tr("CSV…"), this, [this] { exportLog(false); });
+        exportMenu->addAction(tr("JSON…"), this, [this] { exportLog(true); });
+        exportMenu->addSeparator();
+        exportMenu->addAction(tr("Profil CSV…"), this, [this] { exportProfile(false); });
+        exportMenu->addAction(tr("Profil JSON…"), this, [this] { exportProfile(true); });
+        exportB_->setMenu(exportMenu);
         top->addWidget(startB_);
         top->addWidget(clearB_);
         top->addWidget(profileB_);
+        top->addWidget(exportB_);
         lay->addLayout(top);
 
         status_ = new QLabel;
@@ -93,6 +112,11 @@ signals:
     void called(QString function, quint32 tid, QString args, QString result, quint64 caller);
 
 private:
+    struct ProfileEntry {
+        int calls = 0;
+        QSet<QString> samples;
+    };
+
     void proposeDefaults()
     {
         if (!input_->text().trimmed().isEmpty()) return;
@@ -234,6 +258,7 @@ private:
     QString describeArg(uint64_t v)
     {
         QString s = QStringLiteral("0x%1").arg(v, 0, 16);
+        if (v == 0) return s + QStringLiteral(" (null)");
         // Si la valeur pointe vers du texte lisible, le montrer (utile pour les noms de fichiers, URL…).
         if (v > 0x10000) {
             char buf[49];
@@ -246,15 +271,22 @@ private:
                     if (buf[i] >= 0x20 && static_cast<unsigned char>(buf[i]) < 0x7F) ++printable;
                 }
                 if (total >= 2 && printable == total)
-                    s += QStringLiteral(" \"%1\"").arg(QString::fromLatin1(buf, static_cast<int>(total)));
+                    return s + QStringLiteral(" (char*) \"%1\"").arg(QString::fromLatin1(buf, static_cast<int>(total)));
             }
+            // Une adresse alignée et lisible est plus probablement un pointeur qu'un entier.
+            if ((v & 7) == 0) return s + QStringLiteral(" (ptr)");
         }
-        return s;
+        if (v <= 0xFFFFFFFFu) return s + QStringLiteral(" (u32=%1)").arg(v);
+        return s + QStringLiteral(" (u64)");
     }
 
     void onCalled(QString function, quint32 tid, QString args, QString result, quint64 caller)
     {
-        if (!args.isEmpty()) ++profile_[function];
+        if (!args.isEmpty()) {
+            auto& profile = profile_[function];
+            ++profile.calls;
+            if (profile.samples.size() < 8) profile.samples.insert(args);
+        }
         QString from = QStringLiteral("0x%1").arg(caller, 0, 16);
         if (caller) {
             if (auto sym = ws_.symbols()->lookup(caller))
@@ -282,8 +314,95 @@ private:
         }
         QString text;
         for (auto it = profile_.cbegin(); it != profile_.cend(); ++it)
-            text += tr("%1 : %2 appel(s)\n").arg(it.key()).arg(it.value());
+            text += tr("%1 : %2 appel(s)").arg(it.key()).arg(it.value().calls) +
+                    (it.value().samples.isEmpty() ? QString() : tr(" — arguments : %1").arg(it.value().samples.values().join(QStringLiteral(" · ")))) +
+                    QLatin1Char('\n');
         QMessageBox::information(this, tr("Profil des appels"), text);
+    }
+
+    void exportLog(bool json)
+    {
+        const QString suffix = json ? QStringLiteral(".json") : QStringLiteral(".csv");
+        QString path = QFileDialog::getSaveFileName(this, tr("Exporter le journal"), QStringLiteral("trace") + suffix,
+                                                    json ? tr("JSON (*.json)") : tr("CSV (*.csv)"));
+        if (path.isEmpty()) return;
+        if (!path.endsWith(suffix, Qt::CaseInsensitive)) path += suffix;
+        QByteArray output;
+        if (json) {
+            QJsonArray rows;
+            for (int i = 0; i < table_->topLevelItemCount(); ++i) {
+                auto* item = table_->topLevelItem(i);
+                QJsonObject row;
+                row[QStringLiteral("time")] = item->text(0);
+                row[QStringLiteral("thread")] = item->text(1);
+                row[QStringLiteral("function")] = item->text(2);
+                row[QStringLiteral("arguments")] = item->text(3);
+                row[QStringLiteral("return")] = item->text(4);
+                row[QStringLiteral("caller")] = item->text(5);
+                rows.append(row);
+            }
+            output = QJsonDocument(rows).toJson(QJsonDocument::Indented);
+        } else {
+            auto csv = [](const QString& value) {
+                QString s = value;
+                s.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+                return QStringLiteral("\"") + s + QStringLiteral("\"");
+            };
+            QString text = QStringLiteral("time,thread,function,arguments,return,caller\n");
+            for (int i = 0; i < table_->topLevelItemCount(); ++i) {
+                auto* item = table_->topLevelItem(i);
+                for (int col = 0; col < 6; ++col) {
+                    if (col) text += QLatin1Char(',');
+                    text += csv(item->text(col));
+                }
+                text += QLatin1Char('\n');
+            }
+            output = text.toUtf8();
+        }
+        QFile file(path);
+        if (!file.open(QIODevice::WriteOnly) || file.write(output) != output.size())
+            QMessageBox::warning(this, tr("Exporter"), tr("Impossible d'écrire le fichier."));
+    }
+
+    void exportProfile(bool json)
+    {
+        if (profile_.isEmpty()) {
+            QMessageBox::information(this, tr("Profil des appels"), tr("Aucun appel enregistré."));
+            return;
+        }
+        const QString suffix = json ? QStringLiteral(".json") : QStringLiteral(".csv");
+        QString path = QFileDialog::getSaveFileName(this, tr("Exporter le profil"), QStringLiteral("profil") + suffix,
+                                                    json ? tr("JSON (*.json)") : tr("CSV (*.csv)"));
+        if (path.isEmpty()) return;
+        if (!path.endsWith(suffix, Qt::CaseInsensitive)) path += suffix;
+        QByteArray output;
+        if (json) {
+            QJsonArray rows;
+            for (auto it = profile_.cbegin(); it != profile_.cend(); ++it) {
+                QJsonObject row;
+                row[QStringLiteral("function")] = it.key();
+                row[QStringLiteral("calls")] = it.value().calls;
+                QJsonArray samples;
+                for (const QString& sample : it.value().samples) samples.append(sample);
+                row[QStringLiteral("argumentSamples")] = samples;
+                rows.append(row);
+            }
+            output = QJsonDocument(rows).toJson(QJsonDocument::Indented);
+        } else {
+            QString text = QStringLiteral("function,calls\n");
+            for (auto it = profile_.cbegin(); it != profile_.cend(); ++it) {
+                QString name = it.key();
+                name.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+                QString samples = it.value().samples.values().join(QStringLiteral(" · "));
+                samples.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+                text += QStringLiteral("\"") + name + QStringLiteral("\",") + QString::number(it.value().calls) +
+                        QStringLiteral(",\"") + samples + QStringLiteral("\"\n");
+            }
+            output = text.toUtf8();
+        }
+        QFile file(path);
+        if (!file.open(QIODevice::WriteOnly) || file.write(output) != output.size())
+            QMessageBox::warning(this, tr("Exporter"), tr("Impossible d'écrire le fichier."));
     }
 
     Workspace& ws_;
@@ -291,13 +410,14 @@ private:
     QPushButton* startB_ = nullptr;
     QPushButton* clearB_ = nullptr;
     QPushButton* profileB_ = nullptr;
+    QToolButton* exportB_ = nullptr;
     QLabel* status_ = nullptr;
     QTreeWidget* table_ = nullptr;
     std::vector<int> ids_;
     std::vector<int> returnIds_;
     bool tracing_ = false, windows_ = false, is64_ = true;
     int count_ = 0;
-    QMap<QString, int> profile_;
+    QMap<QString, ProfileEntry> profile_;
 };
 
 } // namespace

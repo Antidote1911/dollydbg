@@ -127,6 +127,7 @@ public:
     void deleteSelection();
     void fillSelection();
     void transformSelection();
+    void previewXor();
     void insertBytesDialog();
     void addBookmarkForSelection();
     void exportSelection();

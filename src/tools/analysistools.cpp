@@ -121,9 +121,7 @@ AnalysisListTool::AnalysisListTool(Workspace& ws, QWidget* parent) : QWidget(par
     module_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     module_->setToolTip(tr("Module analysé"));
     bar->addWidget(module_);
-    auto* analyze = new QToolButton;
-    analyze->setIcon(theme::icon("analyze"));
-    analyze->setToolTip(tr("Analyser le module affiché dans le CPU"));
+    auto* analyze = theme::iconButton("analyze", tr("Analyser le module affiché dans le CPU"));
     bar->addWidget(analyze);
     filter_ = new QLineEdit;
     filter_->setPlaceholderText(tr("Filtrer…"));

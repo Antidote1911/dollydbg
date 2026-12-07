@@ -43,7 +43,8 @@ Ce qui reste de la feuille de route et des manques relevés en construisant la t
       registres et sa pile affichés en 64 bits (segment de code du thread), et la pile d'appels traverse le passage
       32 → 64 bits grâce au contexte 32 bits sauvegardé dans la zone WOW64_CPURESERVED du TEB 64 bits (testé :
       pause pendant un Sleep, remontée jusqu'au code du .exe).
-- [ ] **Ancien WoW64** (wine32 séparé, processus 32 bits Linux) : non essayé, Wine n'est installé ici qu'en nouveau
+- [ ] **Ancien WoW64** (wine32 séparé, processus 32 bits Linux) : validation externe requise ; Wine n'est installé
+      ici qu'en nouveau WoW64.
       WoW64.
 - [x] **Greffons sous Windows** : essayés avec l'archive Windows de la release v0.2.0 lancée sous Wine — le greffon
       d'exemple est chargé (Aide › Greffons) et son panneau fonctionne. Même essai pour le moteur de débogage Windows
@@ -55,7 +56,7 @@ Ce qui reste de la feuille de route et des manques relevés en construisant la t
       devant le CPU à l'arrêt quand il est affiché.
 - [x] **Lua** : complétion (Tab, Ctrl+Espace) des globales, champs de tables, méthodes (`s:`) et mots-clés ;
       scripts de démarrage (dossier `autorun`, option `--script`, menu « Démarrage » de la console).
-- [ ] **Lua en anglais** : le texte de help() et les messages d'erreur de l'API Lua ne passent pas encore par la
+- [x] **Lua en anglais** : le texte de help() et les messages d'erreur de l'API Lua passent par la
       table de traduction.
 
 ## Éditeur hexadécimal
@@ -65,10 +66,12 @@ Ce qui reste de la feuille de route et des manques relevés en construisant la t
       inspecteur de données modifiable, modèles (langage commun 010 / ImHex), recherche avec jokers et
       remplacement, entropie, histogramme, sommes, comparaison, opérations sur la sélection, copie en C / Python /
       Rust / Java / Base64. Tests : `hex_test`.
-- [ ] **Modèles** : `#include`, fonctions définies par l'utilisateur, `struct` paramétrées (ImHex) ; exporter
-      l'arbre (JSON / CSV).
-- [ ] **Gros fichiers** : ouverture par projection mémoire au-delà de quelques centaines de Mio (aujourd'hui le
-      fichier est lu entièrement).
+- [x] **Modèles** : `#include` relatif au fichier du modèle.
+- [x] **Modèles** : fonctions à expression de retour (`fn doubleSize(n) { return n * 2; }`) et structures
+      paramétrées (`struct Bloc(n) { u8 data[n]; }; Bloc blocs(doubleSize(2))[3];`).
+- [x] **Modèles** : exporter l'arbre en JSON / CSV.
+- [x] **Gros fichiers** : lecture paginée en lecture seule au-delà de 256 Mio (le fichier n'est plus chargé
+      entièrement en mémoire).
 
 ## Greffons livrés
 
@@ -81,6 +84,50 @@ Ce qui reste de la feuille de route et des manques relevés en construisant la t
 - [x] **Gadgets ROP** (`plugins/gadgets`) : balayage arrière du code exécutable avec cache d'une instruction par
       position (`cm::decodeFast`, sans allocation ni texte) ; filtre, octets interdits, export Python ; recherche
       en arrière-plan. Terminé par ret (et éventuellement syscall).
-- [ ] **Gadgets** : option « jmp/call reg » (gadgets JOP), tri par longueur, dédoublonnage par texte.
-- [ ] **Traceur d'appels** : valeur de retour (point d'arrêt sur l'adresse de retour) et profil d'arguments par
-      fonction (nombre d'arguments typés).
+- [x] **Gadgets** : option « jmp/call reg » (gadgets JOP), tri par longueur, dédoublonnage par texte.
+- [x] **Traceur d'appels** : valeur de retour et profil de fréquence par fonction.
+- [x] **Traceur d'appels** : profil détaillé des arguments par fonction (valeurs observées).
+- [x] **Traceur d'appels** : typage automatique prudent dans le profil (null, chaîne ASCII, pointeur lisible,
+      entier 32/64 bits ; la valeur hexadécimale reste toujours affichée).
+
+## Idées d'amélioration à planifier
+
+### Débogueur et navigation
+
+- [x] **Autocomplétion des symboles** dans « Aller au symbole ou à l'adresse », avec fonctions, modules et historique.
+- [x] **Historique global du débogueur** : journal persistant (2000 événements) avec arrêts, exceptions,
+      points d'arrêt, threads actifs et chargement/déchargement des modules.
+- [ ] **Points d'arrêt avancés** : compteur, conditions d'expression et journal personnalisé réalisés ; conditions
+      Lua directement évaluées dans le moteur restent à concevoir.
+- [x] **Désassembleur** : recherche d'instructions et références croisées, avec navigation précédent / suivant
+      dans les résultats et ouverture directe de l'instruction.
+
+### Trace et données
+
+- [x] **Traceur d'appels** : exporter le journal en CSV / JSON.
+- [x] **Traceur d'appels** : exporter le profil agrégé en CSV / JSON.
+- [x] **Comparaison hexadécimale** : visualisation différentielle par blocs et navigation entre différences.
+- [x] **Favoris de fichiers hexadécimaux** : fichiers récents, signets persistants et recherche conservée.
+- [ ] **Gros fichiers** : projection mémoire ou édition paginée des fichiers volumineux, sans perdre
+      l'annulation et l'édition des fichiers compatibles (refonte du modèle d'édition nécessaire).
+
+### Interface
+
+- [x] **Dispositions personnalisées** : enregistrer et recharger une disposition depuis un fichier.
+- [x] **Guide intégré** : tutoriel accessible depuis le menu Aide et installé avec le logiciel.
+- [x] **Documentation intégrée** : aide contextuelle par <kbd>F1</kbd> dans les panneaux documentés, avec renvoi
+      vers les sections CPU, points d'arrêt, hexa, modèles, graphe, traceur et journal.
+- [x] **Accessibilité** : taille de police configurable.
+- [x] **Accessibilité** : contraste renforcé.
+- [x] **Navigation clavier** : F1 ouvre l'aide du panneau. Ctrl+Tab et Ctrl+Maj+Tab passent entre les contrôles
+      des panneaux visibles et retrouvent le dernier contrôle utilisé quand il est encore disponible.
+- [x] **Contrôles accessibles** : noms des boutons à icône des outils intégrés, des éditeurs CPU, hexa, Lua et
+      de modèles. Champs de recherche, de remplacement et de comparaison hexa reliés à leurs libellés.
+- [ ] **Accessibilité** : poursuivre l'audit dans les dialogues et vérifier le parcours avec un lecteur d'écran.
+- [x] **Greffons** : activation / désactivation individuelle mémorisée pour le prochain lancement ; le
+      déchargement à chaud reste volontairement exclu (les panneaux utilisent le code du greffon).
+
+### Qualité et extension
+
+- [x] **Tests d'interface et de greffons** : smoke test Qt hors écran (`ui_plugins`) construisant la fenêtre et
+      chargeant les greffons ; les scénarios interactifs détaillés restent à étendre.

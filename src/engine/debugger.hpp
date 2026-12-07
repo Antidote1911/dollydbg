@@ -15,6 +15,7 @@
 //   - la réservation de mémoire (Process::allocate, Linux) exécute son appel système par la session.
 #pragma once
 
+#include "expression.hpp"
 #include "watcher.hpp"
 
 #include <array>
@@ -28,6 +29,9 @@
 namespace cm {
 
 class Process;
+
+// Registres (rax…r15, eax…, ax…, al…, rip, rflags) en symboles d'expression, noms en minuscules.
+SymbolMap registerSymbols(const CpuRegisters& r);
 
 enum class BreakpointAction : uint8_t {
     Break, // arrête le jeu
@@ -46,6 +50,7 @@ struct Breakpoint {
     uint64_t hits = 0;
     BreakpointAction action = BreakpointAction::Break;
     std::string assignments; // SetRegisters : « rax = 64; rcx = rcx + 1; rip = rip + 3 »
+    std::string logMessage;  // Log : texte avec {address}, {thread}, {hits}, {rip}
 };
 
 // NewProcess : le programme lancé a créé le processus qui exécute réellement le .exe (Wine, programme
@@ -114,6 +119,7 @@ public:
 
     // Appelé (depuis le fil du débogueur) à chaque arrêt, fin de processus ou détachement.
     void setListener(std::function<void(const StopEvent&)> listener);
+    void setLogListener(std::function<void(const std::string&)> listener);
     std::optional<StopEvent> lastStop() const;
 
     // Contrôle de l'exécution (asynchrone : l'arrêt suivant est signalé au listener).
@@ -156,6 +162,8 @@ public:
     // Transforme le point d'arrêt en « modifier les registres à cet endroit » (vide : redevient un arrêt).
     // Affectations séparées par ';' : registre = expression (registres, [mémoire], hexadécimal, #décimal).
     bool setBreakpointAssignments(int id, const std::string& assignments, std::string* error);
+    // Vide : point d'arrêt normal ; sinon journalise et continue à chaque passage.
+    bool setBreakpointLogMessage(int id, const std::string& message);
     // Applique 'assignments' à 'regs' ; faux et 'error' si une affectation est invalide.
     static bool applyAssignments(const Process* proc, const std::string& assignments, CpuRegisters& regs,
                                  std::string* error);

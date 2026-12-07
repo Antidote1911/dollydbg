@@ -13,6 +13,7 @@
 #include <QMap>
 #include <QObject>
 #include <QString>
+#include <QStringList>
 
 #include <atomic>
 #include <functional>
@@ -72,6 +73,8 @@ public:
     bool addBreakpoint(uint64_t address, cm::WatchKind kind, int length, bool hardware);
 
     void log(const QString& message);
+    // Historique global persistant des événements de débogage (derniers 2000 messages).
+    const QStringList& eventHistory() const { return eventHistory_; }
     // Erreur à montrer à l'utilisateur (boîte de dialogue de la fenêtre principale).
     void error(const QString& message) { if (!message.isEmpty()) emit errorOccurred(message); }
 
@@ -177,6 +180,7 @@ private:
         int kind = 0, length = 1, action = 0;
         bool hardware = false, enabled = true;
         QString condition, assignments;
+        QString logMessage;
     };
     QString sessionPath_;
     std::vector<cm::ModuleInfo> modules_; // dernière liste connue (le processus terminé n'en a plus)
@@ -185,6 +189,7 @@ private:
     QMap<QString, QString> labels_; // expression -> nom
     QList<SavedBreakpoint> breakpoints_; // points d'arrêt de la session (dernier relevé)
     QList<SavedBreakpoint> pendingBreakpoints_; // à poser quand le débogueur est attaché / le module chargé
+    QStringList eventHistory_;
     void cancelAnalyses();
     std::map<uint64_t, std::shared_ptr<const cm::ModuleAnalysis>> analyses_; // base du module -> analyse
     QMap<uint64_t, QFuture<void>> analysisJobs_;

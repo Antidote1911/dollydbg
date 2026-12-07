@@ -124,8 +124,12 @@ SweepResultsDialog::SweepResultsDialog(Process& proc, SymbolTable* symbols, cons
     lay->addWidget(table_, 1);
     auto* buttons = new QHBoxLayout;
     stop_ = new QPushButton(tr("Arrêter"));
+    auto* previous = new QPushButton(tr("◀ Précédent"));
+    auto* next = new QPushButton(tr("Suivant ▶"));
     auto* go = new QPushButton(tr("Voir dans le désassembleur"));
     buttons->addWidget(stop_);
+    buttons->addWidget(previous);
+    buttons->addWidget(next);
     buttons->addStretch();
     buttons->addWidget(go);
     lay->addLayout(buttons);
@@ -141,6 +145,8 @@ SweepResultsDialog::SweepResultsDialog(Process& proc, SymbolTable* symbols, cons
         emit gotoAddress(a);
     };
     connect(go, &QPushButton::clicked, this, open);
+    connect(previous, &QPushButton::clicked, this, [this] { navigate(-1); });
+    connect(next, &QPushButton::clicked, this, [this] { navigate(1); });
     connect(table_, &QTableWidget::cellDoubleClicked, this, open);
     connect(stop_, &QPushButton::clicked, this, [this] { cancel_ = true; });
 
@@ -160,6 +166,19 @@ SweepResultsDialog::SweepResultsDialog(Process& proc, SymbolTable* symbols, cons
     auto* t = new QTimer(this);
     connect(t, &QTimer::timeout, this, &SweepResultsDialog::poll);
     t->start(150);
+}
+
+void SweepResultsDialog::navigate(int delta)
+{
+    const int count = table_->rowCount();
+    if (!count) return;
+    int row = table_->currentRow();
+    if (row < 0) row = delta > 0 ? 0 : count - 1;
+    else row = (row + delta + count) % count;
+    table_->selectRow(row);
+    table_->scrollToItem(table_->item(row, 0), QAbstractItemView::PositionAtCenter);
+    std::lock_guard lock(mtx_);
+    if (row >= 0 && row < static_cast<int>(found_.size())) emit gotoAddress(found_[static_cast<size_t>(row)].address);
 }
 
 SweepResultsDialog::~SweepResultsDialog()

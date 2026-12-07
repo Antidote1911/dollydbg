@@ -38,6 +38,9 @@ public:
 
     void showFunction(uint64_t address);
 
+protected:
+    void changeEvent(QEvent* event) override;
+
 private:
     void rebuild();
     void rebuildKeepingView();
@@ -51,7 +54,7 @@ private:
 
     Workspace& ws_;
     QGraphicsScene* scene_;
-    QGraphicsView* view_;
+    QGraphicsView* view_ = nullptr;
     QLineEdit* address_;
     QLabel* info_;
     QToolButton* follow_;

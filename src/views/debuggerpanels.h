@@ -72,6 +72,7 @@ public:
     void refresh();
     void editCondition(int id);
     void editAssignments(int id);
+    void editLogMessage(int id);
 
 signals:
     void showDisassembly(uint64_t address);

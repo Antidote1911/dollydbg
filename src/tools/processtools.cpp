@@ -164,6 +164,10 @@ QWidget* createLogTool(Workspace& ws)
     log->setReadOnly(true);
     log->setFont(theme::monospaceFont());
     log->setMaximumBlockCount(5000);
+    log->setPlainText(ws.eventHistory().join(QLatin1Char('\n')));
+    QTextCursor cursor = log->textCursor();
+    cursor.movePosition(QTextCursor::End);
+    log->setTextCursor(cursor);
     QObject::connect(&ws, &Workspace::logMessage, log, &QPlainTextEdit::appendPlainText);
     return log;
 }

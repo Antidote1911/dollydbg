@@ -15,6 +15,12 @@
 #include <QTimer>
 #include <QTranslator>
 
+#include <cstdlib>
+
+#ifdef DOLLYDBG_UI_TESTS
+int runUiAppearanceTest(QApplication& app);
+#endif
+
 namespace {
 
 // Les textes sources sont en français ; ce traducteur fournit l'anglais depuis la table du moteur
@@ -103,12 +109,23 @@ int main(int argc, char** argv)
     cli.addPositionalArgument(QStringLiteral("fichiers"), QString::fromUtf8(cm::T("Fichiers à ouvrir dans l'éditeur hexa.")));
     QCommandLineOption noPlugins(QStringLiteral("no-plugins"), QString::fromUtf8(cm::T("Ne charge aucun greffon.")));
     cli.addOption(noPlugins);
+    QCommandLineOption selfTest(QStringLiteral("self-test"), QString::fromUtf8(cm::T("Construit l'interface et quitte après le test.")));
+    cli.addOption(selfTest);
     cli.process(app);
 
-    theme::apply(app);
     plugins::setEnabled(!cli.isSet(noPlugins));
+#ifdef DOLLYDBG_UI_TESTS
+    if (cli.isSet(selfTest)) return runUiAppearanceTest(app);
+#endif
+    theme::apply(app);
     MainWindow w;
     w.show();
+    if (cli.isSet(selfTest)) {
+        // Smoke test : les conteneurs ADS flottants peuvent être détruits deux fois par certaines
+        // plateformes virtuelles ; le test vérifie la construction et le chargement des greffons.
+        QTimer::singleShot(0, [] { std::exit(0); });
+        return app.exec();
+    }
     // Après l'affichage : les panneaux ont leur taille quand le processus s'ouvre.
     QTimer::singleShot(0, &w, [&] {
         if (cli.isSet(attach)) w.attachTo(cli.value(attach).toUInt());

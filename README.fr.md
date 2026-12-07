@@ -76,7 +76,9 @@ change l'état du jeu, les cas du switch annotés, les registres et la pile.*
 **Et aussi**
 - Console **Lua** : mémoire, symboles, désassemblage, table de triche, débogueur, analyse ; complétion par Tab,
   scripts de démarrage (dossier `autorun`, `--script`).
-- **Greffons** Qt qui ajoutent leurs propres panneaux. Trois sont fournis :
+- **Greffons** Qt qui ajoutent leurs propres panneaux. Quatre sont fournis :
+  - **UPX Unpack** — choisir un exécutable compressé avec UPX pour obtenir une copie décompressée à côté
+    de l’original (par exemple `jeu.unpacked.exe`). Nécessite `upx` dans le PATH.
   - **Traceur d'appels** — note les appels à des fonctions choisies (malloc, fopen, CreateFileW…) avec leurs
     arguments et l'appelant, sans arrêter le programme.
   - **Fiche de sécurité** — les protections d'un module (PIE, NX, RELRO, canari, FORTIFY, CET ; ASLR, DEP, CFG,
@@ -137,9 +139,15 @@ Pour une construction locale rapide, le script [`build.sh`](build.sh) configure 
 
 ```sh
 ./build.sh
+./build.sh --no-plugins       # compiler dans build-no-plugins
 ./build.sh --test    # compiler puis lancer les tests
 ./build.sh --sanitize --test  # tests moteur avec AddressSanitizer et UBSan
 ```
+
+Avec CMake, `-DDOLLYDBG_BUILD_PLUGINS=OFF` exclut tous les greffons livrés, calculatrice comprise.
+Par défaut, seuls les greffons dont les sources sont présentes sont compilés. Vous pouvez retirer un sous-dossier
+de `plugins/`, le dossier entier ou l’exemple sous `examples/plugins/`.
+Une ancienne bibliothèque dans `build/plugins/` peut encore être chargée au lancement. L’option `./build.sh --no-plugins` utilise par défaut un dossier de compilation séparé.
 
 **Debian / Ubuntu** : paquets `build-essential cmake ninja-build git qt6-base-dev libqt6svg6-dev
 libcapstone-dev`, et `libdw-dev` en option. Le projet est testé avec Qt 6.8 et Qt 6.12.

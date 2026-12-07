@@ -44,6 +44,7 @@ signals:
 
 private:
     void poll();
+    void navigate(int delta);
     cm::Process& proc_;
     cm::SymbolTable* symbols_;
     QLabel* status_;

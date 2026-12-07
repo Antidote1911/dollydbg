@@ -40,12 +40,20 @@ public:
 
 protected:
     void closeEvent(QCloseEvent* e) override;
+    bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
     void createDocks();
     void showPluginsDialog();
+    void openGuide(const QString& fragment = {});
+    void cycleDockFocus(int direction);
     void showCommandPalette();
     void toggleHexFocus(bool enabled);
+    void saveLayoutProfile();
+    void loadLayoutProfile();
+    void changeFontSize(int delta);
+    void resetFontSize();
+    void refreshAppearance();
     void createActions();
     QWidget* createPageBar();
     void setPage(Page page);
@@ -87,6 +95,7 @@ private:
             *stepOutAct_ = nullptr, *runToAct_ = nullptr, *bpAct_ = nullptr, *traceAct_ = nullptr;
     QLabel* debugState_ = nullptr;
     QLabel* processLabel_ = nullptr;
+    QString baseDockStyle_;
     QString tablePath_;
     bool tableModified_ = false;
     QPointer<PointerScanDialog> pointerDlg_;

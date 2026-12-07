@@ -208,11 +208,12 @@ struct Attrs {
 struct Stmt;
 using Body = std::vector<Stmt>;
 struct Stmt {
-    enum class K { Field, If, While, Padding, SetCursor, Block } k = K::Field;
+    enum class K { Field, Computed, If, While, Padding, SetCursor, Block } k = K::Field;
     TypeRef type;
     std::string name;
     bool array = false;
     ExprP count; // nul avec array : chaîne terminée par zéro
+    std::vector<ExprP> args;
     ExprP at;
     Attrs attrs;
     ExprP cond;
@@ -233,6 +234,12 @@ struct EnumDef {
 struct StructDef {
     bool isUnion = false;
     std::shared_ptr<Body> body;
+    std::vector<std::string> params;
+};
+
+struct FunctionDef {
+    std::vector<std::string> params;
+    ExprP result;
 };
 
 struct BitDef {
@@ -281,6 +288,7 @@ public:
     std::map<std::string, EnumDef> enums;
     std::map<std::string, BitDef> bitfields;
     std::map<std::string, TypeRef> aliases;
+    std::map<std::string, FunctionDef> functions;
     Body program; // champs et instructions au niveau global (dans l'ordre)
     bool bigEndian = false;
 
@@ -319,6 +327,35 @@ private:
         return t_[p_++].text;
     }
 
+    std::vector<std::string> parameters()
+    {
+        std::vector<std::string> names;
+        expect("(");
+        if (!accept(")")) {
+            do {
+                const int line = cur().line;
+                const auto name = ident();
+                if (std::find(names.begin(), names.end(), name) != names.end())
+                    throw Error(fmt(T("Paramètre en double : %1."), name), line);
+                names.push_back(name);
+            } while (accept(","));
+            expect(")");
+        }
+        return names;
+    }
+
+    // La parenthèse ouvrante a déjà été consommée.
+    std::vector<ExprP> arguments()
+    {
+        std::vector<ExprP> args;
+        if (!accept(")")) {
+            do args.push_back(expr());
+            while (accept(","));
+            expect(")");
+        }
+        return args;
+    }
+
     void topLevel()
     {
         if (accept("#pragma")) {
@@ -334,13 +371,28 @@ private:
         }
         if (is("#include") || is("import")) throw Error(T("Les inclusions de fichiers ne sont pas gérées."), cur().line);
         if (accept(";")) return;
+        if (is("fn") && peek(1).kind == Tok::Ident && peek(2).text == "(") {
+            ++p_;
+            const int line = cur().line;
+            const auto name = ident();
+            auto params = parameters();
+            expect("{");
+            expect("return");
+            auto result = expr();
+            expect(";");
+            expect("}");
+            if (!functions.emplace(name, FunctionDef{std::move(params), result}).second)
+                throw Error(fmt(T("Fonction en double : %1."), name), line);
+            return;
+        }
         if (is("struct") || is("union")) {
             // Définition (struct Nom { … };) ou champ (struct Nom champ;).
-            if (peek(1).kind == Tok::Ident && peek(2).text == "{") {
+            if (peek(1).kind == Tok::Ident && (peek(2).text == "{" || peek(2).text == "(")) {
                 const bool u = cur().text == "union";
                 p_ += 1;
                 const std::string name = ident();
-                structs[name] = {u, block()};
+                auto params = is("(") ? parameters() : std::vector<std::string>{};
+                structs[name] = {u, block(), std::move(params)};
                 accept(";");
                 return;
             }
@@ -376,7 +428,7 @@ private:
             if (at(Tok::Ident) && peek(1).text == "{") ++p_; // étiquette
             auto body = block();
             const std::string name = ident();
-            structs[name] = {u, body};
+            structs[name] = {u, body, {}};
             expect(";");
             return;
         }
@@ -561,6 +613,17 @@ private:
             body.push_back(s);
             return;
         }
+        if (is("let") && (peek(1).text == "char" || peek(2).text == "=")) {
+            ++p_;
+            s.k = Stmt::K::Computed;
+            s.type.name = accept("char") ? "char" : "i64";
+            s.name = ident();
+            expect("=");
+            s.cond = expr();
+            expect(";");
+            body.push_back(s);
+            return;
+        }
         if (accept("if")) {
             s.k = Stmt::K::If;
             expect("(");
@@ -610,7 +673,7 @@ private:
             return;
         }
         // Définitions locales (struct dans une struct) : enregistrées globalement.
-        if ((is("struct") || is("union")) && peek(1).kind == Tok::Ident && peek(2).text == "{") {
+        if ((is("struct") || is("union")) && peek(1).kind == Tok::Ident && (peek(2).text == "{" || peek(2).text == "(")) {
             topLevel();
             return;
         }
@@ -627,6 +690,7 @@ private:
             Stmt f = s;
             f.line = cur().line;
             f.name = ident();
+            if (accept("(")) f.args = arguments();
             if (accept("[")) {
                 f.array = true;
                 if (!accept("]")) {
@@ -758,13 +822,7 @@ private:
         std::vector<std::string> parts{name};
         while (accept("::")) parts.push_back(ident());
         if (accept("(")) {
-            std::vector<ExprP> args;
-            if (!accept(")")) {
-                do args.push_back(expr());
-                while (accept(","));
-                expect(")");
-            }
-            return make(Expr::K::Call, parts.back(), args);
+            return make(Expr::K::Call, parts.back(), arguments());
         }
         if (parts.size() > 1) {
             auto e = make(Expr::K::Scoped, parts[parts.size() - 2]);
@@ -808,6 +866,8 @@ public:
     }
 
 private:
+    using Bindings = std::map<std::string, Value>;
+
     struct Frame {
         Node* node;                                 // structure en cours (nul : niveau global)
         std::vector<std::unique_ptr<Node>>* fields; // où ajouter les champs
@@ -816,6 +876,8 @@ private:
         uint64_t unionEnd = 0;
         bool isUnion = false;
         uint64_t start = 0;
+        const Bindings* bindings = nullptr;
+        int callDepth = 0;
     };
 
     const Parser& p_;
@@ -823,6 +885,7 @@ private:
     uint64_t base_;
     Result& r_;
     int depth_ = 0;
+    unsigned functionCalls_ = 0;
     std::vector<Frame*> frames_;
 
     void count(int line)
@@ -961,6 +1024,29 @@ private:
         for (const Stmt& s : body) {
             switch (s.k) {
             case Stmt::K::Field: field(s, f); break;
+            case Stmt::K::Computed: {
+                const Value v = eval(*s.cond, f);
+                if (v.k != Value::Int) throw Error(T("Entier attendu pour le champ calculé."), s.line);
+                count(s.line);
+                auto n = std::make_unique<Node>();
+                n->computed = true;
+                n->name = s.name;
+                n->type = s.type.name;
+                n->line = s.line;
+                n->parent = f.node;
+                n->i = v.i;
+                n->u = static_cast<uint64_t>(v.i);
+                if (n->type == "char") {
+                    if (v.i < 0 || v.i > 255) throw Error(T("Caractère calculé hors de la plage 0 à 255."), s.line);
+                    n->kind = Node::Kind::Char;
+                    n->value = charLiteral(static_cast<uint32_t>(v.i)) + " (" + hexText(n->u) + ")";
+                } else {
+                    n->kind = Node::Kind::Signed;
+                    n->value = std::to_string(v.i);
+                }
+                f.fields->push_back(std::move(n));
+                break;
+            }
             case Stmt::K::Block: exec(*s.then, f); break;
             case Stmt::K::If:
                 if (eval(*s.cond, f).truthy()) exec(*s.then, f);
@@ -1008,7 +1094,7 @@ private:
     }
 
     // Crée un nœud pour un élément (scalaire, énumération, structure, champ de bits) à 'at'.
-    std::unique_ptr<Node> instance(const Resolved& t, const std::string& name, uint64_t at, bool big, Node* parent, int line)
+    std::unique_ptr<Node> instance(const Resolved& t, const std::string& name, uint64_t at, bool big, Node* parent, int line, const Bindings* bindings = nullptr)
     {
         count(line);
         auto n = std::make_unique<Node>();
@@ -1078,6 +1164,7 @@ private:
         n->offset = at;
         n->bigEndian = big;
         Frame sf{n.get(), &n->children, at, big};
+        sf.bindings = bindings;
         sf.isUnion = t.st->isUnion;
         sf.unionEnd = at;
         sf.start = at;
@@ -1101,9 +1188,23 @@ private:
         return n;
     }
 
+    Bindings bind(const std::vector<std::string>& params, const std::vector<ExprP>& args, Frame& caller,
+                  const std::string& name, int line)
+    {
+        if (args.size() != params.size())
+            throw Error(fmt(T("Nombre d’arguments incorrect pour %1."), name), line);
+        Bindings values;
+        for (size_t i = 0; i < params.size(); ++i)
+            values.emplace(params[i], eval(*args[i], caller));
+        return values;
+    }
+
     void field(const Stmt& s, Frame& f)
     {
         const Resolved t = resolve(s.type, s.line);
+        Bindings bindings;
+        if (t.st) bindings = bind(t.st->params, s.args, f, t.name, s.line);
+        else if (!s.args.empty()) throw Error(fmt(T("Nombre d’arguments incorrect pour %1."), t.name), s.line);
         const bool big = t.endian ? t.endian == 2 : f.big;
         uint64_t at = f.cursor;
         if (s.at) {
@@ -1112,7 +1213,7 @@ private:
             at = base_ + static_cast<uint64_t>(v.asInt());
         } else if (f.isUnion) at = f.start;
         std::unique_ptr<Node> node;
-        if (!s.array) node = instance(t, s.name, at, big, f.node, s.line);
+        if (!s.array) node = instance(t, s.name, at, big, f.node, s.line, &bindings);
         else {
             count(s.line);
             node = std::make_unique<Node>();
@@ -1187,7 +1288,7 @@ private:
                     uint64_t pos = at;
                     // Les champs du tableau voient les éléments précédents : le nœud est ajouté avant.
                     for (uint64_t k = 0; k < n; ++k) {
-                        auto e = instance(t, "[" + std::to_string(k) + "]", pos, big, node.get(), s.line);
+                        auto e = instance(t, "[" + std::to_string(k) + "]", pos, big, node.get(), s.line, &bindings);
                         pos += e->size;
                         e->color = 0;
                         node->children.push_back(std::move(e));
@@ -1228,7 +1329,9 @@ private:
     const Node* nodeOf(const Expr& e, const Frame& f) const
     {
         switch (e.k) {
-        case Expr::K::Ident: return lookup(e.name, f);
+        case Expr::K::Ident:
+            if (f.bindings && f.bindings->count(e.name)) return nullptr;
+            return lookup(e.name, f);
         case Expr::K::Parent: {
             // Structure qui contient la structure en cours (les tableaux sont traversés).
             Node* p = f.node ? f.node->parent : nullptr;
@@ -1311,6 +1414,10 @@ private:
         case Expr::K::Member:
         case Expr::K::Index:
         case Expr::K::Parent: {
+            if (e.k == Expr::K::Ident && f.bindings) {
+                auto it = f.bindings->find(e.name);
+                if (it != f.bindings->end()) return it->second;
+            }
             if (const Node* n = nodeOf(e, f)) return valueOf(*n, e.line);
             if (e.k == Expr::K::Ident)
                 if (auto c = enumConstant(e.name, nullptr)) return Value::of(*c);
@@ -1424,7 +1531,7 @@ private:
         if (n == "eof" || n == "FEof") return Value::of(f.cursor >= dataEnd);
         if (n == "FTell" || n == "tell") return Value::of(static_cast<int64_t>(f.cursor - base_));
         if (n == "addressof") {
-            if (const Node* node = nodeOf(*e.args[0], f)) return Value::of(static_cast<int64_t>(node->offset - base_));
+            if (const Node* node = nodeOf(*e.args[0], f); node && !node->computed) return Value::of(static_cast<int64_t>(node->offset - base_));
             throw Error(T("addressof : champ attendu."), e.line);
         }
         static const std::map<std::string, std::pair<int, bool>> readers = {
@@ -1451,6 +1558,15 @@ private:
         if (n == "align") { // align(valeur, multiple)
             const int64_t v = arg(0).asInt(), m = arg(1).asInt();
             return Value::of(m > 0 ? (v + m - 1) / m * m : v);
+        }
+        if (auto it = p_.functions.find(n); it != p_.functions.end()) {
+            if (f.callDepth >= 64 || ++functionCalls_ > 1000000)
+                throw Error(T("Limite d’appels de fonctions dépassée."), e.line);
+            const Bindings values = bind(it->second.params, e.args, f, n, e.line);
+            Frame local = f;
+            local.bindings = &values;
+            ++local.callDepth;
+            return eval(*it->second.result, local);
         }
         throw Error(fmt(T("Fonction inconnue : %1()."), n), e.line);
     }
@@ -1491,6 +1607,10 @@ std::vector<Span> spans(const Result& r)
 
 bool encodeField(const Node& n, const std::string& text, std::vector<uint8_t>& out, std::string* error)
 {
+    if (n.computed) {
+        if (error) *error = T("Champ calculé en lecture seule.");
+        return false;
+    }
     std::string id;
     const int size = static_cast<int>(n.size);
     switch (n.kind) {

@@ -79,6 +79,11 @@ std::string trim(std::string s)
     return s.substr(b, e - b + 1);
 }
 
+void replaceAll(std::string& s, const std::string& from, const std::string& to)
+{
+    for (size_t p = 0; (p = s.find(from, p)) != std::string::npos; p += to.size()) s.replace(p, from.size(), to);
+}
+
 // Découpe 's' sur 'sep' hors crochets, parenthèses et guillemets.
 std::vector<std::string> splitTop(const std::string& s, std::string_view sep)
 {
@@ -101,6 +106,8 @@ std::vector<std::string> splitTop(const std::string& s, std::string_view sep)
     out.push_back(s.substr(start));
     return out;
 }
+
+} // namespace
 
 SymbolMap registerSymbols(const CpuRegisters& r)
 {
@@ -131,8 +138,6 @@ SymbolMap registerSymbols(const CpuRegisters& r)
     m["rflags"] = m["eflags"] = r.rflags;
     return m;
 }
-
-} // namespace
 
 // ====================================================================== état de la session
 
@@ -215,6 +220,7 @@ struct DebugSession::Impl {
     std::map<uint64_t, int> swRefs;     // nombre de points d'arrêt (utilisateur + temporaires) par adresse
     std::optional<StopEvent> lastStop;
     std::function<void(const StopEvent&)> listener;
+    std::function<void(const std::string&)> logListener;
     std::map<uint32_t, CpuRegisters> regsCache; // registres de chaque thread au dernier arrêt
     std::vector<TraceEntry> traceLog;
     uint32_t current = 0;
@@ -490,6 +496,7 @@ struct DebugSession::Impl {
     {
         Breakpoint info;
         std::function<void(const CpuRegisters&, uint32_t)> onHit;
+        std::function<void(const std::string&)> logListener;
         {
             std::lock_guard lock(mtx);
             auto it = bps.find(id);
@@ -497,10 +504,19 @@ struct DebugSession::Impl {
             ++it->second.info.hits;
             info = it->second.info;
             onHit = it->second.onHit;
+            logListener = this->logListener;
         }
         if (!conditionHolds(info, regs)) return false;
         if (info.action == BreakpointAction::Log) {
             if (onHit) onHit(regs, tid);
+            if (logListener && !info.logMessage.empty()) {
+                std::string message = info.logMessage;
+                replaceAll(message, "{address}", std::to_string(info.address));
+                replaceAll(message, "{thread}", std::to_string(tid));
+                replaceAll(message, "{hits}", std::to_string(info.hits));
+                replaceAll(message, "{rip}", std::to_string(regs.rip));
+                logListener(message);
+            }
             return false;
         }
         if (info.action == BreakpointAction::SetRegisters) {
@@ -895,6 +911,12 @@ void DebugSession::setListener(std::function<void(const StopEvent&)> listener)
     d->listener = std::move(listener);
 }
 
+void DebugSession::setLogListener(std::function<void(const std::string&)> listener)
+{
+    std::lock_guard lock(d->mtx);
+    d->logListener = std::move(listener);
+}
+
 std::optional<StopEvent> DebugSession::lastStop() const
 {
     std::lock_guard lock(d->mtx);
@@ -1203,12 +1225,27 @@ bool DebugSession::setBreakpointAssignments(int id, const std::string& assignmen
     return true;
 }
 
+bool DebugSession::setBreakpointLogMessage(int id, const std::string& message)
+{
+    std::lock_guard lock(d->mtx);
+    auto it = d->bps.find(id);
+    if (it == d->bps.end()) return false;
+    it->second.info.logMessage = trim(message);
+    if (it->second.info.logMessage.empty()) {
+        it->second.info.action = it->second.info.assignments.empty() ? BreakpointAction::Break : BreakpointAction::SetRegisters;
+    } else {
+        it->second.info.action = BreakpointAction::Log;
+        it->second.info.assignments.clear();
+    }
+    return true;
+}
+
 std::vector<Breakpoint> DebugSession::breakpoints() const
 {
     std::lock_guard lock(d->mtx);
     std::vector<Breakpoint> out;
     for (auto& [id, b] : d->bps)
-        if (b.info.action != BreakpointAction::Log) out.push_back(b.info);
+        if (b.info.action != BreakpointAction::Log || !b.info.logMessage.empty()) out.push_back(b.info);
     return out;
 }
 

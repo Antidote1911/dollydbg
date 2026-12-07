@@ -73,7 +73,9 @@ game state, the annotated switch cases, the registers and the stack.*
 **And also**
 - **Lua** console: memory, symbols, disassembly, cheat table, debugger, analysis; Tab completion, startup scripts
   (`autorun` folder, `--script`).
-- Qt **plugins** that add their own panels. Three are bundled:
+- Qt **plugins** that add their own panels. Four are bundled:
+  - **UPX Unpack** — choose a UPX-packed executable to write a decompressed copy next to it
+    (for example, `game.unpacked.exe`). Requires `upx` on the PATH.
   - **Call tracer** — logs calls to chosen functions (malloc, fopen, CreateFileW…) with their arguments and
     caller, without stopping the program.
   - **Binary security** — a module's protections (PIE, NX, RELRO, canary, FORTIFY, CET; ASLR, DEP, CFG, SafeSEH),
@@ -133,9 +135,15 @@ For a quick local build, [`build.sh`](build.sh) configures and compiles the proj
 
 ```sh
 ./build.sh
+./build.sh --no-plugins       # build in build-no-plugins
 ./build.sh --test    # build and run the tests
 ./build.sh --sanitize --test  # engine tests with AddressSanitizer and UBSan
 ```
+
+With CMake, `-DDOLLYDBG_BUILD_PLUGINS=OFF` skips all bundled plugins, including the calculator.
+By default, the build includes only plugins whose sources are present. You can remove individual directories
+under `plugins/`, the entire directory, or the example under `examples/plugins/`.
+An older library in `build/plugins/` can still load at startup. By default, `./build.sh --no-plugins` uses a separate build directory.
 
 **Debian / Ubuntu**: packages `build-essential cmake ninja-build git qt6-base-dev libqt6svg6-dev
 libcapstone-dev`, plus `libdw-dev` (optional). The project is tested with Qt 6.8 and Qt 6.12.

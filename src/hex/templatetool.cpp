@@ -10,11 +10,12 @@
 #include "style.h"
 #include "workspace.h"
 
+#include <QAbstractTableModel>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDir>
 #include <QFile>
 #include <QFileDialog>
-#include <functional>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QInputDialog>
@@ -27,15 +28,21 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QSet>
 #include <QSettings>
 #include <QShortcut>
 #include <QSplitter>
 #include <QSyntaxHighlighter>
+#include <QTableView>
+#include <QTabWidget>
 #include <QTextBlock>
 #include <QTimer>
 #include <QToolButton>
 #include <QTreeWidget>
 #include <QVBoxLayout>
+
+#include <functional>
+#include <map>
 
 using namespace hex;
 
@@ -237,6 +244,16 @@ struct Player {
 
 Player player @ 0;
 )"},
+        {QObject::tr("Crackme 05 — caractères décodés"), R"(struct Verification {
+    padding[1]; u8 index;
+    padding[1]; u8 cleXor;
+    padding[1]; u8 addition;
+    padding[1]; u8 attendu;
+    let char lettre = ((attendu - addition) & 0xFF) ^ cleXor;
+};
+
+Verification controles[15] @ 0x40E0;
+)"},
     };
     count = static_cast<int>(sizeof list / sizeof list[0]);
     return list;
@@ -249,6 +266,8 @@ const char* kDefaultTemplate = R"(// Modèle de données : décrit les octets à
 // Tableaux : u8 data[taille]; char nom[]; (terminé par zéro). Placement : Type nom @ position;
 // Conditions et boucles : if (…) { … } else { … }, while (…) { … }. $ : position courante.
 // Fonctions : size(), eof(), sizeof(), addressof(), read_u32(pos), parent.champ.
+// Fonction : fn doubleSize(n) { return n * 2; }
+// Structure paramétrée : struct Bloc(n) { u8 data[n]; }; Bloc blocs(doubleSize(2))[3];
 // Attributs : [[color("E68A35"), name("…"), comment("…"), hidden]].
 
 struct Header {
@@ -309,14 +328,14 @@ public:
             return f;
         };
         rules_ = {
-            {QRegularExpression(R"(\b(struct|union|enum|bitfield|typedef|using|if|else|while|padding|parent|sizeof|addressof|le|be|true|false|unsigned|signed)\b)"),
+            {QRegularExpression(R"(\b(struct|union|enum|bitfield|typedef|using|fn|return|let|if|else|while|padding|parent|sizeof|addressof|le|be|true|false|unsigned|signed)\b)"),
              fmt(theme::code::Call, true)},
             {QRegularExpression(R"(\b([ui](8|16|24|32|48|64)|s(8|16|32|64)|u?int(8|16|32|64)?(_t)?|float|double|half|f16|f32|f64|char|wchar_t|char16|bool|u?char|u?byte|u?short|u?long|u?quad|DWORD|WORD|BYTE|QWORD)\b)"),
              fmt(theme::code::Patch)},
             {QRegularExpression(R"(\b(0x[0-9A-Fa-f']+|0b[01']+|\d[\d']*(\.\d+)?)\b)"), fmt(theme::code::Address)},
-            {QRegularExpression(R"(#\w+.*$)"), fmt(theme::TextDim)},
+            {QRegularExpression(R"(#\w+.*$)"), fmt(theme::surfaces().TextDim)},
             {QRegularExpression(R"("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')"), fmt(theme::Accent)},
-            {QRegularExpression(R"(\[\[.*?\]\])"), fmt(theme::TextDim)},
+            {QRegularExpression(R"(\[\[.*?\]\])"), fmt(theme::surfaces().TextDim)},
             {QRegularExpression(R"(//.*$)"), fmt(theme::Comment)},
         };
         comment_ = fmt(theme::Comment);
@@ -358,7 +377,8 @@ QJsonObject exportNodeJson(const tpl::Node& n)
     o[QStringLiteral("name")] = QString::fromStdString(n.name);
     o[QStringLiteral("type")] = QString::fromStdString(n.type);
     o[QStringLiteral("value")] = QString::fromStdString(n.value);
-    o[QStringLiteral("offset")] = QString::number(n.offset);
+    if (n.computed) o[QStringLiteral("computed")] = true;
+    else o[QStringLiteral("offset")] = QString::number(n.offset);
     o[QStringLiteral("size")] = QString::number(n.size);
     o[QStringLiteral("comment")] = QString::fromStdString(n.comment);
     QJsonArray children;
@@ -366,6 +386,89 @@ QJsonObject exportNodeJson(const tpl::Node& n)
     if (!children.isEmpty()) o[QStringLiteral("children")] = children;
     return o;
 }
+
+// Une colonne par champ direct. Les conditions peuvent ajouter ou omettre des champs selon la ligne.
+class StructArrayModel : public QAbstractTableModel {
+public:
+    using QAbstractTableModel::QAbstractTableModel;
+
+    void setArray(const tpl::Node* array)
+    {
+        if (array_ == array) return;
+        beginResetModel();
+        array_ = array;
+        headers_.clear();
+        cells_.clear();
+        textColumn_ = -1;
+        std::map<std::pair<std::string, int>, int> columns;
+        if (array) {
+            for (const auto& record : array->children) {
+                auto& row = cells_.emplace_back();
+                std::map<std::string, int> occurrences;
+                for (const auto& field : record->children) {
+                    if (field->hidden) continue;
+                    const int occurrence = ++occurrences[field->name];
+                    auto [it, fresh] = columns.try_emplace({field->name, occurrence}, headers_.size());
+                    if (fresh) {
+                        QString name = QString::fromStdString(field->name);
+                        if (occurrence > 1) name += QStringLiteral(" [%1]").arg(occurrence);
+                        headers_ << name;
+                    }
+                    row.emplace(it->second, field.get());
+                    if (textColumn_ < 0 && field->computed && field->kind == tpl::Node::Kind::Char)
+                        textColumn_ = it->second;
+                }
+            }
+        }
+        endResetModel();
+    }
+
+    int rowCount(const QModelIndex& parent = {}) const override { return parent.isValid() ? 0 : static_cast<int>(cells_.size()); }
+    int columnCount(const QModelIndex& parent = {}) const override { return parent.isValid() ? 0 : static_cast<int>(headers_.size()); }
+
+    int textColumn() const { return textColumn_; }
+
+    QString columnText(int column) const
+    {
+        QString text;
+        const int limit = std::min(rowCount(), 4096);
+        for (int row = 0; row < limit; ++row) {
+            const auto* n = field(index(row, column));
+            if (!n || n->kind != tpl::Node::Kind::Char) text += QChar(0x2014);
+            else if (n->u >= 0x20 && n->u < 0x7f) text += QChar(static_cast<char16_t>(n->u));
+            else text += QStringLiteral("\\x%1").arg(n->u, 2, 16, QLatin1Char('0'));
+        }
+        if (rowCount() > limit) text += QChar(0x2026);
+        return text;
+    }
+
+    const tpl::Node* field(const QModelIndex& index) const
+    {
+        if (!index.isValid()) return nullptr;
+        const auto& row = cells_.at(index.row());
+        auto cell = row.find(index.column());
+        return cell == row.end() ? nullptr : cell->second;
+    }
+
+    QVariant data(const QModelIndex& index, int role) const override
+    {
+        if (role != Qt::DisplayRole) return {};
+        const auto* n = field(index);
+        return n ? QString::fromStdString(n->value.empty() ? n->type : n->value) : QVariant();
+    }
+
+    QVariant headerData(int section, Qt::Orientation orientation, int role) const override
+    {
+        if (role != Qt::DisplayRole) return {};
+        return orientation == Qt::Horizontal ? headers_.value(section) : QStringLiteral("[%1]").arg(section);
+    }
+
+private:
+    const tpl::Node* array_ = nullptr;
+    QStringList headers_;
+    int textColumn_ = -1;
+    std::vector<std::map<int, const tpl::Node*>> cells_;
+};
 
 class TemplatesTool : public QWidget {
 public:
@@ -381,27 +484,21 @@ public:
         bar->setContentsMargins(6, 4, 6, 4);
         bar->setSpacing(4);
         examples_ = new QComboBox;
+        examples_->setAccessibleName(tr("Exemples de modèles"));
         examples_->addItem(tr("Exemples…"));
         int n = 0;
         const Example* ex = examples(n);
         for (int i = 0; i < n; ++i) examples_->addItem(ex[i].title);
-        auto* openB = new QToolButton;
-        openB->setIcon(icon("open"));
-        openB->setToolTip(tr("Ouvrir un modèle…"));
+        auto* openB = theme::iconButton("open", tr("Ouvrir un modèle…"));
         openB->setAutoRaise(true);
-        auto* saveB = new QToolButton;
-        saveB->setIcon(icon("save"));
-        saveB->setToolTip(tr("Enregistrer le modèle…"));
+        auto* saveB = theme::iconButton("save", tr("Enregistrer le modèle…"));
         saveB->setAutoRaise(true);
-        auto* jsonB = new QToolButton;
-        jsonB->setIcon(icon("copy"));
-        jsonB->setToolTip(tr("Exporter l'arbre en JSON…"));
+        auto* jsonB = theme::iconButton("copy", tr("Exporter l'arbre en JSON…"));
         jsonB->setAutoRaise(true);
-        auto* csvB = new QToolButton;
-        csvB->setIcon(icon("copy"));
-        csvB->setToolTip(tr("Exporter l'arbre en CSV…"));
+        auto* csvB = theme::iconButton("copy", tr("Exporter l'arbre en CSV…"));
         csvB->setAutoRaise(true);
         base_ = new QLineEdit;
+        base_->setAccessibleName(tr("Position de départ du modèle"));
         base_->setClearButtonEnabled(true);
         base_->setPlaceholderText(tr("Appliquer à : vide = début du fichier / curseur en mémoire"));
         base_->setToolTip(tr("Position de départ du modèle : décalage hexa (fichier) ou expression d'adresse (mémoire)."));
@@ -409,9 +506,7 @@ public:
         auto_->setToolTip(tr("Relancer le modèle à chaque modification du texte ou des octets."));
         auto* runB = new QPushButton(icon("run"), tr("Exécuter"));
         runB->setToolTip(tr("Exécuter le modèle sur le document actif (F5 dans l'éditeur du modèle)"));
-        auto* clearB = new QToolButton;
-        clearB->setIcon(icon("close"));
-        clearB->setToolTip(tr("Retirer le modèle du document"));
+        auto* clearB = theme::iconButton("close", tr("Retirer le modèle du document"));
         clearB->setAutoRaise(true);
         bar->addWidget(examples_, 1);
         bar->addWidget(openB);
@@ -433,6 +528,7 @@ public:
 
         auto* split = new QSplitter(Qt::Vertical);
         code_ = new QPlainTextEdit;
+        code_->setAccessibleName(tr("Code du modèle"));
         code_->setFont(monospaceFont());
         code_->setLineWrapMode(QPlainTextEdit::NoWrap);
         code_->setTabStopDistance(4 * code_->fontMetrics().horizontalAdvance(' '));
@@ -447,10 +543,12 @@ public:
         bl->setContentsMargins(0, 0, 0, 0);
         bl->setSpacing(0);
         status_ = new QLabel;
+        status_->setObjectName("Dim");
         status_->setContentsMargins(8, 3, 8, 3);
         status_->setWordWrap(true);
         bl->addWidget(status_);
         tree_ = new QTreeWidget;
+        tree_->setAccessibleName(tr("Champs du modèle"));
         tree_->setHeaderLabels({tr("Nom"), tr("Type"), tr("Valeur"), tr("Position"), tr("Taille"), tr("Commentaire")});
         tree_->setUniformRowHeights(true);
         tree_->header()->resizeSection(0, 200);
@@ -459,7 +557,45 @@ public:
         tree_->header()->resizeSection(3, 130);
         tree_->header()->resizeSection(4, 60);
         tree_->setToolTip(tr("Clic : sélectionne le champ dans l'éditeur. Double-clic sur la valeur d'un champ simple : la modifier."));
-        bl->addWidget(tree_, 1);
+        views_ = new QTabWidget;
+        views_->addTab(tree_, tr("Arbre"));
+        auto* table = new QTableView;
+        records_ = new StructArrayModel(table);
+        table->setModel(records_);
+        table->setAccessibleName(tr("Tableau de structures"));
+        table->setSelectionMode(QAbstractItemView::SingleSelection);
+        table->setAlternatingRowColors(true);
+        views_->addTab(table, tr("Tableau de structures"));
+        views_->setTabEnabled(1, false);
+        views_->setTabToolTip(1, tr("Sélectionnez un tableau de structures dans l’arbre."));
+        bl->addWidget(views_, 1);
+        textRow_ = new QWidget;
+        auto* textLayout = new QHBoxLayout(textRow_);
+        textLayout->setContentsMargins(0, 0, 0, 0);
+        textLabel_ = new QLabel;
+        textLabel_->setTextFormat(Qt::PlainText);
+        columnText_ = new QLineEdit;
+        columnText_->setReadOnly(true);
+        columnText_->setFont(monospaceFont());
+        columnText_->setAccessibleName(tr("Texte de la colonne"));
+        textLayout->addWidget(textLabel_);
+        textLayout->addWidget(columnText_, 1);
+        bl->addWidget(textRow_);
+        textRow_->hide();
+        connect(records_, &QAbstractItemModel::modelReset, this, [this] {
+            shownColumn_ = -1;
+            showColumnText(records_->textColumn());
+        });
+        connect(table->selectionModel(), &QItemSelectionModel::currentChanged, this, [this](const QModelIndex& index) {
+            const auto* n = records_->field(index);
+            selectField(n);
+            if (n && n->kind == tpl::Node::Kind::Char) showColumnText(index.column());
+        });
+        connect(table, &QTableView::clicked, this, [this](const QModelIndex& index) {
+            selectField(records_->field(index));
+        });
+        connect(tree_, &QTreeWidget::currentItemChanged, this, &TemplatesTool::updateArrayView);
+        connect(views_, &QTabWidget::currentChanged, this, &TemplatesTool::updateArrayView);
         split->addWidget(bottom);
         split->setStretchFactor(0, 1);
         split->setStretchFactor(1, 1);
@@ -487,6 +623,7 @@ public:
             if (i <= 0) return;
             int count = 0;
             const Example* ex = examples(count);
+            templatePath_.clear();
             code_->setPlainText(localizeTemplate(ex[i - 1].text));
             examples_->setCurrentIndex(0);
             run();
@@ -495,7 +632,10 @@ public:
             const QString p = QFileDialog::getOpenFileName(this, tr("Ouvrir un modèle"), QString(), tr("Modèles (*.hexpat *.bt *.txt);;Tous les fichiers (*)"));
             if (p.isEmpty()) return;
             QFile f(p);
-            if (f.open(QIODevice::ReadOnly)) code_->setPlainText(QString::fromUtf8(f.readAll()));
+            if (f.open(QIODevice::ReadOnly)) {
+                templatePath_ = p;
+                code_->setPlainText(QString::fromUtf8(f.readAll()));
+            }
         });
         connect(saveB, &QToolButton::clicked, this, [this] {
             const QString p = QFileDialog::getSaveFileName(this, tr("Enregistrer le modèle"), QStringLiteral("modele.hexpat"),
@@ -504,14 +644,14 @@ public:
             QFile f(p);
             if (!f.open(QIODevice::WriteOnly) || f.write(code_->toPlainText().toUtf8()) < 0)
                 QMessageBox::warning(this, tr("Enregistrer"), tr("Impossible d'écrire le fichier."));
+            else
+                templatePath_ = p;
         });
         connect(jsonB, &QToolButton::clicked, this, [this] { exportTree(true); });
         connect(csvB, &QToolButton::clicked, this, [this] { exportTree(false); });
         connect(tree_, &QTreeWidget::itemExpanded, this, &TemplatesTool::loadChildren);
         connect(tree_, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem* it) {
-            const auto* n = node(it);
-            if (n && shownDoc_)
-                if (HexEditor* e = hub_->editorFor(shownDoc_)) e->selectRange(n->offset, n->offset + std::max<uint64_t>(1, n->size));
+            selectField(node(it));
         });
         connect(tree_, &QTreeWidget::itemDoubleClicked, this, &TemplatesTool::editValue);
         connect(hub_, &HexHub::activeChanged, this, &TemplatesTool::showResult);
@@ -522,6 +662,34 @@ public:
     }
 
 private:
+    void showColumnText(int column)
+    {
+        textRow_->setVisible(column >= 0);
+        if (column < 0 || column == shownColumn_) return;
+        shownColumn_ = column;
+        textLabel_->setText(tr("Texte de %1").arg(records_->headerData(column, Qt::Horizontal, Qt::DisplayRole).toString()));
+        columnText_->setText(records_->columnText(column));
+        columnText_->setCursorPosition(0);
+    }
+
+    void updateArrayView()
+    {
+        auto* n = node(tree_->currentItem());
+        while (n) {
+            if (n->kind == tpl::Node::Kind::Array && !n->children.empty() &&
+                (n->children.front()->kind == tpl::Node::Kind::Struct || n->children.front()->kind == tpl::Node::Kind::Union)) break;
+            n = n->parent;
+        }
+        views_->setTabEnabled(1, n != nullptr);
+        records_->setArray(views_->currentIndex() == 1 ? n : nullptr);
+    }
+
+    void selectField(const tpl::Node* n)
+    {
+        if (n && n->size && shownDoc_)
+            if (HexEditor* e = hub_->editorFor(shownDoc_)) e->selectRange(n->offset, n->offset + n->size);
+    }
+
     const tpl::Node* node(QTreeWidgetItem* it) const
     {
         return it ? reinterpret_cast<const tpl::Node*>(it->data(0, NodeRole).value<quintptr>()) : nullptr;
@@ -559,14 +727,55 @@ private:
             status_->setText(err);
             return;
         }
-        auto result = std::make_shared<tpl::Result>(tpl::run(code_->toPlainText().toStdString(), e->document()->source(), *base));
+        QString includeError;
+        QSet<QString> includeStack;
+        const QString source = expandIncludes(code_->toPlainText(), templatePath_.isEmpty() ? QDir::currentPath() : QFileInfo(templatePath_).absolutePath(),
+                                              includeStack, &includeError);
+        if (!includeError.isEmpty()) {
+            status_->setText(includeError);
+            status_->setStyleSheet(QStringLiteral("color:%1").arg(theme::Bad.name()));
+            return;
+        }
+        auto result = std::make_shared<tpl::Result>(tpl::run(source.toStdString(), e->document()->source(), *base));
         lastBase_ = *base;
         e->document()->setTemplate(result);
         showResult();
     }
 
+    QString expandIncludes(const QString& source, const QString& directory, QSet<QString>& stack, QString* error)
+    {
+        static const QRegularExpression includeRe(QStringLiteral(R"(^\s*#include\s+["<]([^">]+)[">]\s*$)"));
+        QStringList output;
+        for (const QString& line : source.split(QLatin1Char('\n'))) {
+            const auto match = includeRe.match(line);
+            if (!match.hasMatch()) {
+                output << line;
+                continue;
+            }
+            const QString path = QDir(directory).filePath(match.captured(1));
+            const QString absolute = QFileInfo(path).absoluteFilePath();
+            if (stack.contains(absolute)) {
+                *error = tr("Inclusion cyclique : %1").arg(absolute);
+                return {};
+            }
+            QFile file(absolute);
+            if (!file.open(QIODevice::ReadOnly)) {
+                *error = tr("Impossible d'inclure le modèle : %1").arg(absolute);
+                return {};
+            }
+            stack.insert(absolute);
+            const QString included = expandIncludes(QString::fromUtf8(file.readAll()), QFileInfo(absolute).absolutePath(), stack, error);
+            stack.remove(absolute);
+            if (error && !error->isEmpty()) return {};
+            output << included;
+        }
+        return output.join(QLatin1Char('\n'));
+    }
+
     void showResult()
     {
+        records_->setArray(nullptr);
+        views_->setTabEnabled(1, false);
         tree_->clear();
         QList<QTextEdit::ExtraSelection> marks;
         HexEditor* e = hub_->active();
@@ -575,7 +784,7 @@ private:
         if (!result_) {
             status_->setText(shownDoc_ ? tr("Aucun modèle appliqué à « %1 ». F5 ou « Exécuter ».").arg(shownDoc_->name())
                                        : tr("Aucun document actif."));
-            status_->setStyleSheet(QStringLiteral("color:%1").arg(theme::TextDim.name()));
+            status_->setStyleSheet({});
             code_->setExtraSelections(marks);
             return;
         }
@@ -594,7 +803,10 @@ private:
             status_->setStyleSheet(QStringLiteral("color:%1").arg(theme::Good.name()));
         }
         code_->setExtraSelections(marks);
-        if (tree_->topLevelItemCount() == 1) tree_->topLevelItem(0)->setExpanded(true);
+        if (tree_->topLevelItemCount() == 1) {
+            tree_->setCurrentItem(tree_->topLevelItem(0));
+            tree_->topLevelItem(0)->setExpanded(true);
+        }
     }
 
     void addItem(QTreeWidgetItem* parent, const tpl::Node& n)
@@ -603,7 +815,7 @@ private:
         it->setText(0, QString::fromStdString(n.name));
         it->setText(1, QString::fromStdString(n.type));
         it->setText(2, QString::fromStdString(n.value));
-        it->setText(3, shownDoc_ && shownDoc_->isMemory() ? QString::fromStdString(cm::hexAddress(n.offset))
+        if (!n.computed) it->setText(3, shownDoc_ && shownDoc_->isMemory() ? QString::fromStdString(cm::hexAddress(n.offset))
                                                           : QStringLiteral("0x%1").arg(n.offset, 0, 16).toUpper().replace("0X", "0x"));
         it->setText(4, QString::number(n.size));
         it->setText(5, QString::fromStdString(n.comment));
@@ -614,7 +826,7 @@ private:
             sw.fill(QColor::fromRgb(n.color));
             it->setIcon(0, QIcon(sw));
         }
-        if (n.scalar()) it->setForeground(2, theme::Text);
+        if (n.scalar()) it->setForeground(2, theme::surfaces().Text);
         // Enfants créés à l'ouverture (tableaux de milliers d'éléments).
         if (!n.children.empty()) {
             it->setData(0, LoadedRole, false);
@@ -661,7 +873,7 @@ private:
             std::function<void(const tpl::Node&, int)> append = [&](const tpl::Node& n, int depth) {
                 out += QString::number(depth) + QLatin1Char(',') + csv(QString::fromStdString(n.name)) + QLatin1Char(',') +
                        csv(QString::fromStdString(n.type)) + QLatin1Char(',') + csv(QString::fromStdString(n.value)) + QLatin1Char(',') +
-                       QString::number(n.offset) + QLatin1Char(',') + QString::number(n.size) + QLatin1Char(',') +
+                       (n.computed ? QString() : QString::number(n.offset)) + QLatin1Char(',') + QString::number(n.size) + QLatin1Char(',') +
                        csv(QString::fromStdString(n.comment)) + QLatin1Char('\n');
                 for (const auto& child : n.children) append(*child, depth + 1);
             };
@@ -676,7 +888,7 @@ private:
     void editValue(QTreeWidgetItem* it, int col)
     {
         const tpl::Node* n = node(it);
-        if (!n || col != 2 || !n->scalar() || n->kind == tpl::Node::Kind::String || n->kind == tpl::Node::Kind::Padding || !shownDoc_)
+        if (!n || n->computed || col != 2 || !n->scalar() || n->kind == tpl::Node::Kind::String || n->kind == tpl::Node::Kind::Padding || !shownDoc_)
             return;
         bool ok = false;
         QString current = QString::fromStdString(n->value);
@@ -713,10 +925,17 @@ private:
     QPlainTextEdit* code_;
     QLabel* status_;
     QTreeWidget* tree_;
+    QTabWidget* views_;
+    StructArrayModel* records_;
+    QWidget* textRow_;
+    QLabel* textLabel_;
+    QLineEdit* columnText_;
+    int shownColumn_ = -1;
     QTimer* textTimer_;
     QPointer<HexDocument> shownDoc_;
     std::shared_ptr<tpl::Result> result_;
     uint64_t lastBase_ = 0;
+    QString templatePath_;
 };
 
 } // namespace

@@ -41,6 +41,7 @@ struct Node {
     uint64_t offset = 0, size = 0; // relatifs à la source (absolus)
     uint32_t color = 0;            // 0xRRGGBB, 0 : aucune
     bool hidden = false;
+    bool computed = false;         // champ issu d'une expression, sans octets dans la source
     bool bigEndian = false;
     int line = 0;
     // Valeur numérique (scalaires, énumérations, champs de bits).

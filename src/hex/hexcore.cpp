@@ -24,6 +24,8 @@ std::string hex2(uint8_t b)
 
 namespace {
 
+constexpr uint64_t kStreamThreshold = 256ull << 20;
+
 std::string baseName(const std::string& path)
 {
     const size_t s = path.find_last_of("/\\");
@@ -58,15 +60,23 @@ std::unique_ptr<FileSource> FileSource::open(const std::string& path, std::strin
         return nullptr;
     }
     auto src = std::unique_ptr<FileSource>(new FileSource);
+    src->path_ = path;
+    src->name_ = baseName(path);
+    src->readOnly_ = readOnly;
+    if (static_cast<uint64_t>(len) > kStreamThreshold) {
+        // Les fichiers très volumineux restent consultables sans monopoliser
+        // la mémoire. L'édition nécessite encore le stockage vectoriel.
+        src->size_ = static_cast<uint64_t>(len);
+        src->streamed_ = true;
+        src->readOnly_ = true;
+        return src;
+    }
     src->data_.resize(static_cast<size_t>(len));
     f.seekg(0);
     if (len && !f.read(reinterpret_cast<char*>(src->data_.data()), len)) {
         setError(error, T("Impossible de lire le fichier."));
         return nullptr;
     }
-    src->path_ = path;
-    src->name_ = baseName(path);
-    src->readOnly_ = readOnly;
     return src;
 }
 
@@ -75,12 +85,29 @@ std::unique_ptr<FileSource> FileSource::fromBytes(std::string name, std::vector<
     auto src = std::unique_ptr<FileSource>(new FileSource);
     src->name_ = std::move(name);
     src->data_ = std::move(data);
+    src->size_ = src->data_.size();
     return src;
 }
 
 size_t FileSource::read(uint64_t offset, uint8_t* out, size_t n, std::vector<bool>* ok) const
 {
     if (ok) ok->assign(n, false);
+    if (streamed_) {
+        size_t got = 0;
+        if (offset < size_) {
+            const size_t wanted = static_cast<size_t>(std::min<uint64_t>(n, size_ - offset));
+            std::ifstream f(fsPath(path_), std::ios::binary);
+            if (f) {
+                f.seekg(static_cast<std::streamoff>(offset));
+                f.read(reinterpret_cast<char*>(out), static_cast<std::streamsize>(wanted));
+                got = static_cast<size_t>(f.gcount());
+            }
+        }
+        if (got < n) std::memset(out + got, 0, n - got);
+        if (ok)
+            for (size_t i = 0; i < got; ++i) (*ok)[i] = true;
+        return got;
+    }
     size_t got = 0;
     if (offset < data_.size()) got = static_cast<size_t>(std::min<uint64_t>(n, data_.size() - offset));
     if (got) std::memcpy(out, data_.data() + offset, got);
@@ -128,7 +155,7 @@ bool FileSource::erase(uint64_t offset, size_t n, std::string* error)
 int FileSource::addressDigits() const
 {
     int d = 8;
-    while (d < 16 && (data_.size() >> (d * 4))) ++d;
+    while (d < 16 && (size() >> (d * 4))) ++d;
     return d;
 }
 
@@ -153,7 +180,20 @@ bool FileSource::saveAs(const std::string& path, std::string* error)
     std::error_code ec;
     {
         std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-        if (!f || (!data_.empty() && !f.write(reinterpret_cast<const char*>(data_.data()), static_cast<std::streamsize>(data_.size())))) {
+        bool ok = bool(f);
+        if (ok && streamed_) {
+            std::ifstream in(fsPath(path_), std::ios::binary);
+            std::vector<char> buffer(1 << 20);
+            while (in && f) {
+                in.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
+                const std::streamsize n = in.gcount();
+                if (n > 0) f.write(buffer.data(), n);
+            }
+            ok = bool(in.eof()) && bool(f);
+        } else if (ok && !data_.empty()) {
+            ok = bool(f.write(reinterpret_cast<const char*>(data_.data()), static_cast<std::streamsize>(data_.size())));
+        }
+        if (!ok) {
             setError(error, T("Impossible d'écrire le fichier."));
             fs::remove(tmp, ec);
             return false;
@@ -170,6 +210,14 @@ bool FileSource::saveAs(const std::string& path, std::string* error)
     }
     path_ = path;
     name_ = baseName(path);
+    if (streamed_) {
+        // Le fichier reste en mode paginé après un « Enregistrer sous » :
+        // son contenu n'est toujours pas chargé en mémoire.
+        readOnly_ = true;
+        return true;
+    }
+    streamed_ = false;
+    size_ = data_.size();
     readOnly_ = false;
     return true;
 }

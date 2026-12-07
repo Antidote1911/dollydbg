@@ -48,7 +48,7 @@ QColor edgeColor(EdgeKind k)
     case EdgeKind::Jump:
     case EdgeKind::Fallthrough: return theme::Accent;
     }
-    return theme::TextDim;
+    return theme::surfaces().TextDim;
 }
 
 // Une ligne d'instruction : adresse (décalage dans la fonction), mnémonique, opérandes.
@@ -95,20 +95,20 @@ public:
         const QRectF r(QPointF(0, 0), size_);
         p->setRenderHint(QPainter::Antialiasing);
         const bool current = marks_->ip && contains(marks_->ip); // bloc où le programme est arrêté
-        QColor border = entry_ ? theme::Accent.darker(140) : theme::BorderSoft;
+        QColor border = entry_ ? theme::Accent.darker(140) : theme::surfaces().BorderSoft;
         if (isSelected()) border = theme::Accent;
         if (current) border = theme::Good;
         p->setPen(QPen(border, current || isSelected() ? 2 : 1));
-        p->setBrush(theme::Panel);
+        p->setBrush(theme::surfaces().Panel);
         p->drawRoundedRect(r, 4, 4);
         // En-tête : nom du bloc.
         QRectF head(r.left(), r.top(), r.width(), lineH_ + PadY);
         p->setPen(Qt::NoPen);
-        p->setBrush(theme::Header);
+        p->setBrush(theme::surfaces().Header);
         p->drawRoundedRect(head, 4, 4);
         p->drawRect(head.adjusted(0, head.height() / 2, 0, 0));
         p->setFont(font_);
-        p->setPen(current ? theme::Good : entry_ ? theme::Accent : theme::TextDim);
+        p->setPen(current ? theme::Good : entry_ ? theme::Accent : theme::surfaces().TextDim);
         p->drawText(QRectF(PadX, PadY / 2, r.width() - 2 * PadX, lineH_), Qt::AlignLeft | Qt::AlignVCenter, title_);
         qreal y = PadY + 4 + lineH_;
         for (const Line& l : lines_) {
@@ -124,14 +124,14 @@ public:
                 QColor c = patchColor;
                 c.setAlpha(40);
                 p->fillRect(QRectF(1, y, r.width() - 2, lineH_), c);
-            } else if (l.address == hover_) p->fillRect(QRectF(1, y, r.width() - 2, lineH_), theme::PanelAlt);
+            } else if (l.address == hover_) p->fillRect(QRectF(1, y, r.width() - 2, lineH_), theme::surfaces().PanelAlt);
             if (patch) p->fillRect(QRectF(1, y, 3, lineH_), patchColor);
             // Point d'arrêt (pastille) et instruction courante (triangle).
             const QPointF mark(PadX + Gutter / 2 - 2, y + lineH_ / 2);
             const qreal rad = std::max<qreal>(3, lineH_ / 3);
             if (auto bp = marks_->breakpoints.find(l.address); bp != marks_->breakpoints.end()) {
                 p->setPen(Qt::NoPen);
-                p->setBrush(bp->second ? theme::code::Changed : theme::TextDim);
+                p->setBrush(bp->second ? theme::code::Changed : theme::surfaces().TextDim);
                 p->drawEllipse(mark, rad, rad);
             }
             if (l.address == marks_->ip) {
@@ -146,7 +146,7 @@ public:
             p->setPen(l.color);
             p->drawText(QPointF(x, y + lineH_ * 0.78), l.mnemonic);
             x += mnemonicChars_ * charW_;
-            p->setPen(theme::Text);
+            p->setPen(theme::surfaces().Text);
             QString ops = l.operands;
             if (ops.size() > MaxLineChars) ops = ops.left(MaxLineChars - 1) + QChar(0x2026);
             p->drawText(QPointF(x, y + lineH_ * 0.78), ops);
@@ -262,9 +262,7 @@ GraphTool::GraphTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws),
     auto* bar = new QHBoxLayout;
     address_ = new QLineEdit;
     address_->setPlaceholderText(tr("Fonction : adresse, symbole, module+décalage… (G dans le CPU)"));
-    auto* fromCpu = new QToolButton;
-    fromCpu->setIcon(theme::icon("cpu"));
-    fromCpu->setToolTip(tr("Fonction de l'instruction sélectionnée dans le CPU"));
+    auto* fromCpu = theme::iconButton("cpu", tr("Fonction de l'instruction sélectionnée dans le CPU"));
     auto* fitBtn = new QToolButton;
     fitBtn->setText(tr("Ajuster"));
     fitBtn->setToolTip(tr("Afficher tout le graphe (Ctrl+molette : zoom)"));
@@ -276,7 +274,7 @@ GraphTool::GraphTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws),
     follow_->setChecked(true);
     follow_->setToolTip(tr("À chaque arrêt, afficher la fonction de l'instruction courante"));
     info_ = new QLabel;
-    info_->setStyleSheet(QStringLiteral("color: %1").arg(theme::TextDim.name()));
+    info_->setObjectName("Dim");
     bar->addWidget(address_, 1);
     bar->addWidget(fromCpu);
     bar->addWidget(fitBtn);
@@ -304,7 +302,7 @@ GraphTool::GraphTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws),
     };
     view_ = gv;
     view_->setFocusPolicy(Qt::StrongFocus);
-    view_->setBackgroundBrush(theme::Window);
+    view_->setBackgroundBrush(theme::surfaces().Window);
     view_->setDragMode(QGraphicsView::ScrollHandDrag);
     view_->setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing);
     view_->setViewportUpdateMode(QGraphicsView::SmartViewportUpdate);
@@ -351,6 +349,14 @@ GraphTool::GraphTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws),
     connect(&ws_, &Workspace::analysisFinished, this, [this] {
         if (entry_) rebuild(); // tailles des fonctions et tables de sauts maintenant connues
     });
+}
+
+void GraphTool::changeEvent(QEvent* event)
+{
+    QWidget::changeEvent(event);
+    if (event->type() == QEvent::FontChange && entry_) rebuildKeepingView();
+    if (event->type() == QEvent::PaletteChange && view_)
+        view_->setBackgroundBrush(theme::surfaces().Window);
 }
 
 void GraphTool::showFunction(uint64_t address)
@@ -460,7 +466,7 @@ void GraphTool::rebuild()
             l.offset = QStringLiteral("+%1").arg(QString::number(ins.address - entry_, 16).toUpper(), 4, QLatin1Char('0'));
             l.mnemonic = QString::fromStdString(ins.mnemonic);
             l.operands = QString::fromStdString(ins.operands);
-            l.color = ins.isCall ? theme::code::Call : ins.isRet ? theme::Bad : ins.isJump ? theme::code::Jump : theme::TextDim;
+            l.color = ins.isCall ? theme::code::Call : ins.isRet ? theme::Bad : ins.isJump ? theme::code::Jump : theme::surfaces().TextDim;
             if (ins.target && sym) {
                 if (ins.isCall) {
                     if (auto hit = sym->lookup(*ins.target)) l.operands = QString::fromStdString(hit->offset ? hit->shortName + "+" : hit->shortName);

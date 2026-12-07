@@ -21,10 +21,12 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QKeyEvent>
+#include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
 #include <QMessageBox>
 #include <QPainter>
+#include <QPlainTextEdit>
 #include <QScrollBar>
 #include <QSettings>
 #include <QTimer>
@@ -453,10 +455,10 @@ void HexEditor::setCompareWith(HexEditor* other)
 
 QColor HexEditor::byteColor(uint8_t b) const
 {
-    if (!byteColors_) return b ? theme::Text : theme::TextDim;
-    if (b == 0) return theme::TextFaint;
+    if (!byteColors_) return b ? theme::surfaces().Text : theme::surfaces().TextDim;
+    if (b == 0) return theme::surfaces().TextFaint;
     if (b == 0xFF) return theme::code::Patch;
-    if (b >= 0x20 && b < 0x7F) return theme::Text;
+    if (b >= 0x20 && b < 0x7F) return theme::surfaces().Text;
     if (b < 0x20 || b == 0x7F) return theme::code::Call;
     return QColor(0xd8, 0xb0, 0x70);
 }
@@ -468,7 +470,7 @@ void HexEditor::paintEvent(QPaintEvent*)
     QFontMetrics fm(font());
     charW_ = fm.horizontalAdvance(QLatin1Char('0'));
     lineH_ = fm.height();
-    p.fillRect(viewport()->rect(), theme::Panel);
+    p.fillRect(viewport()->rect(), theme::surfaces().Panel);
 
     const int digits = doc_->source().addressDigits();
     const int textX = byteX(bpr_) + 2 * charW_;
@@ -478,8 +480,8 @@ void HexEditor::paintEvent(QPaintEvent*)
     const uint64_t size = src.size();
 
     // En-tête : numéros de colonne.
-    p.fillRect(0, 0, viewport()->width(), lineH_ + 2, theme::Header);
-    p.setPen(theme::TextDim);
+    p.fillRect(0, 0, viewport()->width(), lineH_ + 2, theme::surfaces().Header);
+    p.setPen(theme::surfaces().TextDim);
     p.drawText(charW_ / 2, fm.ascent() + 1, files ? tr("Décalage") : tr("Adresse"));
     for (int c = 0; c < bpr_; ++c) p.drawText(byteX(c), fm.ascent() + 1, hexText(static_cast<uint64_t>(c), 2));
     for (int c = 0; c < bpr_; ++c)
@@ -510,7 +512,7 @@ void HexEditor::paintEvent(QPaintEvent*)
         if (files && rowAddr > size) break;
         const int y = y0 + r * lineH_;
         const int base = y + fm.ascent();
-        p.setPen(rowOf(cursor_) == rowAddr ? theme::Accent : theme::TextDim);
+        p.setPen(rowOf(cursor_) == rowAddr ? theme::Accent : theme::surfaces().TextDim);
         p.drawText(charW_ / 2, base, hexText(rowAddr, digits));
 
         // Fonds : sélection > résultat de recherche > signet > modèle > différence.
@@ -549,22 +551,22 @@ void HexEditor::paintEvent(QPaintEvent*)
                 // Curseur : plein dans la colonne active, encadré dans l'autre.
                 const QRect hexRect(x - 1, y, 2 * charW_ + 2, lineH_);
                 const QRect txtRect(tx, y, charW_, lineH_);
-                const QColor cc = hasFocus() ? theme::Accent : theme::TextDim;
+                const QColor cc = hasFocus() ? theme::Accent : theme::surfaces().TextDim;
                 if (!textColumn_) {
                     p.fillRect(hexRect, QColor(cc.red(), cc.green(), cc.blue(), 0x90));
                     p.setPen(cc);
                     p.drawRect(txtRect.adjusted(0, 0, -1, -1));
-                    if (hasFocus()) p.fillRect(x + (lowNibble_ ? charW_ : 0), y + lineH_ - 2, charW_, 2, theme::Text);
+                    if (hasFocus()) p.fillRect(x + (lowNibble_ ? charW_ : 0), y + lineH_ - 2, charW_, 2, theme::surfaces().Text);
                 } else {
                     p.fillRect(txtRect, QColor(cc.red(), cc.green(), cc.blue(), 0x90));
                     p.setPen(cc);
                     p.drawRect(hexRect.adjusted(0, 0, -1, -1));
                 }
-                if (insert_ && hasFocus()) p.fillRect((textColumn_ ? tx : x) - 1, y, 2, lineH_, theme::Text);
+                if (insert_ && hasFocus()) p.fillRect((textColumn_ ? tx : x) - 1, y, 2, lineH_, theme::surfaces().Text);
             }
             if (files && a >= size) continue;
             if (!ok[i]) {
-                p.setPen(theme::TextFaint);
+                p.setPen(theme::surfaces().TextFaint);
                 p.drawText(x, base, QStringLiteral("??"));
                 p.drawText(tx, base, QStringLiteral("·"));
                 continue;
@@ -580,7 +582,7 @@ void HexEditor::paintEvent(QPaintEvent*)
             }
             p.setPen(changed ? theme::code::Changed : byteColor(b));
             p.drawText(x, base, QString::fromLatin1(hex2(b).c_str()));
-            p.setPen(changed ? theme::code::Changed : (b >= 0x20 && b < 0x7F ? theme::Text : theme::TextFaint));
+            p.setPen(changed ? theme::code::Changed : (b >= 0x20 && b < 0x7F ? theme::surfaces().Text : theme::surfaces().TextFaint));
             p.drawText(tx, base, QString(QChar(b >= 0x20 && b < 0x7F ? b : '.')));
         }
     }
@@ -589,12 +591,12 @@ void HexEditor::paintEvent(QPaintEvent*)
         for (auto it = changedAt_.begin(); it != changedAt_.end();) it = now - it->second > 3000 ? changedAt_.erase(it) : std::next(it);
     }
     // Séparateurs de colonnes.
-    p.setPen(theme::BorderSoft);
+    p.setPen(theme::surfaces().BorderSoft);
     const int sepA = byteX(0) - charW_, sepT = textX - charW_;
     p.drawLine(sepA, 0, sepA, viewport()->height());
     p.drawLine(sepT, 0, sepT, viewport()->height());
     if (readOnly_) {
-        p.setPen(theme::TextDim);
+        p.setPen(theme::surfaces().TextDim);
         const QString ro = tr("lecture seule");
         p.drawText(viewport()->width() - fm.horizontalAdvance(ro) - charW_, fm.ascent() + 1, ro);
     }
@@ -682,6 +684,11 @@ void HexEditor::focusInEvent(QFocusEvent* e)
 
 bool HexEditor::event(QEvent* e)
 {
+    if (e->type() == QEvent::FontChange) {
+        charW_ = fontMetrics().horizontalAdvance(QLatin1Char('0'));
+        lineH_ = fontMetrics().height();
+        updateScrollBar();
+    }
     if (e->type() == QEvent::ToolTip) {
         auto* he = static_cast<QHelpEvent*>(e);
         const Hit h = hitTest(viewport()->mapFromGlobal(he->globalPos()));
@@ -944,6 +951,64 @@ void HexEditor::fillSelection()
     write(b, out, false);
 }
 
+void HexEditor::previewXor()
+{
+    const uint64_t length = selectionEnd() - selectionBegin();
+    const auto sample = doc_->read(selectionBegin(), static_cast<size_t>(std::min<uint64_t>(length, 4096)));
+    if (sample.empty())
+        return showError(tr("Lecture impossible en %1.").arg(QString::fromStdString(cm::hexAddress(selectionBegin()))));
+
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Aperçu XOR"));
+    auto* layout = new QFormLayout(&dialog);
+    auto* keyEdit = new QLineEdit;
+    auto* format = new QComboBox;
+    format->addItems({tr("Texte (UTF-8)"), tr("Hexa")});
+    layout->addRow(tr("Clé répétée :"), keyEdit);
+    layout->addRow(tr("Format de la clé :"), format);
+    auto* result = new QPlainTextEdit;
+    result->setFont(monospaceFont());
+    result->setReadOnly(true);
+    layout->addRow(tr("Résultat ASCII :"), result);
+    auto* info = new QLabel;
+    layout->addRow(info);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close);
+    layout->addRow(buttons);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+
+    auto refresh = [&] {
+        QByteArray key = keyEdit->text().toUtf8();
+        if (key.isEmpty()) {
+            result->clear();
+            info->setText(tr("Saisissez une clé."));
+            return;
+        }
+        if (format->currentIndex() == 1) {
+            const auto parsed = parseHexBytes(key.toStdString());
+            if (!parsed) {
+                result->clear();
+                info->setText(tr("Octets hexa attendus."));
+                return;
+            }
+            key = QByteArray(reinterpret_cast<const char*>(parsed->data()), static_cast<qsizetype>(parsed->size()));
+        }
+        QByteArray ascii;
+        ascii.reserve(static_cast<qsizetype>(sample.size()));
+        for (size_t i = 0; i < sample.size(); ++i) {
+            const auto byte = sample[i] ^ static_cast<uint8_t>(key[i % key.size()]);
+            ascii.append(byte >= 32 && byte < 127 ? static_cast<char>(byte) : '.');
+        }
+        result->setPlainText(QString::fromLatin1(ascii));
+        info->setText(tr("%1 / %2 octets affichés · point pour un octet non imprimable")
+                          .arg(sample.size()).arg(length));
+    };
+    connect(keyEdit, &QLineEdit::textChanged, &dialog, refresh);
+    connect(format, &QComboBox::currentIndexChanged, &dialog, refresh);
+    refresh();
+    dialog.resize(520, dialog.sizeHint().height());
+    dialog.exec();
+}
+
 // Opérations sur la sélection (comme les « opérations binaires » de 010 Editor et le permuteur d'ImHex).
 void HexEditor::transformSelection()
 {
@@ -1073,6 +1138,7 @@ void HexEditor::contextMenuEvent(QContextMenuEvent* e)
     m.addAction(tr("Tout sélectionner"), QKeySequence::SelectAll, this, &HexEditor::selectAll);
     m.addSeparator();
     m.addAction(tr("Remplir la sélection…"), this, &HexEditor::fillSelection)->setEnabled(writable);
+    m.addAction(tr("Aperçu XOR…"), this, &HexEditor::previewXor);
     m.addAction(tr("Opérations sur la sélection…"), this, &HexEditor::transformSelection)->setEnabled(writable);
     if (!memory) {
         m.addAction(tr("Insérer des octets…"), this, &HexEditor::insertBytesDialog)->setEnabled(writable);

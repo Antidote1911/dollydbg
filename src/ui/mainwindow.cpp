@@ -12,6 +12,7 @@
 #include "process.hpp"
 #include "processdialog.h"
 #include "signalsdialog.h"
+#include "symbols.hpp"
 #include "pdb.hpp"
 #include "pluginloader.h"
 #include "theme.h"
@@ -32,8 +33,13 @@
 #include <QButtonGroup>
 #include <QCloseEvent>
 #include <QDialog>
+#include <QDialogButtonBox>
+#include <QKeyEvent>
+#include <QDesktopServices>
+#include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFile>
 #include <QHBoxLayout>
 #include <QInputDialog>
 #include <QLabel>
@@ -49,6 +55,7 @@
 #include <QTimer>
 #include <QToolBar>
 #include <QToolButton>
+#include <QUrl>
 #include <QVector>
 #include <QVBoxLayout>
 
@@ -88,6 +95,7 @@ QString pageKey(int page) { return QStringLiteral("layout/page%1").arg(page); }
 
 MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), ws_(new Workspace(this))
 {
+    qApp->installEventFilter(this);
     setWindowTitle(QStringLiteral("DollyDbg"));
     setWindowIcon(theme::appIcon());
     resize(1500, 920);
@@ -106,7 +114,8 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), ws_(new Workspace
     if (QGuiApplication::platformName() == QLatin1String("xcb")) DM::setConfigFlag(DM::FloatingContainerForceQWidgetTitleBar, true);
     DM::setAutoHideConfigFlags(DM::DefaultAutoHideConfig);
     dm_ = new DM(this);
-    dm_->setStyleSheet(dm_->styleSheet() + theme::dockStyleSheet());
+    baseDockStyle_ = dm_->styleSheet();
+    dm_->setStyleSheet(baseDockStyle_ + theme::dockStyleSheet());
 
     createDocks();
     createActions();
@@ -174,6 +183,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), ws_(new Workspace
 
 MainWindow::~MainWindow()
 {
+    qApp->removeEventFilter(this);
     // Les panneaux sont détruits après la fenêtre et l'annoncent : plus rien de la fenêtre ne doit être appelé.
     if (const auto* manager = findChild<ads::CDockManager*>())
         for (ads::CDockWidget* d : manager->dockWidgetsMap()) disconnect(d, nullptr, this, nullptr);
@@ -191,6 +201,7 @@ void MainWindow::createDocks()
         d->setObjectName(t.id);
         d->setIcon(theme::icon(t.icon));
         d->setWidget(content, ads::CDockWidget::ForceNoScrollArea);
+        if (content->accessibleName().isEmpty()) content->setAccessibleName(t.title);
         d->setMinimumSizeHintMode(ads::CDockWidget::MinimumSizeHintFromContentMinimumSize);
         docks_.insert(t.id, d);
     }
@@ -293,8 +304,22 @@ void MainWindow::createActions()
         bool ok = false;
         QSettings settings;
         QStringList history = settings.value(QStringLiteral("navigation/addressHistory")).toStringList();
-        const QString expression = QInputDialog::getItem(this, tr("Aller à"), tr("Adresse, symbole ou expression :"), history,
-                                                         history.isEmpty() ? -1 : 0, true, &ok);
+        QStringList choices = history;
+        QSet<QString> known;
+        for (const QString& item : choices) known.insert(item);
+        for (const auto& module : ws_->process().modules()) {
+            for (const auto& symbol : ws_->symbols()->moduleFunctions(module.base)) {
+                for (const std::string& name : {symbol.name, symbol.shortName}) {
+                    const QString qname = QString::fromStdString(name);
+                    if (!qname.isEmpty() && !known.contains(qname)) {
+                        known.insert(qname);
+                        choices << qname;
+                    }
+                }
+            }
+        }
+        const QString expression = QInputDialog::getItem(this, tr("Aller à"), tr("Adresse, symbole ou expression :"), choices,
+                                                         choices.isEmpty() ? -1 : 0, true, &ok);
         if (!ok || expression.trimmed().isEmpty()) return;
         const QString normalized = expression.trimmed();
         history.removeAll(normalized);
@@ -366,10 +391,25 @@ void MainWindow::createActions()
         groupMenu->addAction(a);
     }
     viewMenu->addSeparator();
-    viewMenu->addAction(theme::icon("layout"), tr("Disposition par défaut de la page"), this, [this] {
+    auto* layoutMenu = viewMenu->addMenu(theme::icon("layout"), tr("Dispositions"));
+    layoutMenu->addAction(tr("Disposition par défaut de la page"), this, [this] {
         flushFloatingContainers();
         applyDefaultLayout(page_);
     });
+    layoutMenu->addAction(tr("Enregistrer la disposition…"), this, &MainWindow::saveLayoutProfile);
+    layoutMenu->addAction(tr("Charger une disposition…"), this, &MainWindow::loadLayoutProfile);
+    auto* textMenu = viewMenu->addMenu(tr("Taille du texte"));
+    auto* largerText = textMenu->addAction(tr("Agrandir"), this, [this] { changeFontSize(1); });
+    largerText->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_Plus));
+    auto* smallerText = textMenu->addAction(tr("Réduire"), this, [this] { changeFontSize(-1); });
+    smallerText->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_Minus));
+    textMenu->addAction(tr("Réinitialiser"), this, &MainWindow::resetFontSize);
+    auto* contrast = viewMenu->addAction(tr("Contraste renforcé"), this, [this](bool on) {
+        QSettings().setValue(QStringLiteral("ui/highContrast"), on);
+        refreshAppearance();
+    });
+    contrast->setCheckable(true);
+    contrast->setChecked(QSettings().value(QStringLiteral("ui/highContrast"), false).toBool());
     auto* hexFocus = viewMenu->addAction(theme::icon("hex"), tr("Mode éditeur hexa"), this, [this](bool on) { toggleHexFocus(on); });
     hexFocus->setCheckable(true);
     hexFocus->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_F));
@@ -388,8 +428,16 @@ void MainWindow::createActions()
             QMessageBox::information(this, tr("Langue"), tr("Le changement de langue sera appliqué au prochain démarrage de DollyDbg."));
         });
     }
+    viewMenu->addSeparator();
+    auto* nextDock = viewMenu->addAction(tr("Panneau suivant"));
+    nextDock->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_Tab));
+    connect(nextDock, &QAction::triggered, this, [this] { cycleDockFocus(1); });
+    auto* previousDock = viewMenu->addAction(tr("Panneau précédent"));
+    previousDock->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Tab));
+    connect(previousDock, &QAction::triggered, this, [this] { cycleDockFocus(-1); });
 
     auto* help = menuBar()->addMenu(tr("&Aide"));
+    help->addAction(theme::icon("info"), tr("Guide de prise en main…"), this, [this] { openGuide(); });
     help->addAction(theme::icon("modules"), tr("Greffons…"), this, [this] { showPluginsDialog(); });
     help->addAction(tr("À propos de DollyDbg"), this, [this] {
         QMessageBox::about(this, tr("À propos de DollyDbg"),
@@ -423,6 +471,73 @@ void MainWindow::createActions()
     debugState_ = new QLabel;
     debugState_->setObjectName("DebugState");
     tb->addWidget(debugState_);
+}
+
+bool MainWindow::eventFilter(QObject* watched, QEvent* event)
+{
+    if (event->type() == QEvent::KeyPress && static_cast<QKeyEvent*>(event)->key() == Qt::Key_F1 &&
+        !(static_cast<QKeyEvent*>(event)->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::ShiftModifier))) {
+        QString id;
+        if (auto* widget = qobject_cast<QWidget*>(watched)) {
+            for (QWidget* w = widget; w; w = w->parentWidget())
+                if (docks_.contains(w->objectName())) {
+                    id = w->objectName();
+                    break;
+                }
+        }
+        static const QSet<QString> documented = {QStringLiteral("cpu"), QStringLiteral("breakpoints"), QStringLiteral("hexsearch"),
+                                                 QStringLiteral("hexcompare"), QStringLiteral("templates"), QStringLiteral("graph"),
+                                                 QStringLiteral("log"), QStringLiteral("calltrace")};
+        openGuide(documented.contains(id) ? QStringLiteral("outil-%1").arg(id) : QStringLiteral("outils"));
+        return true;
+    }
+    return QMainWindow::eventFilter(watched, event);
+}
+
+void MainWindow::openGuide(const QString& fragment)
+{
+    const QString app = QCoreApplication::applicationDirPath();
+    const QStringList candidates = {app + QStringLiteral("/docs/infos.html"),
+                                    QDir::cleanPath(app + QStringLiteral("/../docs/infos.html")),
+                                    QDir::cleanPath(app + QStringLiteral("/../share/doc/dollydbg/infos.html"))};
+    for (const QString& path : candidates)
+        if (QFileInfo::exists(path)) {
+            QUrl url = QUrl::fromLocalFile(path);
+            if (!fragment.isEmpty()) url.setFragment(fragment);
+            QDesktopServices::openUrl(url);
+            return;
+        }
+    QMessageBox::warning(this, tr("Guide"), tr("Le guide de prise en main est introuvable."));
+}
+
+void MainWindow::cycleDockFocus(int direction)
+{
+    QList<QWidget*> targets;
+    QWidget* focus = QApplication::focusWidget();
+    int current = -1;
+    auto acceptsTab = [](QWidget* w) {
+        return w && w->isVisible() && w->isEnabled() && (w->focusPolicy() & Qt::TabFocus);
+    };
+    for (const ToolInfo& info : tools::all()) {
+        auto* panel = dock(info.id);
+        if (!panel || !panel->isVisible()) continue;
+        QWidget* root = panel->widget();
+        QWidget* target = root->focusWidget();
+        if (!acceptsTab(target) || (target != root && !root->isAncestorOf(target))) {
+            target = root;
+            do {
+                if ((target == root || root->isAncestorOf(target)) && acceptsTab(target)) break;
+                target = target->nextInFocusChain();
+            } while (target != root);
+        }
+        if (!acceptsTab(target)) continue;
+        if (focus == panel || panel->isAncestorOf(focus)) current = targets.size();
+        targets << target;
+    }
+    if (targets.isEmpty()) return;
+    if (current < 0) current = direction > 0 ? targets.size() - 1 : 0;
+    const int next = (current + direction + targets.size()) % targets.size();
+    targets[next]->setFocus(direction > 0 ? Qt::TabFocusReason : Qt::BacktabFocusReason);
 }
 
 void MainWindow::showCommandPalette()
@@ -510,12 +625,61 @@ void MainWindow::toggleHexFocus(bool enabled)
     }
 }
 
+void MainWindow::saveLayoutProfile()
+{
+    flushFloatingContainers();
+    const QString path = QFileDialog::getSaveFileName(this, tr("Enregistrer la disposition"), QStringLiteral("dollydbg.layout"),
+                                                      tr("Dispositions DollyDbg (*.layout);;Tous les fichiers (*)"));
+    if (path.isEmpty()) return;
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly) || file.write(dm_->saveState(LayoutVersion)) < 0)
+        QMessageBox::warning(this, tr("Disposition"), tr("Impossible d'écrire le fichier."));
+}
+
+void MainWindow::loadLayoutProfile()
+{
+    const QString path = QFileDialog::getOpenFileName(this, tr("Charger une disposition"), QString(),
+                                                      tr("Dispositions DollyDbg (*.layout);;Tous les fichiers (*)"));
+    if (path.isEmpty()) return;
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        QMessageBox::warning(this, tr("Disposition"), tr("Impossible de lire le fichier."));
+        return;
+    }
+    const QByteArray state = file.readAll();
+    if (!dm_->restoreState(state, LayoutVersion)) {
+        QMessageBox::warning(this, tr("Disposition"), tr("La disposition est invalide ou incompatible avec cette version."));
+        return;
+    }
+    pageStates_[page_] = state;
+}
+
+void MainWindow::changeFontSize(int delta)
+{
+    QSettings settings;
+    const int current = settings.value("ui/fontSize", theme::DefaultFontPoints).toInt();
+    settings.setValue("ui/fontSize", std::clamp(current + delta, 8, 24));
+    refreshAppearance();
+}
+
+void MainWindow::resetFontSize()
+{
+    QSettings().remove(QStringLiteral("ui/fontSize"));
+    refreshAppearance();
+}
+
+void MainWindow::refreshAppearance()
+{
+    theme::applyAppearance(*qApp);
+    dm_->setStyleSheet(baseDockStyle_ + theme::dockStyleSheet());
+}
+
 QWidget* MainWindow::createPageBar()
 {
     auto* bar = new QWidget;
     bar->setObjectName("PageBar");
     bar->setAttribute(Qt::WA_StyledBackground);
-    bar->setFixedHeight(54);
+    bar->setMinimumHeight(54);
     auto* l = new QHBoxLayout(bar);
     l->setContentsMargins(16, 0, 16, 0);
     l->setSpacing(0);
@@ -704,7 +868,10 @@ void MainWindow::applyDefaultLayout(Page page)
             // la moitié de la surface utile.
             const int right = std::max(320, int(w * 0.22));
             setSplitSizes(dock("hexfiles")->dockAreaWidget(), Qt::Horizontal, {w - right, right});
-            setSplitSizes(dock("hexfiles")->dockAreaWidget(), Qt::Vertical, {int(h * 0.82), h - int(h * 0.82)});
+            // La recherche (champ, remplacement, options, boutons) et ses résultats ont besoin d'environ
+            // 260 px : en dessous, les champs sont écrasés et une saisie au clavier part dans l'éditeur.
+            const int bottom = std::min(h / 2, std::max(260, int(h * 0.3)));
+            setSplitSizes(dock("hexfiles")->dockAreaWidget(), Qt::Vertical, {h - bottom, bottom});
             setSplitSizes(dock("inspector")->dockAreaWidget(), Qt::Vertical, {int(h * 0.45), h - int(h * 0.45)});
         } else if (page == PageCheat) {
             const int left = std::max(700, int(w * 0.58));
@@ -1027,20 +1194,39 @@ void MainWindow::showPluginsDialog()
     for (const QString& d : plugins::searchPaths()) html += QStringLiteral("<li><code>%1</code></li>").arg(d.toHtmlEscaped());
     html += QStringLiteral("</ul>");
     if (plugins::loaded().isEmpty()) html += tr("<p>Aucun greffon trouvé.</p>");
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Greffons"));
+    auto* layout = new QVBoxLayout(&dialog);
+    layout->addWidget(new QLabel(tr("Cochez les greffons à charger au prochain lancement :"), &dialog));
+    auto* list = new QListWidget(&dialog);
     for (const PluginRecord& r : plugins::loaded()) {
-        if (r.error.isEmpty())
-            html += tr("<p><b>%1</b> %2 — %3<br>Outils : %4<br><small><code>%5</code></small></p>")
-                        .arg(r.name.toHtmlEscaped(), r.version.toHtmlEscaped(), r.description.toHtmlEscaped(),
-                             r.tools.isEmpty() ? tr("aucun") : r.tools.join(QStringLiteral(", ")), r.file.toHtmlEscaped());
+        auto* item = new QListWidgetItem(r.name.isEmpty() ? QFileInfo(r.file).fileName() : r.name, list);
+        item->setData(Qt::UserRole, r.file);
+        item->setCheckState(r.disabled ? Qt::Unchecked : Qt::Checked);
+        QString detail;
+        if (r.error.isEmpty() && !r.disabled)
+            detail = tr("%1 %2 — %3\nOutils : %4").arg(r.name, r.version, r.description,
+                                                        r.tools.isEmpty() ? tr("aucun") : r.tools.join(QStringLiteral(", ")));
+        else if (r.disabled)
+            detail = tr("désactivé");
         else
-            html += tr("<p><span style='color:%1'>Non chargé</span> : <code>%2</code><br>%3</p>")
-                        .arg(theme::Bad.name(), r.file.toHtmlEscaped(), r.error.toHtmlEscaped());
-        if (r.error.isEmpty() && !r.warning.isEmpty())
-            html += QStringLiteral("<p><span style='color:%1'>%2</span></p>").arg(theme::Accent.name(), r.warning.toHtmlEscaped());
+            detail = tr("non chargé : %1").arg(r.error);
+        item->setToolTip(detail);
     }
-    QMessageBox box(this);
-    box.setWindowTitle(tr("Greffons"));
-    box.setTextFormat(Qt::RichText);
-    box.setText(html);
-    box.exec();
+    layout->addWidget(list, 1);
+    auto* paths = new QLabel(html + QStringLiteral("</ul>"), &dialog);
+    paths->setTextFormat(Qt::RichText);
+    paths->setWordWrap(true);
+    layout->addWidget(paths);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    layout->addWidget(buttons);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    if (dialog.exec() == QDialog::Accepted) {
+        for (int i = 0; i < list->count(); ++i) {
+            const auto* item = list->item(i);
+            plugins::setPluginEnabled(item->data(Qt::UserRole).toString(), item->checkState() == Qt::Checked);
+        }
+        QMessageBox::information(this, tr("Greffons"), tr("Les changements seront appliqués au prochain lancement."));
+    }
 }

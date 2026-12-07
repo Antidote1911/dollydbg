@@ -7,6 +7,7 @@
 #include <QDir>
 #include <QLibrary>
 #include <QPluginLoader>
+#include <QSettings>
 #include <QSet>
 #include <QStandardPaths>
 
@@ -21,6 +22,15 @@ bool g_enabled = true;
 } // namespace
 
 void setEnabled(bool enabled) { g_enabled = enabled; }
+bool pluginEnabled(const QString& file) { return !QSettings().value("plugins/disabled").toStringList().contains(file); }
+void setPluginEnabled(const QString& file, bool enabled)
+{
+    QSettings s;
+    QStringList disabled = s.value("plugins/disabled").toStringList();
+    disabled.removeAll(file);
+    if (!enabled) disabled.append(file);
+    s.setValue("plugins/disabled", disabled);
+}
 const QList<PluginRecord>& loaded() { return records(); }
 
 QStringList searchPaths()
@@ -50,6 +60,12 @@ void loadAll()
             seen.insert(fi.fileName());
             PluginRecord r;
             r.file = fi.absoluteFilePath();
+            if (!pluginEnabled(r.file)) {
+                r.disabled = true;
+                r.name = fi.completeBaseName();
+                records().append(r);
+                continue;
+            }
             QPluginLoader loader(r.file);
             QObject* obj = loader.instance();
             auto* p = qobject_cast<DollyDbgPlugin*>(obj);

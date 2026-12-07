@@ -4,6 +4,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -28,6 +29,14 @@ struct FunctionSymbol {
     uint64_t start = 0, size = 0; // taille 0 : inconnue (exports PE)
     std::string name, shortName;
 };
+
+// Symboles ELF dont toute la plage est présente dans le fichier (hors .bss notamment).
+struct FileSymbol {
+    std::string name;
+    uint64_t offset, size;
+};
+using ReadFileBytes = std::function<bool(uint64_t, void*, size_t)>;
+std::vector<FileSymbol> elfFileSymbols(uint64_t fileSize, const ReadFileBytes& read);
 
 class SymbolTable {
 public:

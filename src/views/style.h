@@ -9,7 +9,7 @@ namespace Colors {
 inline const QColor Static = theme::code::Address;
 inline const QColor Changed = theme::code::Changed;
 inline const QColor Accent = theme::code::Note;
-inline const QColor Dim = theme::TextDim;
+inline const QColor& Dim = theme::surfaces().TextDim;
 inline const QColor Jump = theme::code::Jump;
 inline const QColor Call = theme::code::Call;
 inline const QColor Patch = theme::code::Patch;

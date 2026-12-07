@@ -36,6 +36,7 @@ QWidget* strip(QLineEdit*& edit, const QString& placeholder, QHBoxLayout** layou
     l->setSpacing(4);
     edit = new QLineEdit;
     edit->setPlaceholderText(placeholder);
+    edit->setAccessibleName(QObject::tr("Adresse"));
     edit->setClearButtonEnabled(true);
     l->addWidget(edit, 1);
     if (layoutOut) *layoutOut = l;
@@ -63,13 +64,14 @@ CpuTool::CpuTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws)
     auto* backBtn = new QToolButton;
     backBtn->setText(QStringLiteral("←"));
     backBtn->setToolTip(tr("Revenir (Retour arrière)"));
+    backBtn->setAccessibleName(backBtn->toolTip());
+    backBtn->setFocusPolicy(Qt::StrongFocus);
     bar->insertWidget(0, backBtn);
-    auto* ipBtn = new QToolButton;
-    ipBtn->setIcon(theme::icon("setIp"));
-    ipBtn->setToolTip(tr("Aller à l'instruction courante (rip)"));
+    auto* ipBtn = theme::iconButton("setIp", tr("Aller à l'instruction courante (rip)"));
     bar->addWidget(ipBtn);
 
     view_ = new DisasmView(ws.process(), ws.symbols());
+    view_->setAccessibleName(tr("Désassembleur"));
     view_->setTable(ws.table());
     view_->setDebugger(ws.debugger());
     view_->setPatchMap(ws.patches());

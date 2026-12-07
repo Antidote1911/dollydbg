@@ -2,12 +2,19 @@
 // sommes de contrôle, types de fichiers et modèles de données.
 #include "hexcore.hpp"
 #include "hexpattern.hpp"
+#include "symbols.hpp"
+
+#ifdef __linux__
+#include <elf.h>
+#endif
 
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <filesystem>
 #include <cstring>
 #include <string>
+#include <unistd.h>
 
 using namespace hex;
 
@@ -34,8 +41,77 @@ static const tpl::Node* child(const tpl::Node& n, const std::string& name)
     return nullptr;
 }
 
+#ifdef __linux__
+static void testElfFileSymbols()
+{
+    // ELF32 dont .data est chargée à 0x8049000 mais commence à 0x200 dans le fichier.
+    std::vector<uint8_t> file(0x220);
+    Elf32_Ehdr eh{};
+    std::memcpy(eh.e_ident, ELFMAG, SELFMAG);
+    eh.e_ident[EI_CLASS] = ELFCLASS32;
+    eh.e_ident[EI_DATA] = ELFDATA2LSB;
+    eh.e_type = ET_EXEC;
+    eh.e_shoff = sizeof(eh);
+    eh.e_shentsize = sizeof(Elf32_Shdr);
+    eh.e_shnum = 5;
+    std::memcpy(file.data(), &eh, sizeof(eh));
+    Elf32_Shdr sections[5]{};
+    sections[1].sh_type = SHT_PROGBITS;
+    sections[1].sh_addr = 0x8049000;
+    sections[1].sh_offset = 0x200;
+    sections[1].sh_size = 32;
+    sections[2].sh_type = SHT_SYMTAB;
+    sections[2].sh_offset = 0x100;
+    sections[2].sh_entsize = sizeof(Elf32_Sym);
+    sections[2].sh_size = 4 * sizeof(Elf32_Sym);
+    sections[2].sh_link = 3;
+    sections[3].sh_type = SHT_STRTAB;
+    sections[3].sh_offset = 0x180;
+    sections[3].sh_size = 6;
+    sections[4] = sections[1];
+    sections[4].sh_type = SHT_NOBITS;
+    std::memcpy(file.data() + eh.e_shoff, sections, sizeof(sections));
+    std::memcpy(file.data() + 0x180, "\0data", 6);
+    Elf32_Sym syms[4]{};
+    syms[1].st_shndx = 1;
+    syms[1].st_info = ELF32_ST_INFO(STB_GLOBAL, STT_OBJECT);
+    syms[1].st_value = sections[1].sh_addr + 7;
+    syms[1].st_size = 5;
+    syms[1].st_name = 1;
+    syms[2] = syms[1];
+    syms[2].st_shndx = 4;  // mémoire sans octets dans le fichier
+    syms[3] = syms[1];
+    syms[3].st_size = 30;  // au-delà de .data
+    std::memcpy(file.data() + 0x100, syms, sizeof(syms));
+    auto src = FileSource::fromBytes("elf32", std::move(file));
+    auto symbols = cm::elfFileSymbols(src->size(), [&](uint64_t off, void* dst, size_t n) { return src->readExact(off, dst, n); });
+    CHECK(symbols.size() == 1 && symbols[0].name == "data" && symbols[0].offset == 0x207 && symbols[0].size == 5);
+}
+#endif
+
 int main()
 {
+#ifdef __linux__
+    testElfFileSymbols();
+#endif
+    std::printf("== gros fichier paginé\n");
+    {
+        const auto path = std::filesystem::temp_directory_path() / ("dollydbg_hex_large_" + std::to_string(::getpid()));
+        const uint64_t end = (256ull << 20) + 7;
+        {
+            std::ofstream f(path, std::ios::binary);
+            f.seekp(static_cast<std::streamoff>(end - 1));
+            f.put(static_cast<char>(0x5A));
+        }
+        std::string err;
+        auto src = FileSource::open(path.string(), &err);
+        CHECK(src && src->size() == end && src->readOnly());
+        uint8_t byte = 0;
+        CHECK(src && src->read(end - 1, &byte, 1) == 1 && byte == 0x5A);
+        CHECK(src && !src->write(0, &byte, 1, &err));
+        std::filesystem::remove(path);
+    }
+
     std::printf("== recherche\n");
     {
         std::vector<uint8_t> data(3 << 20, 0); // plus grand qu'un bloc de recherche (1 Mio)
@@ -246,6 +322,54 @@ int main()
             CHECK(tpl::encodeField(*child(*e->children[0], "kind"), "Text", out, &err) && out == bytes({1}));
             CHECK(tpl::encodeField(*child(h, "count"), "258", out, &err) && out == bytes({1, 2}));
         }
+        // Les arguments sont évalués dans le contexte appelant, y compris pour un tableau.
+        auto records = tpl::run(R"(
+            fn twice(n) { return n * 2; }
+            struct Bytes(n) { char text[n]; };
+            struct Pair(n) { Bytes first(twice(n)); Bytes second(n); };
+            be u16 n @ 4;
+            Pair items(n)[2];
+            Bytes last(n);
+        )", *src, 0);
+        CHECK(records.error.empty() && records.roots.size() == 3);
+        if (records.roots.size() == 3) {
+            const auto& items = *records.roots[1];
+            CHECK(items.size == 12 && items.children.size() == 2);
+            if (items.children.size() == 2) {
+                CHECK(items.children[1]->offset == 6);
+                CHECK(child(*items.children[0], "first") && child(*items.children[0], "first")->size == 4);
+                CHECK(child(*items.children[0], "second") && child(*items.children[0], "second")->size == 2);
+            }
+            CHECK(records.roots[2]->offset == 12 && records.roots[2]->size == 2);
+        }
+        auto calls = tpl::run(R"(
+            u8 n[choose(3)];
+            fn choose(n) { return n == 0 ? 1 : choose(n - 1) + 1; }
+        )", *src, 0);
+        CHECK(calls.error.empty() && calls.roots.size() == 1 && calls.roots[0]->size == 4);
+        for (auto invalid : {"struct S(n) { u8 data[n]; };\nS s[0];",
+                             "fn twice(n) { return n * 2; }\nu8 x[twice(1, 2)];",
+                             "fn recurse() { return recurse(); }\nu8 x[recurse()];",
+                             "struct S(n, n) { u8 x; };",
+                             "fn f(n) { return n; } fn f() { return 2; }",
+                             "struct S(n) { u8 data[n]; }; S s(1); u8 x[n];"})
+            CHECK(!tpl::run(invalid, *src, 0).error.empty());
+        auto computed = tpl::run(R"(
+            struct Record { u8 raw; let delta = 0x56 - raw; let char letter = raw + delta; };
+            Record rows[2]; u8 next;
+        )", *src, 0);
+        CHECK(computed.error.empty() && computed.roots.size() == 2);
+        if (computed.roots.size() == 2) {
+            CHECK(computed.roots[1]->offset == 2 && computed.roots[0]->size == 2);
+            for (const auto& row : computed.roots[0]->children) {
+                const auto* letter = child(*row, "letter");
+                CHECK(letter && letter->computed && letter->size == 0 && letter->value == "'V' (0x56)");
+                std::vector<uint8_t> bytes;
+                CHECK(letter && !tpl::encodeField(*letter, "A", bytes, nullptr) && bytes.empty());
+            }
+        }
+        for (auto invalid : {"let char c = -1;", "let char c = 256;", "let c = 1.5;", "let c = 1; let pos = addressof(c);"})
+            CHECK(!tpl::run(invalid, *src, 0).error.empty());
         // Syntaxe 010 : typedef, champs séquentiels, while + FEof, ReadUByte.
         const char* t010b = R"(
             typedef struct { uchar tag; ushort len; } REC;

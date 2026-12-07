@@ -63,14 +63,14 @@ protected:
     void paintEvent(QPaintEvent*) override
     {
         QPainter p(this);
-        p.fillRect(rect(), theme::Panel);
+        p.fillRect(rect(), theme::surfaces().Panel);
         const QRect plot = plotRect();
-        p.setPen(theme::BorderSoft);
+        p.setPen(theme::surfaces().BorderSoft);
         p.drawRect(plot);
         const qint64 t1 = now_, t0 = window_ > 0 ? std::max<qint64>(0, now_ - window_) : 0;
         double lo = 0, hi = 0;
         if (!range(t0, t1, lo, hi)) {
-            p.setPen(theme::TextDim);
+            p.setPen(theme::surfaces().TextDim);
             p.drawText(plot, Qt::AlignCenter, tr("Clic droit sur une valeur de la table › « Historique de la valeur »"));
             return;
         }
@@ -86,9 +86,9 @@ protected:
         for (int i = 0; i <= 4; ++i) {
             const double v = lo + (hi - lo) * i / 4;
             const int y = int(Y(v));
-            p.setPen(QColor(theme::BorderSoft.red(), theme::BorderSoft.green(), theme::BorderSoft.blue(), 120));
+            p.setPen(QColor(theme::surfaces().BorderSoft.red(), theme::surfaces().BorderSoft.green(), theme::surfaces().BorderSoft.blue(), 120));
             p.drawLine(plot.left(), y, plot.right(), y);
-            p.setPen(theme::TextFaint);
+            p.setPen(theme::surfaces().TextFaint);
             p.drawText(QRect(0, y - fm.height() / 2, plot.left() - 6, fm.height()), Qt::AlignRight | Qt::AlignVCenter,
                        QString::number(v, 'g', 6));
         }
@@ -114,7 +114,7 @@ protected:
             p.drawPath(path);
         }
         if (hoverX_ >= plot.left() && hoverX_ <= plot.right()) {
-            p.setPen(QPen(theme::TextFaint, 1, Qt::DashLine));
+            p.setPen(QPen(theme::surfaces().TextFaint, 1, Qt::DashLine));
             p.drawLine(hoverX_, plot.top(), hoverX_, plot.bottom());
         }
     }

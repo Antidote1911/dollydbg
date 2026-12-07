@@ -395,7 +395,7 @@ void DisasmView::paintEvent(QPaintEvent*)
     QFontMetrics fm(font());
     charW_ = fm.horizontalAdvance(QLatin1Char('0'));
     lineH_ = fm.height();
-    p.fillRect(viewport()->rect(), palette().base());
+    p.fillRect(viewport()->rect(), theme::surfaces().Panel);
     if (!proc_.isOpen()) {
         p.setPen(Colors::Dim);
         p.drawText(viewport()->rect(), Qt::AlignCenter, tr("Aucun processus ouvert"));

@@ -212,7 +212,7 @@ QWidget* createCallStackTool(Workspace& ws)
             const CallFrame& f = frames[i];
             confirmed += f.confirmed;
             if (!f.confirmed && !all->isChecked()) continue;
-            const QColor c = f.confirmed ? QColor() : theme::TextDim;
+            const QColor c = f.confirmed ? QColor() : theme::surfaces().TextDim;
             const int row = t->rowCount();
             t->insertRow(row);
             auto* num = item(QString::number(i), c);
@@ -300,7 +300,7 @@ QWidget* createPatchesTool(Workspace& ws)
             ad->setData(Qt::UserRole, QVariant::fromValue<qulonglong>(a.value_or(0)));
             ad->setData(Qt::UserRole + 1, i);
             t->setItem(row, 0, ad);
-            t->setItem(row, 1, item(a ? QObject::tr("enregistré") : QObject::tr("module absent"), theme::TextDim));
+            t->setItem(row, 1, item(a ? QObject::tr("enregistré") : QObject::tr("module absent"), theme::surfaces().TextDim));
             t->setItem(row, 2, item(hexText(p.original)));
             t->setItem(row, 3, item(hexText(p.patched), theme::code::Patch));
         }

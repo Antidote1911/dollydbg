@@ -30,6 +30,7 @@ Workspace::Workspace(QObject* parent)
     : QObject(parent), proc_(std::make_unique<Process>()), symbols_(std::make_unique<SymbolTable>(*proc_)), sources_(std::make_unique<SourceLines>(*proc_)),
       table_(new CheatTableModel(*proc_, this))
 {
+    eventHistory_ = QSettings().value(QStringLiteral("debugger/eventHistory")).toStringList();
     connect(table_, &CheatTableModel::errorOccurred, this, &Workspace::error);
     // Dossiers de symboles PDB réglés par l'utilisateur.
     {
@@ -38,8 +39,16 @@ Workspace::Workspace(QObject* parent)
         setPdbSearchPath(std::move(dirs));
     }
     // « Aller à », points d'arrêt, Lua… : une fonction se désigne aussi par son nom lisible (tally, Game::update).
+    // Processus arrêté : les registres du thread courant aussi (rdi, [rsp+8], rax+10…).
     setNameResolver([this](const std::string& name) -> std::optional<uint64_t> {
-        return proc_->isOpen() ? symbols_->addressOf(name) : std::nullopt;
+        if (!proc_->isOpen()) return std::nullopt;
+        if (auto a = symbols_->addressOf(name)) return a;
+        if (!stopped()) return std::nullopt;
+        const auto regs = debugger_->registers(debugger_->currentThread());
+        if (!regs) return std::nullopt;
+        const SymbolMap syms = registerSymbols(*regs);
+        const auto it = syms.find(QString::fromStdString(name).toLower().toStdString());
+        return it != syms.end() ? std::optional<uint64_t>(it->second) : std::nullopt;
     });
     // Gels et valeurs de la table ; fin du processus détectée même sans débogueur.
     auto* freeze = new QTimer(this);
@@ -97,6 +106,7 @@ Workspace::~Workspace()
     cancelAnalyses();
     if (debugger_) {
         debugger_->setListener({});
+        debugger_->setLogListener({});
         debugger_->detach();
     }
 }
@@ -108,6 +118,9 @@ DebugSession* Workspace::debugger()
         // Les événements arrivent du fil du débogueur : relayés dans le fil de l'interface.
         debugger_->setListener([this](const StopEvent& e) {
             QMetaObject::invokeMethod(this, [this, e] { onEvent(e); }, Qt::QueuedConnection);
+        });
+        debugger_->setLogListener([this](const std::string& message) {
+            QMetaObject::invokeMethod(this, [this, message] { log(QString::fromStdString(message)); }, Qt::QueuedConnection);
         });
         applySignalPolicies();
     }
@@ -310,7 +323,12 @@ bool Workspace::addBreakpoint(uint64_t address, WatchKind kind, int length, bool
 
 void Workspace::log(const QString& message)
 {
-    emit logMessage(QStringLiteral("%1  %2").arg(QTime::currentTime().toString(QStringLiteral("HH:mm:ss")), message));
+    if (message.isEmpty()) return;
+    const QString line = QStringLiteral("%1  %2").arg(QTime::currentTime().toString(QStringLiteral("HH:mm:ss")), message);
+    eventHistory_.append(line);
+    while (eventHistory_.size() > 2000) eventHistory_.removeFirst();
+    QSettings().setValue(QStringLiteral("debugger/eventHistory"), eventHistory_);
+    emit logMessage(line);
 }
 
 void Workspace::setBreakHandler(const void* owner, BreakHandler handler)
@@ -360,6 +378,7 @@ void Workspace::onEvent(const StopEvent& e)
         break;
     case StopReason::Breakpoint:
         log(tr("Arrêt sur point d'arrêt en %1 (thread %2).").arg(QString::fromStdString(proc_->describeAddress(e.address))).arg(e.threadId));
+        if (debugger_) log(tr("Threads actifs : %1.").arg(debugger_->threads().size()));
         break;
     case StopReason::Trace: log(tr("Trace terminée.")); break;
     case StopReason::Signal:

@@ -317,9 +317,11 @@ BreakpointsPanel::BreakpointsPanel(Process& proc, QWidget* parent) : QWidget(par
     regs->setToolTip(tr("Au lieu d'arrêter le jeu, le point d'arrêt modifie des registres puis continue "
                         "(ex. : eax = #9999 juste avant l'écriture de la vie)."));
     auto* del = new QPushButton(tr("Supprimer"));
+    auto* journal = new QPushButton(tr("Journal…"));
     auto* all = new QPushButton(tr("Tout supprimer"));
     buttons->addWidget(cond);
     buttons->addWidget(regs);
+    buttons->addWidget(journal);
     buttons->addWidget(del);
     buttons->addStretch();
     buttons->addWidget(all);
@@ -333,6 +335,9 @@ BreakpointsPanel::BreakpointsPanel(Process& proc, QWidget* parent) : QWidget(par
     });
     connect(regs, &QPushButton::clicked, this, [this, selected] {
         if (auto b = selected()) editAssignments(b->id);
+    });
+    connect(journal, &QPushButton::clicked, this, [this, selected] {
+        if (auto b = selected()) editLogMessage(b->id);
     });
     connect(del, &QPushButton::clicked, this, [this, selected] {
         if (auto b = selected(); b && session_) {
@@ -382,6 +387,7 @@ void BreakpointsPanel::refresh()
                      : b.kind == WatchKind::Write   ? tr("Écriture, %n octet(s)", nullptr, b.length)
                                                     : tr("Accès, %n octet(s)", nullptr, b.length);
         if (b.action == BreakpointAction::SetRegisters) type += tr(" → %1").arg(QString::fromStdString(b.assignments));
+        else if (b.action == BreakpointAction::Log) type += tr(" → %1").arg(tr("journal"));
         setCell(table_, r, 1, type, b.action == BreakpointAction::SetRegisters ? Colors::Jump : QColor());
         setCell(table_, r, 2, QString::fromStdString(b.condition), Colors::Accent);
         setCell(table_, r, 3, QString::number(b.hits));
@@ -431,6 +437,23 @@ void BreakpointsPanel::editAssignments(int id)
         if (session_->setBreakpointAssignments(id, current.toStdString(), &err)) break;
         QMessageBox::warning(this, tr("Modifier les registres à cet endroit"), QString::fromStdString(err));
     }
+    refresh();
+    emit changed();
+}
+
+void BreakpointsPanel::editLogMessage(int id)
+{
+    if (!session_) return;
+    QString current;
+    for (const auto& b : session_->breakpoints())
+        if (b.id == id) current = QString::fromStdString(b.logMessage);
+    bool ok = false;
+    const QString message = QInputDialog::getText(
+        this, tr("Journal du point d'arrêt"),
+        tr("Texte à ajouter au journal à chaque passage (vide : désactiver) :\n"
+           "Variables : {address}, {thread}, {hits}, {rip}."),
+        QLineEdit::Normal, current, &ok);
+    if (!ok || !session_->setBreakpointLogMessage(id, message.toStdString())) return;
     refresh();
     emit changed();
 }

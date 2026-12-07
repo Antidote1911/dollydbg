@@ -10,6 +10,7 @@
 #include <cstring>
 #include <fstream>
 #include <stdexcept>
+#include <tuple>
 
 #if __has_include(<cxxabi.h>)
 #include <cxxabi.h>
@@ -478,7 +479,11 @@ uint64_t le(const uint8_t* p, int n)
 
 class FileReader {
 public:
-    explicit FileReader(const std::string& path) : f_(path, std::ios::binary) {}
+    explicit FileReader(const std::string& path) : f_(path, std::ios::binary | std::ios::ate)
+    {
+        if (f_) size_ = static_cast<uint64_t>(f_.tellg());
+    }
+    uint64_t size() const { return size_; }
     bool ok() const { return static_cast<bool>(f_); }
     bool read(uint64_t off, void* dst, size_t n)
     {
@@ -487,16 +492,10 @@ public:
         f_.read(static_cast<char*>(dst), static_cast<std::streamsize>(n));
         return static_cast<size_t>(f_.gcount()) == n;
     }
-    std::vector<uint8_t> block(uint64_t off, uint64_t n)
-    {
-        if (n > (256ull << 20)) return {};
-        std::vector<uint8_t> b(static_cast<size_t>(n));
-        if (!read(off, b.data(), b.size())) return {};
-        return b;
-    }
 
 private:
     std::ifstream f_;
+    uint64_t size_ = 0;
 };
 
 std::string cstr(const std::vector<uint8_t>& tab, uint64_t off)
@@ -506,41 +505,63 @@ std::string cstr(const std::vector<uint8_t>& tab, uint64_t off)
     return std::string(p, strnlen(p, tab.size() - static_cast<size_t>(off)));
 }
 
-void loadElf(FileReader& f, SymbolTable::Module& m)
+void loadElf(const ReadFileBytes& read, uint64_t fileSize, SymbolTable::Module* module, std::vector<FileSymbol>* fileSymbols)
 {
+    auto fits = [](uint64_t offset, uint64_t size, uint64_t limit) {
+        return offset <= limit && size <= limit - offset;
+    };
+    auto block = [&](uint64_t offset, uint64_t size) {
+        std::vector<uint8_t> data;
+        if (fits(offset, size, fileSize) && size <= (256ull << 20)) {
+            data.resize(static_cast<size_t>(size));
+            if (size && !read(offset, data.data(), data.size())) data.clear();
+        }
+        return data;
+    };
     uint8_t eh[64];
-    if (!f.read(0, eh, sizeof(eh)) || std::memcmp(eh, "\x7f" "ELF", 4) != 0 || eh[5] != 1) return;
+    if (!read(0, eh, sizeof(eh)) || std::memcmp(eh, "\x7f" "ELF", 4) != 0 || (eh[4] != 1 && eh[4] != 2) || (eh[5] != 1 && eh[5] != 2)) return;
     const bool b64 = eh[4] == 2;
-    const uint64_t phoff = b64 ? le(eh + 32, 8) : le(eh + 28, 4);
-    const uint64_t shoff = b64 ? le(eh + 40, 8) : le(eh + 32, 4);
-    const unsigned phent = static_cast<unsigned>(le(eh + (b64 ? 54 : 42), 2)), phnum = static_cast<unsigned>(le(eh + (b64 ? 56 : 44), 2));
-    const unsigned shent = static_cast<unsigned>(le(eh + (b64 ? 58 : 46), 2)), shnum = static_cast<unsigned>(le(eh + (b64 ? 60 : 48), 2));
+    auto field = [&](const uint8_t* p, int n) {
+        if (eh[5] == 1) return le(p, n);
+        uint64_t v = 0;
+        for (int i = 0; i < n; ++i) v = (v << 8) | p[i];
+        return v;
+    };
+    const uint64_t phoff = b64 ? field(eh + 32, 8) : field(eh + 28, 4);
+    const uint64_t shoff = b64 ? field(eh + 40, 8) : field(eh + 32, 4);
+    const unsigned phent = static_cast<unsigned>(field(eh + (b64 ? 54 : 42), 2)), phnum = static_cast<unsigned>(field(eh + (b64 ? 56 : 44), 2));
+    const unsigned shent = static_cast<unsigned>(field(eh + (b64 ? 58 : 46), 2)), shnum = static_cast<unsigned>(field(eh + (b64 ? 60 : 48), 2));
     // Adresse de chargement : le premier PT_LOAD (aligné sur la page) correspond à la base du module.
-    uint64_t minVaddr = ~0ull;
-    auto ph = f.block(phoff, uint64_t(phent) * phnum);
-    for (unsigned i = 0; i < phnum && !ph.empty(); ++i) {
-        const uint8_t* p = ph.data() + size_t(i) * phent;
-        if (le(p, 4) == 1) minVaddr = std::min(minVaddr, b64 ? le(p + 16, 8) : le(p + 8, 4));
+    if (!shoff || shent < (b64 ? 64u : 40u)) return;
+    uint64_t minVaddr = 0;
+    if (module) {
+        if (phent < (b64 ? 56u : 32u)) return;
+        auto ph = block(phoff, uint64_t(phent) * phnum);
+        minVaddr = UINT64_MAX;
+        for (unsigned i = 0; i < phnum && !ph.empty(); ++i) {
+            const uint8_t* p = ph.data() + size_t(i) * phent;
+            if (field(p, 4) == 1) minVaddr = std::min(minVaddr, field(p + (b64 ? 16 : 8), b64 ? 8 : 4));
+        }
+        if (minVaddr == UINT64_MAX) return;
+        minVaddr &= ~0xFFFull;
     }
-    if (minVaddr == ~0ull) return;
-    minVaddr &= ~0xFFFull;
-    auto toAddr = [&](uint64_t vaddr) { return m.base + (vaddr - minVaddr); };
+    auto toAddr = [&](uint64_t vaddr) { return module->base + (vaddr - minVaddr); };
 
-    auto sh = f.block(shoff, uint64_t(shent) * shnum);
+    auto sh = block(shoff, uint64_t(shent) * shnum);
     if (sh.empty()) return;
     struct Sec {
         uint32_t type, link;
-        uint64_t offset, size, entsize;
+        uint64_t offset, size, entsize, addr, flags;
     };
     std::vector<Sec> secs;
     for (unsigned i = 0; i < shnum; ++i) {
         const uint8_t* s = sh.data() + size_t(i) * shent;
         if (b64)
-            secs.push_back({static_cast<uint32_t>(le(s + 4, 4)), static_cast<uint32_t>(le(s + 40, 4)), le(s + 24, 8),
-                            le(s + 32, 8), le(s + 56, 8)});
+            secs.push_back({static_cast<uint32_t>(field(s + 4, 4)), static_cast<uint32_t>(field(s + 40, 4)), field(s + 24, 8),
+                            field(s + 32, 8), field(s + 56, 8), field(s + 16, 8), field(s + 8, 8)});
         else
-            secs.push_back({static_cast<uint32_t>(le(s + 4, 4)), static_cast<uint32_t>(le(s + 24, 4)), le(s + 16, 4),
-                            le(s + 20, 4), le(s + 36, 4)});
+            secs.push_back({static_cast<uint32_t>(field(s + 4, 4)), static_cast<uint32_t>(field(s + 24, 4)), field(s + 16, 4),
+                            field(s + 20, 4), field(s + 36, 4), field(s + 12, 4), field(s + 8, 4)});
     }
     const size_t symSize = b64 ? 24 : 16;
     std::map<uint64_t, std::vector<std::string>> dynNames; // section de symboles → noms par index
@@ -548,42 +569,53 @@ void loadElf(FileReader& f, SymbolTable::Module& m)
         auto& names = dynNames[idx];
         if (!names.empty()) return names;
         const Sec& s = secs[idx];
-        if (s.link >= secs.size()) return names;
-        auto data = f.block(s.offset, s.size);
-        auto strs = f.block(secs[s.link].offset, secs[s.link].size);
+        if (s.link >= secs.size() || secs[s.link].type != 3 || s.entsize != symSize) return names;
+        auto data = block(s.offset, s.size);
+        auto strs = block(secs[s.link].offset, secs[s.link].size);
         const size_t count = data.size() / symSize;
-        names.resize(count);
+        if (module) names.resize(count);
         for (size_t k = 0; k < count; ++k) {
             const uint8_t* e = data.data() + k * symSize;
-            const uint64_t nameOff = le(e, 4);
+            const uint64_t nameOff = field(e, 4);
             const uint8_t info = b64 ? e[4] : e[12];
-            const uint64_t shndx = b64 ? le(e + 6, 2) : le(e + 14, 2);
-            const uint64_t value = b64 ? le(e + 8, 8) : le(e + 4, 4);
-            const uint64_t size = b64 ? le(e + 16, 8) : le(e + 8, 4);
-            names[k] = cstr(strs, nameOff);
+            const uint64_t shndx = b64 ? field(e + 6, 2) : field(e + 14, 2);
+            const uint64_t value = b64 ? field(e + 8, 8) : field(e + 4, 4);
+            const uint64_t size = b64 ? field(e + 16, 8) : field(e + 8, 4);
+            const std::string name = cstr(strs, nameOff);
+            if (module) names[k] = name;
             const int type = info & 0xF;
-            if (keepFuncs && (type == 2 || type == 10) && shndx != 0 && value && !names[k].empty())
-                m.syms.push_back({toAddr(value), size, names[k], {}, {}});
+            if (module && keepFuncs && (type == 2 || type == 10) && shndx != 0 && value && !name.empty())
+                module->syms.push_back({toAddr(value), size, name, {}, {}});
+            if (fileSymbols && shndx && shndx < secs.size() && size && !name.empty() &&
+                (type == 0 || type == 1 || type == 2 || type == 10)) {
+                const Sec& section = secs[shndx];
+                const uint64_t base = field(eh + 16, 2) == 1 ? 0 : section.addr; // ET_REL : valeur relative
+                if (section.type != 8 && !(section.flags & 0x800) && value >= base && fits(value - base, size, section.size) &&
+                    fits(section.offset, section.size, fileSize))
+                    fileSymbols->push_back({demangle(name), section.offset + (value - base), size});
+            }
         }
         return names;
     };
     for (size_t i = 0; i < secs.size(); ++i)
         if (secs[i].type == 2 || secs[i].type == 11) readSymbols(i, true); // SHT_SYMTAB, SHT_DYNSYM
+    if (!module) return;
     // Relocations GLOB_DAT / JUMP_SLOT : emplacement GOT → fonction importée.
     for (auto& s : secs) {
         if (s.type != 4 && s.type != 9) continue; // SHT_RELA, SHT_REL
         if (s.link >= secs.size()) continue;
         auto& names = readSymbols(s.link, false);
         const size_t ent = s.entsize ? static_cast<size_t>(s.entsize) : (b64 ? 24 : (s.type == 4 ? 12 : 8));
-        auto data = f.block(s.offset, s.size);
+        if (ent < (b64 ? 16u : 8u) || ent > s.size) continue;
+        auto data = block(s.offset, s.size);
         for (size_t k = 0; k + ent <= data.size(); k += ent) {
             const uint8_t* r = data.data() + k;
-            const uint64_t off = b64 ? le(r, 8) : le(r, 4);
-            const uint64_t info = b64 ? le(r + 8, 8) : le(r + 4, 4);
+            const uint64_t off = b64 ? field(r, 8) : field(r, 4);
+            const uint64_t info = b64 ? field(r + 8, 8) : field(r + 4, 4);
             const uint64_t sym = b64 ? info >> 32 : info >> 8;
             const uint64_t type = b64 ? info & 0xFFFFFFFF : info & 0xFF;
             if ((type == 6 || type == 7) && sym && sym < names.size() && !names[sym].empty())
-                m.imports[toAddr(off)] = names[sym];
+                module->imports[toAddr(off)] = names[sym];
         }
     }
 }
@@ -640,6 +672,16 @@ void loadPe(const Process& proc, SymbolTable::Module& m)
 
 } // namespace
 
+std::vector<FileSymbol> elfFileSymbols(uint64_t fileSize, const ReadFileBytes& read)
+{
+    std::vector<FileSymbol> result;
+    loadElf(read, fileSize, nullptr, &result);
+    auto key = [](const FileSymbol& s) { return std::tie(s.name, s.offset, s.size); };
+    std::sort(result.begin(), result.end(), [&](const auto& a, const auto& b) { return key(a) < key(b); });
+    result.erase(std::unique(result.begin(), result.end(), [&](const auto& a, const auto& b) { return key(a) == key(b); }), result.end());
+    return result;
+}
+
 SymbolTable::SymbolTable(const Process& proc) : proc_(proc) {}
 SymbolTable::~SymbolTable() = default;
 
@@ -671,10 +713,11 @@ SymbolTable::Module* SymbolTable::moduleFor(uint64_t address)
         FileReader f(mod->path);
 #ifndef _WIN32
         FileReader viaRoot("/proc/" + std::to_string(proc_.pid()) + "/root" + mod->path);
-        loadElf(f.ok() ? f : viaRoot, *m);
+        FileReader& reader = f.ok() ? f : viaRoot;
 #else
-        loadElf(f, *m);
+        FileReader& reader = f;
 #endif
+        loadElf([&](uint64_t off, void* dst, size_t n) { return reader.read(off, dst, n); }, reader.size(), m.get(), nullptr);
     }
     std::sort(m->syms.begin(), m->syms.end(), [](const Module::Sym& a, const Module::Sym& b) {
         return a.start != b.start ? a.start < b.start : a.size > b.size;

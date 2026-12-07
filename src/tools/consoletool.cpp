@@ -38,9 +38,7 @@ ConsoleTool::ConsoleTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(
     runBtn->setText(tr("Exécuter"));
     runBtn->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     runBtn->setToolTip(tr("Exécuter le code de l'éditeur (Ctrl+Entrée)"));
-    auto* fileBtn = new QToolButton;
-    fileBtn->setIcon(theme::icon("open"));
-    fileBtn->setToolTip(tr("Exécuter un fichier .lua…"));
+    auto* fileBtn = theme::iconButton("open", tr("Exécuter un fichier .lua…"));
     auto* startBtn = new QToolButton;
     startBtn->setText(tr("Démarrage"));
     startBtn->setPopupMode(QToolButton::InstantPopup);
@@ -58,7 +56,7 @@ ConsoleTool::ConsoleTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(
     resetBtn->setText(tr("Réinitialiser"));
     resetBtn->setToolTip(tr("Arrête les minuteurs et repart d'un interpréteur neuf"));
     status_ = new QLabel;
-    status_->setStyleSheet(QStringLiteral("color: %1").arg(theme::TextDim.name()));
+    status_->setObjectName("Dim");
     bar->addWidget(runBtn);
     bar->addWidget(fileBtn);
     bar->addWidget(startBtn);
@@ -70,10 +68,12 @@ ConsoleTool::ConsoleTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(
 
     auto* split = new QSplitter(Qt::Vertical);
     output_ = new QPlainTextEdit;
+    output_->setAccessibleName(tr("Sortie Lua"));
     output_->setReadOnly(true);
     output_->setFont(theme::monospaceFont());
     output_->setMaximumBlockCount(5000);
     input_ = new QPlainTextEdit;
+    input_->setAccessibleName(tr("Code Lua"));
     input_->setFont(theme::monospaceFont());
     input_->setPlaceholderText(tr("Code Lua — Entrée : exécuter, Maj+Entrée : nouvelle ligne, Tab : compléter, help() : l'API"));
     input_->installEventFilter(this);
@@ -96,18 +96,18 @@ ConsoleTool::ConsoleTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(
     });
     connect(&ws_, &Workspace::startupScriptsRequested, this, &ConsoleTool::runStartupScripts);
 
-    engine_->output = [this](const QString& t, bool error) { append(t, error ? theme::Bad : theme::Text); };
+    engine_->output = [this](const QString& t, bool error) { append(t, error ? theme::Bad : theme::surfaces().Text); };
     connect(runBtn, &QToolButton::clicked, this, &ConsoleTool::execute);
     connect(fileBtn, &QToolButton::clicked, this, &ConsoleTool::runFile);
     connect(clearBtn, &QToolButton::clicked, output_, &QPlainTextEdit::clear);
     connect(resetBtn, &QToolButton::clicked, this, [this] {
         engine_->reset();
-        append(tr("Interpréteur réinitialisé."), theme::TextDim);
+        append(tr("Interpréteur réinitialisé."), theme::surfaces().TextDim);
         updateStatus();
     });
     history_ = QSettings().value(QStringLiteral("console/history")).toStringList();
     historyPos_ = int(history_.size());
-    append(tr("Lua %1 — help() pour la liste des fonctions.").arg(QLatin1String(LUA_VERSION_MAJOR "." LUA_VERSION_MINOR)), theme::TextDim);
+    append(tr("Lua %1 — help() pour la liste des fonctions.").arg(QLatin1String(LUA_VERSION_MAJOR "." LUA_VERSION_MINOR)), theme::surfaces().TextDim);
     updateStatus();
 }
 

@@ -10,6 +10,7 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 endif()
 
 option(DOLLYDBG_BUILD_GUI "Construire l'interface Qt 6" ON)
+option(DOLLYDBG_BUILD_PLUGINS "Construire les greffons livrés avec le projet" ON)
 option(DOLLYDBG_BUILD_TESTS "Construire les tests et le jeu d'exemple" ON)
 option(DOLLYDBG_ENGINE_TESTS_ONLY "Construire uniquement les tests sans Qt ni l'interface graphique" OFF)
 option(DOLLYDBG_WINDOWS_STUB "Sous Linux : construire aussi le stub de trainer Windows avec MinGW" ON)
@@ -161,24 +162,27 @@ function(dollydbg_add_plugin name)
     target_link_libraries(${name} PRIVATE Qt6::Widgets)
     if(WIN32)
         target_link_libraries(${name} PRIVATE dollydbg) # bibliothèque d'importation de l'exécutable
+    else()
+        add_dependencies(dollydbg ${name})
     endif()
     install(TARGETS ${name} LIBRARY DESTINATION lib/dollydbg/plugins RUNTIME DESTINATION bin/plugins)
 endfunction()
 
 option(DOLLYDBG_BUILD_EXAMPLE_PLUGINS "Construire les greffons d'exemple (calculatrice)" ON)
-if(DOLLYDBG_BUILD_EXAMPLE_PLUGINS)
-    dollydbg_add_plugin(dd_calculator examples/plugins/calculator/calculator.cpp)
-endif()
-
-# Greffons livrés avec DollyDbg.
-dollydbg_add_plugin(dd_checksec plugins/checksec/checksec.cpp)
-dollydbg_add_plugin(dd_calltrace plugins/calltrace/calltrace.cpp)
-dollydbg_add_plugin(dd_gadgets plugins/gadgets/gadgets.cpp)
-if(NOT WIN32) # sous Windows, un greffon se lie à dollydbg.exe : la dépendance va dans l'autre sens
-    foreach(plugin dd_calculator dd_checksec dd_calltrace dd_gadgets)
-        if(TARGET ${plugin})
-            add_dependencies(dollydbg ${plugin})
-        endif()
+if(DOLLYDBG_BUILD_PLUGINS)
+    set(plugin_entries
+        plugins/checksec/checksec.cpp
+        plugins/calltrace/calltrace.cpp
+        plugins/gadgets/gadgets.cpp
+        plugins/upxunpack/upxunpack.cpp)
+    if(DOLLYDBG_BUILD_EXAMPLE_PLUGINS)
+        list(APPEND plugin_entries examples/plugins/calculator/calculator.cpp)
+    endif()
+    # Surveille aussi les retraits et les retours des sources entre deux compilations.
+    file(GLOB present_plugins CONFIGURE_DEPENDS ${plugin_entries})
+    foreach(entry IN LISTS present_plugins)
+        get_filename_component(name "${entry}" NAME_WE)
+        dollydbg_add_plugin(dd_${name} "${entry}")
     endforeach()
 endif()
 if(TARGET cmspeed)
@@ -189,6 +193,7 @@ if(TARGET windows-stub)
 endif()
 
 install(TARGETS dollydbg RUNTIME DESTINATION bin)
+install(DIRECTORY docs/ DESTINATION share/doc/dollydbg)
 if(UNIX AND NOT APPLE)
     install(DIRECTORY ${CMAKE_BINARY_DIR}/stubs/ DESTINATION lib/dollydbg/stubs USE_SOURCE_PERMISSIONS)
     if(TARGET cmspeed)
@@ -214,6 +219,12 @@ if(DOLLYDBG_BUILD_TESTS)
         add_executable(core_test tests/core_test.cpp)
         target_link_libraries(core_test PRIVATE cmcore cmdisasm)
         enable_testing()
+        target_sources(dollydbg PRIVATE tests/ui_appearance.cpp)
+        target_compile_definitions(dollydbg PRIVATE DOLLYDBG_UI_TESTS)
+        add_test(NAME ui_plugins
+                 COMMAND ${CMAKE_COMMAND} -E env QT_QPA_PLATFORM=offscreen QT_QPA_PLATFORMTHEME=none
+                         $<TARGET_FILE:dollydbg> --self-test)
+        set_tests_properties(ui_plugins PROPERTIES TIMEOUT 30)
         add_test(NAME engine COMMAND core_test $<TARGET_FILE:testgame>)
         set_tests_properties(engine PROPERTIES TIMEOUT 90)
         add_executable(hex_test tests/hex_test.cpp)

@@ -339,6 +339,36 @@ dbg.onBreak(function(r) hits = hits + 1; partie = r.r13; return true end)  <span
 dbg.breakpoint("chenille-neon+13BFBD")
 dbg.removeBreakpoint("chenille-neon+13BFBD")
 hex(partie), readInteger(partie + 0x190)  <span class="c">--> adresse de la partie, vies</span></pre>
+
+<h2 id="outils">Référence rapide des outils</h2>
+<p>Placez le curseur dans un panneau puis appuyez sur <kbd>F1</kbd> pour ouvrir directement cette aide. Les mêmes
+commandes restent accessibles par les menus et les menus contextuels.</p>
+<h3 id="outil-cpu">CPU et désassembleur</h3>
+<p><kbd>F3</kbd> recherche une instruction, <kbd>X</kbd> affiche les références, <kbd>G</kbd> ouvre le graphe et
+<kbd>F5</kbd> pose un point d'arrêt. Les résultats d'analyse disposent de boutons <span class="ui">Précédent</span>
+et <span class="ui">Suivant</span>.</p>
+<h3 id="outil-breakpoints">Points d'arrêt</h3>
+<p>La colonne <strong>Passages</strong> compte les déclenchements. <span class="ui">Condition…</span> filtre sur les
+registres et la mémoire ; <span class="ui">Journal…</span> continue l'exécution et écrit un message avec
+<code>{address}</code>, <code>{thread}</code>, <code>{hits}</code> et <code>{rip}</code>.</p>
+<h3 id="outil-hexsearch">Recherche et comparaison hexa</h3>
+<p>La recherche conserve la requête, le type et les options entre les sessions. <span class="ui">Comparer</span>
+surligne les plages différentes et permet de passer à la différence précédente ou suivante.</p>
+<h3 id="outil-templates">Modèles</h3>
+<p>Les modèles peuvent inclure un autre fichier avec <code>#include "fichier.tpl"</code>. L'arbre peut être exporté
+en JSON ou CSV depuis le panneau des modèles.</p>
+<h3 id="outil-hexcompare">Comparaison hexa</h3>
+<p>Choisissez deux documents, puis utilisez les boutons de différence pour synchroniser les deux vues et naviguer
+entre les plages modifiées.</p>
+<h3 id="outil-graph">Graphe</h3>
+<p>Le graphe montre les branches prises et non prises. Un clic droit permet de poser un point d'arrêt, modifier une
+instruction ou suivre l'adresse courante.</p>
+<h3 id="outil-calltrace">Traceur d'appels</h3>
+<p>Choisissez des fonctions séparées par des espaces. Le journal indique les arguments, l'appelant et la valeur de
+retour ; le profil agrège les appels et peut être exporté.</p>
+<h3 id="outil-log">Journal</h3>
+<p>Le journal conserve les 2000 derniers événements : arrêts, exceptions, points d'arrêt, threads et modules.
+Il est restauré automatiquement au prochain lancement.</p>
 </main>
 </div>
 <footer>DollyDbg — GPL-3 · captures réalisées sur chenille-neon (build release) sous Linux x86-64</footer>
