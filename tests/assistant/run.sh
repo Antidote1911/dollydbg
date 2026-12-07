@@ -23,8 +23,11 @@ expect[c4_hang]="g_ready;worker|startworker|thread"
 mode[c5_overflow_int]=static; question[c5_overflow_int]="Le programme affiche un total négatif. Pourquoi ?"
 expect[c5_overflow_int]="totalcents;débord|overflow|dépass|32 bits|int "
 
+mode[c6_deadlock]=hang;       question[c6_deadlock]="Le programme se bloque. Pourquoi ?"
+expect[c6_deadlock]="g_accounts|accounts;g_journal|journal;transfer|audit"
+
 challenges=("$@")
-[ ${#challenges[@]} -eq 0 ] && challenges=(c1_null c2_divzero c3_overflow c4_hang c5_overflow_int)
+[ ${#challenges[@]} -eq 0 ] && challenges=(c1_null c2_divzero c3_overflow c4_hang c5_overflow_int c6_deadlock)
 total=0; passed=0
 for c in "${challenges[@]}"; do
     c++ -O0 -g -fstack-protector-strong -pthread -o "$out/$c" "$here/$c.cpp" || exit 1

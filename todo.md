@@ -317,11 +317,11 @@ suit. Classé par ordre d'utilité.
 - [ ] **Assistant, suite** :
   - outils sur les types (structures DWARF) ;
   - banc d'essai : défis plus durs (plusieurs threads, tas corrompu, programme sans symboles), jugement
-    par mots-clés à remplacer par mieux, crackmes dollytest à y ajouter ;
+    par mots-clés à remplacer par mieux ; défis de débogage seulement ;
   - variables locales et arguments (DWARF) dans `debug_state` ;
   - annotation du même texte ASCII dans le CPU ; relance automatique quand le modèle annonce une action
     sans appeler d'outil ;
-  - trace : le modèle ne peut pas l'enregistrer lui-même ; essai sur dollytest06 à faire ;
+  - trace : le modèle ne peut pas l'enregistrer lui-même ;
   - outils qui agissent (point d'arrêt, pas, étiquette, commentaire), avec confirmation ;
   - rendu Markdown de la réponse, réglage de la taille du contexte dans le panneau ;
   - test automatique de la boucle d'appels d'outils avec un faux serveur.
