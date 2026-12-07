@@ -28,6 +28,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <map>
 #include <set>
 #include <thread>
 
@@ -1328,6 +1329,27 @@ int main(int argc, char** argv)
                     const auto uan = analyzeModule(up, &usyms, *image);
                     const AnalyzedFunction* start = uan ? uan->functionAt(atEntry->address) : nullptr;
                     CHECK(start && start->start == atEntry->address && start->shortName == "_start");
+                    // Sans symboles, les fonctions jamais appelées directement sont découpées aux débuts probables :
+                    // register_tm_clones (atteinte par le « jmp » de frame_dummy) et frame_dummy (.init_array).
+                    // Leurs adresses viennent des symboles du fichier d'origine (nm), relatives à _start.
+                    std::map<std::string, uint64_t> nm;
+                    if (FILE* p = ::popen((std::string("nm '") + argv[1] + "' 2>/dev/null").c_str(), "r")) {
+                        char line[512], name[256], type;
+                        unsigned long long value;
+                        while (std::fgets(line, sizeof line, p))
+                            if (std::sscanf(line, "%llx %c %255s", &value, &type, name) == 3) nm[name] = value;
+                        ::pclose(p);
+                    }
+                    if (uan && nm.count("_start") && nm.count("register_tm_clones") && nm.count("frame_dummy")) {
+                        for (const char* name : {"register_tm_clones", "frame_dummy"}) {
+                            const uint64_t at = atEntry->address + (nm[name] - nm["_start"]);
+                            const AnalyzedFunction* f = uan->functionAt(at);
+                            CHECK(f && f->start == at && f->size < 0x80);
+                        }
+                        // main reste entière : aucun de ses blocs n'est pris pour une fonction.
+                        const AnalyzedFunction* m = uan->functionAt(atEntry->address + (nm["main"] - nm["_start"]));
+                        CHECK(m && m->start == atEntry->address + (nm["main"] - nm["_start"]) && m->size >= 400);
+                    }
                 }
                 // Trace depuis _start : octets de chaque instruction et accès mémoire (pop rsi lit argc, push rax écrit rax).
                 ud.trace(12, false);

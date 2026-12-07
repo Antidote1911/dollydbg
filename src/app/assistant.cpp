@@ -273,9 +273,13 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
     auto analysisAt = [&](uint64_t a) { return ws_.analysis(a); };
     // Nom d'une adresse : fonction+décalage, sinon module+décalage.
     auto where = [&](uint64_t a) -> QString {
+        const auto an = analysisAt(a);
+        // Début d'une fonction nommée par l'analyse (strcmp@plt, main, _start) : ce nom d'abord.
+        if (an)
+            if (auto* f = an->functionAt(a); f && f->start == a && f->named()) return QString::fromStdString(f->displayName());
         if (symbols)
             if (auto s = symbols->lookup(a)) return QString::fromStdString(s->shortName) + (s->offset ? QStringLiteral("+%1").arg(hex(s->offset)) : QString());
-        if (auto an = analysisAt(a))
+        if (an)
             if (auto* f = an->functionAt(a)) return QString::fromStdString(f->displayName()) + (a != f->start ? QStringLiteral("+%1").arg(hex(a - f->start)) : QString());
         return QString::fromStdString(proc.describeAddress(a));
     };

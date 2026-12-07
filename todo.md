@@ -268,12 +268,12 @@ suit. Classé par ordre d'utilité.
       « Pourquoi cet arrêt ? ». Lua : `ai.ask`, `ai.tool`, `ai.model`, `ai.context`, `ai.clear`.
       Essayé sur dollytest03 avec `qwen2.5-coder:14b` : trouve djb2 et FNV-1a par `known_constants` et situe
       les boucles ; `mimo-v2.6:9b` s'y perd (réflexion sans réponse).
+- [x] **Fonctions sans symboles découpées** : une fonction dont la taille n'est pas connue est coupée à chaque
+      adresse alignée sur 16 octets qui suit un `ret` ou un `jmp` et du remplissage, si aucun de ses sauts ne
+      l'enjambe. Sur dollytest03, le bloc de 1712 octets devient le code de démarrage (quatre petites
+      fonctions) et la lambda de vérification (1472 octets). L'assistant nomme aussi les fonctions importées
+      (`snprintf@plt`).
 - [ ] **Assistant, suite** :
-  - fonctions mal découpées dans un programme sans symboles : le code de démarrage (`deregister_tm_clones`…)
-    et une fonction appelée seulement par pointeur (lambda Qt de dollytest03) sont rendus comme une seule
-    fonction de 1712 octets, et le modèle décrit le tout comme l'algorithme ; couper aux `ret` suivis de
-    remplissage ou d'un prologue ;
-  - noms des fonctions importées (PLT) : `call _init+80` au lieu de `call strcmp` ;
   - outils sur la trace (résumé, suivi de données) et les types (structures DWARF) ;
   - outils qui agissent (point d'arrêt, pas, étiquette, commentaire), avec confirmation ;
   - rendu Markdown de la réponse, réglage de la taille du contexte dans le panneau ;

@@ -479,6 +479,7 @@ std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* 
     };
 
     std::vector<TableCandidate> tables;
+    std::set<uint64_t> guessed; // fonctions dont la taille est déduite du début de la suivante
     std::set<uint64_t> callTargets;
     std::set<uint64_t> codePointers; // adresses de code prises par « lea » (rappels, main, lambdas)
     uint64_t mainAddress = 0;        // premier argument de __libc_start_main
@@ -492,6 +493,10 @@ std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* 
     std::vector<StringHint> hints, pendingHints;
     std::deque<Instruction> prev;
     bool cancelled = false;
+    // Débuts de fonction probables : adresse alignée sur 16 octets, après un ret ou un saut inconditionnel
+    // suivi de remplissage (nop, int3). Servent à découper les fonctions dont la taille n'est pas connue.
+    std::vector<uint64_t> alignedStarts;
+    bool afterEnd = false, padded = false;
 
     sweepCode(proc, module.name, options, [&](const Instruction& i) {
         if (options.cancel && *options.cancel) {
@@ -514,6 +519,15 @@ std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* 
         while (!pendingHints.empty() && pendingHints.front().lookahead <= 0) {
             hints.push_back(pendingHints.front());
             pendingHints.erase(pendingHints.begin());
+        }
+        {
+            const bool padding = i.mnemonic == "nop" || i.mnemonic == "int3" || (i.mnemonic == "xchg" && i.operands == "ax, ax");
+            if (padding) padded = afterEnd;
+            else {
+                if (afterEnd && padded && (i.address & 0xF) == 0) alignedStarts.push_back(i.address);
+                afterEnd = i.isRet || (i.isJump && !i.isCall && !i.conditional) || i.mnemonic == "ud2" || i.mnemonic == "hlt";
+                padded = false;
+            }
         }
         if (i.imm && !i.target)
             if (const char* name = knownImmediate(static_cast<uint64_t>(*i.imm), i.mnemonic))
@@ -632,6 +646,7 @@ std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* 
         for (size_t k = 0; k < a->functions.size(); ++k) {
             auto& f = a->functions[k];
             if (f.size) continue;
+            guessed.insert(f.start);
             uint64_t next = k + 1 < a->functions.size() ? a->functions[k + 1].start : module.end();
             for (auto& s : code)
                 if (f.start >= s.first && f.start < s.second) next = std::min(next, s.second);
@@ -683,6 +698,40 @@ std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* 
     std::sort(a->jumpTables.begin(), a->jumpTables.end(), [](auto& x, auto& y) { return x.jump < y.jump; });
     a->jumpTables.erase(std::unique(a->jumpTables.begin(), a->jumpTables.end(), [](auto& x, auto& y) { return x.jump == y.jump; }),
                         a->jumpTables.end());
+
+    // Fonctions jamais appelées directement (rappels, lambdas, code de démarrage d'un programme sans symboles) :
+    // une fonction de taille déduite est coupée à chaque début probable qu'aucun de ses sauts n'enjambe.
+    {
+        std::vector<AnalyzedFunction> split;
+        for (auto& f : a->functions) {
+            if (!guessed.count(f.start)) continue;
+            const uint64_t end = f.start + f.size;
+            auto first = std::upper_bound(alignedStarts.begin(), alignedStarts.end(), f.start);
+            if (first == alignedStarts.end() || *first >= end) continue;
+            std::vector<std::pair<uint64_t, uint64_t>> jumps; // sauts internes (origine, destination)
+            for (const CodeRef& r : a->refs)
+                if ((r.kind == RefKind::Jump || r.kind == RefKind::Branch || r.kind == RefKind::Case) && r.from >= f.start && r.from < end &&
+                    r.to >= f.start && r.to < end)
+                    jumps.emplace_back(r.from, r.to);
+            uint64_t start = f.start;
+            for (auto it = first; it != alignedStarts.end() && *it < end; ++it) {
+                const uint64_t x = *it;
+                // Un saut vers le début du morceau courant est un appel terminal (« jmp fonction »), pas une boucle.
+                const bool crossed = std::any_of(jumps.begin(), jumps.end(), [&](auto& j) {
+                    return (j.first >= start && j.first < x && j.second >= x) || (j.first >= x && j.second > start && j.second < x);
+                });
+                if (crossed) continue;
+                if (start == f.start) f.size = x - f.start;
+                else split.back().size = x - start;
+                split.push_back({x, end - x, {}, {}, 0});
+                start = x;
+            }
+        }
+        if (!split.empty()) {
+            a->functions.insert(a->functions.end(), split.begin(), split.end());
+            std::sort(a->functions.begin(), a->functions.end(), [](auto& x, auto& y) { return x.start < y.start; });
+        }
+    }
 
     std::sort(a->refs.begin(), a->refs.end(), [](const CodeRef& x, const CodeRef& y) {
         return x.to != y.to ? x.to < y.to : x.from < y.from;
