@@ -17,10 +17,7 @@
   <img src="https://img.shields.io/badge/C%2B%2B20-Qt%206-blue" alt="C++20 / Qt 6">
 </p>
 
-![DollyDbg arrêté sur un point d'arrêt dans Game::update de Chenille Néon](docs/screenshot.webp)
-
-*DollyDbg arrêté dans la boucle d'un jeu (à droite), au moment où la partie démarre : l'instruction qui
-change l'état du jeu, les cas du switch annotés, les registres et la pile.*
+![DollyDbg arrêté sur un point d'arrêt](docs/screenshot-debugger-fr.webp)
 
 ## Points forts
 
@@ -42,7 +39,7 @@ change l'état du jeu, les cas du switch annotés, les registres et la pile.*
 - Graphe de fonction : blocs de base, branches prises ou non, boucles.
 - Symboles ELF, lignes DWARF, symboles et lignes **PDB** ; noms Rust et C++ lisibles.
 
-![Page Analyse : liste des fonctions et graphe d'une fonction](docs/screenshot-analysis.webp)
+![Page Analyse : liste des fonctions et graphe d'une fonction](docs/screenshot-analysis-fr.webp)
 
 **Triche**
 - Recherche de valeurs : entiers, flottants, textes, signatures d'octets ; scans successifs et annulation.
@@ -66,7 +63,7 @@ change l'état du jeu, les cas du switch annotés, les registres et la pile.*
 - Opérations sur la sélection (remplir, XOR / AND / OR, addition, rotation, permutation), copie en C, Python,
   Rust, Java ou Base64.
 
-![Éditeur hexa : modèle ELF, inspecteur de données et recherche](docs/screenshot-hex.webp)
+![Éditeur hexa : modèle ELF, inspecteur de données et recherche](docs/screenshot-hex-fr.webp)
 
 **Programmes Windows**
 - Sous Windows, débogage natif (Debug API).

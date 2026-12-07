@@ -17,10 +17,7 @@
   <img src="https://img.shields.io/badge/C%2B%2B20-Qt%206-blue" alt="C++20 / Qt 6">
 </p>
 
-![DollyDbg stopped on a breakpoint in Game::update of Chenille Néon](docs/screenshot.webp)
-
-*DollyDbg stopped inside a game's main loop (right) as the round starts: the instruction that changes the
-game state, the annotated switch cases, the registers and the stack.*
+![DollyDbg stopped on a breakpoint](docs/screenshot-debugger.webp)
 
 ## Highlights
 
