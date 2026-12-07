@@ -687,6 +687,88 @@ std::vector<FileSymbol> elfFileSymbols(uint64_t fileSize, const ReadFileBytes& r
 SymbolTable::SymbolTable(const Process& proc) : proc_(proc) {}
 SymbolTable::~SymbolTable() = default;
 
+namespace {
+
+// Symboles lus dans la mémoire du processus, par le segment PT_DYNAMIC : pour un module sans table des
+// sections (sstrip) ou sans fichier (programme décompressé en mémoire, module « nom.mem »). Donne les
+// fonctions importées (cases de la GOT) et les fonctions exportées.
+void loadElfMemory(const Process& proc, SymbolTable::Module& m)
+{
+    uint8_t eh[64];
+    if (!proc.readExact(m.base, eh, sizeof eh) || std::memcmp(eh, "\x7f" "ELF", 4) != 0 || eh[5] != 1) return;
+    const bool b64 = eh[4] == 2;
+    const unsigned word = b64 ? 8 : 4;
+    const uint64_t phoff = le(eh + (b64 ? 32 : 28), word);
+    const unsigned phent = static_cast<unsigned>(le(eh + (b64 ? 54 : 42), 2)), phnum = static_cast<unsigned>(le(eh + (b64 ? 56 : 44), 2));
+    if (phent != (b64 ? 56u : 32u) || !phnum || phnum > 128) return;
+    std::vector<uint8_t> ph(size_t(phent) * phnum);
+    if (!proc.readExact(m.base + phoff, ph.data(), ph.size())) return;
+    uint64_t minVaddr = UINT64_MAX, dynAddr = 0, dynSize = 0;
+    for (unsigned i = 0; i < phnum; ++i) {
+        const uint8_t* p = ph.data() + size_t(i) * phent;
+        const uint64_t type = le(p, 4), vaddr = le(p + (b64 ? 16 : 8), word);
+        if (type == 1) minVaddr = std::min(minVaddr, vaddr);
+        if (type == 2) dynAddr = vaddr, dynSize = le(p + (b64 ? 40 : 20), word);
+    }
+    if (minVaddr == UINT64_MAX || !dynAddr || dynSize > (1u << 20)) return;
+    const uint64_t bias = m.base - (minVaddr & ~0xFFFull);
+    // Une adresse de .dynamic est relative dans le fichier, absolue une fois le module pris en charge par le chargeur.
+    auto toAddr = [&](uint64_t v) { return v >= m.base && v < m.end ? v : bias + v; };
+    std::vector<uint8_t> dyn(static_cast<size_t>(dynSize));
+    if (!proc.readExact(bias + dynAddr, dyn.data(), dyn.size())) return;
+    std::map<uint64_t, uint64_t> tags;
+    for (size_t at = 0; at + 2 * word <= dyn.size(); at += 2 * word) {
+        const uint64_t tag = le(dyn.data() + at, word);
+        if (!tag) break;
+        tags.emplace(tag, le(dyn.data() + at + word, word));
+    }
+    auto tag = [&](uint64_t t) { auto it = tags.find(t); return it == tags.end() ? 0 : it->second; };
+    const uint64_t symtab = tag(6), strtab = tag(5), strsz = tag(10);
+    const size_t symSize = b64 ? 24 : 16;
+    if (!symtab || !strtab || !strsz || strsz > (64u << 20)) return;
+    std::vector<uint8_t> strs(static_cast<size_t>(strsz));
+    if (!proc.readExact(toAddr(strtab), strs.data(), strs.size())) return;
+    auto symbolName = [&](uint64_t index) -> std::string {
+        uint8_t e[24];
+        if (!proc.readExact(toAddr(symtab) + index * symSize, e, symSize)) return {};
+        return cstr(strs, le(e, 4));
+    };
+    // Relocations GLOB_DAT / JUMP_SLOT : case de la GOT → fonction importée.
+    uint64_t maxSym = 0;
+    auto relocs = [&](uint64_t table, uint64_t size, bool rela) {
+        const size_t ent = (rela ? 3 : 2) * word;
+        if (!table || !size || size > (64u << 20)) return;
+        std::vector<uint8_t> data(static_cast<size_t>(size));
+        if (!proc.readExact(toAddr(table), data.data(), data.size())) return;
+        for (size_t k = 0; k + ent <= data.size(); k += ent) {
+            const uint64_t off = le(data.data() + k, word), info = le(data.data() + k + word, word);
+            const uint64_t sym = b64 ? info >> 32 : info >> 8, type = b64 ? info & 0xFFFFFFFF : info & 0xFF;
+            maxSym = std::max(maxSym, sym);
+            if ((type != 6 && type != 7) || !sym) continue;
+            if (std::string name = symbolName(sym); !name.empty()) m.imports[bias + off] = std::move(name);
+        }
+    };
+    relocs(tag(7), tag(8), true);                // DT_RELA
+    relocs(tag(17), tag(18), false);             // DT_REL
+    relocs(tag(23), tag(2), tag(20) == 7);       // DT_JMPREL
+    // Fonctions définies : la table des symboles s'arrête d'ordinaire où commence celle des chaînes.
+    uint64_t count = maxSym + 1;
+    if (toAddr(strtab) > toAddr(symtab)) count = std::max(count, (toAddr(strtab) - toAddr(symtab)) / symSize);
+    count = std::min<uint64_t>(count, 1u << 20);
+    std::vector<uint8_t> syms(static_cast<size_t>(count * symSize));
+    if (proc.read(toAddr(symtab), syms.data(), syms.size()) != syms.size()) return;
+    for (uint64_t k = 1; k < count; ++k) {
+        const uint8_t* e = syms.data() + k * symSize;
+        const uint8_t info = b64 ? e[4] : e[12];
+        const uint64_t shndx = le(e + (b64 ? 6 : 14), 2), value = le(e + (b64 ? 8 : 4), word), size = le(e + (b64 ? 16 : 8), word);
+        const int type = info & 0xF;
+        if ((type != 2 && type != 10) || !shndx || !value || bias + value >= m.end) continue;
+        if (std::string name = cstr(strs, le(e, 4)); !name.empty()) m.syms.push_back({bias + value, size, name, {}, {}});
+    }
+}
+
+} // namespace
+
 void SymbolTable::clear()
 {
     std::lock_guard lock(mtx_);
@@ -719,7 +801,10 @@ SymbolTable::Module* SymbolTable::moduleFor(uint64_t address)
 #else
         FileReader& reader = f;
 #endif
-        loadElf([&](uint64_t off, void* dst, size_t n) { return reader.read(off, dst, n); }, reader.size(), m.get(), nullptr);
+        if (reader.ok())
+            loadElf([&](uint64_t off, void* dst, size_t n) { return reader.read(off, dst, n); }, reader.size(), m.get(), nullptr);
+        // Rien dans le fichier (pas de table des sections, ou pas de fichier) : symboles dynamiques en mémoire.
+        if (m->syms.empty() && m->imports.empty()) loadElfMemory(proc_, *m);
     }
     std::sort(m->syms.begin(), m->syms.end(), [](const Module::Sym& a, const Module::Sym& b) {
         return a.start != b.start ? a.start < b.start : a.size > b.size;

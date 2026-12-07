@@ -131,3 +131,81 @@ Ce qui reste de la feuille de route et des manques relevés en construisant la t
 
 - [x] **Tests d'interface et de greffons** : smoke test Qt hors écran (`ui_plugins`) construisant la fenêtre et
       chargeant les greffons ; les scénarios interactifs détaillés restent à étendre.
+
+## Rétro-ingénierie : manques relevés sur la suite dollytests
+
+Relevé fait en comparant chaque niveau de `dollydbg_tests_suite` (dollytest01 à 07) avec ce que DollyDbg sait
+faire, par lecture du code. Les niveaux 1, 2, 3 et 7 se résolvent déjà ; les niveaux 4, 5 et 6 demandent ce qui
+suit. Classé par ordre d'utilité.
+
+### 1. Mode furtif contre l'anti-debug (dollytest04, dollytest05)
+
+- [x] **Suivi des appels système** dans le moteur (`PTRACE_SYSCALL`, entrée / sortie par
+      `PTRACE_GET_SYSCALL_INFO`), y compris en pas à pas et en trace sur une instruction `syscall`.
+- [x] **`ptrace(PTRACE_TRACEME)`** : réussit la première fois, échoue ensuite, comme sans débogueur.
+- [x] **`TracerPid`** : réécrit dans ce que `read` rend de `/proc/<pid>/status` (0, ou le PID du parent après
+      un `PTRACE_TRACEME` du programme, comme sans débogueur).
+- [x] **Option « Cacher le débogueur »** (menu Débogueur, `dbg.stealth()` en Lua, réglage enregistré), avec les
+      corrections signalées au Journal. Tests : `examples/stealthprobe.cpp` dans `core_test` ; le contrôle de
+      dollytest04 (`ad::token()` + `cm4::check`) accepte `07A5-D4A2` sous le débogueur.
+- [ ] **Arrêt sur appel système** pour l'utilisateur (équivalent de `catch syscall`) : s'arrêter ou journaliser
+      à l'entrée et à la sortie d'appels choisis, avec arguments et valeur de retour. Le suivi existe dans le
+      moteur ; restent le motif d'arrêt, la liste des appels, l'interface et Lua.
+- [ ] **Contrôles de temps** : `prctl(PR_SET_TSC, PR_TSC_SIGSEGV)` via `remoteSyscall` pour émuler `rdtsc` ;
+      pour `clock_gettime` (vDSO, pas d'appel système), retirer `AT_SYSINFO_EHDR` au lancement puis retrancher
+      le temps passé à l'arrêt ou en pas à pas. Attention : les échéances absolues (`futex`, `clock_nanosleep`,
+      `timerfd_settime`) doivent alors être décalées dans l'autre sens. Aujourd'hui, tracer pas à pas la boucle
+      de `ad::timingAnomaly()` déclenche encore la détection.
+- [ ] **Autres indices** : nom du processus parent (`/proc/<ppid>/comm` vaut « dollydbg » pour un programme
+      lancé), lecture par `readv` / `mmap` de `/proc/self/status`, `int3` et sommes de contrôle du code,
+      programmes 32 bits, équivalent Windows (`IsDebuggerPresent`, `NtQueryInformationProcess`).
+
+### 2. Décompression manuelle (dollytest05)
+
+- [x] **Image ELF en mémoire** : un programme décompressé (UPX : en-tête ELF d'origine dans une zone anonyme,
+      code dans `memfd:upx`) devient le module `nom.mem`, module principal du processus ; il est analysé dès
+      qu'il apparaît (`Process::mainModule`, `addMemoryImages`). Vérifié sur dollytest05 : 40 fonctions.
+- [x] **Exécuter jusqu'au programme décompressé** (menu Débogueur, `dbg.runToUnpacked()`) : appels système
+      suivis jusqu'à l'apparition de l'image, point d'arrêt matériel interne à son point d'entrée.
+- [x] **Enregistrer le module en ELF** (menu Analyse, `dumpModule(a, chemin)`) : segments replacés à leur
+      décalage de fichier, `.dynamic` et cases de la GOT remises dans leur état d'origine, table des sections
+      retirée. Sur dollytest05, code et données en lecture seule identiques à `upx -d`, et le fichier se relance.
+      Test : `testgame.upx` dans `core_test` (si upx est installé).
+- [x] **Greffon UPX Unpack** : signature `UPX!` modifiée reconnue dans l'en-tête de fin d'un ELF, réparée sur
+      une copie, puis `upx -d`. Méthode vérifiée à la main sur dollytest05 (`CMK!`) ; le greffon lui-même reste
+      à essayer dans l'interface.
+- [x] **Symboles lus en mémoire** (`loadElfMemory`, par `PT_DYNAMIC`) pour un module sans fichier ou sans
+      table des sections (sstrip) : imports (cases de la GOT) et fonctions exportées.
+- [x] **Analyse** : souches PLT nommées `fonction@plt` dans la liste des fonctions ; fonctions atteintes par
+      pointeur (cibles de `lea`, pointeurs rangés dans les données) ; `main` reconnue par l'appel à
+      `__libc_start_main`. dollytest05 : 45 fonctions dont 37 nommées (`ptrace@plt`, `read@plt`, `main`…).
+- [ ] **Point d'entrée** nommé (`_start`, d'après `e_entry`) dans la liste des fonctions.
+- [ ] **Autres compresseurs** : arrêt à la première exécution d'une page écrite puis rendue exécutable (cas
+      sans en-tête ELF en mémoire) ; signature UPX modifiée dans un PE.
+
+### 3. Trace d'exécution (dollytest05, dollytest06)
+
+- [ ] **Accès mémoire dans la trace** : lectures et écritures de chaque instruction (adresse, valeur avant et
+      après).
+- [ ] **Filtres, recherche et export** : plage d'adresses, module, type d'instruction (`cmp`…), « quand ce
+      registre change », recherche d'une valeur, export CSV / texte.
+- [ ] **Traçage de VM** : assistant « tracer le dispatcher » — point d'arrêt journal sur le `switch`, qui note
+      l'opcode et l'état de la VM à chaque tour.
+- [ ] **Histogramme des adresses exécutées** : fait ressortir les vrais blocs d'un flot de contrôle aplati
+      (Tigress).
+
+### 4. Lua
+
+- [ ] **API manquantes** : régions mémoire, trace (`dbg.trace(n, function(e) … end)`), appels système, points
+      d'arrêt matériels et sur les données, enregistrement d'un dump. But : scripter un niveau entier.
+
+### 5. Analyse, moins prioritaire
+
+- [ ] **Constantes connues** : annoter CRC32, FNV-1a (`0x811C9DC5`, `0x01000193`), djb2 (`5381`), TEA, S-box
+      AES… (dollytest03).
+- [ ] **Tables de données** : repérer les tableaux d'octets ou de pointeurs (`PROG`, `K`, `EXP`) et proposer de
+      les ouvrir avec un modèle dans l'éditeur hexa.
+- [ ] **Programmes qui vérifient leur code** : points d'arrêt matériels par défaut en option, et signalement
+      des lectures du programme dans son propre code (recherche de `0xCC`, sommes de contrôle).
+- [ ] **Exécution symbolique ou émulation** (Unicorn, Triton) pour les MBA et prédicats opaques de dollytest06 :
+      gros chantier, à évaluer en dernier.

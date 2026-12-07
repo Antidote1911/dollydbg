@@ -393,6 +393,8 @@ std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* 
 
     std::vector<TableCandidate> tables;
     std::set<uint64_t> callTargets;
+    std::set<uint64_t> codePointers; // adresses de code prises par « lea » (rappels, main, lambdas)
+    uint64_t mainAddress = 0;        // premier argument de __libc_start_main
     struct StringHint {
         uint64_t address = 0;
         uint64_t lea = 0;
@@ -434,6 +436,13 @@ std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* 
         if (auto t = i.ripTarget()) {
             const RefKind k = i.mnemonic == "lea" ? RefKind::Address : i.mem.write ? RefKind::Write : RefKind::Read;
             a->refs.push_back({i.address, *t, k});
+            if (k == RefKind::Address && inCode(*t)) codePointers.insert(*t);
+            // « lea rdi, [rip+main] » … « call [rip+__libc_start_main] » : la fonction main.
+            if (i.isCall && symbols && !mainAddress)
+                if (auto name = symbols->importAt(*t); name && *name == "__libc_start_main")
+                    for (auto it = prev.rbegin(); it != prev.rend() && !mainAddress; ++it)
+                        if (it->mnemonic == "lea" && it->ripTarget() && registerFamily(splitOperands(it->operands).first) == registerFamily("rdi"))
+                            mainAddress = *it->ripTarget();
             if (k == RefKind::Address && inData(*t)) {
                 auto [dst, src] = splitOperands(i.operands);
                 pendingHints.push_back({*t, i.address, 0, 3, static_cast<uint8_t>(std::max(0, registerFamily(dst)))});
@@ -467,8 +476,45 @@ std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* 
         for (uint64_t t : callTargets) {
             auto f = a->functionAt(t);
             if (f && (f->start == t || f->size)) continue; // déjà connue, ou à l'intérieur d'une fonction de taille connue
-            extra.push_back({t, 0, {}, {}, 0});
+            // Souche PLT (« jmp [rip+X] », parfois après endbr64) vers une case de la GOT nommée : fonction@plt.
+            std::string import;
+            uint64_t at = t;
+            for (int i = 0; symbols && i < 2; ++i) {
+                auto stub = disassembleOne(proc, at);
+                if (!stub) break;
+                if (stub->isJump) {
+                    if (auto slot = stub->ripTarget())
+                        if (auto name = symbols->importAt(*slot)) import = *name + "@plt";
+                    break;
+                }
+                if (stub->mnemonic != "endbr64" && stub->mnemonic != "bnd") break;
+                at = stub->end();
+            }
+            extra.push_back({t, 0, import, import, 0});
         }
+        // Fonctions désignées par leur adresse : cibles de « lea » et pointeurs rangés dans les données (tables
+        // virtuelles, .init_array), si elles ressemblent à un début de fonction (alignées sur 16 octets, ou
+        // précédées d'un ret, d'un int3 ou d'un nop).
+        if (is64)
+            for (auto& [from, to] : data)
+                for (uint64_t at = (from + 7) & ~7ull; at + 8 <= to; at += 0x1000) {
+                    uint64_t page[512];
+                    const size_t got = proc.read(at, page, std::min<uint64_t>(sizeof page, to - at)) / 8;
+                    for (size_t k = 0; k < got; ++k)
+                        if (inCode(page[k])) codePointers.insert(page[k]);
+                }
+        for (uint64_t t : codePointers) {
+            if (callTargets.count(t)) continue;
+            auto f = a->functionAt(t);
+            if (f && (f->start == t || f->size)) continue;
+            uint8_t before = 0;
+            const bool boundary = (t & 0xF) == 0 || (proc.read(t - 1, &before, 1) == 1 && (before == 0xC3 || before == 0xCC || before == 0x90));
+            if (boundary || t == mainAddress) extra.push_back({t, 0, {}, {}, 0});
+        }
+        if (mainAddress)
+            for (auto* list : {&a->functions, &extra})
+                for (auto& f : *list)
+                    if (f.start == mainAddress && !f.named()) f.name = f.shortName = "main";
         a->functions.insert(a->functions.end(), extra.begin(), extra.end());
         std::sort(a->functions.begin(), a->functions.end(), [](auto& x, auto& y) { return x.start < y.start; });
         a->functions.erase(std::unique(a->functions.begin(), a->functions.end(),
