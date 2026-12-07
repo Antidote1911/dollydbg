@@ -184,6 +184,18 @@ public:
     void setStealth(bool on);
     bool stealth() const;
 
+    // Temps caché (Linux, programmes 64 bits lancés par launch()) : le temps passé à l'arrêt, en pas à pas, en
+    // trace et dans les arrêts internes du débogueur est retranché de ce que le programme lit :
+    //   - clock_gettime, gettimeofday, time : le vDSO est retiré au lancement (AT_SYSINFO_EHDR), ces appels
+    //     passent par le noyau et leur résultat est corrigé ;
+    //   - rdtsc / rdtscp : rendues fautives (prctl PR_SET_TSC) et émulées ;
+    //   - échéances absolues (clock_nanosleep, futex, timerfd_settime, timer_settime) : décalées dans l'autre sens.
+    // À régler avant launch() ; sans effet sur un processus auquel on s'attache, ni sous Windows.
+    void setHideTime(bool on);
+    bool hideTime() const;
+    // Vrai si le programme en cours a été lancé avec le temps caché.
+    bool timeHidden() const;
+
     // Appels système à surveiller (Linux, programmes 64 bits). Un appel nommé l'emporte sur « tous » (nr == -1).
     // Arrêt : StopReason::Syscall à l'entrée (arguments dans rdi, rsi, rdx, r10, r8, r9 ; rip suit l'instruction
     // syscall) puis à la sortie (résultat dans rax) ; StopEvent::message décrit l'appel. Journal : une ligne à

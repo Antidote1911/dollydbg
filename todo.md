@@ -156,11 +156,19 @@ suit. Classé par ordre d'utilité.
 - [ ] **Appels système, suite** : programmes 32 bits (`int 0x80`, table i386), filtre du noyau (seccomp) pour
       ne pas arrêter le programme à chaque appel non surveillé, décodage des drapeaux (`O_RDONLY`, `PROT_*`),
       liste enregistrée d'une session à l'autre.
-- [ ] **Contrôles de temps** : `prctl(PR_SET_TSC, PR_TSC_SIGSEGV)` via `remoteSyscall` pour émuler `rdtsc` ;
-      pour `clock_gettime` (vDSO, pas d'appel système), retirer `AT_SYSINFO_EHDR` au lancement puis retrancher
-      le temps passé à l'arrêt ou en pas à pas. Attention : les échéances absolues (`futex`, `clock_nanosleep`,
-      `timerfd_settime`) doivent alors être décalées dans l'autre sens. Aujourd'hui, tracer pas à pas la boucle
-      de `ad::timingAnomaly()` déclenche encore la détection.
+- [x] **Temps caché** (Débogueur › Cacher le temps passé à l'arrêt, `dbg.hideTime()`, `setHideTime`) : pour un
+      programme lancé, le temps passé à l'arrêt, en pas à pas, en trace et dans les arrêts internes du débogueur
+      est retranché de ses horloges. vDSO retiré au lancement (`AT_SYSINFO_EHDR`) : `clock_gettime`,
+      `gettimeofday` et `time` passent par le noyau et sont corrigés ; `rdtsc` / `rdtscp` rendues fautives
+      (`PR_SET_TSC`) et émulées, threads compris ; échéances absolues (`clock_nanosleep`, `futex`,
+      `timerfd_settime`, `timer_settime`) décalées dans l'autre sens. Test (`examples/timeprobe.cpp`) : boucle
+      tracée 1,5 s réelle → moins d'une milliseconde pour le programme, attentes de 50 ms intactes.
+      La boucle de `ad::timingAnomaly()` est la même ; dollytest04 lui-même (fenêtre Qt) reste à essayer.
+- [x] **Trace** : cadence d'attente courte pendant une trace (elle avançait à 1 ms par instruction hors mode
+      furtif ; environ 50 µs maintenant).
+- [ ] **Temps caché, suite** : processus auquel on s'attache (vDSO déjà utilisé), programmes 32 bits, Wine ;
+      une paire de `rdtsc` consécutifs coûte encore ~20 000 tops ; l'horloge fait un bond au détachement ;
+      `futex_waitv`, dates des fichiers (`stat`), `/proc/uptime`.
 - [ ] **Autres indices** : nom du processus parent (`/proc/<ppid>/comm` vaut « dollydbg » pour un programme
       lancé), lecture par `readv` / `mmap` de `/proc/self/status`, `int3` et sommes de contrôle du code,
       programmes 32 bits, équivalent Windows (`IsDebuggerPresent`, `NtQueryInformationProcess`).

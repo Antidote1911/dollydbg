@@ -34,6 +34,8 @@
 #include <windows.h>
 #else
 #include <dirent.h>
+#include <fcntl.h>
+#include <time.h>
 #include <linux/audit.h>
 #include <signal.h>
 #include <sys/prctl.h>
@@ -42,6 +44,7 @@
 #include <sys/user.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <x86intrin.h>
 
 #include <cerrno>
 #include <cstddef>
@@ -219,7 +222,30 @@ struct DebugSession::Impl {
     std::atomic<bool> catching{false}; // des appels système sont surveillés (setSyscallCatches)
     std::vector<SyscallCatch> catches; // sous mtx
     // Les threads avancent d'appel système en appel système (PTRACE_SYSCALL).
-    bool followSyscalls() const { return stealth || catching; }
+    bool followSyscalls() const { return stealth || catching || timeActive; }
+    // Temps caché (setHideTime). 'hiddenNs' : temps réel retranché des horloges du programme ; il grossit tant
+    // que 'hideFrom' est posé (programme arrêté, pas à pas, trace), et à chaque arrêt interne d'un thread.
+    std::atomic<bool> hideTime{false};
+    std::atomic<bool> timeActive{false}; // le programme en cours a été lancé avec le temps caché
+    int64_t hiddenNs = 0;
+    int64_t hideFrom = 0;    // début de la période cachée en cours (0 : le programme tourne librement)
+    int64_t hideEndedAt = 0; // fin de la dernière
+    static int64_t monoNs()
+    {
+        return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    }
+    void hideBegin()
+    {
+        if (timeActive && !hideFrom) hideFrom = monoNs();
+    }
+    void hideEnd()
+    {
+        if (!hideFrom) return;
+        hideEndedAt = monoNs();
+        hiddenNs += hideEndedAt - hideFrom;
+        hideFrom = 0;
+    }
+    int64_t timeOffset() const { return hiddenNs + (hideFrom ? monoNs() - hideFrom : 0); }
     int unpackBp = 0;                 // point d'arrêt interne de runToUnpacked() (0 : aucun), sous mtx
 
     // Partagé avec les autres fils (lectures masquées, interface) : sous mtx.
@@ -285,6 +311,20 @@ struct DebugSession::Impl {
     void catchSyscallExit(pid_t tid);
     void logSysStop();                  // l'arrêt demandé n'aura pas lieu : il va au journal
     void followSyscallsChanged(bool was);
+    // Temps caché.
+    bool tscActive = false;   // rdtsc est fautive dans le programme : émulée par emulateTsc()
+    double tscPerNs = 0;      // fréquence du compteur
+    uint64_t lastTsc = 0;     // dernière valeur rendue (jamais décroissante)
+    int64_t lastVirtual = 0;  // dernière heure monotone rendue, en temps du programme
+    bool silentHid = false;   // silentStop() a ouvert une période cachée
+    void startTimeControl(pid_t tid);
+    int64_t clockOffset();    // décalage à retrancher d'une horloge lue maintenant
+    void fixTimeEntry(pid_t tid, long nr, const std::array<uint64_t, 6>& args);
+    void fixTimeExit(pid_t tid);
+    bool emulateTsc(pid_t tid); // vrai si le SIGSEGV venait de rdtsc / rdtscp : registres mis à jour
+    void noteStop(pid_t tid);
+    void noteResume(pid_t tid);
+    int64_t threadCpuNs(pid_t tid) const;
     void hideTracerPid(pid_t tid, user_regs_struct& r);
     bool atSyscallInsn(uint64_t rip) const;
     void finishSyscallStep(pid_t tid);  // sortie de l'appel système d'un pas (LThread::sysStep)
@@ -366,10 +406,11 @@ struct DebugSession::Impl {
                 if (!peWatch.empty() && !isStopped) checkPeWatch();
                 // Lancement d'un .exe : un arrêt par appel système ; attendre 1 ms entre deux rendrait le démarrage
                 // de Wine (polices, registre…) des dizaines de fois plus lent.
-                // Mode furtif : même cadence tant que les appels système s'enchaînent, puis attente normale.
+                // Appels système suivis, trace : même cadence tant que les événements s'enchaînent, puis attente normale
+                // (une trace à 1 ms par instruction serait cinquante fois plus lente).
 #ifndef _WIN32
                 idlePolls = busy ? 0 : std::min(idlePolls + 1, 1000);
-                const bool quick = !peWatch.empty() || unpackWatch || (followSyscalls() && idlePolls < 200);
+                const bool quick = !peWatch.empty() || unpackWatch || ((followSyscalls() || mode == Mode::Trace) && idlePolls < 200);
 #else
                 const bool quick = !peWatch.empty();
 #endif
@@ -488,6 +529,7 @@ struct DebugSession::Impl {
         clearTemps();
         mode = Mode::None;
         isStopped = true;
+        hideBegin(); // le temps d'arrêt, puis celui des pas et des traces, n'existe pas pour le programme
         std::map<uint32_t, CpuRegisters> regs = readAllRegisters();
         StopEvent e;
         e.reason = reason;
@@ -513,6 +555,8 @@ struct DebugSession::Impl {
     void notifyEnd(StopReason reason)
     {
         isAttached = false;
+        timeActive = false;
+        hideFrom = 0;
         isStopped = false;
         registerDebugHooks(pid, nullptr);
         {
@@ -742,6 +786,7 @@ struct DebugSession::Impl {
         if (!isStopped) return;
         mode = Mode::None;
         isStopped = false;
+        hideEnd();
         resumeAll(0);
     }
     void runToCmd(uint64_t address)
@@ -750,6 +795,7 @@ struct DebugSession::Impl {
         insertTemp(address, 0);
         mode = Mode::RunTo;
         isStopped = false;
+        hideEnd();
         resumeAll(0);
     }
     void pauseCmd()
@@ -801,6 +847,11 @@ struct DebugSession::Impl {
         bool sysStep = false;      // appels suivis : pas sur un appel système, mené par PTRACE_SYSCALL
         long sysNr = -1;           // appel surveillé en cours (catchSyscallEntry)
         std::string sysText;       // « nom(arguments) » relevé à son entrée
+        // Temps caché : arrêt interne en cours, dernière reprise, temps processeur à cette reprise.
+        int64_t stopAt = 0, resumedAt = 0, cpuAt = -1;
+        bool userRun = false;      // reparti en mode utilisateur : jusqu'au prochain arrêt, il ne dort pas
+        uint64_t timeFixAddr = 0;  // échéance absolue décalée à l'entrée d'un appel système : à remettre
+        uint64_t timeFixOrig[2] = {};
     };
     std::map<pid_t, LThread> threads;
     bool silentWasStopped = false;
@@ -1206,6 +1257,10 @@ std::vector<SyscallCatch> DebugSession::syscallCatches() const
 }
 
 bool DebugSession::stealth() const { return d->stealth; }
+
+void DebugSession::setHideTime(bool on) { d->hideTime = on; }
+bool DebugSession::hideTime() const { return d->hideTime; }
+bool DebugSession::timeHidden() const { return d->timeActive; }
 
 void DebugSession::runToUnpacked()
 {
@@ -1663,10 +1718,11 @@ bool DebugSession::Impl::onSyscallStop(pid_t tid)
             it->second.sysNr = -1;
             it->second.sysText.clear();
         }
-        if (catching && info.arch == AUDIT_ARCH_X86_64) {
+        if ((catching || timeActive) && info.arch == AUDIT_ARCH_X86_64) {
             std::array<uint64_t, 6> args{};
             for (size_t i = 0; i < 6; ++i) args[i] = info.entry.args[i];
-            catchSyscallEntry(tid, static_cast<long>(info.entry.nr), args);
+            if (timeActive) fixTimeEntry(tid, static_cast<long>(info.entry.nr), args);
+            if (catching) catchSyscallEntry(tid, static_cast<long>(info.entry.nr), args);
         }
         return false;
     }
@@ -1674,6 +1730,7 @@ bool DebugSession::Impl::onSyscallStop(pid_t tid)
     if (it != threads.end()) it->second.inSyscall = false;
     if (info.arch != AUDIT_ARCH_X86_64) return true;
     if (stealth || unpackWatch) fixSyscallExit(tid);
+    if (timeActive) fixTimeExit(tid);
     if (catching) catchSyscallExit(tid);
     return true;
 }
@@ -1758,6 +1815,229 @@ void DebugSession::Impl::catchSyscallExit(pid_t tid)
     text += " = " + formatSyscallResult(r.rax) + " (thread " + std::to_string(tid) + ")";
     if (stop) sysStop = {std::string(T("Retour de l'appel système : ")) + text, nr, true};
     else stealthLog(std::string(T("Appel système : ")) + text);
+}
+
+// ---------------------------------------------------------------- temps caché
+
+namespace {
+
+// Horloges dont l'heure avance pendant que le programme est arrêté (les horloges de temps processeur, non).
+bool wallClock(uint64_t id)
+{
+    switch (static_cast<int32_t>(id)) {
+    case CLOCK_REALTIME: case CLOCK_MONOTONIC: case CLOCK_MONOTONIC_RAW: case CLOCK_REALTIME_COARSE:
+    case CLOCK_MONOTONIC_COARSE: case CLOCK_BOOTTIME: case CLOCK_REALTIME_ALARM: case CLOCK_BOOTTIME_ALARM: case CLOCK_TAI:
+        return true;
+    default: return false;
+    }
+}
+
+// { secondes, fraction } ± décalage en nanosecondes ; 'unit' : nanosecondes par unité de la fraction.
+void shiftTime(uint64_t v[2], int64_t deltaNs, int64_t unit)
+{
+    const __int128 total = static_cast<__int128>(static_cast<int64_t>(v[0])) * 1'000'000'000 +
+                           static_cast<int64_t>(v[1]) * unit + deltaNs;
+    int64_t sec = static_cast<int64_t>(total / 1'000'000'000), rem = static_cast<int64_t>(total % 1'000'000'000);
+    if (rem < 0) rem += 1'000'000'000, --sec;
+    v[0] = static_cast<uint64_t>(sec);
+    v[1] = static_cast<uint64_t>(rem / unit);
+}
+
+} // namespace
+
+// Au lancement, programme arrêté avant sa première instruction : le vDSO est retiré du vecteur auxiliaire (la
+// libc lit alors l'heure par de vrais appels système, que l'on peut corriger) et rdtsc est rendue fautive.
+void DebugSession::Impl::startTimeControl(pid_t tid)
+{
+    user_regs_struct r{};
+    if (::ptrace(PTRACE_GETREGS, tid, nullptr, &r) != 0 || r.cs != 0x33) return; // programmes 64 bits seulement
+    auto peek = [tid](uint64_t a, uint64_t& v) {
+        errno = 0;
+        const long x = ::ptrace(PTRACE_PEEKDATA, tid, reinterpret_cast<void*>(a), nullptr);
+        v = static_cast<uint64_t>(x);
+        return errno == 0;
+    };
+    // Pile initiale : argc, argv…, 0, envp…, 0, puis le vecteur auxiliaire (type, valeur).
+    uint64_t p = r.rsp, v = 0;
+    if (!peek(p, v) || v > 4096) return;
+    p += 8 * (v + 2);
+    for (int n = 0; n < 65536; ++n) {
+        if (!peek(p, v)) return;
+        p += 8;
+        if (!v) break;
+    }
+    bool hidden = false;
+    for (int n = 0; n < 256; ++n, p += 16) {
+        if (!peek(p, v) || v == 0 /* AT_NULL */) break;
+        if (v == 33 /* AT_SYSINFO_EHDR */)
+            hidden = ::ptrace(PTRACE_POKEDATA, tid, reinterpret_cast<void*>(p), reinterpret_cast<void*>(1L) /* AT_IGNORE */) == 0;
+    }
+    if (!hidden) {
+        stealthLog(T("Temps caché : vDSO introuvable dans le vecteur auxiliaire, les horloges ne seront pas corrigées."));
+        return;
+    }
+    // L'arrêt EXEC a lieu dans execve : un appel injecté là verrait son numéro écrasé par le résultat d'execve.
+    // On avance jusqu'à la sortie de l'appel (avant la première instruction du programme).
+    int st = 0;
+    if (::ptrace(PTRACE_SYSCALL, tid, nullptr, nullptr) == 0 && ::waitpid(tid, &st, __WALL) == tid && WIFSTOPPED(st) &&
+        WSTOPSIG(st) == (SIGTRAP | 0x80)) {
+        if (const uint64_t gadget = ptraceutil::findSyscallGadget(static_cast<uint32_t>(tid))) {
+            long pending = 0;
+            const auto res = ptraceutil::syscallOnStoppedThread(tid, gadget, SYS_prctl, {PR_SET_TSC, PR_TSC_SIGSEGV, 0, 0, 0, 0}, &pending);
+            tscActive = res && *res == 0;
+        }
+    }
+    // Fréquence du compteur, pour convertir le temps caché en tops.
+    const int64_t t0 = monoNs();
+    const uint64_t c0 = __rdtsc();
+    ::usleep(5000);
+    const int64_t t1 = monoNs();
+    tscPerNs = t1 > t0 ? static_cast<double>(__rdtsc() - c0) / static_cast<double>(t1 - t0) : 0;
+    hiddenNs = 0;
+    hideEndedAt = 0;
+    lastVirtual = 0;
+    lastTsc = 0;
+    timeActive = true;
+    hideFrom = monoNs(); // arrêté jusqu'à runToEntry()
+    stealthLog(tscActive ? T("Temps caché : horloges du programme corrigées (vDSO retiré), rdtsc émulée.")
+                         : T("Temps caché : horloges du programme corrigées (vDSO retiré) ; rdtsc n'a pas pu être interceptée."));
+}
+
+// Temps processeur consommé par un thread, en nanosecondes (-1 : inconnu).
+int64_t DebugSession::Impl::threadCpuNs(pid_t tid) const
+{
+    char path[64], buf[64] = {};
+    std::snprintf(path, sizeof path, "/proc/%u/task/%d/schedstat", pid, tid);
+    const int fd = ::open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    const ssize_t n = ::read(fd, buf, sizeof buf - 1);
+    ::close(fd);
+    return n > 0 ? static_cast<int64_t>(std::strtoll(buf, nullptr, 10)) : -1;
+}
+
+// Arrêt interne d'un thread (appel système suivi, rdtsc…) pendant que le programme tourne : ce qu'il coûte est
+// caché. Reparti en mode utilisateur, le thread ne peut pas dormir : le temps écoulé depuis qu'il n'a pas passé
+// sur le processeur est l'attente de cet arrêt.
+void DebugSession::Impl::noteStop(pid_t tid)
+{
+    if (!timeActive || hideFrom) return;
+    auto& t = threads[tid];
+    const int64_t now = monoNs();
+    if (t.userRun && t.cpuAt >= 0 && t.resumedAt >= hideEndedAt) {
+        const int64_t cpu = threadCpuNs(tid);
+        const int64_t wait = cpu >= 0 ? (now - t.resumedAt) - (cpu - t.cpuAt) : 0;
+        if (wait > 0) hiddenNs += wait;
+    }
+    t.userRun = false;
+    t.stopAt = now;
+}
+
+void DebugSession::Impl::noteResume(pid_t tid)
+{
+    if (!timeActive) return;
+    auto& t = threads[tid];
+    const int64_t stopAt = std::exchange(t.stopAt, 0);
+    t.userRun = false;
+    if (hideFrom) return; // période cachée en cours : tout y passe déjà
+    const int64_t now = monoNs();
+    if (stopAt && stopAt >= hideEndedAt) hiddenNs += now - stopAt;
+    t.resumedAt = now;
+    t.userRun = !t.inSyscall && !t.groupStop && !t.stepping;
+    t.cpuAt = t.userRun ? threadCpuNs(tid) : -1;
+}
+
+int64_t DebugSession::Impl::clockOffset()
+{
+    const int64_t now = monoNs();
+    int64_t off = timeOffset();
+    // Les arrêts de plusieurs threads peuvent se recouvrir : l'heure rendue ne recule jamais.
+    if (now - off < lastVirtual) off = now - lastVirtual;
+    else lastVirtual = now - off;
+    return off;
+}
+
+// Entrée d'un appel système qui attend jusqu'à une heure absolue, donnée dans le temps du programme : elle est
+// avancée du temps caché (le noyau compte en temps réel), puis remise à la sortie de l'appel.
+void DebugSession::Impl::fixTimeEntry(pid_t tid, long nr, const std::array<uint64_t, 6>& args)
+{
+    auto it = threads.find(tid);
+    if (it == threads.end()) return;
+    it->second.timeFixAddr = 0;
+    uint64_t at = 0;
+    switch (nr) {
+    case SYS_clock_nanosleep:
+        if ((args[1] & TIMER_ABSTIME) && wallClock(args[0])) at = args[2];
+        break;
+    case SYS_futex: {
+        const uint64_t op = args[1] & 0x7F;
+        if (op == 9 /* WAIT_BITSET */ || op == 6 /* LOCK_PI */ || op == 11 /* WAIT_REQUEUE_PI */ || op == 13 /* LOCK_PI2 */)
+            at = args[3];
+        break;
+    }
+    case SYS_timerfd_settime:
+    case SYS_timer_settime:
+        if ((args[1] & 1 /* …_ABSTIME */) && args[2]) at = args[2] + 16; // it_value, après it_interval
+        break;
+    case SYS_mq_timedsend:
+    case SYS_mq_timedreceive: at = args[4]; break;
+    default: break;
+    }
+    if (!at) return;
+    const int64_t off = timeOffset();
+    uint64_t v[2] = {};
+    if (!off || proc.readRaw(at, v, sizeof v) != sizeof v || (!v[0] && !v[1])) return;
+    it->second.timeFixOrig[0] = v[0];
+    it->second.timeFixOrig[1] = v[1];
+    shiftTime(v, off, 1);
+    if (proc.writeRaw(at, v, sizeof v)) it->second.timeFixAddr = at;
+}
+
+// Sortie d'un appel système : l'heure lue est ramenée dans le temps du programme.
+void DebugSession::Impl::fixTimeExit(pid_t tid)
+{
+    if (auto it = threads.find(tid); it != threads.end() && it->second.timeFixAddr)
+        proc.writeRaw(std::exchange(it->second.timeFixAddr, 0), it->second.timeFixOrig, sizeof it->second.timeFixOrig);
+    user_regs_struct r{};
+    if (::ptrace(PTRACE_GETREGS, tid, nullptr, &r) != 0) return;
+    const long long nr = static_cast<long long>(r.orig_rax), ret = static_cast<long long>(r.rax);
+    uint64_t v[2] = {};
+    if (nr == SYS_clock_gettime && ret == 0 && wallClock(r.rdi) && r.rsi) {
+        if (proc.readRaw(r.rsi, v, sizeof v) != sizeof v) return;
+        shiftTime(v, -clockOffset(), 1);
+        proc.writeRaw(r.rsi, v, sizeof v);
+    } else if (nr == SYS_gettimeofday && ret == 0 && r.rdi) {
+        if (proc.readRaw(r.rdi, v, sizeof v) != sizeof v) return;
+        shiftTime(v, -clockOffset(), 1000);
+        proc.writeRaw(r.rdi, v, sizeof v);
+    } else if (nr == SYS_time && ret > 0) {
+        const uint64_t now = static_cast<uint64_t>(ret - clockOffset() / 1'000'000'000);
+        if (r.rdi) proc.writeRaw(r.rdi, &now, sizeof now);
+        r.rax = now;
+        ::ptrace(PTRACE_SETREGS, tid, nullptr, &r);
+    }
+}
+
+// SIGSEGV sur rdtsc (0F 31) ou rdtscp (0F 01 F9), rendues fautives par startTimeControl() : le compteur est
+// rendu sans le temps caché, et l'instruction franchie.
+bool DebugSession::Impl::emulateTsc(pid_t tid)
+{
+    user_regs_struct r{};
+    if (::ptrace(PTRACE_GETREGS, tid, nullptr, &r) != 0) return false;
+    uint8_t b[3] = {};
+    const size_t got = proc.read(r.rip, b, sizeof b); // lecture masquée : sous un int3 aussi
+    const bool rdtsc = got >= 2 && b[0] == 0x0F && b[1] == 0x31;
+    const bool rdtscp = got == 3 && b[0] == 0x0F && b[1] == 0x01 && b[2] == 0xF9;
+    if (!rdtsc && !rdtscp) return false;
+    unsigned aux = 0;
+    const uint64_t real = rdtscp ? __rdtscp(&aux) : __rdtsc();
+    uint64_t v = real - static_cast<uint64_t>(static_cast<double>(timeOffset()) * tscPerNs);
+    if (v <= lastTsc) v = lastTsc + 1;
+    lastTsc = v;
+    r.rax = v & 0xFFFFFFFFu;
+    r.rdx = v >> 32;
+    if (rdtscp) r.rcx = aux;
+    r.rip += rdtscp ? 3 : 2;
+    return ::ptrace(PTRACE_SETREGS, tid, nullptr, &r) == 0;
 }
 
 void DebugSession::Impl::fixSyscallExit(pid_t tid)
@@ -2099,6 +2379,9 @@ bool DebugSession::Impl::platformLaunch(const std::string& path, const std::stri
     foreign.clear();
     foreignSig.clear();
     traceMeDone = false;
+    timeActive = false;
+    tscActive = false;
+    hideFrom = 0;
     const long opts = PTRACE_O_TRACECLONE | PTRACE_O_TRACEEXEC | PTRACE_O_TRACESYSGOOD |
                       (followForks ? PTRACE_O_TRACEFORK | PTRACE_O_TRACEVFORK : 0);
     if (::ptrace(PTRACE_SEIZE, c, nullptr, reinterpret_cast<void*>(opts)) != 0) {
@@ -2132,6 +2415,7 @@ bool DebugSession::Impl::platformLaunch(const std::string& path, const std::stri
             }
             assignSlots();
             isStopped = true; // arrêt silencieux : runToEntry() repart
+            if (hideTime && wine.empty()) startTimeControl(c);
             return true;
         }
         const long pass = (ev == 0 && sig != SIGSTOP && sig != SIGCONT && sig != SIGTRAP) ? sig : 0;
@@ -2152,7 +2436,14 @@ void DebugSession::Impl::platformDetach()
         swOrig.clear();
         swRefs.clear();
     }
+    // Temps caché : rdtsc redevient permise dans chaque thread, sinon le programme relâché mourrait dessus.
+    const uint64_t gadget = tscActive ? ptraceutil::findSyscallGadget(pid) : 0;
     for (auto& [tid, t] : threads) {
+        if (gadget && t.stopped) {
+            long pending = 0;
+            ptraceutil::syscallOnStoppedThread(tid, gadget, SYS_prctl, {PR_SET_TSC, PR_TSC_ENABLE, 0, 0, 0, 0}, &pending);
+            if (pending && !t.pendingSig) t.pendingSig = static_cast<int>(pending);
+        }
         ::ptrace(PTRACE_POKEUSER, tid, drAddr(7), nullptr);
         clearDr6(tid);
         if (t.reinsertAt) t.reinsertAt = 0;
@@ -2208,6 +2499,17 @@ void DebugSession::Impl::onStoppedWhileStopping(pid_t tid, int st)
     }
     if (ev != 0) return; // événement : pas de signal
     if (sig != SIGTRAP) {
+        if (sig == SIGSEGV && tscActive && emulateTsc(tid)) {
+            if (t.stepping) { // le pas portait sur rdtsc : il est fait
+                if (t.reinsertAt) {
+                    dropSw(t.reinsertAt);
+                    t.reinsertAt = 0;
+                }
+                t.pendingStep = true;
+                t.stepping = false;
+            }
+            return;
+        }
         t.pendingSig = sig;
         return;
     }
@@ -2332,6 +2634,7 @@ void DebugSession::Impl::stepOverSoftware(pid_t tid)
             continue;
         }
         if (ev == 0 && sig == SIGTRAP) break; // pas fait
+        if (ev == 0 && sig == SIGSEGV && tscActive && emulateTsc(tid)) break; // rdtsc émulée : pas fait
         if (ev == 0 && sig != SIGTRAP) t.pendingSig = sig;
     }
     clearDr6(tid);
@@ -2344,6 +2647,7 @@ void DebugSession::Impl::continueThread(uint32_t utid)
     auto it = threads.find(tid);
     if (it == threads.end()) return;
     auto& t = it->second;
+    noteResume(tid);
     if (t.stepping) {
         ::ptrace(PTRACE_SINGLESTEP, tid, nullptr, reinterpret_cast<void*>(static_cast<long>(t.pendingSig)));
     } else if (t.groupStop) {
@@ -2399,11 +2703,14 @@ void DebugSession::Impl::resumeAll(uint32_t except)
 void DebugSession::Impl::silentStop()
 {
     silentWasStopped = isStopped;
+    silentHid = !silentWasStopped && timeActive && !hideFrom;
+    if (silentHid) hideBegin();
     if (!silentWasStopped) stopAll();
 }
 
 void DebugSession::Impl::silentResume()
 {
+    if (std::exchange(silentHid, false)) hideEnd();
     if (!silentWasStopped) resumeAll(0);
 }
 
@@ -2420,6 +2727,7 @@ void DebugSession::Impl::issueStep(uint32_t utid, bool overCalls)
     ::ptrace(PTRACE_GETREGS, tid, nullptr, &r);
     auto ins = disassembleOne(proc, r.rip); // lecture masquée : l'instruction réelle
     lastWasRet = ins && ins->isRet;
+    if (hideFrom) --hiddenNs; // temps caché : chaque pas compte pour 1 ns, une horloge figée se remarquerait
     const uint64_t until = std::exchange(runUntil, 0);
     if (until || (overCalls && ins && ins->isCall)) {
         // Par-dessus l'appel : point d'arrêt temporaire après le call (ou à l'adresse demandée), pour ce thread.
@@ -2551,6 +2859,7 @@ bool DebugSession::Impl::pollEvent()
     if (!WIFSTOPPED(st)) return true;
     auto& t = threads[w];
     t.stopped = true;
+    noteStop(w);
     const int sig = WSTOPSIG(st), ev = st >> 16;
     if (ev == PTRACE_EVENT_CLONE) {
         unsigned long nt = 0;
@@ -2619,6 +2928,25 @@ bool DebugSession::Impl::pollEvent()
     }
     if (sig == SIGTRAP) {
         handleTrap(w);
+        return true;
+    }
+    if (sig == SIGSEGV && tscActive && emulateTsc(w)) {
+        // rdtsc émulée ; si un pas portait dessus, il est fait.
+        if (threads[w].stepping) {
+            auto& st2 = threads[w];
+            st2.stepping = false;
+            if (st2.reinsertAt) {
+                dropSw(st2.reinsertAt);
+                st2.reinsertAt = 0;
+            }
+            if (mode != Mode::None && static_cast<uint32_t>(w) == stepTid) {
+                user_regs_struct r{};
+                ::ptrace(PTRACE_GETREGS, w, nullptr, &r);
+                stepped(static_cast<uint32_t>(w), toRegs(r));
+                return true;
+            }
+        }
+        continueThread(static_cast<uint32_t>(w));
         return true;
     }
     t.pendingSig = sig; // signal du programme : transmis à la reprise

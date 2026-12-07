@@ -117,6 +117,10 @@ public:
     // Mode furtif du débogueur (DebugSession::setStealth), enregistré dans les préférences.
     bool stealth() const;
     void setStealth(bool on);
+    // Temps caché (DebugSession::setHideTime), enregistré dans les préférences ; pris en compte au prochain
+    // lancement d'un programme.
+    bool hideTime() const;
+    void setHideTime(bool on);
     // Appels système surveillés (DebugSession::setSyscallCatches) ; gardés d'une session de débogage à l'autre
     // tant que la fenêtre est ouverte.
     const std::vector<cm::SyscallCatch>& syscallCatches() const { return syscallCatches_; }

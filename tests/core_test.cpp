@@ -1147,8 +1147,97 @@ int main(int argc, char** argv)
             }
         }
 
-        std::cout << "  -- programme compressé (UPX) : image en mémoire, point d'entrée d'origine, dump ELF\n";
+        std::cout << "  -- temps caché (vDSO retiré, horloges corrigées, rdtsc émulée)\n";
         if (argc < 4) {
+            std::cout << "  SAUTÉ : chemin de timeprobe absent\n";
+        } else {
+            struct Probe {
+                long long vdso = -1, loopUs = -1, loopTsc = -1, threadTsc = -1, sleepUs = -1, waitUs = -1, untilUs = -1;
+                long long traceMs = 0; // durée réelle de la trace de la boucle
+                bool hidden = false;   // DebugSession::timeHidden()
+            };
+            // Lance la sonde ; 'traced' : la boucle chronométrée est exécutée pas à pas (de SIGUSR1 à SIGUSR2).
+            auto probe = [&](bool hide, bool traced) -> Probe {
+                Probe pr;
+                const std::string out = "/tmp/dollydbg_timeprobe_" + std::to_string(getpid()) + ".txt";
+                ::unlink(out.c_str());
+                ::setenv("TIMEPROBE_OUT", out.c_str(), 1);
+                if (traced) ::setenv("TIMEPROBE_SIGNAL", "1", 1);
+                else ::unsetenv("TIMEPROBE_SIGNAL");
+                std::mutex m;
+                std::condition_variable cv;
+                std::vector<StopEvent> sev;
+                Process sp;
+                DebugSession sd(sp);
+                sd.setListener([&](const StopEvent& ev) {
+                    std::lock_guard lock(m);
+                    sev.push_back(ev);
+                    cv.notify_all();
+                });
+                sd.setHideTime(hide);
+                sd.setSignalPolicy(SIGUSR1, {true, false});
+                sd.setSignalPolicy(SIGUSR2, {true, false});
+                std::string serr;
+                const uint32_t spid = sd.launch(argv[3], {}, &serr);
+                CHECK(spid != 0);
+                if (!spid) return pr;
+                CHECK(sp.open(spid));
+                pr.hidden = sd.timeHidden();
+                auto waitFor = [&](StopReason r, int seconds = 20) {
+                    std::unique_lock lock(m);
+                    const bool ok = cv.wait_for(lock, std::chrono::seconds(seconds), [&] { return !sev.empty(); });
+                    const bool match = ok && sev.front().reason == r;
+                    if (ok) sev.erase(sev.begin());
+                    return match;
+                };
+                sd.runToEntry();
+                CHECK(waitFor(StopReason::Step));
+                sd.resume();
+                if (traced) {
+                    CHECK(waitFor(StopReason::Signal));
+                    std::this_thread::sleep_for(std::chrono::milliseconds(300)); // un arrêt, comme devant un point d'arrêt
+                    const auto t0 = std::chrono::steady_clock::now();
+                    sd.trace(5'000'000, true); // sans entrer dans les appels (Clock::now, raise)
+                    CHECK(waitFor(StopReason::Signal, 60)); // SIGUSR2, après la boucle : la trace s'arrête
+                    pr.traceMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+                    sd.resume();
+                }
+                const bool exited = waitFor(StopReason::Exited);
+                CHECK(exited);
+                if (!exited) {
+                    sd.detach();
+                    ::kill(static_cast<pid_t>(spid), SIGKILL);
+                }
+                int st = 0;
+                ::waitpid(static_cast<pid_t>(spid), &st, exited ? WNOHANG : 0);
+                std::ifstream f(out);
+                std::string line;
+                std::getline(f, line);
+                ::unlink(out.c_str());
+                std::sscanf(line.c_str(), "vdso=%lld loop_us=%lld loop_tsc=%lld thread_tsc=%lld sleep_us=%lld wait_us=%lld until_us=%lld",
+                            &pr.vdso, &pr.loopUs, &pr.loopTsc, &pr.threadTsc, &pr.sleepUs, &pr.waitUs, &pr.untilUs);
+                std::cout << "     " << (hide ? "caché" : "normal") << (traced ? ", tracé (" + std::to_string(pr.traceMs) + " ms réelles)" : "")
+                          << " : " << line << "\n";
+                return pr;
+            };
+            auto about50ms = [](long long us) { return us >= 45'000 && us < 150'000; };
+            const Probe plain = probe(false, false);
+            CHECK(!plain.hidden && plain.vdso == 1 && plain.loopUs >= 0 && about50ms(plain.sleepUs));
+            // Sans trace : le programme ne voit pas le coût des arrêts internes, et ses attentes durent ce qu'elles doivent.
+            const Probe free = probe(true, false);
+            CHECK(free.hidden && free.vdso == 0);
+            CHECK(free.loopUs >= 0 && free.loopUs < 5'000 && free.loopTsc > 0 && free.loopTsc < 20'000'000 && free.threadTsc < 1'000'000);
+            CHECK(about50ms(free.sleepUs) && about50ms(free.waitUs) && about50ms(free.untilUs));
+            // Boucle tracée pas à pas : visible sans le temps caché, invisible avec.
+            const Probe slow = probe(false, true);
+            CHECK(slow.traceMs > 100 && slow.loopUs > slow.traceMs * 500);
+            const Probe traced = probe(true, true);
+            CHECK(traced.hidden && traced.traceMs > 100 && traced.loopUs >= 0 && traced.loopUs < 5'000 && traced.loopTsc < 20'000'000);
+            CHECK(about50ms(traced.sleepUs) && about50ms(traced.waitUs) && about50ms(traced.untilUs));
+        }
+
+        std::cout << "  -- programme compressé (UPX) : image en mémoire, point d'entrée d'origine, dump ELF\n";
+        if (argc < 5) {
             std::cout << "  SAUTÉ : testgame.upx absent (upx non installé)\n";
         } else {
             std::mutex m;
@@ -1169,7 +1258,7 @@ int main(int argc, char** argv)
                 return ev;
             };
             std::string uerr;
-            const uint32_t upid = ud.launch(argv[3], {}, &uerr);
+            const uint32_t upid = ud.launch(argv[4], {}, &uerr);
             CHECK(upid != 0);
             if (upid) {
                 CHECK(up.open(upid));

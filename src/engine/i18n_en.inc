@@ -1476,3 +1476,10 @@
 {"appel système inconnu : %s", "unknown system call: %s"},
 {"            dbg.catchSyscall(nom | numéro | \"*\"[, arrêter]), dbg.uncatchSyscall([nom]), dbg.syscallCatches()", "            dbg.catchSyscall(name | number | \"*\"[, stop]), dbg.uncatchSyscall([name]), dbg.syscallCatches()"},
 {"            dbg.onSyscall(function(appel, regs) … return true pour continuer end) ; appel : {name, nr, exit, text, thread}", "            dbg.onSyscall(function(call, regs) … return true to continue end); call: {name, nr, exit, text, thread}"},
+// ---- temps caché
+{"Cacher le temps passé à l'arrêt", "Hide time spent stopped"},
+{"Au prochain lancement d'un programme : le temps passé à l'arrêt, en pas à pas et en trace est retranché de ses horloges (clock_gettime, rdtsc). Ses appels à l'horloge sont plus lents.", "From the next program launch: time spent stopped, stepping and tracing is subtracted from its clocks (clock_gettime, rdtsc). Its clock calls get slower."},
+{"            dbg.hideTime([actif]) → état : au prochain lancement, horloges et rdtsc sans le temps passé à l'arrêt", "            dbg.hideTime([on]) → state: from the next launch, clocks and rdtsc exclude time spent stopped"},
+{"Temps caché : vDSO introuvable dans le vecteur auxiliaire, les horloges ne seront pas corrigées.", "Hidden time: vDSO not found in the auxiliary vector, clocks will not be corrected."},
+{"Temps caché : horloges du programme corrigées (vDSO retiré), rdtsc émulée.", "Hidden time: program clocks corrected (vDSO removed), rdtsc emulated."},
+{"Temps caché : horloges du programme corrigées (vDSO retiré) ; rdtsc n'a pas pu être interceptée.", "Hidden time: program clocks corrected (vDSO removed); rdtsc could not be intercepted."},

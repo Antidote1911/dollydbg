@@ -124,6 +124,7 @@ DebugSession* Workspace::debugger()
         });
         applySignalPolicies();
         debugger_->setStealth(stealth());
+        debugger_->setHideTime(hideTime());
         debugger_->setSyscallCatches(syscallCatches_);
     }
     return debugger_.get();
@@ -443,6 +444,14 @@ void Workspace::setStealth(bool on)
 {
     QSettings().setValue(QStringLiteral("debugger/stealth"), on);
     if (debugger_) debugger_->setStealth(on);
+}
+
+bool Workspace::hideTime() const { return QSettings().value(QStringLiteral("debugger/hideTime"), false).toBool(); }
+
+void Workspace::setHideTime(bool on)
+{
+    QSettings().setValue(QStringLiteral("debugger/hideTime"), on);
+    if (debugger_) debugger_->setHideTime(on);
 }
 
 void Workspace::setSyscallCatches(std::vector<SyscallCatch> catches)

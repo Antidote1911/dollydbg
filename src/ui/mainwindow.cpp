@@ -296,6 +296,13 @@ void MainWindow::createActions()
     stealth->setStatusTip(tr("Mode furtif : ptrace(PTRACE_TRACEME) réussit et TracerPid vaut 0 pour le programme débogué."));
     stealth->setToolTip(stealth->statusTip());
     connect(stealth, &QAction::toggled, this, [this](bool on) { ws_->setStealth(on); });
+    auto* hideTime = dbgMenu->addAction(tr("Cacher le temps passé à l'arrêt"));
+    hideTime->setCheckable(true);
+    hideTime->setChecked(ws_->hideTime());
+    hideTime->setStatusTip(tr("Au prochain lancement d'un programme : le temps passé à l'arrêt, en pas à pas et en trace est retranché "
+                              "de ses horloges (clock_gettime, rdtsc). Ses appels à l'horloge sont plus lents."));
+    hideTime->setToolTip(hideTime->statusTip());
+    connect(hideTime, &QAction::toggled, this, [this](bool on) { ws_->setHideTime(on); });
     auto* sysAct = dbgMenu->addAction(tr("Appels système…"));
     sysAct->setStatusTip(tr("Arrêter le programme ou écrire au journal quand il fait certains appels système (open, ptrace, mprotect…)."));
     sysAct->setToolTip(sysAct->statusTip());

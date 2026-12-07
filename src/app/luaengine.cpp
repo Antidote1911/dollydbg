@@ -351,6 +351,13 @@ int l_dbgStealth(lua_State* L)
     lua_pushboolean(L, ws(L).stealth());
     return 1;
 }
+// dbg.hideTime([actif]) → état : temps caché au prochain lancement (horloges et rdtsc sans le temps d'arrêt).
+int l_dbgHideTime(lua_State* L)
+{
+    if (!lua_isnoneornil(L, 1)) ws(L).setHideTime(lua_toboolean(L, 1));
+    lua_pushboolean(L, ws(L).hideTime());
+    return 1;
+}
 // dbg.catchSyscall(nom | numéro | "*"[, arrêter = true]) : surveille un appel système (ou tous) ; arrêt à
 // l'entrée et à la sortie de l'appel, ou simple ligne au journal si 'arrêter' est faux.
 int l_dbgCatchSyscall(lua_State* L)
@@ -677,6 +684,7 @@ int l_help(lua_State* L)
         "            dbg.trace(n[, sansEntrer[, dansLeModule]]) puis dbg.traceLog([premier[, nombre]]) → {{address, text, regs, mem}…}",
         "            dbg.traceSlice(i[, {backward, address, size, addresses}]) → indices des instructions qui dépendent de l'entrée i",
         "            dbg.stealth([actif]) → état : cache le débogueur (ptrace(TRACEME), TracerPid)",
+        "            dbg.hideTime([actif]) → état : au prochain lancement, horloges et rdtsc sans le temps passé à l'arrêt",
         "            dbg.runToUnpacked() : jusqu'au point d'entrée du programme décompressé en mémoire (UPX…)",
         "            dbg.catchSyscall(nom | numéro | \"*\"[, arrêter]), dbg.uncatchSyscall([nom]), dbg.syscallCatches()",
         "            dbg.onSyscall(function(appel, regs) … return true pour continuer end) ; appel : {name, nr, exit, text, thread}",
@@ -893,6 +901,7 @@ void LuaEngine::open()
         {"stepOut", l_dbgStepOut},
         {"detach", l_dbgDetach},
         {"stealth", l_dbgStealth},
+        {"hideTime", l_dbgHideTime},
         {"runToUnpacked", l_dbgRunToUnpacked},
         {"stopped", l_dbgStopped},
         {"breakpoint", l_dbgBreakpoint},
