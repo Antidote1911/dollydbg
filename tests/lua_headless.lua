@@ -17,6 +17,8 @@ dbg.onStop(function(ev)
     if not ai.tool("disassemble", {address = "main", count = 3}):find("push") then quit(5) end
     if not ai.tool("debug_state"):find("main") then quit(6) end
     if not ai.tool("disassemble", {address = "nulle_part"}):find("^error") then quit(7) end
+    -- decode_bytes : XOR glissant (clé 0x5a, pas 7) sur les immédiats de dollytest02 → « x0r_1s_w34k_42 ».
+    if not ai.tool("decode_bytes", {bytes = "q:fcdb0e47301a5122 d:f8cbada1 w:879a", key = "5a", key_step = 7}):find('"x0r_1s_w34k_42"') then quit(13) end
     if not ai.tool("trace_summary"):find("^error") then quit(8) end -- pas encore de trace
     print("outils de l'assistant : ok")
     dbg.trace(12, true) -- courte : main écrit g_world (surveillée ensuite) vers sa 27e instruction

@@ -116,6 +116,7 @@ QString Assistant::context() const
         "understand and debug the program that is open. Use the tools to look at the program instead of guessing: "
         "disassemble before explaining code, read memory before stating a value. Addresses are hexadecimal. "
         "To find where the program checks or uses something, look for the texts it shows (list_strings; they may be in another language than the question, so list them all when a filter finds nothing), then xrefs on a string to reach the code that uses it. In a program with a window, the interesting code is usually in a callback function, not in main or _start: keep following calls and references until you have read the code that does the work. "
+        "When the expected value is not stored in clear but built from constants (XOR/add loop over immediate bytes), do not try to compute it in your head: pass the stored bytes to decode_bytes and read the result. Give the immediates in memory order with size tags (q:/d:/w:/b:). "
         "Only when the question is about the recorded trace, start from trace_summary and answer from what it shows as a whole (functions executed, memory written and its values), not from the first lines of the trace. Be concise and concrete; quote the addresses you rely on. If the tools do not show something, say that you "
         "do not know. You cannot modify the program. Answer in the language of the user's question.\n\nCurrent state:\n");
     Process& proc = ws_.process();
@@ -295,7 +296,44 @@ QJsonArray Assistant::toolSchemas()
              "Data-flow slice of the recorded trace from the line 'index': with direction 'backward', the earlier instructions that produced the values it reads (where does this value come from); with 'forward', the later instructions that depend on what it writes (what is this value used for).",
              {{"index", param("integer", "Line index in the trace.")}, {"direction", param("string", "'backward' (default) or 'forward'.")}}, {"index"}),
         tool("known_constants", "Constants of known algorithms found in the code and data (CRC32, FNV-1a, AES, SHA-256, MD5…), with their address.", {}),
+        tool("decode_bytes",
+             "Transform a byte sequence and show the result as text, to undo a simple obfuscation (rolling XOR, Caesar add/sub) without running the program. Many crackmes store the expected password XORed and decode it only at compare time; give the stored bytes here and read the plaintext. You cannot compute this by hand reliably — always use this tool.",
+             {{"bytes", param("string", "The bytes to transform. Either raw hex (\"22511a30470edbfc\"), or little-endian immediates assembled in order with size tags: \"q:fcdb0e47301a5122 d:f8cbada1 w:879a b:41\" (q=8 bytes, d=4, w=2, b=1) — the order you give them is the memory order.")},
+              {"operation", param("string", "How each byte is combined with the key: \"xor\" (default), \"add\" or \"sub\" (byte minus key).")},
+              {"key", param("string", "Key for the first byte, hex (e.g. 5a). Default 0.")},
+              {"key_step", param("integer", "Amount added to the key after each byte (rolling key). Default 0 (same key for every byte).")}},
+             {"bytes"}),
     };
+}
+
+// Octets d'une description « 22511a30 » (hexadécimal brut) ou « q:… d:… w:… b:… » (immédiats petit-boutistes,
+// assemblés dans l'ordre donné). Renvoie faux et remplit 'error' si la description est invalide.
+static bool parseBytes(const QString& spec, std::vector<uint8_t>& out, QString& error)
+{
+    const QString s = spec.trimmed();
+    if (s.contains(QLatin1Char(':'))) {
+        for (const QString& token : s.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts)) {
+            const QString tag = token.section(QLatin1Char(':'), 0, 0).toLower();
+            bool ok = false;
+            const uint64_t value = token.section(QLatin1Char(':'), 1).toULongLong(&ok, 16);
+            const int size = tag == QLatin1String("q") ? 8 : tag == QLatin1String("d") ? 4 : tag == QLatin1String("w") ? 2 : tag == QLatin1String("b") ? 1 : 0;
+            if (!ok || !size) {
+                error = QStringLiteral("error: bad token '%1' (use q:/d:/w:/b: then a hex value)").arg(token);
+                return false;
+            }
+            for (int i = 0; i < size; ++i) out.push_back(static_cast<uint8_t>(value >> (8 * i)));
+        }
+        return true;
+    }
+    QString hex = s;
+    hex.remove(QRegularExpression(QStringLiteral("0[xX]")));            // préfixes 0x
+    hex.remove(QRegularExpression(QStringLiteral("[^0-9a-fA-F]")));     // espaces, virgules…
+    if (hex.size() % 2) {
+        error = QStringLiteral("error: hex has an odd number of digits");
+        return false;
+    }
+    for (int i = 0; i < hex.size(); i += 2) out.push_back(static_cast<uint8_t>(hex.mid(i, 2).toUInt(nullptr, 16)));
+    return true;
 }
 
 QString Assistant::callTool(const QString& name, const QJsonObject& args) const
@@ -500,6 +538,30 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
             }
             out << QStringLiteral("%1  %2 %3").arg(hex(*a + i), hexPart.leftJustified(48), ascii);
         }
+        return finish();
+    }
+    if (name == QLatin1String("decode_bytes")) {
+        std::vector<uint8_t> bytes;
+        if (!parseBytes(args.value("bytes").toString(), bytes, error)) return error;
+        if (bytes.empty()) return QStringLiteral("error: no bytes given");
+        if (bytes.size() > 4096) bytes.resize(4096);
+        const QString op = args.value("operation").toString(QStringLiteral("xor")).toLower();
+        if (op != QLatin1String("xor") && op != QLatin1String("add") && op != QLatin1String("sub"))
+            return QStringLiteral("error: operation must be xor, add or sub");
+        bool ok = true;
+        int key = static_cast<int>(args.value("key").toString(QStringLiteral("0")).toUInt(&ok, 16));
+        if (!ok) return QStringLiteral("error: key must be hexadecimal");
+        const int step = args.value("key_step").toInt(0);
+        QString text, outHex;
+        for (size_t i = 0; i < bytes.size(); ++i) {
+            const uint8_t k = static_cast<uint8_t>(key + static_cast<int>(i) * step);
+            const uint8_t r = op == QLatin1String("xor") ? bytes[i] ^ k : op == QLatin1String("add") ? bytes[i] + k : bytes[i] - k;
+            text += r >= 0x20 && r < 0x7F ? QChar(r) : QChar(U'·');
+            outHex += QStringLiteral("%1 ").arg(r, 2, 16, QLatin1Char('0')).toUpper();
+        }
+        out << QStringLiteral("input : %1 byte(s)").arg(bytes.size());
+        out << QStringLiteral("result: \"%1\"").arg(text);
+        out << QStringLiteral("hex   : %1").arg(outHex.trimmed());
         return finish();
     }
     if (name.startsWith(QLatin1String("trace_"))) {
