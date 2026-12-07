@@ -1,12 +1,5 @@
-# Lance le scénario Lua sans interface. L'adresse de g_world vient de la table des symboles de testgame.
-execute_process(COMMAND nm ${TESTGAME} OUTPUT_VARIABLE symbols)
-string(REGEX MATCH "([0-9a-fA-F]+) [BbDd] g_world" found "${symbols}")
-if(NOT found)
-    message(FATAL_ERROR "g_world introuvable dans ${TESTGAME}")
-endif()
-string(REGEX REPLACE "^0+" "" offset "${CMAKE_MATCH_1}")
+# Lance le scénario Lua sans interface.
 set(ENV{TESTGAME} ${TESTGAME})
-set(ENV{G_WORLD} ${offset})
 set(ENV{QT_QPA_PLATFORMTHEME} none)
 execute_process(COMMAND ${DOLLYDBG} --headless --no-plugins --script ${SCRIPT} RESULT_VARIABLE code TIMEOUT 50)
 if(NOT code EQUAL 0)

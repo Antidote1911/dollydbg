@@ -588,6 +588,9 @@ int main(int argc, char** argv)
     std::cout << "== Analyse statique du module\n";
     if (disassemblerAvailable()) {
         SymbolTable syms(proc);
+        // Variable globale désignée par son nom : dans les données du module, pas dans son code.
+        const auto gWorld = syms.addressOf("g_world");
+        CHECK(gWorld && *gWorld > mod->base && *gWorld < mod->end() && syms.addressOf("main") && *gWorld != *syms.addressOf("main"));
         auto an = analyzeModule(proc, &syms, *mod);
         CHECK(an && an->instructions > 100 && !an->functions.empty());
         auto wi = disassembleOne(proc, writer);

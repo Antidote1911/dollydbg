@@ -1,7 +1,7 @@
 -- DollyDbg - scénario de test sans interface (dollydbg --headless --script) : lancement, point d'arrêt, surveillance
 -- de données, fin du programme. $TESTGAME : chemin de testgame. Code de retour 0 si les quatre arrêts attendus ont lieu.
 local stage = 0
-local G_WORLD = "testgame+" .. os.getenv("G_WORLD") -- adresse de la variable g_world dans le module
+local G_WORLD = "g_world" -- variable globale de testgame, désignée par son nom
 dbg.onStop(function(ev)
   stage = stage + 1
   print("arrêt " .. stage .. " : " .. ev.reason .. " en " .. describe(ev.address))

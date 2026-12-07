@@ -467,6 +467,7 @@ struct SymbolTable::Module {
         mutable std::string name, shortName; // décodés à la demande
     };
     std::vector<Sym> syms;                     // triés par adresse
+    std::vector<Sym> vars;                     // variables (symboles de données) : résolues par leur nom seulement
     std::map<uint64_t, std::string> imports;   // emplacement GOT / IAT → fonction
 };
 
@@ -588,6 +589,8 @@ void loadElf(const ReadFileBytes& read, uint64_t fileSize, SymbolTable::Module* 
             const int type = info & 0xF;
             if (module && keepFuncs && (type == 2 || type == 10) && shndx != 0 && value && !name.empty())
                 module->syms.push_back({toAddr(value), size, name, {}, {}});
+            if (module && keepFuncs && type == 1 /* STT_OBJECT */ && shndx != 0 && value && !name.empty())
+                module->vars.push_back({toAddr(value), size, name, {}, {}});
             if (fileSymbols && shndx && shndx < secs.size() && size && !name.empty() &&
                 (type == 0 || type == 1 || type == 2 || type == 10)) {
                 const Sec& section = secs[shndx];
@@ -877,6 +880,15 @@ std::optional<uint64_t> SymbolTable::addressOf(std::string_view name)
             }
             if (s.name == name || s.shortName == name) return s.start;
             if (!loose && (lower(s.shortName) == low || lower(last(s.shortName)) == low)) loose = s.start;
+        }
+        // Variables globales (g_world, Game::instance) : après les fonctions du même module.
+        for (const auto& s : m->vars) {
+            if (s.raw == name) return s.start;
+            if (s.name.empty()) {
+                s.name = demangle(s.raw);
+                s.shortName = shortSymbolName(s.name);
+            }
+            if (s.name == name || s.shortName == name) return s.start;
         }
         // Une correspondance approchée dans le programme principal passe avant les bibliothèques.
         if (loose) return loose;

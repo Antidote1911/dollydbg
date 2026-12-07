@@ -236,7 +236,9 @@ suit. Classé par ordre d'utilité.
       "rw"]])` / `dbg.unwatch(a)` (points d'arrêt sur les données), `dbg.onStop(function(ev) … end)` pour tout
       arrêt et la fin du programme, `quit([code])`. Option `--headless` : fenêtre hors écran, `print()` et le
       journal sur la sortie standard. Test : `tests/lua_headless.lua` (CTest `lua_headless`).
-- [ ] **Lua, suite** : noms de variables globales (`g_world`) dans les expressions, politique des signaux
+- [x] **Variables globales par leur nom** (`g_world`, symboles de données ELF) dans les expressions : « Aller
+      à », points d'arrêt, `dbg.watch("g_world", 8)`.
+- [ ] **Lua, suite** : politique des signaux
       (`dbg.signal`), saisie dans le programme lancé (arguments, entrée standard), `--headless` sans toucher aux
       préférences de l'utilisateur (historique du journal).
 
