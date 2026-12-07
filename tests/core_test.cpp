@@ -939,6 +939,60 @@ int main(int argc, char** argv)
                           << logs.size() << " corrections)\n";
                 return line;
             };
+            // Trace limitée au module : de main à son ret, les appels à la libc sont franchis d'un coup.
+            {
+                std::mutex m;
+                std::condition_variable cv;
+                std::vector<StopEvent> tev;
+                Process tp;
+                DebugSession td(tp);
+                td.setListener([&](const StopEvent& ev) {
+                    std::lock_guard lock(m);
+                    tev.push_back(ev);
+                    cv.notify_all();
+                });
+                auto next = [&]() -> std::optional<StopEvent> {
+                    std::unique_lock lock(m);
+                    if (!cv.wait_for(lock, std::chrono::seconds(20), [&] { return !tev.empty(); })) return std::nullopt;
+                    StopEvent ev = tev.front();
+                    tev.erase(tev.begin());
+                    return ev;
+                };
+                ::unsetenv("STEALTHPROBE_SIGNAL");
+                ::setenv("STEALTHPROBE_OUT", "/dev/null", 1);
+                std::string terr;
+                const uint32_t tpid = td.launch(argv[2], {}, &terr);
+                CHECK(tpid != 0 && tp.open(tpid));
+                td.runToEntry();
+                CHECK(next().has_value());
+                SymbolTable tsyms(tp);
+                const auto mainAt = tsyms.addressOf("main");
+                const auto mod = tp.mainModule();
+                CHECK(mainAt && mod);
+                if (mainAt && mod) {
+                    CHECK(td.addBreakpoint(*mainAt, WatchKind::Execute, 1, false, &terr) != 0);
+                    td.resume();
+                    auto hit = next();
+                    CHECK(hit && hit->reason == StopReason::Breakpoint);
+                    td.trace(1'000'000, false, mod->base, mod->end());
+                    auto done = next();
+                    CHECK(done && done->reason == StopReason::Trace && !done->message.empty()); // sortie du module par le ret de main
+                    const auto tlog = td.traceLog();
+                    bool inside = !tlog.empty();
+                    for (const TraceEntry& e : tlog) inside = inside && e.address >= mod->base && e.address < mod->end();
+                    CHECK(inside && tlog.size() > 20 && tlog.size() < 5000 && tlog.back().length == 1 && tlog.back().bytes[0] == 0xC3);
+                    std::cout << "     trace dans le module : " << tlog.size() << " instructions, aucune hors de " << mod->name << "\n";
+                    td.resume();
+                    auto end = next();
+                    CHECK(end && end->reason == StopReason::Exited);
+                    if (!end || end->reason != StopReason::Exited) {
+                        td.detach();
+                        ::kill(static_cast<pid_t>(tpid), SIGKILL);
+                    }
+                }
+                int st = 0;
+                ::waitpid(static_cast<pid_t>(tpid), &st, 0);
+            }
             const std::string ppid = " ppid=" + std::to_string(getpid());
             const std::string seen = probe(false, false); // débogueur visible : TracerPid est le fil qui trace
             CHECK(seen.find("tracerpid=") == 0 && seen.find("tracerpid=0 ") != 0 && seen.find(" traceme=-1 traceme2=-1") != std::string::npos);

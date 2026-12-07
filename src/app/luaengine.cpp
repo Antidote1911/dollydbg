@@ -409,7 +409,11 @@ int l_dbgRegisters(lua_State* L)
 int l_dbgTrace(lua_State* L)
 {
     if (!ws(L).attached() || !ws(L).stopped()) return luaL_error(L, T("le programme doit être arrêté par le débogueur"));
-    ws(L).debugger()->trace(static_cast<int>(luaL_checkinteger(L, 1)), lua_toboolean(L, 2));
+    // Troisième argument vrai : la trace reste dans le module de l'instruction courante.
+    std::optional<ModuleInfo> mod;
+    if (lua_toboolean(L, 3))
+        if (auto r = ws(L).debugger()->registers(ws(L).debugger()->currentThread())) mod = ws(L).process().moduleAt(r->rip);
+    ws(L).debugger()->trace(static_cast<int>(luaL_checkinteger(L, 1)), lua_toboolean(L, 2), mod ? mod->base : 0, mod ? mod->end() : 0);
     return 0;
 }
 
@@ -583,7 +587,7 @@ int l_help(lua_State* L)
         "Débogueur   dbg.pause(), dbg.continue(), dbg.step(), dbg.stepOver(), dbg.stepOut(), dbg.detach()",
         "            dbg.breakpoint(a[, matériel]), dbg.removeBreakpoint(a), dbg.stopped(), dbg.registers()",
         "            dbg.setRegister(nom, valeur), dbg.onBreak(function(regs) … return true pour continuer end)",
-        "            dbg.trace(n[, sansEntrer]) puis dbg.traceLog([premier[, nombre]]) → {{address, text, regs, mem}…}",
+        "            dbg.trace(n[, sansEntrer[, dansLeModule]]) puis dbg.traceLog([premier[, nombre]]) → {{address, text, regs, mem}…}",
         "            dbg.stealth([actif]) → état : cache le débogueur (ptrace(TRACEME), TracerPid)",
         "            dbg.runToUnpacked() : jusqu'au point d'entrée du programme décompressé en mémoire (UPX…)",
         "Analyse     functions([a]), xrefs(a), fieldUses(décalage[, a])",

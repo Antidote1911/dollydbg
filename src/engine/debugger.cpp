@@ -236,6 +236,8 @@ struct DebugSession::Impl {
     int stepCount = 0;
     int traceLeft = 0;
     bool traceOverCalls = false;
+    uint64_t traceLo = 0, traceHi = 0; // trace limitée à [traceLo, traceHi) : le reste est franchi d'un coup
+    uint64_t runUntil = 0;             // prochain issueStep : point d'arrêt temporaire ici au lieu d'un pas
     uint64_t dr[4] = {};
     uint64_t dr7 = 0;
     bool hwChanged = true;
@@ -646,6 +648,29 @@ struct DebugSession::Impl {
             issueStep(tid, true);
             return;
         case Mode::Trace: {
+            if (traceHi && (regs.rip < traceLo || regs.rip >= traceHi)) {
+                // Hors du module (appel ou saut vers une bibliothèque) : l'exécution reprend jusqu'à l'adresse de
+                // retour, au sommet de la pile. Sortie par un ret, ou retour ailleurs : la trace s'arrête.
+                // Liaison paresseuse : la souche PLT commune empile deux mots avant de sauter au chargeur, l'adresse
+                // de retour est alors le troisième.
+                uint64_t ret = 0;
+                const size_t word = is64 ? 8 : 4;
+                for (int slot = 0; slot < 3 && !lastWasRet; ++slot) {
+                    uint64_t v = 0;
+                    if (proc.read(regs.rsp + slot * word, &v, word) == word && v >= traceLo && v < traceHi) {
+                        ret = v;
+                        break;
+                    }
+                }
+                if (!ret) {
+                    stopAll();
+                    report(StopReason::Trace, tid, 0, T("Trace arrêtée : l'exécution a quitté le module."));
+                    return;
+                }
+                runUntil = ret;
+                issueStep(tid, true);
+                return;
+            }
             traceRecord(tid, regs);
             if (--traceLeft <= 0) {
                 stopAll();
@@ -1017,11 +1042,14 @@ void DebugSession::stepOver() { d->post([this] { d->startStep(Mode::StepOver); }
 void DebugSession::stepOut() { d->post([this] { d->startStep(Mode::StepOut); }); }
 void DebugSession::runTo(uint64_t address) { d->post([this, address] { d->runToCmd(address); }); }
 
-void DebugSession::trace(int count, bool overCalls)
+void DebugSession::trace(int count, bool overCalls, uint64_t rangeStart, uint64_t rangeEnd)
 {
-    d->post([this, count, overCalls] {
+    d->post([this, count, overCalls, rangeStart, rangeEnd] {
         d->traceLeft = std::clamp(count, 1, 1'000'000) - 1;
         d->traceOverCalls = overCalls;
+        d->traceLo = rangeStart;
+        d->traceHi = rangeEnd > rangeStart ? rangeEnd : 0;
+        d->runUntil = 0;
         d->startStep(Mode::Trace);
     });
 }
@@ -2251,9 +2279,10 @@ void DebugSession::Impl::issueStep(uint32_t utid, bool overCalls)
     ::ptrace(PTRACE_GETREGS, tid, nullptr, &r);
     auto ins = disassembleOne(proc, r.rip); // lecture masquée : l'instruction réelle
     lastWasRet = ins && ins->isRet;
-    if (overCalls && ins && ins->isCall) {
-        // Par-dessus l'appel : point d'arrêt temporaire après le call, pour ce thread.
-        insertTemp(ins->end(), utid);
+    const uint64_t until = std::exchange(runUntil, 0);
+    if (until || (overCalls && ins && ins->isCall)) {
+        // Par-dessus l'appel : point d'arrêt temporaire après le call (ou à l'adresse demandée), pour ce thread.
+        insertTemp(until ? until : ins->end(), utid);
         if (swAt(r.rip)) stepOverSoftware(tid);
         else if (hwExecAt(r.rip)) {
             r.eflags |= kRF;
@@ -2765,8 +2794,9 @@ void DebugSession::Impl::issueStep(uint32_t utid, bool overCalls)
     }
     auto ins = disassembleOne(proc, r.rip);
     lastWasRet = ins && ins->isRet;
-    if (overCalls && ins && ins->isCall) {
-        insertTemp(ins->end(), utid);
+    const uint64_t until = std::exchange(runUntil, 0);
+    if (until || (overCalls && ins && ins->isCall)) {
+        insertTemp(until ? until : ins->end(), utid);
         if (swAt(r.rip)) {
             liftSw(r.rip);
             reinsert[tid] = r.rip;

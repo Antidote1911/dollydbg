@@ -141,7 +141,9 @@ public:
     void stepOut();
     void runTo(uint64_t address);
     // Exécute 'count' instructions pas à pas en les enregistrant (overCalls : sans entrer dans les call).
-    void trace(int count, bool overCalls);
+    // [rangeStart, rangeEnd) non vide : seules les instructions de cette plage (un module) sont enregistrées ; un
+    // appel ou un saut qui en sort est franchi d'un coup, jusqu'à son retour dans la plage.
+    void trace(int count, bool overCalls, uint64_t rangeStart = 0, uint64_t rangeEnd = 0);
     std::vector<TraceEntry> traceLog() const;
 
     // Signaux et exceptions : réglage par code (les codes absents de knownSignals() suivent 'otherSignals').

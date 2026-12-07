@@ -196,8 +196,11 @@ suit. Classé par ordre d'utilité.
       `cmp eax, ecx` qui montre la valeur calculée face à la valeur attendue.
 - [ ] **Accès non relevés** : opérandes `fs:` / `gs:`, instructions de chaînes (`movs`, `stos`, `cmps`), second
       opérande mémoire, valeurs de plus de 8 octets (SSE / AVX).
-- [ ] **Filtres structurés** : plage d'adresses ou module, type d'instruction, « quand ce registre change » ;
-      trace limitée à un module (les appels vers les bibliothèques sont franchis d'un coup).
+- [x] **Trace limitée à un module** (troisième mode de « Tracer… », `dbg.trace(n, sansEntrer, true)`) : un appel
+      ou un saut hors du module est franchi d'un coup jusqu'à son retour (liaison paresseuse comprise) ; la
+      trace s'arrête quand l'exécution quitte le module par un `ret`. Sur la VM de dollytest05 : 687
+      instructions de `main` à son `ret`, avec les 15 comparaisons calculé / attendu.
+- [ ] **Filtres structurés** : type d'instruction, « quand ce registre change », plage d'adresses libre.
 - [ ] **Grandes traces** : la fenêtre construit une ligne par instruction (lent au-delà de quelques centaines
       de milliers) ; passer à un modèle paresseux.
 - [ ] **Traçage de VM** : assistant « tracer le répartiteur » — point d'arrêt journal sur le `switch`, qui note

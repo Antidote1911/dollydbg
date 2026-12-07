@@ -1032,10 +1032,14 @@ void MainWindow::startTrace()
     bool ok = false;
     const int count = QInputDialog::getInt(this, tr("Tracer"), tr("Nombre d'instructions à enregistrer :"), 1000, 1, 100000, 100, &ok);
     if (!ok) return;
-    const QStringList modes = {tr("Passer par-dessus les appels (call)"), tr("Entrer dans les appels")};
-    const QString mode = QInputDialog::getItem(this, tr("Tracer"), tr("Appels :"), modes, 0, false, &ok);
+    const QStringList modes = {tr("Passer par-dessus les appels (call)"), tr("Entrer dans les appels du module, franchir les bibliothèques"),
+                               tr("Entrer dans tous les appels")};
+    const QString mode = QInputDialog::getItem(this, tr("Tracer"), tr("Appels :"), modes, QSettings().value("trace/mode", 0).toInt(), false, &ok);
     if (!ok) return;
-    ws_->debugger()->trace(count, mode == modes.front());
+    QSettings().setValue("trace/mode", modes.indexOf(mode));
+    // Module de l'instruction courante : la trace n'en sort pas dans le deuxième mode.
+    const auto mod = mode == modes.at(1) ? ws_->process().moduleAt(ws_->defaultCodeAddress()) : std::nullopt;
+    ws_->debugger()->trace(count, mode == modes.front(), mod ? mod->base : 0, mod ? mod->end() : 0);
     updateActions();
 }
 
