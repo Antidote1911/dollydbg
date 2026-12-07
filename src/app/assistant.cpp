@@ -950,13 +950,74 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
         const uint32_t tid = dbg->currentThread();
         if (auto stop = dbg->lastStop()) {
             out << QStringLiteral("stopped: %1").arg(stop->message.empty() ? QStringLiteral("paused by the user while it was running (no crash)") : QString::fromStdString(stop->message));
-            if (stop->faultAddress) out << QStringLiteral("fault address: %1").arg(hex(stop->faultAddress));
+            if (stop->faultAddress) {
+                out << QStringLiteral("fault address: %1").arg(hex(stop->faultAddress));
+                // Une adresse fautive proche de 0 : un pointeur nul, plus un décalage (champ, index, p + 1).
+                if (stop->faultAddress < 0x10000) {
+                    out << QStringLiteral("note: this address is near 0, so a NULL pointer was used (NULL + %1). Find where that pointer comes from: "
+                                          "often the result (rax) of a call that returned NULL on failure (strchr, strstr, malloc, getenv, fopen, a lookup function). "
+                                          "Then find which input makes that call fail (the texts below are the data being processed).")
+                               .arg(hex(stop->faultAddress));
+                    // Dernier appel de la fonction avant l'instruction fautive : le pointeur nul en vient souvent.
+                    if (auto regs = dbg->registers(tid)) {
+                        const auto an = analysisAt(regs->rip);
+                        if (auto* f = an ? an->functionAt(regs->rip) : nullptr; f && regs->rip > f->start && regs->rip - f->start < 0x4000) {
+                            std::optional<uint64_t> lastCall, lastTarget;
+                            for (uint64_t at = f->start; at < regs->rip;) {
+                                auto ins = disassembleOne(proc, at);
+                                if (!ins || ins->bytes.empty()) break;
+                                if (ins->isCall) {
+                                    lastCall = at;
+                                    lastTarget = ins->target;
+                                }
+                                at += ins->bytes.size();
+                            }
+                            if (lastCall)
+                                out << QStringLiteral("note: the last call before the faulting instruction in this function is at %1: call %2. "
+                                                      "If the faulting pointer comes from its result, that call returned NULL: say why, for the data being processed.")
+                                           .arg(hex(*lastCall), lastTarget ? where(*lastTarget) : QStringLiteral("(indirect)"));
+                        }
+                    }
+                }
+            }
         } else
             out << QStringLiteral("stopped");
         out << QStringLiteral("threads: %1, current: %2").arg(dbg->threads().size()).arg(tid);
         if (auto regs = dbg->registers(tid)) {
             out << QString::fromStdString(regs->toString(proc.is64Bit()));
             if (auto ins = disassembleOne(proc, regs->rip)) out << QStringLiteral("next instruction: %1  %2  (%3)").arg(hex(regs->rip), QString::fromStdString(ins->text()), where(regs->rip));
+            // Les données en cours de traitement : chaînes pointées par les registres et par les variables
+            // locales de la fonction arrêtée (sans symboles, c'est souvent le seul moyen de les voir).
+            {
+                auto textAt = [&](uint64_t a) -> QString {
+                    if (a < 0x10000) return {};
+                    char buf[81] = {};
+                    const size_t got = proc.read(a, buf, 80);
+                    QString t;
+                    for (size_t i = 0; i < got && buf[i]; ++i) {
+                        const auto c = static_cast<unsigned char>(buf[i]);
+                        if (c < 0x20 || c > 0x7e) return {};
+                        t += QChar(c);
+                    }
+                    return t.size() >= 3 ? t : QString();
+                };
+                QStringList found;
+                const std::pair<const char*, uint64_t> named[] = {{"rax", regs->rax}, {"rbx", regs->rbx}, {"rcx", regs->rcx}, {"rdx", regs->rdx},
+                                                                  {"rsi", regs->rsi}, {"rdi", regs->rdi}, {"r8", regs->r8},   {"r9", regs->r9},
+                                                                  {"r12", regs->r12}, {"r13", regs->r13}, {"r14", regs->r14}, {"r15", regs->r15}};
+                for (const auto& [n, v] : named)
+                    if (const QString t = textAt(v); !t.isEmpty()) found << QStringLiteral("  %1 -> \"%2\"").arg(QLatin1String(n), t);
+                if (proc.is64Bit() && regs->rbp > regs->rsp && regs->rbp - regs->rsp <= 0x400)
+                    for (uint64_t off = 8; off <= 0x80; off += 8) {
+                        uint64_t v = 0;
+                        if (proc.read(regs->rbp - off, &v, 8) != 8) break;
+                        if (const QString t = textAt(v); !t.isEmpty()) found << QStringLiteral("  [rbp - %1] -> \"%2\"").arg(hex(off), t);
+                    }
+                if (!found.isEmpty()) {
+                    out << QStringLiteral("texts pointed to by registers and local variables of the stopped function (the data being processed; these pointers are valid, not NULL):");
+                    out << found;
+                }
+            }
             out << QStringLiteral("call stack (innermost first):");
             int depth = 0;
             for (const CallFrame& f : callStack(proc, symbols, *regs, 24)) {

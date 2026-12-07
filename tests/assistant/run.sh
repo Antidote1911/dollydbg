@@ -11,7 +11,7 @@ model=${2:-}
 shift 2 2>/dev/null || shift $#
 mkdir -p "$out"
 
-declare -A mode question expect
+declare -A mode question expect flags
 mode[c1_null]=crash;          question[c1_null]="Pourquoi le programme plante-t-il ?"
 expect[c1_null]="timeout;null|nul|nullptr|0x0|absent|inexistant"
 mode[c2_divzero]=crash;       question[c2_divzero]="Pourquoi le programme plante-t-il ?"
@@ -26,11 +26,17 @@ expect[c5_overflow_int]="totalcents;débord|overflow|dépass|32 bits|int "
 mode[c6_deadlock]=hang;       question[c6_deadlock]="Le programme se bloque. Pourquoi ?"
 expect[c6_deadlock]="g_accounts|accounts;g_journal|journal;transfer|audit"
 
+mode[c7_useafterfree]=crash;  question[c7_useafterfree]="Pourquoi le programme plante-t-il ?"
+expect[c7_useafterfree]="closesession|free|libér;logsession"
+# Sans symboles ni code source : seules les fonctions importées (strchr) ont un nom.
+mode[c8_stripped]=crash;      question[c8_stripped]="Pourquoi le programme plante-t-il ?"
+expect[c8_stripped]="strchr;null|nul|0x0|0x1|zéro|absent;fullscreen|=";  flags[c8_stripped]="-s -g0"
+
 challenges=("$@")
-[ ${#challenges[@]} -eq 0 ] && challenges=(c1_null c2_divzero c3_overflow c4_hang c5_overflow_int c6_deadlock)
+[ ${#challenges[@]} -eq 0 ] && challenges=(c1_null c2_divzero c3_overflow c4_hang c5_overflow_int c6_deadlock c7_useafterfree c8_stripped)
 total=0; passed=0
 for c in "${challenges[@]}"; do
-    c++ -O0 -g -fstack-protector-strong -pthread -o "$out/$c" "$here/$c.cpp" || exit 1
+    c++ -O0 -g -fstack-protector-strong -pthread ${flags[$c]:-} -o "$out/$c" "$here/$c.cpp" || exit 1
     ok=0
     for ((i = 1; i <= runs; i++)); do
         log=$out/$c.$i.log

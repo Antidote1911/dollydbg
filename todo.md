@@ -318,6 +318,8 @@ suit. Classé par ordre d'utilité.
   - outils sur les types (structures DWARF) ;
   - banc d'essai : défis plus durs (plusieurs threads, tas corrompu, programme sans symboles), jugement
     par mots-clés à remplacer par mieux ; défis de débogage seulement ;
+  - programme sans symboles (défi 8) : environ une réussite sur deux, le modèle invente souvent un
+    pointeur nul dans les données au lieu de lire la chaîne en cours que montre `debug_state` ;
   - variables locales et arguments (DWARF) dans `debug_state` ;
   - annotation du même texte ASCII dans le CPU ; relance automatique quand le modèle annonce une action
     sans appeler d'outil ;
