@@ -561,18 +561,50 @@ TraceDialog::TraceDialog(Process& proc, SymbolTable* symbols, std::vector<TraceE
     connect(hot, &QTableWidget::cellDoubleClicked, this, [this, hot](int r, int) {
         if (auto* item = hot->item(r, 1)) emit showDisassembly(item->data(Qt::UserRole).toULongLong());
     });
-    auto applyFilter = [this, shown](const QString& needle) {
+    // Lignes visibles : celles du suivi de données en cours, puis le filtre de texte.
+    auto applyFilter = [this, shown, filter] {
+        const QString needle = filter->text();
         int visible = 0;
         for (int r = 0; r < table_->rowCount(); ++r) {
-            bool match = needle.isEmpty();
-            for (int c = 1; c < table_->columnCount() && !match; ++c)
-                if (auto* item = table_->item(r, c)) match = item->text().contains(needle, Qt::CaseInsensitive);
+            bool match = slice_.empty() || slice_[static_cast<size_t>(r)];
+            if (match && !needle.isEmpty()) {
+                match = false;
+                for (int c = 1; c < table_->columnCount() && !match; ++c)
+                    if (auto* item = table_->item(r, c)) match = item->text().contains(needle, Qt::CaseInsensitive);
+            }
             table_->setRowHidden(r, !match);
             visible += match;
         }
-        shown->setText(needle.isEmpty() ? QString() : tr("%1 sur %2").arg(visible).arg(table_->rowCount()));
+        shown->setText(needle.isEmpty() && slice_.empty() ? QString() : tr("%1 sur %2").arg(visible).arg(table_->rowCount()));
     };
     connect(filter, &QLineEdit::textChanged, this, applyFilter);
+    // Suivi de données : ne garde que les instructions liées à celle de la ligne choisie.
+    table_->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(table_, &QTableWidget::customContextMenuRequested, this, [this, applyFilter, is64](const QPoint& pos) {
+        const int row = table_->rowAt(pos.y());
+        QMenu menu(this);
+        auto follow = [&](bool backward, bool throughAddresses) {
+            slice_.assign(log_.size(), false);
+            for (size_t i : traceSlice(log_, static_cast<size_t>(row), is64, backward, 0, 0, throughAddresses)) slice_[i] = true;
+            applyFilter();
+            table_->scrollToItem(table_->item(row, 0));
+        };
+        if (row >= 0) {
+            menu.addAction(tr("Suivre ce que cette instruction écrit"), this, [&] { follow(false, true); });
+            menu.addAction(tr("Suivre ce qu'elle écrit, sans les indices de table"), this, [&] { follow(false, false); });
+            menu.addAction(tr("Remonter à l'origine de ce qu'elle lit"), this, [&] { follow(true, false); });
+            menu.addAction(tr("Remonter à l'origine, adresses comprises"), this, [&] { follow(true, true); });
+        }
+        if (!slice_.empty()) {
+            menu.addSeparator();
+            menu.addAction(tr("Afficher toute la trace"), this, [&] {
+                slice_.clear();
+                applyFilter();
+                if (row >= 0) table_->scrollToItem(table_->item(row, 0));
+            });
+        }
+        if (!menu.isEmpty()) menu.exec(table_->viewport()->mapToGlobal(pos));
+    });
     connect(exportButton, &QPushButton::clicked, this, [this] {
         const QString path = QFileDialog::getSaveFileName(this, tr("Exporter la trace"), QStringLiteral("trace.csv"), tr("CSV (*.csv)"));
         if (path.isEmpty()) return;

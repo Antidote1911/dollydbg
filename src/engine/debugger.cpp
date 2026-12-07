@@ -22,6 +22,8 @@
 #include <set>
 #include <fstream>
 #include <thread>
+#include <unordered_map>
+#include <unordered_set>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -3044,5 +3046,90 @@ std::optional<uint64_t> DebugSession::Impl::syscall(long, const std::array<uint6
 }
 
 #endif
+
+std::vector<size_t> traceSlice(const std::vector<TraceEntry>& log, size_t seed, bool is64, bool backward, uint64_t seedAddress,
+                               size_t seedSize, bool throughAddresses)
+{
+    std::vector<size_t> out;
+    if (seed >= log.size()) return out;
+    const uint64_t kStack = 1ull << 4; // rsp : jamais suivi (toute la pile en dépendrait)
+    struct Access {
+        RegAccess reg;
+        bool memRead = false, memWritten = false;
+    };
+    auto accessOf = [&](const TraceEntry& e) {
+        Access a;
+        a.reg = registerAccess(e.bytes.data(), e.length, e.address, is64);
+        a.reg.read &= ~kStack;
+        a.reg.written &= ~kStack;
+        if (!throughAddresses) a.reg.read &= ~a.reg.addressing;
+        if (e.memSize) {
+            // Opérande explicite : accès donné par le désassembleur ; sinon pile (push / call écrivent, pop / ret lisent).
+            if (a.reg.memRead || a.reg.memWritten) a.memRead = a.reg.memRead, a.memWritten = a.reg.memWritten;
+            else a.memRead = !e.memWrite, a.memWritten = e.memWrite;
+        }
+        return a;
+    };
+    std::unordered_map<uint32_t, uint64_t> regs; // thread → registres suivis
+    std::unordered_set<uint64_t> bytes;          // octets de mémoire suivis
+    auto memHit = [&](const TraceEntry& e) {
+        for (uint8_t k = 0; k < e.memSize; ++k)
+            if (bytes.count(e.memAddress + k)) return true;
+        return false;
+    };
+    auto memSet = [&](const TraceEntry& e, bool on) {
+        for (uint8_t k = 0; k < e.memSize; ++k)
+            if (on) bytes.insert(e.memAddress + k);
+            else bytes.erase(e.memAddress + k);
+    };
+    if (!backward) {
+        size_t first = seed;
+        if (seedSize) {
+            for (size_t k = 0; k < seedSize; ++k) bytes.insert(seedAddress + k);
+        } else {
+            const Access a = accessOf(log[seed]);
+            regs[log[seed].threadId] |= a.reg.written;
+            if (a.memWritten) memSet(log[seed], true);
+            out.push_back(seed);
+            first = seed + 1;
+        }
+        for (size_t i = first; i < log.size(); ++i) {
+            const TraceEntry& e = log[i];
+            const Access a = accessOf(e);
+            uint64_t& r = regs[e.threadId];
+            const bool depends = !a.reg.clears && ((a.reg.read & r) || (a.memRead && memHit(e)));
+            if (depends) {
+                r |= a.reg.written;
+                if (a.memWritten) memSet(e, true);
+                out.push_back(i);
+            } else {
+                r &= ~(a.reg.written & ~a.reg.partial);
+                if (a.memWritten) memSet(e, false);
+            }
+        }
+        return out;
+    }
+    // Vers l'arrière : ce qui est lu par l'entrée de départ, puis par chaque instruction qui l'a produit.
+    auto want = [&](const TraceEntry& e, const Access& a) {
+        if (a.reg.clears) return;
+        regs[e.threadId] |= a.reg.read;
+        if (a.memRead) memSet(e, true);
+    };
+    want(log[seed], accessOf(log[seed]));
+    out.push_back(seed);
+    for (size_t i = seed; i-- > 0;) {
+        const TraceEntry& e = log[i];
+        const Access a = accessOf(e);
+        uint64_t& r = regs[e.threadId];
+        const bool produces = (a.reg.written & r) || (a.memWritten && memHit(e));
+        if (!produces) continue;
+        r &= ~(a.reg.written & ~a.reg.partial);
+        if (a.memWritten) memSet(e, false);
+        want(e, a);
+        out.push_back(i);
+    }
+    std::reverse(out.begin(), out.end());
+    return out;
+}
 
 } // namespace cm

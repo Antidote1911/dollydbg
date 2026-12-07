@@ -201,6 +201,13 @@ suit. Classé par ordre d'utilité.
       trace s'arrête quand l'exécution quitte le module par un `ret`. Sur la VM de dollytest05 : 687
       instructions de `main` à son `ret`, avec les 15 comparaisons calculé / attendu.
 - [ ] **Filtres structurés** : type d'instruction, « quand ce registre change », plage d'adresses libre.
+- [x] **Suivi de données dans la trace** (`traceSlice`, `dbg.traceSlice(i[, {backward, address, size, addresses}])`,
+      clic droit dans la fenêtre de trace) : vers l'avant, les instructions qui dépendent de ce qu'une instruction
+      écrit (ou d'octets de mémoire) ; vers l'arrière, celles dont dépend ce qu'elle lit. Registres lus / écrits par
+      Capstone, drapeaux compris. Sur dollytest06 (Tigress) : 29 039 instructions → 246, où l'on lit directement
+      `xor` clé, `rol`, `add` table, `cmp`, `sete`, `and` sur le drapeau de validité.
+- [ ] **Suivi de données** : accès mémoire non relevés (chaînes `rep movs`, SSE, `push [mem]`), mémoire écrite
+      par le noyau (`read`), dépendances de contrôle (saut pris selon une valeur suivie).
 - [ ] **Grandes traces** : la fenêtre construit une ligne par instruction (lent au-delà de quelques centaines
       de milliers) ; passer à un modèle paresseux.
 - [ ] **Traçage de VM** : assistant « tracer le répartiteur » — point d'arrêt journal sur le `switch`, qui note

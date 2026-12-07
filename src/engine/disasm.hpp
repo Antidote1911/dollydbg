@@ -56,6 +56,18 @@ uint64_t registerValue(const CpuRegisters& regs, uint8_t family);
 // Adresse visée par l'opérande mémoire, d'après les registres avant l'exécution de l'instruction.
 std::optional<uint64_t> effectiveAddress(const Instruction& ins, const CpuRegisters& regs, bool is64);
 
+// Registres lus et écrits par une instruction, opérandes implicites compris (Capstone). Bits 0-15 : familles
+// rax…r15 ; bit 16 : drapeaux ; bits 32-47 : xmm0…xmm15 (ou ymm / zmm).
+struct RegAccess {
+    uint64_t read = 0, written = 0;
+    uint64_t partial = 0;    // parmi 'written' : registres écrits en partie seulement (al, ax…)
+    uint64_t addressing = 0; // parmi 'read' : registres qui ne servent qu'au calcul d'une adresse mémoire
+    bool memRead = false, memWritten = false; // opérande mémoire explicite
+    bool clears = false;     // xor r, r / sub r, r / pxor x, x : le résultat ne dépend pas de l'opérande
+};
+constexpr uint64_t kAccessFlags = 1ull << 16;
+RegAccess registerAccess(const uint8_t* data, size_t len, uint64_t address, bool is64);
+
 bool disassemblerAvailable();
 std::vector<Instruction> disassemble(const uint8_t* data, size_t len, uint64_t address, bool is64, size_t maxCount);
 

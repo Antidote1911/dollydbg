@@ -460,6 +460,39 @@ int l_dbgTraceLog(lua_State* L)
     return 1;
 }
 
+// dbg.traceSlice(index[, {backward = bool, address = a, size = n, addresses = bool}]) → {index…}
+// Suivi de données dans la dernière trace : instructions qui dépendent de ce qu'écrit l'entrée 'index' (ou des
+// octets [address, address + size) à partir de cette entrée) ; backward : instructions dont dépend ce qu'elle lit.
+// addresses = false : une valeur suivie utilisée comme adresse ne transmet pas la dépendance.
+int l_dbgTraceSlice(lua_State* L)
+{
+    if (!ws(L).attached()) return luaL_error(L, T("le programme doit être arrêté par le débogueur"));
+    const std::vector<TraceEntry> log = ws(L).debugger()->traceLog();
+    const lua_Integer index = luaL_checkinteger(L, 1);
+    if (index < 1 || index > static_cast<lua_Integer>(log.size())) return luaL_error(L, T("indice hors de la trace"));
+    bool backward = false, through = true;
+    uint64_t address = 0;
+    size_t size = 0;
+    if (lua_istable(L, 2)) {
+        lua_getfield(L, 2, "backward");
+        backward = lua_toboolean(L, -1);
+        lua_getfield(L, 2, "addresses");
+        through = lua_isnil(L, -1) || lua_toboolean(L, -1);
+        lua_getfield(L, 2, "address");
+        address = static_cast<uint64_t>(lua_tointeger(L, -1));
+        lua_getfield(L, 2, "size");
+        size = static_cast<size_t>(lua_tointeger(L, -1));
+        lua_pop(L, 4);
+    }
+    const auto slice = traceSlice(log, static_cast<size_t>(index - 1), ws(L).process().is64Bit(), backward, address, size, through);
+    lua_createtable(L, static_cast<int>(slice.size()), 0);
+    for (size_t i = 0; i < slice.size(); ++i) {
+        lua_pushinteger(L, static_cast<lua_Integer>(slice[i] + 1));
+        lua_rawseti(L, -2, static_cast<lua_Integer>(i + 1));
+    }
+    return 1;
+}
+
 int l_dbgSetRegister(lua_State* L)
 {
     if (!ws(L).attached() || !ws(L).stopped()) return luaL_error(L, T("le programme doit être arrêté par le débogueur"));
@@ -588,6 +621,7 @@ int l_help(lua_State* L)
         "            dbg.breakpoint(a[, matériel]), dbg.removeBreakpoint(a), dbg.stopped(), dbg.registers()",
         "            dbg.setRegister(nom, valeur), dbg.onBreak(function(regs) … return true pour continuer end)",
         "            dbg.trace(n[, sansEntrer[, dansLeModule]]) puis dbg.traceLog([premier[, nombre]]) → {{address, text, regs, mem}…}",
+        "            dbg.traceSlice(i[, {backward, address, size, addresses}]) → indices des instructions qui dépendent de l'entrée i",
         "            dbg.stealth([actif]) → état : cache le débogueur (ptrace(TRACEME), TracerPid)",
         "            dbg.runToUnpacked() : jusqu'au point d'entrée du programme décompressé en mémoire (UPX…)",
         "Analyse     functions([a]), xrefs(a), fieldUses(décalage[, a])",
@@ -782,6 +816,7 @@ void LuaEngine::open()
         {"registers", l_dbgRegisters},
         {"trace", l_dbgTrace},
         {"traceLog", l_dbgTraceLog},
+        {"traceSlice", l_dbgTraceSlice},
         {"setRegister", l_dbgSetRegister},
         {"onBreak", l_dbgOnBreak},
         {nullptr, nullptr},

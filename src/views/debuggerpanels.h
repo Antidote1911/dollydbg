@@ -99,6 +99,7 @@ signals:
 private:
     cm::Process& proc_;
     std::vector<cm::TraceEntry> log_;
+    std::vector<bool> slice_; // suivi de données en cours : lignes retenues (vide : aucun)
     QTableWidget* table_;
     QPlainTextEdit* regs_;
 };

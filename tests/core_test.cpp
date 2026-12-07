@@ -423,6 +423,58 @@ int main(int argc, char** argv)
     }
     CHECK(good);
 
+    if (disassemblerAvailable()) {
+        std::cout << "== Trace : suivi de données\n";
+        // Trace fabriquée : une valeur lue en mémoire, mêlée à une constante, rangée sur la pile, relue et comparée.
+        struct Step {
+            std::vector<uint8_t> bytes;
+            uint64_t mem;
+            uint8_t size;
+            bool write;
+        };
+        const std::vector<Step> steps = {
+            {{0x8b, 0x03}, 0x1000, 4, false},             // 0 mov eax, [rbx]
+            {{0xb9, 0x05, 0x00, 0x00, 0x00}, 0, 0, false}, // 1 mov ecx, 5
+            {{0x01, 0xc8}, 0, 0, false},                   // 2 add eax, ecx
+            {{0x89, 0x44, 0x24, 0x08}, 0x2008, 4, true},   // 3 mov [rsp+8], eax
+            {{0x31, 0xc0}, 0, 0, false},                   // 4 xor eax, eax
+            {{0x8b, 0x54, 0x24, 0x08}, 0x2008, 4, false},  // 5 mov edx, [rsp+8]
+            {{0x83, 0xfa, 0x07}, 0, 0, false},             // 6 cmp edx, 7
+            {{0x75, 0x00}, 0, 0, false},                   // 7 jne
+            {{0x89, 0xc6}, 0, 0, false},                   // 8 mov esi, eax
+            {{0x88, 0xd8}, 0, 0, false},                   // 9 mov al, bl
+            {{0x89, 0xc7}, 0, 0, false},                   // 10 mov edi, eax
+        };
+        std::vector<TraceEntry> tlog;
+        uint64_t at = 0x400000;
+        for (const Step& st : steps) {
+            TraceEntry e;
+            e.address = at;
+            e.threadId = 1;
+            e.length = static_cast<uint8_t>(st.bytes.size());
+            std::copy(st.bytes.begin(), st.bytes.end(), e.bytes.begin());
+            e.memAddress = st.mem;
+            e.memSize = st.size;
+            e.memWrite = st.write;
+            at += st.bytes.size();
+            tlog.push_back(e);
+        }
+        using Slice = std::vector<size_t>;
+        // Vers l'avant : xor eax, eax coupe la dépendance ; la comparaison et le saut en dépendent.
+        CHECK(traceSlice(tlog, 0, true) == (Slice{0, 2, 3, 5, 6, 7}));
+        // Même suivi à partir des octets de mémoire lus.
+        CHECK(traceSlice(tlog, 0, true, false, 0x1000, 4) == (Slice{0, 2, 3, 5, 6, 7}));
+        // Vers l'arrière depuis la comparaison : la constante en fait partie, pas rbx (simple adresse).
+        CHECK(traceSlice(tlog, 6, true, true, 0, 0, false) == (Slice{0, 1, 2, 3, 5, 6}));
+        // Écriture partielle (mov al, bl) : le reste d'eax garde sa dépendance.
+        CHECK(traceSlice(tlog, 2, true) == (Slice{2, 3, 5, 6, 7}));
+        std::vector<TraceEntry> partial(tlog.begin(), tlog.begin() + 3);
+        partial.push_back(tlog[9]);
+        partial.push_back(tlog[10]);
+        CHECK(traceSlice(partial, 0, true) == (Slice{0, 2, 4}));
+        std::cout << "     avant : " << traceSlice(tlog, 0, true).size() << " instructions sur " << tlog.size() << "\n";
+    }
+
     std::cout << "== Débogueur : qu'est-ce qui écrit la vie ?\n";
     Watcher w;
     // Le reste de ce test nécessite un vrai accès ptrace. Dans les conteneurs,

@@ -99,6 +99,15 @@ struct TraceEntry {
     uint64_t memAfter = 0;  // valeur après (écriture)
 };
 
+// Suivi de données dans une trace. Vers l'avant : instructions dont le résultat dépend de ce que l'entrée 'seed'
+// a écrit (registres, mémoire) ou, si seedSize != 0, des octets [seedAddress, seedAddress + seedSize) tels qu'ils
+// sont à partir de l'entrée 'seed'. Vers l'arrière : instructions dont dépend ce que lit l'entrée 'seed'.
+// 'throughAddresses' : une valeur suivie qui sert d'adresse (indice de table) transmet la dépendance.
+// Renvoie les indices des entrées retenues, dans l'ordre de la trace. Limites : les drapeaux comptent comme un
+// registre ; les accès mémoire non relevés dans la trace (chaînes, SSE, fs / gs) ne sont pas suivis.
+std::vector<size_t> traceSlice(const std::vector<TraceEntry>& log, size_t seed, bool is64, bool backward = false,
+                               uint64_t seedAddress = 0, size_t seedSize = 0, bool throughAddresses = true);
+
 struct XmmRegisters {
     std::array<std::array<uint8_t, 16>, 16> xmm{};
     int count = 0; // 16 en 64 bits, 8 en 32 bits, 0 si illisibles

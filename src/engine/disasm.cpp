@@ -112,6 +112,70 @@ std::vector<Instruction> disassemble(const uint8_t* data, size_t len, uint64_t a
     return out;
 }
 
+RegAccess registerAccess(const uint8_t* data, size_t len, uint64_t address, bool is64)
+{
+    RegAccess out;
+    thread_local Handle h64(true), h32(false);
+    Handle& h = is64 ? h64 : h32;
+    if (!h.ok || len == 0) return out;
+    cs_insn* insn = cs_malloc(h.h);
+    const uint8_t* code = data;
+    size_t size = len;
+    uint64_t addr = address;
+    if (cs_disasm_iter(h.h, &code, &size, &addr, insn)) {
+        cs_regs read, written;
+        uint8_t nRead = 0, nWritten = 0;
+        if (cs_regs_access(h.h, insn, read, &nRead, written, &nWritten) == CS_ERR_OK) {
+            auto bit = [&](uint16_t reg) -> uint64_t {
+                if (reg == X86_REG_EFLAGS) return kAccessFlags;
+                const char* text = reg == X86_REG_INVALID ? nullptr : cs_reg_name(h.h, reg);
+                if (!text) return 0;
+                const std::string_view name = text;
+                if (const int f = registerFamily(name); f >= 0 && f < 16) return 1ull << f;
+                if (name.size() >= 4 && (name[0] == 'x' || name[0] == 'y' || name[0] == 'z') && name.substr(1, 2) == "mm") {
+                    const int n = std::atoi(std::string(name.substr(3)).c_str());
+                    if (n >= 0 && n < 16) return 1ull << (32 + n);
+                }
+                return 0;
+            };
+            // Écriture partielle : registre de 8 ou 16 bits (le reste de la famille garde son ancienne valeur).
+            auto isPartial = [&](uint16_t reg) {
+                const char* text = cs_reg_name(h.h, reg);
+                const std::string_view name = text ? text : "";
+                if (name.empty() || reg == X86_REG_EFLAGS || name.find("mm") != std::string_view::npos) return false;
+                if (name[0] == 'e') return false;
+                if (name[0] == 'r') return name.back() == 'w' || name.back() == 'b' || name.back() == 'l';
+                return true;
+            };
+            for (uint8_t i = 0; i < nRead; ++i) out.read |= bit(read[i]);
+            for (uint8_t i = 0; i < nWritten; ++i) {
+                out.written |= bit(written[i]);
+                if (isPartial(written[i])) out.partial |= bit(written[i]);
+            }
+            const cs_x86& x = insn->detail->x86;
+            uint64_t data = 0, address = 0;
+            for (uint8_t i = 0; i < x.op_count; ++i) {
+                const cs_x86_op& op = x.operands[i];
+                if (op.type == X86_OP_REG && (op.access & CS_AC_READ)) data |= bit(static_cast<uint16_t>(op.reg));
+                if (op.type != X86_OP_MEM) continue;
+                if (insn->id != X86_INS_LEA && insn->id != X86_INS_NOP) {
+                    out.memRead = out.memRead || (op.access & CS_AC_READ);
+                    out.memWritten = out.memWritten || (op.access & CS_AC_WRITE);
+                    address |= bit(static_cast<uint16_t>(op.mem.base)) | bit(static_cast<uint16_t>(op.mem.index));
+                }
+            }
+            out.addressing = address & ~data & out.read;
+            if ((insn->id == X86_INS_XOR || insn->id == X86_INS_SUB || insn->id == X86_INS_PXOR || insn->id == X86_INS_XORPS ||
+                 insn->id == X86_INS_XORPD) &&
+                x.op_count == 2 && x.operands[0].type == X86_OP_REG && x.operands[1].type == X86_OP_REG &&
+                x.operands[0].reg == x.operands[1].reg)
+                out.clears = true;
+        }
+    }
+    cs_free(insn, 1);
+    return out;
+}
+
 FastInsn decodeFast(const uint8_t* data, size_t len, bool is64)
 {
     FastInsn fi;
@@ -157,6 +221,7 @@ FastInsn decodeFast(const uint8_t* data, size_t len, bool is64)
 #else
 
 bool disassemblerAvailable() { return false; }
+RegAccess registerAccess(const uint8_t*, size_t, uint64_t, bool) { return {}; }
 FastInsn decodeFast(const uint8_t*, size_t, bool) { return {}; }
 std::vector<Instruction> disassemble(const uint8_t* data, size_t len, uint64_t address, bool, size_t maxCount)
 {
