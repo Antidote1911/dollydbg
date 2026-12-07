@@ -278,8 +278,15 @@ suit. Classé par ordre d'utilité.
       instruction ou par adresse mémoire), `trace_slice` (suivi de données vers l'arrière ou l'avant). La trace
       est celle que l'utilisateur a enregistrée. Avec `qwen2.5-coder:14b` sur `testgame` : il cite les fonctions
       et les adresses écrites, sans interpréter les valeurs.
+- [x] **Texte dans les valeurs immédiates** : le désassemblage rendu à l'assistant annote
+      `movabs rdx, 0x617365536e65704f` par `ASCII "OpenSesa"` (mot de passe de dollytest01 comparé par blocs
+      de 8 octets). Appel d'outil annoncé après une phrase (bloc ```json) reconnu. Modèle conseillé :
+      `qwen3-coder:30b` (appels d'outils natifs, plusieurs par tour, environ 80 jetons/s, 15 Go) — il trouve
+      seul la fonction de vérification de dollytest01 et les deux morceaux du mot de passe.
 - [ ] **Assistant, suite** :
   - outils sur les types (structures DWARF) ;
+  - annotation du même texte ASCII dans le CPU ; relance automatique quand le modèle annonce une action
+    sans appeler d'outil ;
   - trace : le modèle ne peut pas l'enregistrer lui-même ; essai sur dollytest06 à faire ;
   - outils qui agissent (point d'arrêt, pas, étiquette, commentaire), avec confirmation ;
   - rendu Markdown de la réponse, réglage de la taille du contexte dans le panneau ;

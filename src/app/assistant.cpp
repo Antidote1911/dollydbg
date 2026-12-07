@@ -13,6 +13,7 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QRegularExpression>
 #include <QSettings>
 #include <QUrl>
 
@@ -112,7 +113,7 @@ QString Assistant::context() const
         "You are the assistant built into DollyDbg, an x86/x64 debugger and reverse-engineering tool. You help the user "
         "understand and debug the program that is open. Use the tools to look at the program instead of guessing: "
         "disassemble before explaining code, read memory before stating a value. Addresses are hexadecimal. "
-        "For a question about the recorded trace, start from trace_summary and answer from what it shows as a whole (functions executed, memory written and its values), not from the first lines of the trace. Be concise and concrete; quote the addresses you rely on. If the tools do not show something, say that you "
+        "Only when the question is about the recorded trace, start from trace_summary and answer from what it shows as a whole (functions executed, memory written and its values), not from the first lines of the trace. Be concise and concrete; quote the addresses you rely on. If the tools do not show something, say that you "
         "do not know. You cannot modify the program. Answer in the language of the user's question.\n\nCurrent state:\n");
     Process& proc = ws_.process();
     if (!proc.isOpen()) return s + QStringLiteral("- No process is open.\n");
@@ -178,10 +179,14 @@ void Assistant::onData()
         const QString text = message.value("content").toString();
         if (!text.isEmpty()) {
             answer_ += text;
-            // Texte qui commence comme un appel d'outil écrit en clair : retenu jusqu'à la fin de la réponse.
-            if (!looksLikeToolCall(answer_)) {
-                emit textAdded(answer_.mid(shown_));
-                shown_ = answer_.size();
+            // Appel d'outil écrit en clair (au début, ou après une phrase dans un bloc ```json) : ce texte est
+            // retenu jusqu'à la fin de la réponse.
+            qsizetype end = looksLikeToolCall(answer_) ? 0 : answer_.size();
+            for (const char* mark : {"```", "<tool_call>"})
+                if (const qsizetype at = answer_.indexOf(QLatin1String(mark), shown_); at >= 0) end = std::min(end, at);
+            if (end > shown_) {
+                emit textAdded(answer_.mid(shown_, end - shown_));
+                shown_ = end;
             }
         } else if (!message.value("thinking").toString().isEmpty()) {
             emit thinking();
@@ -205,15 +210,25 @@ void Assistant::onDone()
         return;
     }
     // Certains modèles (qwen2.5-coder…) écrivent l'appel d'outil dans le texte, en JSON, au lieu de le déclarer.
-    if (toolCalls_.isEmpty() && looksLikeToolCall(answer_)) {
-        QString json = answer_.trimmed();
-        json.remove(QStringLiteral("<tool_call>")).remove(QStringLiteral("</tool_call>")).remove(QStringLiteral("```json")).remove(QStringLiteral("```"));
-        const QJsonObject call = QJsonDocument::fromJson(json.trimmed().toUtf8()).object();
-        bool known = false;
-        for (const auto& t : toolSchemas()) known |= t.toObject().value("function").toObject().value("name") == call.value("name");
-        if (known) {
-            toolCalls_.append(QJsonObject{{"function", QJsonObject{{"name", call.value("name")}, {"arguments", call.value("arguments").toObject()}}}});
-            answer_.clear();
+    if (toolCalls_.isEmpty()) {
+        static const QRegularExpression start(QStringLiteral("\\{\\s*\"name\"\\s*:"));
+        qsizetype at = -1;
+        for (auto it = start.globalMatch(answer_); it.hasNext();) at = it.next().capturedStart();
+        if (at >= 0) {
+            QString json = answer_.mid(at);
+            json.remove(QStringLiteral("</tool_call>")).remove(QStringLiteral("```"));
+            const QJsonObject call = QJsonDocument::fromJson(json.trimmed().toUtf8()).object();
+            bool known = false;
+            for (const auto& t : toolSchemas()) known |= t.toObject().value("function").toObject().value("name") == call.value("name");
+            if (known) {
+                toolCalls_.append(QJsonObject{{"function", QJsonObject{{"name", call.value("name")}, {"arguments", call.value("arguments").toObject()}}}});
+                // Le texte qui précède l'appel (« je regarde main ») reste dans la réponse.
+                answer_.truncate(at);
+                for (const char* mark : {"```json", "```", "<tool_call>"})
+                    if (answer_.trimmed().endsWith(QLatin1String(mark))) answer_ = answer_.trimmed().chopped(qstrlen(mark));
+                answer_ = answer_.trimmed();
+                shown_ = std::min(shown_, answer_.size());
+            }
         }
     }
     if (shown_ < answer_.size()) emit textAdded(answer_.mid(shown_)); // texte retenu à tort
@@ -357,6 +372,19 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
                 comment = str ? QStringLiteral("\"%1\"").arg(QString::fromStdString(str->text).left(80)) : QStringLiteral("[%1] %2").arg(hex(*rip), where(*rip));
             } else if (ins->imm && an) {
                 if (auto* str = an->stringAt(static_cast<uint64_t>(*ins->imm))) comment = QStringLiteral("\"%1\"").arg(QString::fromStdString(str->text).left(80));
+            }
+            // Valeur immédiate faite de caractères imprimables : morceau de texte comparé ou copié par blocs
+            // (« OpenSesa »), donné dans l'ordre de la mémoire.
+            if (ins->imm && comment.isEmpty()) {
+                const uint64_t v = static_cast<uint64_t>(*ins->imm);
+                QString text;
+                int n = 0;
+                for (; n < 8; ++n) {
+                    const uint8_t c = static_cast<uint8_t>(v >> (8 * n));
+                    if (c < 0x20 || c > 0x7E) break;
+                    text += QChar(c);
+                }
+                if (n >= 4 && (n == 8 || (v >> (8 * n)) == 0)) comment = QStringLiteral("ASCII \"%1\" (bytes in memory order)").arg(text);
             }
             if (an)
                 if (auto* k = an->constantAt(ins->address)) comment += (comment.isEmpty() ? QString() : QStringLiteral(" ; ")) + QString::fromStdString(k->name);
