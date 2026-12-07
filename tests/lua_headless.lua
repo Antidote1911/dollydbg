@@ -1,5 +1,5 @@
 -- DollyDbg - scénario de test sans interface (dollydbg --headless --script) : lancement, point d'arrêt, surveillance
--- de données, fin du programme. $TESTGAME : chemin de testgame. Code de retour 0 si les quatre arrêts attendus ont lieu.
+-- de données, fin du programme. $TESTGAME : chemin de testgame. Code de retour 0 si les cinq arrêts attendus ont lieu.
 local stage = 0
 local G_WORLD = "g_world" -- variable globale de testgame, désignée par son nom
 dbg.onStop(function(ev)
@@ -17,18 +17,28 @@ dbg.onStop(function(ev)
     if not ai.tool("disassemble", {address = "main", count = 3}):find("push") then quit(5) end
     if not ai.tool("debug_state"):find("main") then quit(6) end
     if not ai.tool("disassemble", {address = "nulle_part"}):find("^error") then quit(7) end
+    if not ai.tool("trace_summary"):find("^error") then quit(8) end -- pas encore de trace
     print("outils de l'assistant : ok")
+    dbg.trace(12, true) -- courte : main écrit g_world (surveillée ensuite) vers sa 27e instruction
+  elseif stage == 3 then
+    -- Outils de trace de l'assistant : résumé, lecture filtrée et suivi de données.
+    local summary = ai.tool("trace_summary")
+    if not summary:find("12 instructions recorded") or not summary:find("main") then print(summary); quit(9) end
+    if not ai.tool("trace_read", {first = 1, count = 3}):find("#1 %x+  push") then quit(10) end
+    if not ai.tool("trace_read", {address = "main", count = 5}):find("^#1 ") then quit(11) end
+    if not ai.tool("trace_slice", {index = 2}):find("line%(s%)") then quit(12) end
+    print("outils de trace de l'assistant : ok")
     print("g_world avant : " .. hex(readQword(G_WORLD)))
     print("watch g_world : " .. tostring(dbg.watch(G_WORLD, 8, "w")))
     dbg.continue()
-  elseif stage == 3 then
+  elseif stage == 4 then
     if readQword(G_WORLD) == 0 then quit(2) end
     print("g_world après : non nul")
     print("unwatch : " .. tostring(dbg.unwatch(G_WORLD)))
     print("kill : " .. tostring(dbg.kill()))
     dbg.continue()
   else
-    quit(stage == 4 and ev.reason == "exited" and 0 or 3)
+    quit(stage == 5 and ev.reason == "exited" and 0 or 3)
   end
 end)
 launch(os.getenv("TESTGAME"))

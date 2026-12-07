@@ -17,6 +17,7 @@
 #include <QUrl>
 
 #include <cstdio>
+#include <map>
 
 using namespace cm;
 
@@ -111,7 +112,7 @@ QString Assistant::context() const
         "You are the assistant built into DollyDbg, an x86/x64 debugger and reverse-engineering tool. You help the user "
         "understand and debug the program that is open. Use the tools to look at the program instead of guessing: "
         "disassemble before explaining code, read memory before stating a value. Addresses are hexadecimal. "
-        "Be concise and concrete; quote the addresses you rely on. If the tools do not show something, say that you "
+        "For a question about the recorded trace, start from trace_summary and answer from what it shows as a whole (functions executed, memory written and its values), not from the first lines of the trace. Be concise and concrete; quote the addresses you rely on. If the tools do not show something, say that you "
         "do not know. You cannot modify the program. Answer in the language of the user's question.\n\nCurrent state:\n");
     Process& proc = ws_.process();
     if (!proc.isOpen()) return s + QStringLiteral("- No process is open.\n");
@@ -260,6 +261,16 @@ QJsonArray Assistant::toolSchemas()
              {{"address", address}}, {"address"}),
         tool("read_memory", "Read memory of the process as a hexadecimal dump with ASCII.",
              {{"address", address}, {"size", param("integer", "Bytes to read (default 64, max 512).")}}, {"address"}),
+        tool("trace_summary", "Summary of the execution trace recorded by the user (Debug > Trace): number of instructions, functions and addresses executed most often (a virtual machine dispatcher and its handlers stand out), memory addresses written most often. Call this before the other trace tools.", {}),
+        tool("trace_read",
+             "Lines of the recorded trace: index, address, instruction, registers it changed, memory it read or wrote (value before -> after). Filters: 'address' keeps only the executions of the instruction at that address; 'memory' keeps only the accesses to that memory address.",
+             {{"first", param("integer", "Index of the first line (1 = start of the trace; default 1).")},
+              {"count", param("integer", "Number of lines (default 80, max 150).")},
+              {"address", param("string", "Optional: instruction address to keep.")},
+              {"memory", param("string", "Optional: memory address whose accesses to keep.")}}),
+        tool("trace_slice",
+             "Data-flow slice of the recorded trace from the line 'index': with direction 'backward', the earlier instructions that produced the values it reads (where does this value come from); with 'forward', the later instructions that depend on what it writes (what is this value used for).",
+             {{"index", param("integer", "Line index in the trace.")}, {"direction", param("string", "'backward' (default) or 'forward'.")}}, {"index"}),
         tool("known_constants", "Constants of known algorithms found in the code and data (CRC32, FNV-1a, AES, SHA-256, MD5…), with their address.", {}),
     };
 }
@@ -272,8 +283,15 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
     const auto analyses = ws_.analyses();
     auto analysisAt = [&](uint64_t a) { return ws_.analysis(a); };
     // Nom d'une adresse : fonction+décalage, sinon module+décalage.
+    std::vector<MemoryRegion> regions; // lues à la première demande
     auto where = [&](uint64_t a) -> QString {
         const auto an = analysisAt(a);
+        // Données : module+décalage (le symbole de fonction le plus proche n'aurait aucun sens).
+        if (regions.empty()) regions = proc.regions();
+        bool code = false;
+        for (const auto& r : regions)
+            if (a >= r.base && a < r.end()) code = r.executable;
+        if (!code) return QString::fromStdString(proc.describeAddress(a));
         // Début d'une fonction nommée par l'analyse (strcmp@plt, main, _start) : ce nom d'abord.
         if (an)
             if (auto* f = an->functionAt(a); f && f->start == a && f->named()) return QString::fromStdString(f->displayName());
@@ -400,6 +418,145 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
             out << QStringLiteral("%1  %2 %3").arg(hex(*a + i), hexPart.leftJustified(48), ascii);
         }
         return finish();
+    }
+    if (name.startsWith(QLatin1String("trace_"))) {
+        if (!ws_.attached()) return QStringLiteral("error: the debugger is not attached, there is no trace");
+        const std::vector<TraceEntry> log = ws_.debugger()->traceLog();
+        if (log.empty()) return QStringLiteral("error: no trace has been recorded. The user records one with Debug > Trace (the assistant cannot run the program).");
+        const bool is64 = proc.is64Bit();
+        struct Reg {
+            const char* name;
+            uint64_t CpuRegisters::*field;
+        };
+        static const Reg regs[] = {{"rax", &CpuRegisters::rax}, {"rbx", &CpuRegisters::rbx}, {"rcx", &CpuRegisters::rcx}, {"rdx", &CpuRegisters::rdx},
+                                   {"rsi", &CpuRegisters::rsi}, {"rdi", &CpuRegisters::rdi}, {"rbp", &CpuRegisters::rbp}, {"rsp", &CpuRegisters::rsp},
+                                   {"r8", &CpuRegisters::r8},   {"r9", &CpuRegisters::r9},   {"r10", &CpuRegisters::r10}, {"r11", &CpuRegisters::r11},
+                                   {"r12", &CpuRegisters::r12}, {"r13", &CpuRegisters::r13}, {"r14", &CpuRegisters::r14}, {"r15", &CpuRegisters::r15}};
+        auto textOf = [&](const TraceEntry& e) {
+            auto ins = e.length ? disassemble(e.bytes.data(), e.length, e.address, is64, 1) : std::vector<Instruction>();
+            return ins.empty() ? QStringLiteral("??") : QString::fromStdString(ins.front().text());
+        };
+        // « #indice adresse instruction ; registres modifiés ; [mémoire] avant -> après »
+        auto lineOf = [&](size_t i) {
+            const TraceEntry& e = log[i];
+            QString line = QStringLiteral("#%1 %2  %3").arg(i + 1).arg(hex(e.address), textOf(e));
+            QStringList effects;
+            if (i + 1 < log.size())
+                for (const Reg& r : regs)
+                    if (e.regs.*r.field != log[i + 1].regs.*r.field) effects << QStringLiteral("%1=%2").arg(QLatin1String(r.name), hex(log[i + 1].regs.*r.field));
+            if (e.memSize) {
+                QString mem = QStringLiteral("[%1] %2").arg(hex(e.memAddress), hex(e.memBefore));
+                if (e.memWrite) mem += QStringLiteral(" -> ") + (e.memDone ? hex(e.memAfter) : QStringLiteral("?"));
+                effects << mem;
+            }
+            return effects.isEmpty() ? line : line + QStringLiteral("    ; ") + effects.join(QStringLiteral(" ; "));
+        };
+        if (name == QLatin1String("trace_summary")) {
+            std::map<uint64_t, std::pair<int, size_t>> byAddress; // adresse -> (passages, première ligne)
+            std::map<QString, int> byFunction;
+            // Écritures hors de la pile (variables globales, tas) : nombre, première et dernière valeur écrite.
+            struct Written {
+                int count = 0;
+                uint8_t size = 0;
+                uint64_t first = 0, last = 0;
+                size_t line = 0;
+            };
+            std::map<uint64_t, Written> written;
+            int reads = 0, writes = 0, stackWrites = 0;
+            for (size_t i = 0; i < log.size(); ++i) {
+                const TraceEntry& e = log[i];
+                auto [it, fresh] = byAddress.try_emplace(e.address, 0, i);
+                ++it->second.first;
+                if (!e.memSize) continue;
+                if (!e.memWrite) {
+                    ++reads;
+                    continue;
+                }
+                ++writes;
+                // Pile : à moins d'un Mo du pointeur de pile.
+                if (e.memAddress + 0x100000 >= e.regs.rsp && e.memAddress < e.regs.rsp + 0x100000) {
+                    ++stackWrites;
+                    continue;
+                }
+                Written& w = written[e.memAddress];
+                if (!w.count++) w.first = e.memAfter, w.line = i;
+                w.last = e.memAfter;
+                w.size = e.memSize;
+            }
+            for (auto& [address, n] : byAddress) {
+                QString fn = where(address);
+                if (const int plus = fn.lastIndexOf(QLatin1Char('+')); plus > 0) fn.truncate(plus);
+                byFunction[fn] += n.first;
+            }
+            out << QStringLiteral("%1 instructions recorded, %2 distinct addresses, %3 memory reads, %4 memory writes").arg(log.size()).arg(byAddress.size()).arg(reads).arg(writes);
+            out << QStringLiteral("starts at %1 (%2), ends at %3 (%4)").arg(hex(log.front().address), where(log.front().address), hex(log.back().address), where(log.back().address));
+            auto top = [&](auto& counts, int limit, auto&& print) {
+                std::vector<std::pair<int, decltype(counts.begin())>> order;
+                for (auto it = counts.begin(); it != counts.end(); ++it) order.emplace_back(-print(it, true), it);
+                std::stable_sort(order.begin(), order.end(), [](auto& x, auto& y) { return x.first < y.first; });
+                for (int k = 0; k < limit && k < int(order.size()); ++k) print(order[size_t(k)].second, false);
+            };
+            out << QStringLiteral("instructions per function:");
+            top(byFunction, 12, [&](auto it, bool count) {
+                if (!count) out << QStringLiteral("  %1  %2").arg(it->second, 7).arg(it->first);
+                return it->second;
+            });
+            out << QStringLiteral("addresses executed most often (count, address, instruction, first line):");
+            top(byAddress, 15, [&](auto it, bool count) {
+                if (!count) out << QStringLiteral("  %1  %2  %3  (%4, first at #%5)").arg(it->second.first, 7).arg(hex(it->first), textOf(log[it->second.second]), where(it->first)).arg(it->second.second + 1);
+                return it->second.first;
+            });
+            out << QStringLiteral("memory written outside the stack (%1 writes went to the stack): writes, address, size, first value written -> last value written, first line").arg(stackWrites);
+            if (written.empty()) out << QStringLiteral("  none");
+            top(written, 20, [&](auto it, bool count) {
+                const Written& w = it->second;
+                // Tas : pas de nom, l'adresse seule.
+                const QString name = where(it->first);
+                if (!count)
+                    out << QStringLiteral("  %1  %2  %3 bytes  %4 -> %5  (first at #%6)%7")
+                               .arg(w.count, 7)
+                               .arg(hex(it->first))
+                               .arg(w.size)
+                               .arg(hex(w.first), hex(w.last))
+                               .arg(w.line + 1)
+                               .arg(name.compare(hex(it->first), Qt::CaseInsensitive) ? QStringLiteral("  ") + name : QString());
+                return w.count;
+            });
+
+            return finish();
+        }
+        if (name == QLatin1String("trace_read")) {
+            const size_t first = static_cast<size_t>(std::max(args.value("first").toInt(1), 1)) - 1;
+            const int count = std::clamp(args.value("count").toInt(80), 1, 150);
+            std::optional<uint64_t> onlyAddress, onlyMemory;
+            if (args.contains("address") && !args.value("address").toString().isEmpty() && !(onlyAddress = address("address"))) return error;
+            if (args.contains("memory") && !args.value("memory").toString().isEmpty() && !(onlyMemory = address("memory"))) return error;
+            int kept = 0;
+            size_t i = first;
+            for (; i < log.size() && kept < count; ++i) {
+                const TraceEntry& e = log[i];
+                if (onlyAddress && e.address != *onlyAddress) continue;
+                if (onlyMemory && !(e.memSize && *onlyMemory >= e.memAddress && *onlyMemory < e.memAddress + e.memSize)) continue;
+                out << lineOf(i);
+                ++kept;
+            }
+            if (!kept) return QStringLiteral("no matching line from #%1 (the trace has %2 lines)").arg(first + 1).arg(log.size());
+            if (i < log.size()) out << QStringLiteral("… continue with first=%1 (the trace has %2 lines)").arg(i + 1).arg(log.size());
+            return finish();
+        }
+        if (name == QLatin1String("trace_slice")) {
+            const int index = args.value("index").toInt(0);
+            if (index < 1 || index > int(log.size())) return QStringLiteral("error: 'index' must be between 1 and %1").arg(log.size());
+            const bool backward = !args.value("direction").toString().startsWith(QLatin1String("for"), Qt::CaseInsensitive);
+            const auto slice = traceSlice(log, static_cast<size_t>(index - 1), is64, backward, 0, 0, !backward);
+            out << QStringLiteral("%1 line(s) %2 #%3:").arg(slice.size()).arg(backward ? "that produced what is read by" : "that depend on what is written by").arg(index);
+            // Les plus proches de la ligne demandée d'abord gardées : la fin d'une remontée, le début d'une descente.
+            const size_t limit = 120, from = backward && slice.size() > limit ? slice.size() - limit : 0;
+            if (from) out << QStringLiteral("… (%1 earlier lines not shown)").arg(from);
+            for (size_t k = from; k < slice.size() && k < from + limit; ++k) out << lineOf(slice[k]);
+            if (!backward && slice.size() > limit) out << QStringLiteral("… (%1 later lines not shown)").arg(slice.size() - limit);
+            return finish();
+        }
     }
     if (name == QLatin1String("debug_state")) {
         out << QStringLiteral("process: %1 (pid %2, %3-bit)").arg(QString::fromStdString(proc.name())).arg(proc.pid()).arg(proc.is64Bit() ? 64 : 32);

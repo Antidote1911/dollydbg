@@ -273,8 +273,14 @@ suit. Classé par ordre d'utilité.
       l'enjambe. Sur dollytest03, le bloc de 1712 octets devient le code de démarrage (quatre petites
       fonctions) et la lambda de vérification (1472 octets). L'assistant nomme aussi les fonctions importées
       (`snprintf@plt`).
+- [x] **Outils de trace de l'assistant** : `trace_summary` (instructions par fonction, adresses les plus
+      exécutées, écritures hors pile avec première et dernière valeur), `trace_read` (lignes, filtrées par
+      instruction ou par adresse mémoire), `trace_slice` (suivi de données vers l'arrière ou l'avant). La trace
+      est celle que l'utilisateur a enregistrée. Avec `qwen2.5-coder:14b` sur `testgame` : il cite les fonctions
+      et les adresses écrites, sans interpréter les valeurs.
 - [ ] **Assistant, suite** :
-  - outils sur la trace (résumé, suivi de données) et les types (structures DWARF) ;
+  - outils sur les types (structures DWARF) ;
+  - trace : le modèle ne peut pas l'enregistrer lui-même ; essai sur dollytest06 à faire ;
   - outils qui agissent (point d'arrêt, pas, étiquette, commentaire), avec confirmation ;
   - rendu Markdown de la réponse, réglage de la taille du contexte dans le panneau ;
   - test automatique de la boucle d'appels d'outils avec un faux serveur.
