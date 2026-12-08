@@ -1102,7 +1102,14 @@ int main(int argc, char** argv)
                 CHECK(syscallNumber("openat") == 257 && syscallName(257) == "openat" && syscallNumber("0x101") == 257);
                 CHECK(syscallNumber("pas_un_appel") == -1 && syscallName(99999) == "syscall_99999");
                 CHECK(formatSyscall(syscallNumber("openat"), {static_cast<uint64_t>(-100), 0, 0x80000, 0, 0, 0}) ==
-                      "openat(AT_FDCWD, NULL, 0x80000, 0)");
+                      "openat(AT_FDCWD, NULL, O_RDONLY|O_CLOEXEC, 0)");
+                CHECK(formatSyscall(syscallNumber("openat"), {3, 0, 0x241, 0644, 0, 0}) == "openat(3, NULL, O_WRONLY|O_CREAT|O_TRUNC, 0644)");
+                CHECK(formatSyscall(syscallNumber("mmap"), {0, 4096, 3, 0x22, static_cast<uint64_t>(-1), 0}) ==
+                      "mmap(NULL, 4096, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0)");
+                CHECK(formatSyscall(syscallNumber("mprotect"), {0x1000, 4096, 0, 0, 0, 0}) == "mprotect(0x1000, 4096, PROT_NONE)");
+                CHECK(formatSyscall(syscallNumber("mprotect"), {0x1000, 4096, 0x1000005, 0, 0, 0}) ==
+                      "mprotect(0x1000, 4096, PROT_READ|PROT_EXEC|0x1000000)");
+                CHECK(formatSyscall(syscallNumber("ptrace"), {0, 0, 0, 0, 0, 0}) == "ptrace(PTRACE_TRACEME, 0, NULL, NULL)");
                 CHECK(formatSyscallResult(static_cast<uint64_t>(-2)) == "-2 (ENOENT)" && formatSyscallResult(3) == "3");
                 std::mutex m;
                 std::condition_variable cv;
@@ -1182,7 +1189,7 @@ int main(int argc, char** argv)
                 std::lock_guard lock(m);
                 int traceme = 0, exits = 0;
                 for (const std::string& l : logs) {
-                    if (l.find("ptrace(0, 0, NULL, NULL) = -1 (EPERM)") != std::string::npos) ++traceme;
+                    if (l.find("ptrace(PTRACE_TRACEME, 0, NULL, NULL) = -1 (EPERM)") != std::string::npos) ++traceme;
                     if (l.find("exit_group(0)") != std::string::npos) ++exits;
                 }
                 CHECK(traceme == 2 && exits == 1);

@@ -153,9 +153,10 @@ suit. Classé par ordre d'utilité.
       journal `openat(AT_FDCWD, "/proc/self/status", 0x0, 0) = 3`. Noms des 385 appels x86-64, arguments
       décodés pour les plus courants (`syscalls.cpp`). Lua : `dbg.catchSyscall`, `dbg.uncatchSyscall`,
       `dbg.syscallCatches`, `dbg.onSyscall(function(appel, regs) … end)`. Test : `core_test` sur stealthprobe.
+- [x] **Drapeaux des appels système** décodés au journal : `O_RDONLY|O_CLOEXEC`, `PROT_READ|PROT_EXEC`,
+      `MAP_PRIVATE|MAP_ANONYMOUS`, `PTRACE_TRACEME` (open, openat, mmap, mprotect, pkey_mprotect, ptrace).
 - [ ] **Appels système, suite** : programmes 32 bits (`int 0x80`, table i386), filtre du noyau (seccomp) pour
-      ne pas arrêter le programme à chaque appel non surveillé, décodage des drapeaux (`O_RDONLY`, `PROT_*`),
-      liste enregistrée d'une session à l'autre.
+      ne pas arrêter le programme à chaque appel non surveillé, liste enregistrée d'une session à l'autre.
 - [x] **Temps caché** (Débogueur › Cacher le temps passé à l'arrêt, `dbg.hideTime()`, `setHideTime`) : pour un
       programme lancé, le temps passé à l'arrêt, en pas à pas, en trace et dans les arrêts internes du débogueur
       est retranché de ses horloges. vDSO retiré au lancement (`AT_SYSINFO_EHDR`) : `clock_gettime`,

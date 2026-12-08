@@ -11,15 +11,17 @@ namespace {
 // Types des arguments, un caractère chacun :
 //   i entier signé (32 bits)   u entier non signé   x hexadécimal   o octal
 //   p pointeur (NULL si nul)   s chaîne du processus   d descripteur de dossier (AT_FDCWD)
+//   O drapeaux d'ouverture (O_RDONLY|O_CLOEXEC)   P protection (PROT_READ|PROT_EXEC)
+//   M drapeaux de mmap (MAP_PRIVATE|MAP_ANONYMOUS)   R requête de ptrace (PTRACE_TRACEME)
 struct Signature {
     const char* name;
     const char* args;
 };
 
 const Signature kSignatures[] = {
-    {"read", "ipu"}, {"write", "ipu"}, {"open", "sxo"}, {"openat", "dsxo"}, {"openat2", "dspu"}, {"close", "i"},
+    {"read", "ipu"}, {"write", "ipu"}, {"open", "sOo"}, {"openat", "dsOo"}, {"openat2", "dspu"}, {"close", "i"},
     {"stat", "sp"}, {"fstat", "ip"}, {"lstat", "sp"}, {"newfstatat", "dspx"}, {"statx", "dsxxp"}, {"poll", "pui"},
-    {"lseek", "iii"}, {"mmap", "puxxii"}, {"mprotect", "pux"}, {"munmap", "pu"}, {"brk", "p"}, {"mremap", "puuxp"},
+    {"lseek", "iii"}, {"mmap", "puPMii"}, {"mprotect", "puP"}, {"munmap", "pu"}, {"brk", "p"}, {"mremap", "puuxp"},
     {"madvise", "pui"}, {"msync", "pux"}, {"rt_sigaction", "ippu"}, {"rt_sigprocmask", "ippu"}, {"rt_sigreturn", ""},
     {"sigaltstack", "pp"}, {"ioctl", "ixp"}, {"pread64", "ipui"}, {"pwrite64", "ipui"}, {"readv", "ipi"},
     {"writev", "ipi"}, {"access", "sx"}, {"faccessat", "dsx"}, {"faccessat2", "dsxx"}, {"pipe", "p"}, {"pipe2", "px"},
@@ -40,14 +42,14 @@ const Signature kSignatures[] = {
     {"creat", "so"}, {"link", "ss"}, {"unlink", "s"}, {"unlinkat", "dsx"}, {"symlink", "ss"}, {"readlink", "spu"},
     {"readlinkat", "dspu"}, {"chmod", "so"}, {"fchmod", "io"}, {"chown", "sii"}, {"umask", "o"},
     {"getrlimit", "ip"}, {"setrlimit", "ip"}, {"prlimit64", "iipp"}, {"getrusage", "ip"}, {"sysinfo", "p"},
-    {"ptrace", "iipp"}, {"prctl", "ixxxx"}, {"arch_prctl", "xp"}, {"personality", "x"}, {"seccomp", "uxp"},
+    {"ptrace", "Ripp"}, {"prctl", "ixxxx"}, {"arch_prctl", "xp"}, {"personality", "x"}, {"seccomp", "uxp"},
     {"futex", "pixppx"}, {"set_tid_address", "p"}, {"set_robust_list", "pu"}, {"rseq", "puxx"},
     {"getrandom", "pux"}, {"memfd_create", "sx"}, {"process_vm_readv", "ipupux"}, {"process_vm_writev", "ipupux"},
     {"epoll_create", "i"}, {"epoll_create1", "x"}, {"epoll_ctl", "iiip"}, {"epoll_wait", "ipii"},
     {"epoll_pwait", "ipiipu"}, {"eventfd", "u"}, {"eventfd2", "ux"}, {"inotify_init1", "x"},
     {"inotify_add_watch", "isx"}, {"mlock", "pu"}, {"munlock", "pu"}, {"shmget", "iux"}, {"shmat", "ipx"},
     {"sched_getaffinity", "iup"}, {"sched_setaffinity", "iup"}, {"ppoll", "puppu"}, {"pselect6", "ippppp"},
-    {"utimensat", "dspx"}, {"sendfile", "iipu"}, {"mincore", "pup"}, {"pkey_mprotect", "puxi"}, {"close_range", "uux"},
+    {"utimensat", "dspx"}, {"sendfile", "iipu"}, {"mincore", "pup"}, {"pkey_mprotect", "puPi"}, {"close_range", "uux"},
     {"mount", "sssxp"}, {"umount2", "sx"}, {"chroot", "s"}, {"sethostname", "su"}, {"kcmp", "iiiuu"},
     {"perf_event_open", "piiix"}, {"userfaultfd", "x"}, {"io_uring_setup", "up"}, {"pidfd_open", "ix"},
 };
@@ -136,6 +138,58 @@ const char* errnoName(long code)
     return "";
 }
 
+namespace {
+struct Flag {
+    uint64_t bit;
+    const char* name;
+};
+
+// Bits connus séparés par '|', reste en hexadécimal ; 'zero' si la valeur est nulle.
+std::string flagsText(uint64_t v, std::initializer_list<Flag> flags, const char* zero)
+{
+    if (!v) return zero;
+    std::string out;
+    for (const Flag& f : flags)
+        if (f.bit && (v & f.bit) == f.bit) {
+            out += out.empty() ? "" : "|";
+            out += f.name;
+            v &= ~f.bit;
+        }
+    if (v) out += (out.empty() ? "" : "|") + hex(v);
+    return out;
+}
+
+// x86-64 (Linux) : valeurs de <fcntl.h>, <sys/mman.h> et <sys/ptrace.h>.
+std::string openFlags(uint64_t v)
+{
+    v &= 0xFFFFFFFFu;
+    static const char* const access[] = {"O_RDONLY", "O_WRONLY", "O_RDWR", "O_ACCMODE"};
+    std::string out = access[v & 3];
+    const std::string rest = flagsText(v & ~3ull,
+                                       {{0x410000, "O_TMPFILE"}, {0x40, "O_CREAT"}, {0x80, "O_EXCL"}, {0x100, "O_NOCTTY"},
+                                        {0x200, "O_TRUNC"}, {0x400, "O_APPEND"}, {0x800, "O_NONBLOCK"}, {0x101000, "O_SYNC"},
+                                        {0x1000, "O_DSYNC"}, {0x2000, "O_ASYNC"}, {0x4000, "O_DIRECT"}, {0x10000, "O_DIRECTORY"},
+                                        {0x20000, "O_NOFOLLOW"}, {0x40000, "O_NOATIME"}, {0x80000, "O_CLOEXEC"}, {0x200000, "O_PATH"}},
+                                       "");
+    return rest.empty() ? out : out + "|" + rest;
+}
+
+std::string ptraceRequest(uint64_t v)
+{
+    static const Flag requests[] = {
+        {0, "PTRACE_TRACEME"},       {1, "PTRACE_PEEKTEXT"},  {2, "PTRACE_PEEKDATA"},     {3, "PTRACE_PEEKUSER"},
+        {4, "PTRACE_POKETEXT"},      {5, "PTRACE_POKEDATA"},  {6, "PTRACE_POKEUSER"},     {7, "PTRACE_CONT"},
+        {8, "PTRACE_KILL"},          {9, "PTRACE_SINGLESTEP"}, {12, "PTRACE_GETREGS"},    {13, "PTRACE_SETREGS"},
+        {16, "PTRACE_ATTACH"},       {17, "PTRACE_DETACH"},   {24, "PTRACE_SYSCALL"},     {0x4200, "PTRACE_SETOPTIONS"},
+        {0x4201, "PTRACE_GETEVENTMSG"}, {0x4202, "PTRACE_GETSIGINFO"}, {0x4204, "PTRACE_GETREGSET"},
+        {0x4206, "PTRACE_SEIZE"},    {0x4207, "PTRACE_INTERRUPT"}, {0x4208, "PTRACE_LISTEN"},
+    };
+    for (const Flag& r : requests)
+        if (r.bit == (v & 0xFFFFFFFFu)) return r.name;
+    return std::to_string(static_cast<int32_t>(v));
+}
+} // namespace
+
 std::string formatSyscall(long nr, const std::array<uint64_t, 6>& args,
                           const std::function<bool(uint64_t, size_t, std::string&)>& readString)
 {
@@ -161,6 +215,22 @@ std::string formatSyscall(long nr, const std::array<uint64_t, 6>& args,
         }
         case 'd': out += static_cast<int32_t>(v) == -100 ? "AT_FDCWD" : std::to_string(static_cast<int32_t>(v)); break;
         case 'p': out += v ? hex(v) : "NULL"; break;
+        case 'O': out += openFlags(v); break;
+        case 'P': out += flagsText(v, {{1, "PROT_READ"}, {2, "PROT_WRITE"}, {4, "PROT_EXEC"}}, "PROT_NONE"); break;
+        case 'M': {
+            static const char* const kinds[] = {"0", "MAP_SHARED", "MAP_PRIVATE", "MAP_SHARED_VALIDATE"};
+            const std::string rest = flagsText(v & ~0xFull,
+                                               {{0x10, "MAP_FIXED"}, {0x20, "MAP_ANONYMOUS"}, {0x100, "MAP_GROWSDOWN"},
+                                                {0x800, "MAP_DENYWRITE"}, {0x1000, "MAP_EXECUTABLE"}, {0x2000, "MAP_LOCKED"},
+                                                {0x4000, "MAP_NORESERVE"}, {0x8000, "MAP_POPULATE"}, {0x10000, "MAP_NONBLOCK"},
+                                                {0x20000, "MAP_STACK"}, {0x40000, "MAP_HUGETLB"}, {0x80000, "MAP_SYNC"},
+                                                {0x100000, "MAP_FIXED_NOREPLACE"}},
+                                               "");
+            out += (v & 0xF) < 4 ? kinds[v & 0xF] : hex(v & 0xF);
+            if (!rest.empty()) out += "|" + rest;
+            break;
+        }
+        case 'R': out += ptraceRequest(v); break;
         case 's': {
             std::string s;
             if (!v) out += "NULL";
