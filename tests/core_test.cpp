@@ -701,6 +701,16 @@ int main(int argc, char** argv)
             CHECK(branchTaken(one({0xE2, 0x10}), rg, true) == true);   // loop
             CHECK(branchTaken(one({0xE1, 0x10}), rg, true) == false);  // loope (ZF à 0)
             CHECK(!branchTaken(one({0xEB, 0x10}), rg, true));          // jmp : pas de condition
+            // fs: / gs: : base du segment ajoutée quand elle est connue (canari de pile fs:[0x28]).
+            {
+                CpuRegisters sr{};
+                const auto canary = one({0x64, 0x48, 0x8B, 0x04, 0x25, 0x28, 0, 0, 0}); // mov rax, fs:[0x28]
+                CHECK(!effectiveAddress(canary, sr, true));
+                sr.fsBase = 0x7f0000001000;
+                CHECK(effectiveAddress(canary, sr, true) == 0x7f0000001028ull);
+                sr.gsBase = 0x500000;
+                CHECK(effectiveAddress(one({0x65, 0x48, 0x8B, 0x04, 0x25, 0x30, 0, 0, 0}), sr, true) == 0x500030ull); // gs:[0x30]
+            }
             // Texte dans une valeur immédiate (« OpenSesa »), pas dans une petite constante.
             CHECK(immediateAscii(one({0x48, 0xBA, 0x4F, 0x70, 0x65, 0x6E, 0x53, 0x65, 0x73, 0x61})) == "OpenSesa");
             CHECK(immediateAscii(one({0xB8, 0x6B, 0x65, 0x79, 0x21})) == "key!");          // mov eax, "key!"

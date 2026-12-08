@@ -102,6 +102,7 @@ std::vector<Instruction> disassemble(const uint8_t* data, size_t len, uint64_t a
                     i.mem.disp = op.mem.disp;
                     i.mem.size = op.size;
                     i.mem.segment = op.mem.segment == X86_REG_FS || op.mem.segment == X86_REG_GS;
+                    i.mem.gs = op.mem.segment == X86_REG_GS;
                     i.mem.write = (op.access & CS_AC_WRITE) != 0;
                     // lea ne lit pas la mémoire : l'adresse calculée reste utile, la taille non.
                     if (insn->id == X86_INS_LEA) i.mem.size = 0;
@@ -270,8 +271,14 @@ uint64_t registerValue(const CpuRegisters& r, uint8_t family)
 
 std::optional<uint64_t> effectiveAddress(const Instruction& ins, const CpuRegisters& regs, bool is64)
 {
-    if (!ins.mem.present || ins.mem.segment) return std::nullopt;
+    if (!ins.mem.present) return std::nullopt;
     uint64_t a = static_cast<uint64_t>(ins.mem.disp);
+    // fs: / gs: (zone des threads, canari de pile fs:[0x28]) : base du segment, si le système la donne.
+    if (ins.mem.segment) {
+        const uint64_t segBase = ins.mem.gs ? regs.gsBase : regs.fsBase;
+        if (!segBase) return std::nullopt;
+        a += segBase;
+    }
     if (ins.mem.base == kRegRip) a += ins.end();
     else if (ins.mem.base != kNoReg) a += registerValue(regs, ins.mem.base);
     if (ins.mem.index != kNoReg) a += registerValue(regs, ins.mem.index) * ins.mem.scale;

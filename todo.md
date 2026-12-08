@@ -213,8 +213,10 @@ suit. Classé par ordre d'utilité.
 - [x] **Lua** : `dbg.trace(n[, sansEntrer])`, `dbg.traceLog([premier[, nombre]])`. Essayé sur la machine
       virtuelle de dollytest05 (`beast::run` en ligne de commande) : répartiteur en tête des adresses, et
       `cmp eax, ecx` qui montre la valeur calculée face à la valeur attendue.
-- [ ] **Accès non relevés** : opérandes `fs:` / `gs:`, instructions de chaînes (`movs`, `stos`, `cmps`), second
-      opérande mémoire, valeurs de plus de 8 octets (SSE / AVX).
+- [x] **Opérandes `fs:` / `gs:`** : adresse calculée avec la base du segment (registres `fs_base` / `gs_base`),
+      dans la trace et les commentaires du CPU (`mov rax, fs:[0x28]` : valeur du canari de pile).
+- [ ] **Accès non relevés** : second opérande mémoire (source `[rsi]` de `movs` / `cmps`, pile de
+      `push [mem]`), répétitions de `rep`, valeurs de plus de 8 octets (SSE / AVX) ; fs / gs sous Windows.
 - [x] **Trace limitée à un module** (troisième mode de « Tracer… », `dbg.trace(n, sansEntrer, true)`) : un appel
       ou un saut hors du module est franchi d'un coup jusqu'à son retour (liaison paresseuse comprise) ; la
       trace s'arrête quand l'exécution quitte le module par un `ret`. Sur la VM de dollytest05 : 687

@@ -100,7 +100,7 @@ struct TraceEntry {
     std::array<uint8_t, 15> bytes{};
     uint8_t length = 0;
     // Accès mémoire de l'instruction : opérande mémoire, ou sommet de pile pour push / pop / call / ret.
-    // memSize == 0 : aucun (ou adresse inconnue : segment fs / gs). Valeurs sur 8 octets au plus.
+    // memSize == 0 : aucun (ou adresse inconnue : base de fs / gs non fournie). Valeurs sur 8 octets au plus.
     uint64_t memAddress = 0;
     uint8_t memSize = 0;
     bool memWrite = false;

@@ -22,7 +22,8 @@ struct MemOperand {
     uint8_t base = kNoReg, index = kNoReg, scale = 1;
     int64_t disp = 0;
     uint8_t size = 0;     // taille de l'accès en octets (0 = inconnue)
-    bool segment = false; // fs:/gs: (base de segment inconnue)
+    bool segment = false; // fs:/gs: (base lue dans les registres : CpuRegisters::fsBase / gsBase)
+    bool gs = false;      // segment gs (sinon fs)
     bool write = false;   // l'instruction écrit à cette adresse (mov [x], …, add [x], …)
 };
 
@@ -53,7 +54,8 @@ struct CpuRegisters;
 // Famille d'un registre général (rax/eax/ax/al/ah → 0, ordre de CpuRegisters), 16 pour rip, -1 sinon.
 int registerFamily(std::string_view name);
 uint64_t registerValue(const CpuRegisters& regs, uint8_t family);
-// Adresse visée par l'opérande mémoire, d'après les registres avant l'exécution de l'instruction.
+// Adresse visée par l'opérande mémoire, d'après les registres avant l'exécution de l'instruction (fs: / gs:
+// comprises si la base du segment est connue).
 std::optional<uint64_t> effectiveAddress(const Instruction& ins, const CpuRegisters& regs, bool is64);
 // Saut conditionnel (jcc, jrcxz, loop…) : vrai s'il sera pris d'après les registres avant son exécution,
 // vide pour une autre instruction.
