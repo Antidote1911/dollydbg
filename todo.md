@@ -238,7 +238,10 @@ suit. Classé par ordre d'utilité.
       `call [mem]` ; colonne Mémoire, filtres `mem`, suivi de données, `traceLog` (`mem2`) et outils de l'assistant.
 - [x] **Accès SSE / AVX dans la trace** : taille réelle gardée (16, 32, 64 octets) pour le suivi de données,
       le filtre `mem:ADRESSE` et `traceLog` (`size`) ; valeur relevée sur ses 8 premiers octets, marquée « …(16) ».
-- [ ] **Accès non relevés** : valeur complète des accès SSE / AVX ; fs / gs sous Windows.
+- [x] **Valeur complète des accès SSE / AVX** : 16, 32 ou 64 octets relevés avant et après l'écriture, rangés à
+      part (`TraceEntry::wide`, partagé) ; colonne Mémoire et `trace_read` en ordre mémoire par groupes de 4,
+      `traceLog` : `mem.bytes`, `mem.bytesAfter`.
+- [ ] **Accès non relevés** : fs / gs sous Windows.
 - [x] **Trace limitée à un module** (troisième mode de « Tracer… », `dbg.trace(n, sansEntrer, true)`) : un appel
       ou un saut hors du module est franchi d'un coup jusqu'à son retour (liaison paresseuse comprise) ; la
       trace s'arrête quand l'exécution quitte le module par un `ret`. Sur la VM de dollytest05 : 687

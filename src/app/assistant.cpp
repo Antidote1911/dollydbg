@@ -881,7 +881,13 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
                 if (write) mem += QStringLiteral(" -> ") + (e.memDone ? hex(after) : QStringLiteral("?"));
                 effects << mem;
             };
-            if (e.memSize) access(e.memAddress, e.memWrite, e.memBefore, e.memAfter);
+            if (const std::string wide = cm::wideHex(e, false); !wide.empty()) {
+                QString mem = QStringLiteral("[%1] bytes %2").arg(hex(e.memAddress), QString::fromStdString(wide));
+                if (e.memWrite) mem += QStringLiteral(" -> ") + (e.memDone ? QString::fromStdString(cm::wideHex(e, true)) : QStringLiteral("?"));
+                effects << mem;
+            } else if (e.memSize) {
+                access(e.memAddress, e.memWrite, e.memBefore, e.memAfter);
+            }
             if (e.mem2Size) access(e.mem2Address, e.mem2Write, e.mem2Before, e.mem2After);
             return effects.isEmpty() ? line : line + QStringLiteral("    ; ") + effects.join(QStringLiteral(" ; "));
         };

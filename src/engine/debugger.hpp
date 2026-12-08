@@ -122,7 +122,14 @@ struct TraceEntry {
     uint8_t mem2Span = 0;
     uint64_t mem2Before = 0;
     uint64_t mem2After = 0; // relevé avec memDone
+    // Accès SSE / AVX (memSpan) : ses octets en ordre mémoire, avant (memSpan premiers) puis après une écriture
+    // (memSpan suivants, relevés avec memDone). Partagé entre les copies de la trace.
+    std::shared_ptr<std::vector<uint8_t>> wide;
 };
+
+// Octets d'un accès SSE / AVX en hexadécimal, ordre mémoire, par groupes de 4 : « 41424344 45464748 … ».
+// after : valeur après l'écriture ; vide si rien n'a été relevé.
+std::string wideHex(const TraceEntry& e, bool after);
 
 // Texte d'un point d'arrêt journal : {thread} et {hits} en décimal ; {address}, {rip} et toute expression entre
 // accolades ({rax}, {[rbp-8]}) en hexadécimal. Suffixes : 1, 2, 4 (taille), d (décimal), s (chaîne). Échec : {x?}.

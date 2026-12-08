@@ -591,7 +591,17 @@ public:
             if (!e.memDone) return at + QLatin1Char(' ') + b + QStringLiteral(" → ?");
             return at + QLatin1Char(' ') + b + QStringLiteral(" → ") + QStringLiteral("%1").arg(after, digits, 16, QLatin1Char('0')).toUpper() + more;
         };
-        QString out = one(e.memAddress, e.memSize, e.memSpan, e.memWrite, e.memBefore, e.memAfter);
+        // Accès SSE / AVX relevé en entier : ses octets, en ordre mémoire.
+        QString out;
+        if (const std::string before = cm::wideHex(e, false); !before.empty()) {
+            out = QStringLiteral("[%1] %2").arg(e.memAddress, 0, 16).toUpper().arg(QString::fromStdString(before));
+            if (e.memWrite) {
+                const std::string after = cm::wideHex(e, true);
+                out += QStringLiteral(" → ") + (after.empty() ? QStringLiteral("?") : QString::fromStdString(after));
+            }
+        } else {
+            out = one(e.memAddress, e.memSize, e.memSpan, e.memWrite, e.memBefore, e.memAfter);
+        }
         if (e.mem2Size) out += QStringLiteral(" ; ") + one(e.mem2Address, e.mem2Size, e.mem2Span, e.mem2Write, e.mem2Before, e.mem2After);
         return out;
     }

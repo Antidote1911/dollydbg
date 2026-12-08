@@ -671,7 +671,8 @@ int l_dbgTrace(lua_State* L)
     return 0;
 }
 
-// dbg.traceLog([premier[, nombre]]) → {{address, thread, text, regs, mem = {address, size, write, before, after}}…}
+// dbg.traceLog([premier[, nombre]]) → {{address, thread, text, regs, mem = {address, size, write, before, after[, bytes, bytesAfter]}}…}
+// (bytes, bytesAfter : tous les octets d'un accès SSE / AVX, chaînes binaires)
 int l_dbgTraceLog(lua_State* L)
 {
     if (!ws(L).attached()) return luaL_error(L, T("le programme doit être arrêté par le débogueur"));
@@ -711,7 +712,20 @@ int l_dbgTraceLog(lua_State* L)
             }
             lua_setfield(L, -2, field);
         };
-        if (e.memSize) pushAccess(e.memAddress, e.memSpan ? e.memSpan : e.memSize, e.memWrite, e.memBefore, e.memAfter, "mem");
+        if (e.memSize) {
+            pushAccess(e.memAddress, e.memSpan ? e.memSpan : e.memSize, e.memWrite, e.memBefore, e.memAfter, "mem");
+            // SSE / AVX : tous les octets (chaînes Lua binaires), avant et après une écriture.
+            if (e.wide && e.wide->size() >= e.memSpan * 2u) {
+                lua_getfield(L, -1, "mem");
+                lua_pushlstring(L, reinterpret_cast<const char*>(e.wide->data()), e.memSpan);
+                lua_setfield(L, -2, "bytes");
+                if (e.memWrite && e.memDone) {
+                    lua_pushlstring(L, reinterpret_cast<const char*>(e.wide->data() + e.memSpan), e.memSpan);
+                    lua_setfield(L, -2, "bytesAfter");
+                }
+                lua_pop(L, 1);
+            }
+        }
         if (e.mem2Size) pushAccess(e.mem2Address, e.mem2Span ? e.mem2Span : e.mem2Size, e.mem2Write, e.mem2Before, e.mem2After, "mem2");
         lua_rawseti(L, -2, out++);
     }

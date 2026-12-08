@@ -719,18 +719,21 @@ struct DebugSession::Impl {
     void traceRecord(uint32_t tid, const CpuRegisters& regs)
     {
         uint64_t prevAddress = 0, prev2Address = 0;
-        uint8_t prevSize = 0, prev2Size = 0;
+        uint8_t prevSize = 0, prev2Size = 0, prevSpan = 0;
         {
             std::lock_guard lock(mtx);
             if (!traceLog.empty() && !traceLog.back().memDone && traceLog.back().threadId == tid) {
                 const TraceEntry& p = traceLog.back();
                 if (p.memSize) prevAddress = p.memAddress, prevSize = p.memSize;
+                if (p.memSpan && p.memWrite && p.wide) prevSpan = p.memSpan;
                 if (p.mem2Size && p.mem2Write) prev2Address = p.mem2Address, prev2Size = p.mem2Size;
             }
         }
         uint64_t after = 0, after2 = 0;
         const bool gotAfter = prevSize && proc.read(prevAddress, &after, prevSize) == prevSize;
         const bool gotAfter2 = prev2Size && proc.read(prev2Address, &after2, prev2Size) == prev2Size;
+        uint8_t wideAfter[64];
+        const bool gotWide = prevSpan && proc.read(prevAddress, wideAfter, prevSpan) == prevSpan;
         TraceEntry e;
         e.address = regs.rip;
         e.threadId = tid;
@@ -769,11 +772,17 @@ struct DebugSession::Impl {
                 e.memSize = word;
             }
             if (e.memSize && proc.read(e.memAddress, &e.memBefore, e.memSize) != e.memSize) e.memSize = 0;
+            if (e.memSize && e.memSpan && e.memSpan <= 64) {
+                auto wide = std::make_shared<std::vector<uint8_t>>(e.memSpan * 2u);
+                if (proc.read(e.memAddress, wide->data(), e.memSpan) == e.memSpan) e.wide = std::move(wide);
+            }
             if (e.mem2Size && proc.read(e.mem2Address, &e.mem2Before, e.mem2Size) != e.mem2Size) e.mem2Size = 0;
         }
         std::lock_guard lock(mtx);
         if ((gotAfter || gotAfter2) && !traceLog.empty()) {
             if (gotAfter) traceLog.back().memAfter = after;
+            if (gotWide && traceLog.back().wide && traceLog.back().wide->size() == prevSpan * 2u)
+                std::memcpy(traceLog.back().wide->data() + prevSpan, wideAfter, prevSpan);
             if (gotAfter2) traceLog.back().mem2After = after2;
             traceLog.back().memDone = true;
         }
@@ -3854,6 +3863,20 @@ std::optional<uint64_t> DebugSession::Impl::syscall(long, const std::array<uint6
 }
 
 #endif
+
+std::string wideHex(const TraceEntry& e, bool after)
+{
+    if (!e.wide || !e.memSpan || e.wide->size() < e.memSpan * 2u || (after && (!e.memWrite || !e.memDone))) return {};
+    static const char digits[] = "0123456789ABCDEF";
+    std::string out;
+    const uint8_t* b = e.wide->data() + (after ? e.memSpan : 0);
+    for (unsigned i = 0; i < e.memSpan; ++i) {
+        if (i && i % 4 == 0) out += ' ';
+        out += digits[b[i] >> 4];
+        out += digits[b[i] & 15];
+    }
+    return out;
+}
 
 std::vector<size_t> traceSlice(const std::vector<TraceEntry>& log, size_t seed, bool is64, bool backward, uint64_t seedAddress,
                                size_t seedSize, bool throughAddresses, bool control)
