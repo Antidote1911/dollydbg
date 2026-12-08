@@ -258,6 +258,7 @@ QString Assistant::context() const
         "disassemble before explaining code, read memory before stating a value. Addresses are hexadecimal. "
         "To find where the program checks or uses something, look for the texts it shows (list_strings; they may be in another language than the question, so list them all when a filter finds nothing), then xrefs on a string to reach the code that uses it. In a program with a window, the interesting code is usually in a callback function, not in main or _start: keep following calls and references until you have read the code that does the work. "
         "When the expected value is not stored in clear but built from constants (XOR/add loop over immediate bytes), do not try to compute it in your head: pass the stored bytes to decode_bytes and read the result. Give the immediates in memory order with size tags (q:/d:/w:/b:). "
+        "When the question is about a challenge, a crackme or a check (where to patch to win, how to pass a test, which comparison decides), call find_verdict first: it finds the success and failure messages, the conditional jumps that choose between them and the change that would always take the success side. Then disassemble the deciding function to explain what is compared, and give the user the address, the current bytes and the change to apply (they apply it themselves in the CPU view, F2 or right-click). If find_verdict finds no message, call list_strings, then find_verdict again with the right words in 'win' and 'lose'. "
         "Only when the question is about the recorded trace, start from trace_summary and answer from what it shows as a whole (functions executed, memory written and its values), not from the first lines of the trace. Be concise and concrete; quote the addresses you rely on. If the tools do not show something, say that you "
         "do not know. You cannot modify the program. Never compute XOR, sums or hashes by hand: use the notes of disassemble, decode_bytes (XOR/add obfuscation) or hash_text (hashes of a text). When a value depends on what the user types (a serial computed from a name), find the algorithm, then compute it for the user's input with these tools. For a value formatted by printf/snprintf on x86-64 Linux, the arguments after the format are, in order: rcx, r8, r9, then the stack; follow each register back to the hash and the part (high or low 16 bits) it holds. "
         "Do not write explanations between tool calls: call the tools you need, then answer once. "
@@ -714,6 +715,13 @@ QJsonArray Assistant::toolSchemas()
         tool("list_strings", "Text strings found in the program, with their address. At most 200; use 'filter' to narrow.", {{"filter", filter}}),
         tool("xrefs", "Code that refers to an address (calls, jumps, data reads and writes): where a function is called from, where a string or variable is used.",
              {{"address", address}}, {"address"}),
+        tool("find_verdict",
+             "Find where the program decides between success and failure (a challenge, a crackme, a check): the success and failure messages, the "
+             "conditional jumps (\"gates\") that choose between them, the comparison that decides each one, which side leads to success, and the byte "
+             "change that would make each gate always take the success side. Call this FIRST for \"where do I patch to win\", \"how do I pass this check\" "
+             "or \"which test decides\". It only looks: it changes nothing.",
+             {{"win", param("string", "Optional: comma-separated words of the success message (default: common French and English success words).")},
+              {"lose", param("string", "Optional: comma-separated words of the failure message.")}}),
         tool("read_memory", "Read memory of the process as a hexadecimal dump with ASCII.",
              {{"address", address}, {"size", param("integer", "Bytes to read (default 64, max 512).")}}, {"address"}),
         tool("trace_summary", "Summary of the execution trace recorded by the user (Debug > Trace): number of instructions, functions and addresses executed most often (a virtual machine dispatcher and its handlers stand out), memory addresses written most often. Call this before the other trace tools.", {}),
@@ -1193,6 +1201,197 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
                                                            location.isEmpty() ? QString() : QStringLiteral("    %1:  %2").arg(location, text));
         }
         if (refs.size() > 100) out << QStringLiteral("… %1 more").arg(refs.size() - 100);
+        return finish();
+    }
+    // Où le programme choisit entre réussite et échec. Le modèle n'a pas à remonter le graphe lui-même : les
+    // messages donnent les deux issues, et les sauts conditionnels dont un côté mène à l'échec sans pouvoir
+    // atteindre la réussite sont les contrôles à passer. Plusieurs portes : chacune doit passer (mot de passe
+    // vérifié par morceaux). Lecture seule : rien n'est modifié, seul le changement d'octets est décrit.
+    if (name == QLatin1String("find_verdict")) {
+        if (analyses.isEmpty()) return QStringLiteral("error: no module has been analyzed yet (the analysis may still be running; try again)");
+        auto words = [&](const char* key, std::initializer_list<const char*> fallback) {
+            QStringList w;
+            const QString hint = args.value(QLatin1String(key)).toString();
+            if (!hint.trimmed().isEmpty()) {
+                const auto parts = hint.split(QLatin1Char(','), Qt::SkipEmptyParts);
+                for (const QString& p : parts)
+                    if (!p.trimmed().isEmpty()) w << p.trimmed();
+            }
+            if (w.isEmpty())
+                for (const char* d : fallback) w << QString::fromUtf8(d);
+            return w;
+        };
+        const QStringList winWords = words("win", {"bravo", "gagn", "réuss", "reuss", "correct", "félicit", "felicit", "bien jou", "success",
+                                                   "granted", "good job", "well done", "congrat", "flag{", "unlock", "welcome", "valide"});
+        const QStringList loseWords = words("lose", {"perdu", "échec", "echec", "faux", "mauvais", "incorrect", "wrong", "denied", "refus",
+                                                     "fail", "try again", "essaye", "réessa", "reessa", "invalid", "sorry", "nope"});
+        // Code qui mène à un message : l'instruction qui désigne la chaîne, et (un niveau) les appels à la
+        // fonction qui l'affiche, pour « if (ok) print_win(); else print_lose(); ».
+        QSet<uint64_t> winSites, loseSites;
+        QStringList winMsgs, loseMsgs;
+        // 'excluded' écarte les négations qui contiennent le mot cherché (« Code incorrect » contient « correct »,
+        // « invalide » contient « valide ») : l'échec l'emporte toujours sur la réussite.
+        auto collect = [&](const QStringList& wanted, const QStringList& excluded, QSet<uint64_t>& sites, QStringList& msgs) {
+            for (const auto& an : analyses)
+                for (const FoundString& s : an->strings) {
+                    const QString text = QString::fromStdString(s.text);
+                    bool hit = false;
+                    for (const QString& w : wanted)
+                        if (text.contains(w, Qt::CaseInsensitive)) { hit = true; break; }
+                    for (const QString& w : excluded)
+                        if (text.contains(w, Qt::CaseInsensitive)) { hit = false; break; }
+                    if (!hit) continue;
+                    bool used = false;
+                    const auto refs = an->refsTo(s.address);
+                    for (const CodeRef& r : refs) {
+                        if (r.kind != RefKind::Read && r.kind != RefKind::Address) continue;
+                        sites.insert(r.from);
+                        used = true;
+                        if (const AnalyzedFunction* f = an->functionAt(r.from)) {
+                            const auto callers = an->refsTo(f->start);
+                            for (const CodeRef& c : callers)
+                                if (c.kind == RefKind::Call) sites.insert(c.from);
+                        }
+                    }
+                    if (used && msgs.size() < 6) msgs << QStringLiteral("%1 \"%2\"").arg(hex(s.address), text.left(70));
+                }
+        };
+        collect(loseWords, {}, loseSites, loseMsgs);
+        collect(winWords, loseWords, winSites, winMsgs);
+        if (winSites.isEmpty() || loseSites.isEmpty()) {
+            out << QStringLiteral("find_verdict: could not find both a success and a failure message by keyword (success: %1, failure: %2).")
+                       .arg(winSites.isEmpty() ? QStringLiteral("none") : QStringLiteral("found"), loseSites.isEmpty() ? QStringLiteral("none") : QStringLiteral("found"));
+            out << QStringLiteral("Call list_strings to see the texts the program shows, then call find_verdict again with the right words, "
+                                  "e.g. win=\"Bravo,gagné\" lose=\"Perdu,essaie\".");
+            if (!winMsgs.isEmpty()) out << QStringLiteral("success message(s) found: ") + winMsgs.join(QStringLiteral(" | "));
+            if (!loseMsgs.isEmpty()) out << QStringLiteral("failure message(s) found: ") + loseMsgs.join(QStringLiteral(" | "));
+            return finish();
+        }
+        if (!winMsgs.isEmpty()) out << QStringLiteral("success message(s): ") + winMsgs.join(QStringLiteral(" | "));
+        if (!loseMsgs.isEmpty()) out << QStringLiteral("failure message(s): ") + loseMsgs.join(QStringLiteral(" | "));
+
+        int functions = 0, gatesShown = 0;
+        for (const auto& an : analyses) {
+            for (const AnalyzedFunction& f : an->functions) {
+                if (functions >= 3 || gatesShown >= 12) break;
+                bool hasWin = false, hasLose = false;
+                for (uint64_t a : winSites) if (f.contains(a)) hasWin = true;
+                for (uint64_t a : loseSites) if (f.contains(a)) hasLose = true;
+                if (!hasWin || !hasLose) continue; // les deux issues doivent partir de cette fonction
+                auto g = buildFunctionGraph(proc, an.get(), f.start);
+                if (!g || g->blocks.empty()) continue;
+                const auto& blocks = g->blocks;
+                QHash<uint64_t, int> byStart;
+                for (int i = 0; i < int(blocks.size()); ++i) byStart.insert(blocks[i].start, i);
+                auto holds = [&](const BasicBlock& b, const QSet<uint64_t>& sites) {
+                    for (uint64_t a : sites)
+                        if (a >= b.start && a < b.end) return true;
+                    return false;
+                };
+                // Issues atteignables depuis un bloc : (réussite, échec).
+                auto reach = [&](uint64_t from) {
+                    std::pair<bool, bool> r{false, false};
+                    QSet<int> seen;
+                    QList<int> todo;
+                    if (byStart.contains(from)) todo << byStart.value(from);
+                    while (!todo.isEmpty()) {
+                        const int i = todo.takeLast();
+                        if (seen.contains(i)) continue;
+                        seen.insert(i);
+                        const BasicBlock& b = blocks[size_t(i)];
+                        if (holds(b, winSites)) r.first = true;
+                        if (holds(b, loseSites)) r.second = true;
+                        for (const BlockEdge& e : b.successors)
+                            if (byStart.contains(e.to) && !seen.contains(byStart.value(e.to))) todo << byStart.value(e.to);
+                    }
+                    return r;
+                };
+                QStringList gates;
+                for (const BasicBlock& b : blocks) {
+                    if (b.instructions.empty()) continue;
+                    const BlockEdge* taken = nullptr;
+                    const BlockEdge* through = nullptr;
+                    for (const BlockEdge& e : b.successors) {
+                        if (e.kind == EdgeKind::Taken) taken = &e;
+                        else if (e.kind == EdgeKind::NotTaken) through = &e;
+                    }
+                    if (!taken || !through) continue;
+                    const auto rt = reach(taken->to), rn = reach(through->to);
+                    // Côté qui mène à l'échec sans jamais atteindre la réussite, l'autre pouvant y mener.
+                    bool jumpFails = false;
+                    if (rt.second && !rt.first && rn.first) jumpFails = true;
+                    else if (!(rn.second && !rn.first && rt.first)) continue;
+                    const Instruction& jcc = b.instructions.back();
+                    // Instruction qui a posé les drapeaux, dans le même bloc.
+                    QString decided;
+                    for (auto it = b.instructions.rbegin(); it != b.instructions.rend(); ++it) {
+                        const std::string& m = it->mnemonic;
+                        if (m == "cmp" || m == "test" || m == "sub" || m == "and" || m == "or" || m == "add" || m == "dec" || m == "inc" ||
+                            m == "cmpsb" || m == "cmpsd" || m == "comisd" || m == "comiss" || m == "ucomisd" || m == "ucomiss") {
+                            QString note;
+                            if (auto rip = it->ripTarget()) {
+                                if (const FoundString* s = an->stringAt(*rip)) note = QStringLiteral("  -> \"%1\"").arg(QString::fromStdString(s->text).left(40));
+                                else note = QStringLiteral("  -> %1").arg(where(*rip));
+                            } else if (it->imm) {
+                                if (auto t = immediateAscii(*it)) note = QStringLiteral("  (ASCII \"%1\")").arg(QString::fromStdString(*t));
+                            }
+                            decided = QStringLiteral("%1  %2%3").arg(hex(it->address), QString::fromStdString(it->text()), note);
+                            // « call check » puis « test eax, eax » : c'est la valeur rendue par cette fonction qui
+                            // décide, et le vrai contrôle est à l'intérieur (un test par caractère, par exemple).
+                            for (auto c = it; c != b.instructions.rend(); ++c)
+                                if (c->isCall && c->target) {
+                                    decided += QStringLiteral("\n    the tested value is what %1 returned (called at %2): disassemble it to see every check it makes")
+                                                   .arg(where(*c->target), hex(c->address));
+                                    break;
+                                }
+                            break;
+                        }
+                    }
+                    // Le changement d'octets qui fait toujours prendre le côté de la réussite.
+                    const QString patch = jumpFails
+                        ? QStringLiteral("replace the %1 bytes of the jump at %2 with NOP (90…), so it never jumps to the failure side")
+                              .arg(jcc.bytes.size()).arg(hex(jcc.address))
+                        : QStringLiteral("make the jump unconditional: at %1, replace %2 with a jmp to %3")
+                              .arg(hex(jcc.address), QString::fromStdString(jcc.mnemonic), hex(taken->to));
+                    QString line = QStringLiteral("gate at %1: %2   jumping LEADS TO %3 (jump target %4, fall-through %5)")
+                                       .arg(hex(jcc.address), QString::fromStdString(jcc.text()), jumpFails ? QStringLiteral("FAILURE") : QStringLiteral("SUCCESS"),
+                                            hex(taken->to), hex(jcc.end()));
+                    if (!decided.isEmpty()) line += QStringLiteral("\n    decided by: ") + decided;
+                    const QString location = sourceOf(jcc.address);
+                    if (!location.isEmpty()) line += QStringLiteral("\n    source: ") + location;
+                    line += QStringLiteral("\n    to always take the success side: ") + patch;
+                    line += QStringLiteral("\n    or invert the condition (je<->jne, jg<->jle, ja<->jbe…), same length, no NOP needed");
+                    gates << line;
+                    if (gates.size() >= 12) break;
+                }
+                if (gates.isEmpty()) continue;
+                ++functions;
+                gatesShown += gates.size();
+                out << QStringLiteral("deciding function: %1 at %2 (%3 gate(s) between the two outcomes)")
+                           .arg(QString::fromStdString(f.displayName()), hex(f.start)).arg(gates.size());
+                for (const QString& gate : std::as_const(gates)) out << QStringLiteral("  ") + gate;
+                if (gates.size() > 1)
+                    out << QStringLiteral("  Every gate above must take the success side to win: patching only one is not enough. "
+                                          "The check is done in several steps (one per character or per part); disassemble %1 to see what each step compares.")
+                               .arg(hex(f.start));
+            }
+        }
+        if (!functions) {
+            out << QStringLiteral("No single function holds both outcomes with a clear gate. The code that shows each message:");
+            auto show = [&](const char* label, const QSet<uint64_t>& sites) {
+                QList<uint64_t> sorted(sites.cbegin(), sites.cend());
+                std::sort(sorted.begin(), sorted.end());
+                int n = 0;
+                for (uint64_t a : std::as_const(sorted)) {
+                    if (n++ >= 8) break;
+                    auto ins = disassembleOne(proc, a);
+                    out << QStringLiteral("  %1  %2  %3  in %4").arg(QLatin1String(label), hex(a), ins ? QString::fromStdString(ins->text()) : QStringLiteral("??"), where(a));
+                }
+            };
+            show("success:", winSites);
+            show("failure:", loseSites);
+            out << QStringLiteral("Call xrefs on these addresses and disassemble the function around them to find the test that decides.");
+        }
         return finish();
     }
     if (name == QLatin1String("read_memory")) {
