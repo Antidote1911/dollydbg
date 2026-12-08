@@ -291,17 +291,41 @@ struct DebugSession::Impl {
     {
         return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
     }
+    static int64_t realNs()
+    {
+        timespec now{};
+        ::clock_gettime(CLOCK_REALTIME, &now);
+        return int64_t(now.tv_sec) * 1'000'000'000 + now.tv_nsec;
+    }
     void hideBegin()
     {
-        if (timeActive && !hideFrom) hideFrom = monoNs();
+        if (timeActive && !hideFrom) {
+            hideFrom = monoNs();
+            hideFromReal = realNs();
+        }
     }
+    int64_t hideFromReal = 0; // heure réelle du début de la période cachée en cours
     void hideEnd()
     {
         if (!hideFrom) return;
         hideEndedAt = monoNs();
         hiddenNs += hideEndedAt - hideFrom;
         hideFrom = 0;
+        // Historique pour les dates des fichiers : ce qui est écrit après le début de cette période cachée l'est
+        // avec un retard de hiddenNs. Début plutôt que fin : les dates des fichiers viennent d'une horloge grossière
+        // du noyau (en retard de quelques ms), et le programme n'écrit rien pendant la période. Les petits arrêts
+        // internes qui suivent sont négligés (quelques microsecondes).
+        if (hideFromReal) hideHistory.emplace_back(std::exchange(hideFromReal, 0), hiddenNs);
     }
+    std::vector<std::pair<int64_t, int64_t>> hideHistory; // (heure réelle en ns, temps caché cumulé depuis)
+    // Temps caché cumulé à l'heure réelle 't' (ns) : une date de fichier écrite à 't' est vue t - offsetAt(t).
+    int64_t offsetAt(int64_t t) const
+    {
+        auto it = std::upper_bound(hideHistory.begin(), hideHistory.end(), t,
+                                   [](int64_t v, const std::pair<int64_t, int64_t>& h) { return v < h.first; });
+        return it == hideHistory.begin() ? 0 : std::prev(it)->second;
+    }
+    void fixStatTimes(uint64_t buf, std::initializer_list<uint32_t> offsets, bool statx);
     int64_t timeOffset() const { return hiddenNs + (hideFrom ? monoNs() - hideFrom : 0); }
     int unpackBp = 0;                 // point d'arrêt interne de runToUnpacked() (0 : aucun), sous mtx
 
@@ -2085,11 +2109,13 @@ void DebugSession::Impl::startTimeControl(pid_t tid)
     const int64_t t1 = monoNs();
     tscPerNs = t1 > t0 ? static_cast<double>(__rdtsc() - c0) / static_cast<double>(t1 - t0) : 0;
     hiddenNs = 0;
+    hideHistory.clear();
     hideEndedAt = 0;
     lastVirtual = 0;
     lastTsc = 0;
     timeActive = true;
     hideFrom = monoNs(); // arrêté jusqu'à runToEntry()
+    hideFromReal = realNs();
     stealthLog(tscActive ? T("Temps caché : horloges du programme corrigées (vDSO retiré), rdtsc émulée.")
                          : T("Temps caché : horloges du programme corrigées (vDSO retiré) ; rdtsc n'a pas pu être interceptée."));
 }
@@ -2184,6 +2210,37 @@ void DebugSession::Impl::fixTimeEntry(pid_t tid, long nr, const std::array<uint6
 }
 
 // Sortie d'un appel système : l'heure lue est ramenée dans le temps du programme.
+// struct stat : timespec (sec, nsec sur 8 octets chacun) ; struct statx : statx_timestamp (sec sur 8, nsec sur 4).
+void DebugSession::Impl::fixStatTimes(uint64_t buf, std::initializer_list<uint32_t> offsets, bool statx)
+{
+    if (!buf || hideHistory.empty()) return;
+    for (uint32_t off : offsets) {
+        int64_t sec = 0;
+        uint32_t nsec32 = 0;
+        int64_t nsec = 0;
+        if (proc.readRaw(buf + off, &sec, 8) != 8) return;
+        if (statx) {
+            if (proc.readRaw(buf + off + 8, &nsec32, 4) != 4) return;
+            nsec = nsec32;
+        } else if (proc.readRaw(buf + off + 8, &nsec, 8) != 8) {
+            return;
+        }
+        if (sec == 0 && nsec == 0) continue; // date absente (stx_btime non fournie)
+        const int64_t t = sec * 1'000'000'000 + nsec;
+        const int64_t shifted = t - offsetAt(t);
+        if (shifted == t) continue;
+        sec = shifted / 1'000'000'000;
+        nsec = shifted % 1'000'000'000;
+        proc.writeRaw(buf + off, &sec, 8);
+        if (statx) {
+            nsec32 = static_cast<uint32_t>(nsec);
+            proc.writeRaw(buf + off + 8, &nsec32, 4);
+        } else {
+            proc.writeRaw(buf + off + 8, &nsec, 8);
+        }
+    }
+}
+
 void DebugSession::Impl::fixTimeExit(pid_t tid)
 {
     if (auto it = threads.find(tid); it != threads.end() && it->second.timeFixAddr)
@@ -2192,6 +2249,17 @@ void DebugSession::Impl::fixTimeExit(pid_t tid)
     if (::ptrace(PTRACE_GETREGS, tid, nullptr, &r) != 0) return;
     const long long nr = static_cast<long long>(r.orig_rax), ret = static_cast<long long>(r.rax);
     uint64_t v[2] = {};
+    // Dates des fichiers (stat, fstat, lstat, newfstatat, statx) : ramenées à l'horloge du programme.
+    if (ret == 0) {
+        switch (nr) {
+        case SYS_stat:
+        case SYS_fstat:
+        case SYS_lstat: fixStatTimes(r.rsi, {72, 88, 104}, false); return;
+        case SYS_newfstatat: fixStatTimes(r.rdx, {72, 88, 104}, false); return;
+        case SYS_statx: fixStatTimes(r.r8, {0x40, 0x50, 0x60, 0x70}, true); return;
+        default: break;
+        }
+    }
     // /proc/uptime lu par read / pread64 : la durée depuis le démarrage (premier nombre) perd le temps caché.
     if ((nr == SYS_read || nr == SYS_pread64) && ret > 0 && ret < 256) {
         char link[64] = {};
