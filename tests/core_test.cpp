@@ -518,6 +518,15 @@ int main(int argc, char** argv)
         CHECK(traceSlice(sys, 0, true) == (Slice{0, 1, 2}));
         sys[0].regs.rax = 1; // write : rien d'écrit en mémoire
         CHECK(traceSlice(sys, 2, true, true) == (Slice{1, 2}));
+        // movdqu [rdi], xmm0 écrit 16 octets : une lecture de l'octet 12 en dépend.
+        std::vector<TraceEntry> sse = {
+            entry({0xF3, 0x0F, 0x7F, 0x07}, 0x400000, 0x7000, 8, true),    // 0 movdqu [rdi], xmm0
+            entry({0x8B, 0x51, 0x0C}, 0x400004, 0x700C, 4, false),         // 1 mov edx, [rcx+0xC]
+            entry({0x83, 0xFA, 0x07}, 0x400007, 0, 0, false),              // 2 cmp edx, 7
+        };
+        sse[0].memSpan = 16;
+        CHECK(traceSlice(sse, 0, true) == (Slice{0, 1, 2}));
+        CHECK(traceSlice(sse, 2, true, true) == (Slice{0, 1, 2}));
     }
 
     std::cout << "== Débogueur : qu'est-ce qui écrit la vie ?\n";

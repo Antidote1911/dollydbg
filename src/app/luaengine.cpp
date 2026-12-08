@@ -678,6 +678,7 @@ int l_dbgTraceLog(lua_State* L)
         pushRegisters(L, e.regs);
         lua_setfield(L, -2, "regs");
         // mem : accès de l'opérande (ou de la pile) ; mem2 : second accès (source de movs, pile de push [x]).
+        // size : taille réelle de l'accès (16 pour SSE…) ; before / after : ses 8 premiers octets au plus.
         auto pushAccess = [&](uint64_t address, uint8_t size, bool write, uint64_t before, uint64_t after, const char* field) {
             lua_createtable(L, 0, 5);
             lua_pushinteger(L, static_cast<lua_Integer>(address));
@@ -694,8 +695,8 @@ int l_dbgTraceLog(lua_State* L)
             }
             lua_setfield(L, -2, field);
         };
-        if (e.memSize) pushAccess(e.memAddress, e.memSize, e.memWrite, e.memBefore, e.memAfter, "mem");
-        if (e.mem2Size) pushAccess(e.mem2Address, e.mem2Size, e.mem2Write, e.mem2Before, e.mem2After, "mem2");
+        if (e.memSize) pushAccess(e.memAddress, e.memSpan ? e.memSpan : e.memSize, e.memWrite, e.memBefore, e.memAfter, "mem");
+        if (e.mem2Size) pushAccess(e.mem2Address, e.mem2Span ? e.mem2Span : e.mem2Size, e.mem2Write, e.mem2Before, e.mem2After, "mem2");
         lua_rawseti(L, -2, out++);
     }
     return 1;

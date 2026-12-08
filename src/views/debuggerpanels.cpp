@@ -579,16 +579,18 @@ public:
     static QString memory(const TraceEntry& e)
     {
         if (!e.memSize) return {};
-        auto one = [&](uint64_t address, uint8_t size, bool write, uint64_t before, uint64_t after) {
+        // Accès SSE / AVX (span) : seuls les 8 premiers octets sont relevés, la suite est marquée « … ».
+        auto one = [&](uint64_t address, uint8_t size, uint8_t span, bool write, uint64_t before, uint64_t after) {
             const int digits = size * 2;
+            const QString more = span ? QStringLiteral("…(%1)").arg(span) : QString();
             const QString at = QStringLiteral("[%1]").arg(address, 0, 16).toUpper();
-            const QString b = QStringLiteral("%1").arg(before, digits, 16, QLatin1Char('0')).toUpper();
+            const QString b = QStringLiteral("%1").arg(before, digits, 16, QLatin1Char('0')).toUpper() + more;
             if (!write) return at + QLatin1Char(' ') + b;
             if (!e.memDone) return at + QLatin1Char(' ') + b + QStringLiteral(" → ?");
-            return at + QLatin1Char(' ') + b + QStringLiteral(" → ") + QStringLiteral("%1").arg(after, digits, 16, QLatin1Char('0')).toUpper();
+            return at + QLatin1Char(' ') + b + QStringLiteral(" → ") + QStringLiteral("%1").arg(after, digits, 16, QLatin1Char('0')).toUpper() + more;
         };
-        QString out = one(e.memAddress, e.memSize, e.memWrite, e.memBefore, e.memAfter);
-        if (e.mem2Size) out += QStringLiteral(" ; ") + one(e.mem2Address, e.mem2Size, e.mem2Write, e.mem2Before, e.mem2After);
+        QString out = one(e.memAddress, e.memSize, e.memSpan, e.memWrite, e.memBefore, e.memAfter);
+        if (e.mem2Size) out += QStringLiteral(" ; ") + one(e.mem2Address, e.mem2Size, e.mem2Span, e.mem2Write, e.mem2Before, e.mem2After);
         return out;
     }
 
@@ -668,9 +670,9 @@ public:
                 case Test::Reg: ok = i + 1 < log_.size() && e.regs.*t.field != log_[i + 1].regs.*t.field; break;
                 case Test::Mem:
                     ok = e.memSize != 0 && (t.mem == 0 || (t.mem == 1 && !e.memWrite) || (t.mem == 2 && e.memWrite) ||
-                                            (t.mem == 3 && t.lo >= e.memAddress && t.lo < e.memAddress + e.memSize));
+                                            (t.mem == 3 && t.lo >= e.memAddress && t.lo < e.memAddress + (e.memSpan ? e.memSpan : e.memSize)));
                     ok = ok || (e.mem2Size != 0 && ((t.mem == 1 && !e.mem2Write) || (t.mem == 2 && e.mem2Write) ||
-                                                    (t.mem == 3 && t.lo >= e.mem2Address && t.lo < e.mem2Address + e.mem2Size)));
+                                                    (t.mem == 3 && t.lo >= e.mem2Address && t.lo < e.mem2Address + (e.mem2Span ? e.mem2Span : e.mem2Size))));
                     if (t.mem == 4)
                         ok = (e.memSize && !e.memWrite && inCode(e.memAddress)) || (e.mem2Size && !e.mem2Write && inCode(e.mem2Address));
                     break;

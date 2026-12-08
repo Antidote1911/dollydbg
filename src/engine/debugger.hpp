@@ -111,6 +111,7 @@ struct TraceEntry {
     uint8_t memSize = 0;
     bool memWrite = false;
     bool memDone = false;   // memAfter relevé (instruction exécutée)
+    uint8_t memSpan = 0;    // taille réelle si plus de 8 octets (SSE : 16, AVX : 32, AVX-512 : 64), pour le suivi
     uint64_t memBefore = 0; // valeur avant l'instruction
     uint64_t memAfter = 0;  // valeur après (écriture)
     // Second accès, plus rare : source de movs / cmps, ou pile de push [mem], pop [mem], call [mem] (l'opérande
@@ -118,6 +119,7 @@ struct TraceEntry {
     uint64_t mem2Address = 0;
     uint8_t mem2Size = 0;
     bool mem2Write = false;
+    uint8_t mem2Span = 0;
     uint64_t mem2Before = 0;
     uint64_t mem2After = 0; // relevé avec memDone
 };
@@ -127,7 +129,8 @@ struct TraceEntry {
 // sont à partir de l'entrée 'seed'. Vers l'arrière : instructions dont dépend ce que lit l'entrée 'seed'.
 // 'throughAddresses' : une valeur suivie qui sert d'adresse (indice de table) transmet la dépendance.
 // Renvoie les indices des entrées retenues, dans l'ordre de la trace. Limites : les drapeaux comptent comme un
-// registre ; les accès mémoire non relevés dans la trace (chaînes, SSE, fs / gs) ne sont pas suivis.
+// registre ; les accès mémoire non relevés dans la trace (chaînes répétées, fs / gs sous Windows) ne sont pas suivis.
+// Accès SSE / AVX : suivis sur toute leur taille (memSpan), valeurs relevées sur 8 octets.
 std::vector<size_t> traceSlice(const std::vector<TraceEntry>& log, size_t seed, bool is64, bool backward = false,
                                uint64_t seedAddress = 0, size_t seedSize = 0, bool throughAddresses = true);
 

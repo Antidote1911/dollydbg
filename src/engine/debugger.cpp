@@ -684,11 +684,13 @@ struct DebugSession::Impl {
             if (auto ea = effectiveAddress(*ins, regs, is64); ea && ins->mem.size && ins->mnemonic != "lea" && ins->mnemonic != "nop") {
                 e.memAddress = *ea;
                 e.memSize = std::min<uint8_t>(ins->mem.size, 8);
+                if (ins->mem.size > 8) e.memSpan = ins->mem.size;
                 e.memWrite = ins->mem.write;
                 // Second accès : autre opérande mémoire (movs, cmps), ou la pile (push [mem], pop [mem], call [mem]).
                 if (auto ea2 = effectiveAddress(*ins, ins->mem2, regs, is64); ea2 && ins->mem2.size) {
                     e.mem2Address = *ea2;
                     e.mem2Size = std::min<uint8_t>(ins->mem2.size, 8);
+                    if (ins->mem2.size > 8) e.mem2Span = ins->mem2.size;
                     e.mem2Write = ins->mem2.write;
                 } else if (pushes) {
                     e.mem2Address = (regs.rsp - word) & mask;
@@ -3655,12 +3657,14 @@ std::vector<size_t> traceSlice(const std::vector<TraceEntry>& log, size_t seed, 
             // Deux accès : les drapeaux du désassembleur mêlent les deux, le premier garde son propre sens.
             bool r = !e.memWrite, w = e.memWrite;
             if (!e.mem2Size && (a.reg.memRead || a.reg.memWritten)) r = a.reg.memRead, w = a.reg.memWritten;
-            if (r) a.reads[a.nReads++] = {e.memAddress, e.memSize};
-            if (w) a.writes[a.nWrites++] = {e.memAddress, e.memSize};
+            const uint32_t span = e.memSpan ? e.memSpan : e.memSize;
+            if (r) a.reads[a.nReads++] = {e.memAddress, span};
+            if (w) a.writes[a.nWrites++] = {e.memAddress, span};
         }
         if (e.mem2Size) {
-            if (e.mem2Write) a.writes[a.nWrites++] = {e.mem2Address, e.mem2Size};
-            else a.reads[a.nReads++] = {e.mem2Address, e.mem2Size};
+            const uint32_t span = e.mem2Span ? e.mem2Span : e.mem2Size;
+            if (e.mem2Write) a.writes[a.nWrites++] = {e.mem2Address, span};
+            else a.reads[a.nReads++] = {e.mem2Address, span};
         }
         // Appel système qui remplit un tampon (read, pread64, recvfrom : rsi, rdx) : le noyau écrit les octets
         // reçus, d'après le résultat lu dans rax à l'entrée suivante du même thread (4 Kio au plus).

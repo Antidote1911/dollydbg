@@ -217,7 +217,9 @@ suit. Classé par ordre d'utilité.
       dans la trace et les commentaires du CPU (`mov rax, fs:[0x28]` : valeur du canari de pile).
 - [x] **Second accès mémoire** dans la trace : source de `movs` / `cmps`, pile de `push [mem]`, `pop [mem]` et
       `call [mem]` ; colonne Mémoire, filtres `mem`, suivi de données, `traceLog` (`mem2`) et outils de l'assistant.
-- [ ] **Accès non relevés** : valeurs de plus de 8 octets (SSE / AVX) ; fs / gs sous Windows.
+- [x] **Accès SSE / AVX dans la trace** : taille réelle gardée (16, 32, 64 octets) pour le suivi de données,
+      le filtre `mem:ADRESSE` et `traceLog` (`size`) ; valeur relevée sur ses 8 premiers octets, marquée « …(16) ».
+- [ ] **Accès non relevés** : valeur complète des accès SSE / AVX ; fs / gs sous Windows.
 - [x] **Trace limitée à un module** (troisième mode de « Tracer… », `dbg.trace(n, sansEntrer, true)`) : un appel
       ou un saut hors du module est franchi d'un coup jusqu'à son retour (liaison paresseuse comprise) ; la
       trace s'arrête quand l'exécution quitte le module par un `ret`. Sur la VM de dollytest05 : 687
@@ -229,8 +231,7 @@ suit. Classé par ordre d'utilité.
       écrit (ou d'octets de mémoire) ; vers l'arrière, celles dont dépend ce qu'elle lit. Registres lus / écrits par
       Capstone, drapeaux compris. Sur dollytest06 (Tigress) : 29 039 instructions → 246, où l'on lit directement
       `xor` clé, `rol`, `add` table, `cmp`, `sete`, `and` sur le drapeau de validité.
-- [ ] **Suivi de données** : accès mémoire non relevés (SSE), mémoire écrite
-      par le noyau (`read`), dépendances de contrôle (saut pris selon une valeur suivie).
+- [ ] **Suivi de données** : dépendances de contrôle (saut pris selon une valeur suivie).
 - [x] **Grandes traces** : modèle paresseux (le texte d'une ligne n'est calculé qu'à son affichage) ; un
       million d'instructions s'ouvrent en 16 ms ; « Tracer… » accepte jusqu'à 2 000 000 d'instructions (100 000
       avant). Test hors écran dans `--self-test`. Correction au passage : registres modifiés affichés
