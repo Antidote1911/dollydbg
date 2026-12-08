@@ -532,11 +532,14 @@ bool parseInteger(std::string text, int size, uint64_t& out, std::string* error)
 
 bool parseDouble(const std::string& text, double& out)
 {
+    // std::from_chars : indépendant de la locale (strtod attend une virgule quand Qt a mis la locale française).
     std::string t = text;
     std::replace(t.begin(), t.end(), ',', '.');
-    char* end = nullptr;
-    out = std::strtod(t.c_str(), &end);
-    return !t.empty() && end && *end == 0;
+    const char* b = t.data();
+    const char* e = t.data() + t.size();
+    if (b != e && *b == '+') ++b;
+    const auto [p, ec] = std::from_chars(b, e, out);
+    return !t.empty() && ec == std::errc() && p == e;
 }
 
 uint16_t floatToHalf(float f)

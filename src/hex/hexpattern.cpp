@@ -3,6 +3,7 @@
 #include "hexcore.hpp"
 #include "i18n.hpp"
 
+#include <charconv>
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -111,7 +112,8 @@ std::vector<Token> lex(const std::string& s)
                 if (s[k] != '\'' && s[k] != '_') digitsText += s[k];
             if (isFloat || (base == 10 && digitsText.find_first_of("eE") != std::string::npos)) {
                 t.kind = Tok::Float;
-                t.fnum = std::strtod(digitsText.c_str(), nullptr);
+                // Indépendant de la locale (strtod attend une virgule en français).
+                std::from_chars(digitsText.data(), digitsText.data() + digitsText.size(), t.fnum);
             } else {
                 t.kind = Tok::Number;
                 try {
