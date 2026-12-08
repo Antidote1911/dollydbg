@@ -387,6 +387,9 @@ struct DebugSession::Impl {
     void noteResume(pid_t tid);
     int64_t threadCpuNs(pid_t tid) const;
     void hideTracerPid(pid_t tid, user_regs_struct& r);
+    void hideTracerPidVec(pid_t tid, user_regs_struct& r); // readv, preadv, preadv2 : tampons dispersés
+    std::string statusFileOf(pid_t tid, int fd) const;     // chemin si fd désigne /proc/<pid>/status, vide sinon
+    bool rewriteTracerPid(std::string& data) const;        // ligne TracerPid réécrite ; faux si rien à changer
     void hideParentName(pid_t tid, user_regs_struct& r); // /proc/<débogueur>/comm, cmdline, status, exe
     bool atSyscallInsn(uint64_t rip) const;
     void finishSyscallStep(pid_t tid);  // sortie de l'appel système d'un pas (LThread::sysStep)
@@ -2202,6 +2205,8 @@ void DebugSession::Impl::fixSyscallExit(pid_t tid, bool i386)
         }
         stealthLog(std::string(T("Mode furtif : ptrace(PTRACE_TRACEME) intercepté, résultat rendu au programme : ")) +
                    std::to_string(want));
+    } else if ((nr == SYS_readv || nr == SYS_preadv || nr == SYS_preadv2) && ret > 0 && ret <= (1 << 16)) {
+        hideTracerPidVec(tid, r);
     } else if ((nr == SYS_read || nr == SYS_pread64) && ret > 0 && ret <= (1 << 16)) {
         hideTracerPid(tid, r);
         hideParentName(tid, r);
@@ -2259,16 +2264,19 @@ void DebugSession::Impl::hideParentName(pid_t tid, user_regs_struct& r)
 
 // Sortie de read() : si le fichier lu est /proc/<pid>/status, la ligne TracerPid est réécrite. Elle vaut 0,
 // ou le PID du parent si le programme a lui-même appelé PTRACE_TRACEME (c'est ce qu'il lirait sans débogueur).
-void DebugSession::Impl::hideTracerPid(pid_t tid, user_regs_struct& r)
+std::string DebugSession::Impl::statusFileOf(pid_t tid, int fd) const
 {
     char link[96] = {};
-    const std::string fd = "/proc/" + std::to_string(tid) + "/fd/" + std::to_string(static_cast<int>(r.rdi));
-    const ssize_t ln = ::readlink(fd.c_str(), link, sizeof link - 1);
-    if (ln <= 0) return;
-    const std::string_view target(link, static_cast<size_t>(ln));
-    if (target.rfind("/proc/", 0) != 0 || target.size() < 8 || target.substr(target.size() - 7) != "/status") return;
-    std::string data(static_cast<size_t>(r.rax), '\0');
-    if (proc.readRaw(r.rsi, data.data(), data.size()) != data.size()) return;
+    const std::string path = "/proc/" + std::to_string(tid) + "/fd/" + std::to_string(fd);
+    const ssize_t ln = ::readlink(path.c_str(), link, sizeof link - 1);
+    if (ln <= 0) return {};
+    const std::string target(link, static_cast<size_t>(ln));
+    if (target.rfind("/proc/", 0) != 0 || target.size() < 8 || target.compare(target.size() - 7, 7, "/status") != 0) return {};
+    return target;
+}
+
+bool DebugSession::Impl::rewriteTracerPid(std::string& data) const
+{
     auto field = [&data](std::string_view name, size_t* from, size_t* to) {
         size_t p = data.find(name);
         if (p == std::string::npos || (p != 0 && data[p - 1] != '\n')) return false;
@@ -2280,16 +2288,63 @@ void DebugSession::Impl::hideTracerPid(pid_t tid, user_regs_struct& r)
         return e > p;
     };
     size_t a = 0, b = 0, pa = 0, pb = 0;
-    if (!field("TracerPid:", &a, &b)) return;
+    if (!field("TracerPid:", &a, &b)) return false;
     std::string shown = "0";
     if (traceMeDone && field("PPid:", &pa, &pb)) shown = data.substr(pa, pb - pa);
-    if (data.compare(a, b - a, shown) == 0) return;
+    if (data.compare(a, b - a, shown) == 0) return false;
     data.replace(a, b - a, shown);
+    return true;
+}
+
+void DebugSession::Impl::hideTracerPid(pid_t tid, user_regs_struct& r)
+{
+    const std::string target = statusFileOf(tid, static_cast<int>(r.rdi));
+    if (target.empty()) return;
+    std::string data(static_cast<size_t>(r.rax), '\0');
+    if (proc.readRaw(r.rsi, data.data(), data.size()) != data.size()) return;
+    if (!rewriteTracerPid(data)) return;
     if (data.size() > r.rdx) data.resize(r.rdx); // jamais plus que le tampon du programme
     if (!proc.writeRaw(r.rsi, data.data(), data.size())) return;
     r.rax = data.size();
     setSyscallResult(tid, r);
-    stealthLog(std::string(T("Mode furtif : TracerPid masqué dans ")) + std::string(target));
+    stealthLog(std::string(T("Mode furtif : TracerPid masqué dans ")) + target);
+}
+
+// readv(fd, iov, n) : les octets lus sont répartis dans les tampons ; ils sont rassemblés, corrigés, puis
+// répartis de nouveau (structures iovec de 32 bits pour un programme 32 bits).
+void DebugSession::Impl::hideTracerPidVec(pid_t tid, user_regs_struct& r)
+{
+    const std::string target = statusFileOf(tid, static_cast<int>(r.rdi));
+    if (target.empty()) return;
+    const size_t count = std::min<size_t>(r.rdx, 64), word = fixingI386 ? 4 : 8;
+    std::vector<std::pair<uint64_t, uint64_t>> iov; // (adresse, taille)
+    for (size_t i = 0; i < count; ++i) {
+        uint64_t base = 0, len = 0;
+        if (proc.readRaw(r.rsi + i * 2 * word, &base, word) != word || proc.readRaw(r.rsi + i * 2 * word + word, &len, word) != word) return;
+        iov.emplace_back(base, len);
+    }
+    std::string data;
+    uint64_t left = r.rax, capacity = 0;
+    for (auto [base, len] : iov) {
+        capacity += len;
+        const size_t n = static_cast<size_t>(std::min(left, len));
+        if (!n) continue;
+        std::string part(n, '\0');
+        if (proc.readRaw(base, part.data(), n) != n) return;
+        data += part;
+        left -= n;
+    }
+    if (!rewriteTracerPid(data)) return;
+    if (data.size() > capacity) data.resize(static_cast<size_t>(capacity));
+    size_t at = 0;
+    for (auto [base, len] : iov) {
+        const size_t n = std::min<size_t>(data.size() - at, static_cast<size_t>(len));
+        if (n && !proc.writeRaw(base, data.data() + at, n)) return;
+        at += n;
+    }
+    r.rax = data.size();
+    setSyscallResult(tid, r);
+    stealthLog(std::string(T("Mode furtif : TracerPid masqué dans ")) + target + " (readv)");
 }
 
 bool DebugSession::Impl::armUnpackedEntry()

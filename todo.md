@@ -189,8 +189,10 @@ suit. Classé par ordre d'utilité.
 - [x] **Nom du parent** : en mode furtif, ce que le programme lit de `/proc/<débogueur>/comm`, `cmdline`,
       `status` (ligne Name) et `exe` (readlink) devient l'interpréteur de commandes de l'utilisateur (`$SHELL`),
       comme s'il était lancé depuis un terminal. Test : stealthprobe (`parent=zsh` au lieu de `core_test`).
-- [ ] **Autres indices** : lecture par `readv` / `mmap` de `/proc/self/status`, `int3` et sommes de contrôle
-      du code, programmes 32 bits, équivalent Windows (`IsDebuggerPresent`, `NtQueryInformationProcess`).
+- [x] **TracerPid lu par `readv`** (`preadv`, `preadv2`) : tampons rassemblés, corrigés et répartis de nouveau,
+      64 et 32 bits. (Les fichiers de `/proc` ne se projettent pas par `mmap` : pas d'indice de ce côté.)
+- [ ] **Autres indices** : `int3` et sommes de contrôle du code (« Qu'est-ce qui lit ce code ? » aide à les
+      trouver), équivalent Windows (`IsDebuggerPresent`, `NtQueryInformationProcess`).
 
 ### 2. Décompression manuelle (dollytest05)
 
