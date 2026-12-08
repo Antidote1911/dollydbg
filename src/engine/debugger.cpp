@@ -146,6 +146,62 @@ SymbolMap registerSymbols(const CpuRegisters& r)
     return m;
 }
 
+// Texte d'un point d'arrêt journal : {thread} et {hits} en décimal ; {address}, {rip} et toute autre expression
+// entre accolades, évaluée avec les registres de l'arrêt, en hexadécimal : {rax}, {[rbp-8]},
+// {[rsi]:1} (octet), {ecx:d} (décimal), {[rdi]:s} (chaîne, 64 caractères au plus). Échec : {expression?}.
+// Suffixes après « : » : 1, 2 ou 4 (taille), d (décimal), s (chaîne).
+std::string formatLogMessage(const Process& proc, std::string message, uint64_t address, uint32_t tid, uint64_t hits, const CpuRegisters& regs)
+{
+    replaceAll(message, "{thread}", std::to_string(tid));
+    replaceAll(message, "{hits}", std::to_string(hits));
+    SymbolMap syms = registerSymbols(regs);
+    syms["address"] = address;
+    syms["rip"] = regs.rip;
+    std::string out;
+    for (size_t at = 0; at < message.size();) {
+        const size_t open = message.find('{', at);
+        const size_t close = open == std::string::npos ? std::string::npos : message.find('}', open);
+        if (close == std::string::npos) {
+            out += message.substr(at);
+            break;
+        }
+        out += message.substr(at, open - at);
+        std::string expr = trim(message.substr(open + 1, close - open - 1)), format;
+        if (const size_t colon = expr.rfind(':'); colon != std::string::npos && expr.find(']', colon) == std::string::npos) {
+            format = trim(expr.substr(colon + 1));
+            expr = trim(expr.substr(0, colon));
+        }
+        std::string lower = expr;
+        std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        const auto v = lower.empty() ? std::nullopt : evaluateAddress(&proc, lower, nullptr, &syms);
+        if (!v) {
+            out += '{' + expr + "?}";
+        } else if (format.find('s') != std::string::npos) {
+            char text[65] = {};
+            const size_t got = proc.read(*v, text, 64);
+            std::string str(text, strnlen(text, got));
+            for (char& c : str)
+                if (static_cast<unsigned char>(c) < 0x20 || static_cast<unsigned char>(c) >= 0x7F) c = '.';
+            out += '"' + str + '"';
+        } else {
+            uint64_t value = *v;
+            for (char c : format)
+                if (c == '1') value &= 0xFF;
+                else if (c == '2') value &= 0xFFFF;
+                else if (c == '4') value &= 0xFFFFFFFFull;
+            if (format.find('d') != std::string::npos) out += std::to_string(value);
+            else {
+                char hex[24];
+                std::snprintf(hex, sizeof hex, "%llX", static_cast<unsigned long long>(value));
+                out += hex;
+            }
+        }
+        at = close + 1;
+    }
+    return out;
+}
+
+
 // ====================================================================== état de la session
 
 bool DebugSession::applyAssignments(const Process* proc, const std::string& assignments, CpuRegisters& regs,
@@ -620,12 +676,7 @@ struct DebugSession::Impl {
         if (info.action == BreakpointAction::Log) {
             if (onHit) onHit(regs, tid);
             if (logListener && !info.logMessage.empty()) {
-                std::string message = info.logMessage;
-                replaceAll(message, "{address}", std::to_string(info.address));
-                replaceAll(message, "{thread}", std::to_string(tid));
-                replaceAll(message, "{hits}", std::to_string(info.hits));
-                replaceAll(message, "{rip}", std::to_string(regs.rip));
-                logListener(message);
+                logListener(formatLogMessage(proc, info.logMessage, info.address, tid, info.hits, regs));
             }
             return false;
         }

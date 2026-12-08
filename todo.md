@@ -242,8 +242,12 @@ suit. Classé par ordre d'utilité.
       million d'instructions s'ouvrent en 16 ms ; « Tracer… » accepte jusqu'à 2 000 000 d'instructions (100 000
       avant). Test hors écran dans `--self-test`. Correction au passage : registres modifiés affichés
       `rax=2A` (et non `rAX=2A`).
-- [ ] **Traçage de VM** : assistant « tracer le répartiteur » — point d'arrêt journal sur le `switch`, qui note
-      l'opcode et l'état de la VM à chaque tour.
+- [x] **Journal des points d'arrêt avec expressions** : `{rax}`, `{[rbp-8]}`, `{[rsi]:1}`, `{ecx:d}`,
+      `{[rdi]:s}` ; `{address}` et `{rip}` en hexadécimal. Vue CPU › Point d'arrêt journal… ; sur le `jmp` d'un
+      switch, « Journaliser le cas pris à chaque passage… » propose `cas {rdi:d}` (registre d'indice relevé par
+      l'analyse). Lua : `dbg.logpoint(a, texte)`. Sur tally() de testgame : cas 0, 1, 2, 3…
+- [ ] **Traçage de VM, suite** : regrouper le journal par opcode (fréquences, premier passage) et relier
+      chaque cas à son bloc dans le graphe.
 
 ### 4. Lua
 

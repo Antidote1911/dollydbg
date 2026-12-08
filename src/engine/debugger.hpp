@@ -124,6 +124,10 @@ struct TraceEntry {
     uint64_t mem2After = 0; // relevé avec memDone
 };
 
+// Texte d'un point d'arrêt journal : {thread} et {hits} en décimal ; {address}, {rip} et toute expression entre
+// accolades ({rax}, {[rbp-8]}) en hexadécimal. Suffixes : 1, 2, 4 (taille), d (décimal), s (chaîne). Échec : {x?}.
+std::string formatLogMessage(const Process& proc, std::string message, uint64_t address, uint32_t tid, uint64_t hits, const CpuRegisters& regs);
+
 // Suivi de données dans une trace. Vers l'avant : instructions dont le résultat dépend de ce que l'entrée 'seed'
 // a écrit (registres, mémoire) ou, si seedSize != 0, des octets [seedAddress, seedAddress + seedSize) tels qu'ils
 // sont à partir de l'entrée 'seed'. Vers l'arrière : instructions dont dépend ce que lit l'entrée 'seed'.

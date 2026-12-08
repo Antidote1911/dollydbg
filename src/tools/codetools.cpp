@@ -149,6 +149,25 @@ CpuTool::CpuTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws)
             QMessageBox::warning(this, tr("Point d'arrêt"), QString::fromStdString(err));
         emit ws_.breakpointsChanged();
     });
+    connect(view_, &DisasmView::logBreakpoint, this, [this](uint64_t a, const QString& suggestion) {
+        auto* dbg = ws_.debugger();
+        QString current = suggestion;
+        for (const auto& b : dbg->breakpoints())
+            if (b.address == a && !b.logMessage.empty()) current = QString::fromStdString(b.logMessage);
+        bool ok = false;
+        const QString message = QInputDialog::getText(this, tr("Point d'arrêt journal"),
+                                                      tr("Texte ajouté au journal à chaque passage, sans arrêter le programme.\n"
+                                                         "{rax}, {[rbp-8]} : valeurs en hexadécimal ; :d décimal, :1 octet, :s chaîne ; {hits} : passages."),
+                                                      QLineEdit::Normal, current, &ok);
+        if (!ok || message.trimmed().isEmpty()) return;
+        int id = dbg->breakpointAt(a);
+        if (!id) {
+            if (!ws_.addBreakpoint(a, WatchKind::Execute, 1, false)) return;
+            id = dbg->breakpointAt(a);
+        }
+        dbg->setBreakpointLogMessage(id, message.trimmed().toStdString());
+        emit ws_.breakpointsChanged();
+    });
     connect(view_, &DisasmView::changeRegisters, this, [this](uint64_t a) {
         bool ok = false;
         const QString assign = QInputDialog::getText(this, tr("Modifier les registres à cet endroit"),

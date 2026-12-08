@@ -937,6 +937,17 @@ void DisasmView::contextMenuEvent(QContextMenuEvent* e)
         m.addAction(tr("Point d'arrêt conditionnel…"), this, [this, a] { emit conditionalBreakpoint(a); });
         m.addAction(tr("Point d'arrêt matériel (exécution)"), this, [this, a] { emit hardwareBreakpoint(a); });
         m.addAction(tr("Modifier les registres à cet endroit…"), this, [this, a] { emit changeRegisters(a); });
+        // Point d'arrêt journal ; sur le jmp d'un switch (répartiteur de machine virtuelle), le cas pris.
+        QString suggestion = tr("passage {hits}");
+        QString label = tr("Point d'arrêt journal…");
+        if (auto an = analysisAt(a))
+            if (const cm::JumpTable* t = an->jumpTableAt(a); t && t->indexReg < 16) {
+                static const char* const names[16] = {"rax", "rbx", "rcx", "rdx", "rsi", "rdi", "rbp", "rsp",
+                                                       "r8",  "r9",  "r10", "r11", "r12", "r13", "r14", "r15"};
+                suggestion = tr("cas {%1:d}").arg(QString::fromLatin1(names[t->indexReg]));
+                label = tr("Journaliser le cas pris à chaque passage…");
+            }
+        m.addAction(label, this, [this, a, suggestion] { emit logBreakpoint(a, suggestion); });
         if (debugger_ && debugger_->stopped()) {
             auto* run = m.addAction(icon("runToCursor"), tr("Exécuter jusqu'ici"), this, [this, a] { emit runToCursor(a); });
             run->setShortcut(Qt::Key_F4);

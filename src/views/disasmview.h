@@ -65,6 +65,7 @@ signals:
     void conditionalBreakpoint(uint64_t address);
     void hardwareBreakpoint(uint64_t address);
     void changeRegisters(uint64_t address);
+    void logBreakpoint(uint64_t address, const QString& suggestion); // point d'arrêt journal, texte proposé
     void runToCursor(uint64_t address);
     void setInstructionPointer(uint64_t address);
     void patchesChanged();

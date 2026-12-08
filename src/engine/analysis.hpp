@@ -53,6 +53,7 @@ struct JumpTable {
     uint64_t table = 0;    // adresse de la table
     uint8_t entrySize = 4; // 4 : décalages signés relatifs à la table ; 8 (ou 4 en 32 bits) : adresses
     bool bounded = false;  // nombre de cas lu dans le « cmp index, N / ja » qui précède
+    uint8_t indexReg = kNoReg; // registre de l'indice (famille : 0 rax, 1 rbx… 15 r15), intact au jmp
     std::vector<uint64_t> targets;
 };
 

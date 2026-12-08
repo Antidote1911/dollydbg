@@ -505,6 +505,14 @@ int main(int argc, char** argv)
         };
         CHECK(traceSlice(push, 0, true) == (Slice{0, 1, 2, 3}));
         CHECK(traceSlice(push, 3, true, true) == (Slice{0, 1, 2, 3}));
+        {
+            Process none;
+            CpuRegisters r;
+            r.rip = 0x401000, r.rdi = 0x1234567807, r.rcx = 0x1FF;
+            CHECK(formatLogMessage(none, "a={address} t={thread} n={hits} rip={rip} edi={edi:d} cl={rcx:1} {rcx+1} {rcx:2d} x={nimporte}", 0x401000, 7, 3, r) ==
+                  "a=401000 t=7 n=3 rip=401000 edi=878082055 cl=FF 200 511 x={nimporte?}");
+            CHECK(formatLogMessage(none, "sans accolade {", 0, 1, 1, r) == "sans accolade {");
+        }
         // read(0, buf, 16) : le noyau écrit les octets reçus (rax de l'entrée suivante), lus ensuite.
         std::vector<TraceEntry> sys = {
             entry({0x0F, 0x05}, 0x400000, 0, 0, false),                    // 0 syscall (read)
@@ -671,7 +679,7 @@ int main(int argc, char** argv)
             const JumpTable* jt = nullptr;
             for (auto& t : an->jumpTables)
                 if (tally && tally->contains(t.jump)) jt = &t;
-            CHECK(jt && jt->targets.size() == 7 && jt->bounded);
+            CHECK(jt && jt->targets.size() == 7 && jt->bounded && jt->indexReg < 16);
             if (jt) {
                 bool inside = true;
                 for (auto t : jt->targets) inside &= tally->contains(t);

@@ -290,6 +290,7 @@ struct TableCandidate {
     uint8_t entrySize = 4;
     bool relative = true;
     int bound = 0; // 0 : inconnu
+    uint8_t indexReg = kNoReg;
 };
 
 // Reconnaît le « jmp » indirect d'un switch à partir des instructions qui le précèdent.
@@ -354,6 +355,7 @@ std::optional<TableCandidate> matchJumpTable(const std::deque<Instruction>& prev
             if (!c.table) return std::nullopt;
         }
     }
+    c.indexReg = static_cast<uint8_t>(indexReg);
     // Nombre de cas : « cmp index, N » suivi de « ja » (N + 1 cas) ou « jae » (N cas).
     for (size_t k = prev.size(); k-- > 1;) {
         const auto& j = prev[k];
@@ -666,6 +668,7 @@ std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* 
         t.table = c.table;
         t.entrySize = c.entrySize;
         t.bounded = c.bound > 0;
+        t.indexReg = c.indexReg;
         for (size_t n = 0; (n + 1) * c.entrySize <= got; ++n) {
             uint64_t target;
             if (c.relative) {

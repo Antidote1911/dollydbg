@@ -572,6 +572,22 @@ int l_dbgBreakpoint(lua_State* L)
     lua_pushboolean(L, ws(L).addBreakpoint(a, WatchKind::Execute, 1, lua_toboolean(L, 2)));
     return 1;
 }
+// dbg.logpoint(a, texte) → vrai : point d'arrêt journal, le programme n'est pas arrêté. Le texte accepte
+// {rax}, {[rbp-8]}, {[rsi]:1}, {ecx:d}, {[rdi]:s}, {hits}… (voir le dialogue Journal… des points d'arrêt).
+int l_dbgLogpoint(lua_State* L)
+{
+    const uint64_t a = checkAddress(L, 1);
+    const std::string message = luaL_checkstring(L, 2);
+    DebugSession& d = attachedDebugger(L);
+    if (!d.breakpointAt(a) && !ws(L).addBreakpoint(a, WatchKind::Execute, 1, false)) {
+        lua_pushboolean(L, false);
+        return 1;
+    }
+    const bool ok = d.setBreakpointLogMessage(d.breakpointAt(a), message);
+    emit ws(L).breakpointsChanged();
+    lua_pushboolean(L, ok);
+    return 1;
+}
 // dbg.watch(a[, taille[, "w" | "rw"]]) → vrai : point d'arrêt matériel sur les données (1, 2, 4 ou 8 octets),
 // en écriture ("w", par défaut) ou en lecture et écriture ("rw").
 int l_dbgWatch(lua_State* L)
@@ -943,6 +959,7 @@ int l_help(lua_State* L)
         "            e : numéro de ligne ou description exacte",
         "Débogueur   dbg.pause(), dbg.continue(), dbg.step(), dbg.stepOver(), dbg.stepOut(), dbg.detach()",
         "            dbg.breakpoint(a[, matériel]), dbg.removeBreakpoint(a), dbg.stopped(), dbg.registers()",
+        "            dbg.logpoint(a, \"opcode {[rsi]:1} rax={rax}\") : journal sans arrêt",
         "            dbg.setRegister(nom, valeur), dbg.onBreak(function(regs) … return true pour continuer end)",
         "            dbg.watch(a[, taille[, \"w\" | \"rw\"]]), dbg.unwatch(a) : point d'arrêt matériel sur des données",
         "            dbg.onStop(function(ev) … end) ; ev : {reason, address, thread, message, signal, breakpoint}",
@@ -1229,6 +1246,7 @@ void LuaEngine::open()
         {"runToUnpacked", l_dbgRunToUnpacked},
         {"stopped", l_dbgStopped},
         {"breakpoint", l_dbgBreakpoint},
+        {"logpoint", l_dbgLogpoint},
         {"removeBreakpoint", l_dbgRemoveBreakpoint},
         {"registers", l_dbgRegisters},
         {"trace", l_dbgTrace},

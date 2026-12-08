@@ -462,7 +462,8 @@ void BreakpointsPanel::editLogMessage(int id)
     const QString message = QInputDialog::getText(
         this, tr("Journal du point d'arrêt"),
         tr("Texte à ajouter au journal à chaque passage (vide : désactiver) :\n"
-           "Variables : {address}, {thread}, {hits}, {rip}."),
+           "Variables : {address}, {thread}, {hits}, {rip}.\n"
+           "Expressions, en hexadécimal : {rax}, {[rbp-8]} ; suffixes :1 :2 :4 (taille), :d (décimal), :s (chaîne)."),
         QLineEdit::Normal, current, &ok);
     if (!ok || !session_->setBreakpointLogMessage(id, message.toStdString())) return;
     refresh();
