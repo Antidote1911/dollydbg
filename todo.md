@@ -416,8 +416,10 @@ suit. Classé par ordre d'utilité.
   - programme sans symboles (défi 8) : environ une réussite sur deux, le modèle invente souvent un
     pointeur nul dans les données au lieu de lire la chaîne en cours que montre `debug_state` ;
   - variables : ~~membres des structures~~ (fait : `{x = 3, y = 4.5, name = 0x… "abc", tab = {1, 2, 3}}`,
-    et pour un pointeur vers une structure `0x… → {…}`, un niveau), variables des programmes optimisés (emplacements à plusieurs
-    opérations, listes de localisation) et des PDB ;
+    et pour un pointeur vers une structure `0x… → {…}`, un niveau), ~~variables des programmes optimisés~~
+    (fait : registre + décalage, constante, petit calcul DWARF terminé par `DW_OP_stack_value`, premier morceau ;
+    -O2 : `p`, `total`, `scaled = rdx*4+1` lus) ; restent `DW_OP_entry_value`, les registres des cadres
+    appelants (CFI) et les variables des PDB ;
   - trace : le modèle ne peut pas l'enregistrer lui-même ;
   - outils qui agissent (point d'arrêt, pas, étiquette, commentaire), avec confirmation ;
 

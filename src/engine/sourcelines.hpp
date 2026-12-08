@@ -10,6 +10,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -26,7 +27,10 @@ struct SourceLine {
 // Variable locale ou argument visible à une adresse (DWARF), sans sa valeur : son emplacement est relatif au cadre.
 struct SourceVariable {
     enum class Kind : uint8_t { Signed, Unsigned, Float, Bool, Pointer, CharPointer, Other };
-    enum class Where : uint8_t { FrameBase, Register, Static, Unknown };
+    // RegisterMemory : en mémoire à registre + offset ; RegisterValue : la valeur vaut registre + offset (variable
+    // calculée par l'optimiseur) ; Constant : la valeur vaut 'address' (constante connue du compilateur).
+    // Computed : valeur calculée par 'expr' (petit calcul sur des registres et constantes, voir evaluateExpr).
+    enum class Where : uint8_t { FrameBase, Register, Static, Unknown, RegisterMemory, RegisterValue, Constant, Computed };
     std::string name, type; // type écrit comme en C (« const char* », « int[3] »)
     bool parameter = false;
     Kind kind = Kind::Other;
@@ -45,7 +49,13 @@ struct SourceVariable {
         uint32_t size = 0, count = 0;
     };
     std::vector<Field> fields;
+    std::vector<std::pair<uint8_t, uint64_t>> expr; // Computed : opérations DWARF (code, opérande)
 };
+
+// Calcul DWARF d'une valeur (Where::Computed) avec les registres donnés (numéros DWARF) ; nullopt si une
+// opération n'est pas comprise ou qu'un registre manque.
+std::optional<uint64_t> evaluateExpr(const std::vector<std::pair<uint8_t, uint64_t>>& expr,
+                                     const std::function<std::optional<uint64_t>(int)>& reg);
 
 struct FrameVariables {
     std::string function;

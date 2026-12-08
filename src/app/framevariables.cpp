@@ -104,6 +104,28 @@ std::vector<FrameVariableValues> readFrameVariables(Process& proc, SourceLines* 
             VariableValue val{v, VariableValue::State::Unavailable, {}, std::nullopt};
             if (v.where == SourceVariable::Where::FrameBase && base) val.address = *base + v.offset;
             else if (v.where == SourceVariable::Where::Static) val.address = v.address;
+            else if (v.where == SourceVariable::Where::RegisterMemory && k == 0) {
+                if (auto r = regValue(v.reg)) val.address = *r + static_cast<uint64_t>(v.offset);
+            } else if (((v.where == SourceVariable::Where::RegisterValue || v.where == SourceVariable::Where::Computed) && k == 0) ||
+                       v.where == SourceVariable::Where::Constant) {
+                // Valeur calculée (registre + décalage, petit calcul) ou constante : rendue comme un registre qui la
+                // contiendrait.
+                std::optional<uint64_t> x;
+                if (v.where == SourceVariable::Where::Constant) x = v.address;
+                else if (v.where == SourceVariable::Where::Computed) x = evaluateExpr(v.expr, regValue);
+                else if (auto r = regValue(v.reg)) x = *r + static_cast<uint64_t>(v.offset);
+                if (x) {
+                    const uint64_t r64 = *x;
+                    val.state = VariableValue::State::Value;
+                    if (v.kind == SourceVariable::Kind::Pointer || v.kind == SourceVariable::Kind::CharPointer)
+                        val.value = r64 ? QStringLiteral("0x%1").arg(r64, 0, 16) : QStringLiteral("NULL");
+                    else {
+                        const int shift = 64 - 8 * int(std::clamp<uint32_t>(v.size, 1, 8));
+                        val.value = v.kind == SourceVariable::Kind::Signed ? QString::number(static_cast<int64_t>(r64 << shift) >> shift)
+                                                                           : QString::number((r64 << shift) >> shift);
+                    }
+                }
+            }
             else if (v.where == SourceVariable::Where::Register && k == 0) {
                 if (auto r = regValue(v.reg)) {
                     const uint64_t r64 = *r;

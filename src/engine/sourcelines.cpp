@@ -258,14 +258,47 @@ void describeType(Dwarf_Die* type, SourceVariable& v)
     }
 }
 
-// Emplacement d'une variable : une seule opération (cas des programmes non optimisés) est comprise.
+// Emplacement d'une variable à 'pc' (listes de localisation comprises) : une opération (programme non
+// optimisé), ou les formes courantes des programmes optimisés : registre + décalage, valeur calculée
+// (… DW_OP_stack_value), constante, premier morceau d'une variable en plusieurs registres (DW_OP_piece).
 void locate(Dwarf_Die* die, Dwarf_Addr pc, uint64_t loadBias, SourceVariable& v)
 {
     Dwarf_Attribute a;
     Dwarf_Op* ops = nullptr;
     size_t len = 0;
-    if (!dwarf_attr_integrate(die, DW_AT_location, &a) || dwarf_getlocation_addr(&a, pc, &ops, &len, 1) != 1 || len != 1) return;
+    if (!dwarf_attr_integrate(die, DW_AT_location, &a) || dwarf_getlocation_addr(&a, pc, &ops, &len, 1) != 1 || len == 0) return;
+    // Premier morceau seulement : « reg, piece n, … » se lit comme le registre.
+    if (len >= 2 && ops[1].atom == DW_OP_piece) len = 1;
+    const bool stackValue = len >= 2 && ops[len - 1].atom == DW_OP_stack_value;
+    if (stackValue && len > 2) {
+        // Calcul plus long (« rdx * 4 + 1 ») : gardé pour être évalué avec les registres de l'arrêt.
+        v.where = SourceVariable::Where::Computed;
+        for (size_t i = 0; i + 1 < len; ++i) v.expr.emplace_back(ops[i].atom, ops[i].number);
+        return;
+    }
+    if (stackValue) {
+        const Dwarf_Op& op = ops[0];
+        if (op.atom >= DW_OP_lit0 && op.atom <= DW_OP_lit31) {
+            v.where = SourceVariable::Where::Constant;
+            v.address = op.atom - DW_OP_lit0;
+        } else if (op.atom == DW_OP_constu || op.atom == DW_OP_consts || (op.atom >= DW_OP_const1u && op.atom <= DW_OP_const8s)) {
+            v.where = SourceVariable::Where::Constant;
+            v.address = op.number;
+        } else if (op.atom >= DW_OP_breg0 && op.atom <= DW_OP_breg15) {
+            v.where = SourceVariable::Where::RegisterValue;
+            v.reg = op.atom - DW_OP_breg0;
+            v.offset = int64_t(op.number);
+        }
+        return;
+    }
+    if (len != 1) return;
     const Dwarf_Op& op = ops[0];
+    if (op.atom >= DW_OP_breg0 && op.atom <= DW_OP_breg15) {
+        v.where = SourceVariable::Where::RegisterMemory;
+        v.reg = op.atom - DW_OP_breg0;
+        v.offset = int64_t(op.number);
+        return;
+    }
     if (op.atom == DW_OP_fbreg) {
         v.where = SourceVariable::Where::FrameBase;
         v.offset = int64_t(op.number);
@@ -310,6 +343,68 @@ template <typename Fn> bool withDwarf(const std::string& path, Fn&& fn, int dept
 #endif
 
 } // namespace
+
+std::optional<uint64_t> evaluateExpr(const std::vector<std::pair<uint8_t, uint64_t>>& expr,
+                                     const std::function<std::optional<uint64_t>(int)>& reg)
+{
+#ifdef DD_HAVE_LIBDW
+    std::vector<uint64_t> st;
+    auto pop = [&]() -> std::optional<uint64_t> {
+        if (st.empty()) return std::nullopt;
+        const uint64_t x = st.back();
+        st.pop_back();
+        return x;
+    };
+    for (auto [op, n] : expr) {
+        if (op >= DW_OP_lit0 && op <= DW_OP_lit31) st.push_back(op - DW_OP_lit0);
+        else if (op == DW_OP_constu || op == DW_OP_consts || (op >= DW_OP_const1u && op <= DW_OP_const8s)) st.push_back(n);
+        else if (op >= DW_OP_breg0 && op <= DW_OP_breg15) {
+            auto r = reg(op - DW_OP_breg0);
+            if (!r) return std::nullopt;
+            st.push_back(*r + n);
+        } else if (op >= DW_OP_reg0 && op <= DW_OP_reg15) {
+            auto r = reg(op - DW_OP_reg0);
+            if (!r) return std::nullopt;
+            st.push_back(*r);
+        } else if (op == DW_OP_plus_uconst) {
+            auto a = pop();
+            if (!a) return std::nullopt;
+            st.push_back(*a + n);
+        } else if (op == DW_OP_neg || op == DW_OP_not) {
+            auto a = pop();
+            if (!a) return std::nullopt;
+            st.push_back(op == DW_OP_neg ? ~*a + 1 : ~*a);
+        } else if (op == DW_OP_dup) {
+            if (st.empty()) return std::nullopt;
+            st.push_back(st.back());
+        } else if (op == DW_OP_plus || op == DW_OP_minus || op == DW_OP_mul || op == DW_OP_and || op == DW_OP_or ||
+                   op == DW_OP_xor || op == DW_OP_shl || op == DW_OP_shr || op == DW_OP_shra) {
+            auto b = pop(), a = pop();
+            if (!a || !b) return std::nullopt;
+            uint64_t x = 0;
+            switch (op) {
+            case DW_OP_plus: x = *a + *b; break;
+            case DW_OP_minus: x = *a - *b; break;
+            case DW_OP_mul: x = *a * *b; break;
+            case DW_OP_and: x = *a & *b; break;
+            case DW_OP_or: x = *a | *b; break;
+            case DW_OP_xor: x = *a ^ *b; break;
+            case DW_OP_shl: x = *b < 64 ? *a << *b : 0; break;
+            case DW_OP_shr: x = *b < 64 ? *a >> *b : 0; break;
+            default: x = *b < 64 ? static_cast<uint64_t>(static_cast<int64_t>(*a) >> *b) : 0; break;
+            }
+            st.push_back(x);
+        } else {
+            return std::nullopt; // entry_value, deref, piece… : non compris
+        }
+    }
+    return st.empty() ? std::nullopt : std::optional<uint64_t>(st.back());
+#else
+    (void)expr;
+    (void)reg;
+    return std::nullopt;
+#endif
+}
 
 std::optional<SourceVariable> SourceLines::typeLayout(uint64_t address, const std::string& name)
 {
