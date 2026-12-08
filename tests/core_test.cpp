@@ -526,6 +526,40 @@ int main(int argc, char** argv)
         CHECK(traceSlice(sys, 0, true) == (Slice{0, 1, 2}));
         sys[0].regs.rax = 1; // write : rien d'écrit en mémoire
         CHECK(traceSlice(sys, 2, true, true) == (Slice{1, 2}));
+        // Dépendance de contrôle : « if (x != 5) { ecx = 1; [rdx] = ecx; } » non pris → bloc dépendant de x,
+        // et ce qu'il écrit en mémoire aussi ; la suite après la jonction ne l'est pas.
+        const std::vector<TraceEntry> branch = {
+            entry({0x8B, 0x03}, 0x400000, 0x1000, 4, false),               // 0 mov eax, [rbx]
+            entry({0x83, 0xF8, 0x05}, 0x400002, 0, 0, false),              // 1 cmp eax, 5
+            entry({0x75, 0x07}, 0x400005, 0, 0, false),                    // 2 jne 0x40000E (non pris)
+            entry({0xB9, 0x01, 0x00, 0x00, 0x00}, 0x400007, 0, 0, false),  // 3 mov ecx, 1
+            entry({0x89, 0x0A}, 0x40000C, 0x2000, 4, true),                // 4 mov [rdx], ecx
+            entry({0xBE, 0x02, 0x00, 0x00, 0x00}, 0x40000E, 0, 0, false),  // 5 mov esi, 2 (jonction)
+            entry({0x8B, 0x3A}, 0x400013, 0x2000, 4, false),               // 6 mov edi, [rdx]
+        };
+        CHECK(traceSlice(branch, 0, true) == (Slice{0, 1, 2}));
+        CHECK(traceSlice(branch, 0, true, false, 0, 0, true, true) == (Slice{0, 1, 2, 3, 4, 6}));
+        // Saut pris (bloc sauté) : rien ne dépend de lui.
+        std::vector<TraceEntry> taken(branch.begin(), branch.begin() + 3);
+        taken.push_back(branch[5]);
+        taken.push_back(branch[6]);
+        CHECK(traceSlice(taken, 0, true, false, 0, 0, true, true) == (Slice{0, 1, 2}));
+        // if / else sur deux passages : « then » d'abord (je non pris, jmp vers la fin), puis « else » (je pris) :
+        // le jmp vu au premier passage borne le « else » du second.
+        const std::vector<TraceEntry> pass1 = {
+            entry({0x8B, 0x03}, 0x400000, 0x1000, 4, false),               // mov eax, [rbx]
+            entry({0x83, 0xF8, 0x05}, 0x400002, 0, 0, false),              // cmp eax, 5
+            entry({0x74, 0x07}, 0x400005, 0, 0, false),                    // je 0x40000E
+            entry({0xB9, 0x01, 0x00, 0x00, 0x00}, 0x400007, 0, 0, false),  // mov ecx, 1
+            entry({0xEB, 0x05}, 0x40000C, 0, 0, false),                    // jmp 0x400013
+            entry({0x89, 0xCE}, 0x400013, 0, 0, false),                    // mov esi, ecx
+        };
+        std::vector<TraceEntry> ifElse = pass1;
+        ifElse.insert(ifElse.end(), pass1.begin(), pass1.begin() + 3);
+        ifElse.push_back(entry({0xB9, 0x02, 0x00, 0x00, 0x00}, 0x40000E, 0, 0, false)); // mov ecx, 2 (else)
+        ifElse.push_back(pass1[5]);
+        CHECK(traceSlice(ifElse, 0, true, false, 0x1000, 4) == (Slice{0, 1, 2, 6, 7, 8}));
+        CHECK(traceSlice(ifElse, 0, true, false, 0x1000, 4, true, true) == (Slice{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10}));
         // movdqu [rdi], xmm0 écrit 16 octets : une lecture de l'octet 12 en dépend.
         std::vector<TraceEntry> sse = {
             entry({0xF3, 0x0F, 0x7F, 0x07}, 0x400000, 0x7000, 8, true),    // 0 movdqu [rdi], xmm0

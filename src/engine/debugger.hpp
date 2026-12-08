@@ -135,8 +135,12 @@ std::string formatLogMessage(const Process& proc, std::string message, uint64_t 
 // Renvoie les indices des entrées retenues, dans l'ordre de la trace. Limites : les drapeaux comptent comme un
 // registre ; les accès mémoire non relevés dans la trace (chaînes répétées, fs / gs sous Windows) ne sont pas suivis.
 // Accès SSE / AVX : suivis sur toute leur taille (memSpan), valeurs relevées sur 8 octets.
+// 'control' (vers l'avant) : dépendances de contrôle en plus. Un saut conditionnel vers l'avant qui dépend de la
+// valeur suivie rend dépendant ce qu'il fait exécuter, jusqu'à ce que les deux chemins se rejoignent (sa cible
+// s'il n'est pas pris ; s'il est pris, la fin du « else » quand le « jmp » qui le saute figure dans la trace),
+// fonctions appelées comprises ; ce que ces instructions écrivent est suivi à son tour.
 std::vector<size_t> traceSlice(const std::vector<TraceEntry>& log, size_t seed, bool is64, bool backward = false,
-                               uint64_t seedAddress = 0, size_t seedSize = 0, bool throughAddresses = true);
+                               uint64_t seedAddress = 0, size_t seedSize = 0, bool throughAddresses = true, bool control = false);
 
 struct XmmRegisters {
     std::array<std::array<uint8_t, 16>, 16> xmm{};

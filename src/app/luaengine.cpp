@@ -718,7 +718,8 @@ int l_dbgTraceLog(lua_State* L)
     return 1;
 }
 
-// dbg.traceSlice(index[, {backward = bool, address = a, size = n, addresses = bool}]) → {index…}
+// dbg.traceSlice(index[, {backward = bool, address = a, size = n, addresses = bool, control = bool}]) → {index…}
+// control (vers l'avant) : dépendances de contrôle (corps d'un if dont la condition dépend de la valeur).
 // Suivi de données dans la dernière trace : instructions qui dépendent de ce qu'écrit l'entrée 'index' (ou des
 // octets [address, address + size) à partir de cette entrée) ; backward : instructions dont dépend ce qu'elle lit.
 // addresses = false : une valeur suivie utilisée comme adresse ne transmet pas la dépendance.
@@ -728,10 +729,13 @@ int l_dbgTraceSlice(lua_State* L)
     const std::vector<TraceEntry> log = ws(L).debugger()->traceLog();
     const lua_Integer index = luaL_checkinteger(L, 1);
     if (index < 1 || index > static_cast<lua_Integer>(log.size())) return luaL_error(L, T("indice hors de la trace"));
-    bool backward = false, through = true;
+    bool backward = false, through = true, control = false;
     uint64_t address = 0;
     size_t size = 0;
     if (lua_istable(L, 2)) {
+        lua_getfield(L, 2, "control");
+        control = lua_toboolean(L, -1);
+        lua_pop(L, 1);
         lua_getfield(L, 2, "backward");
         backward = lua_toboolean(L, -1);
         lua_getfield(L, 2, "addresses");
@@ -742,7 +746,7 @@ int l_dbgTraceSlice(lua_State* L)
         size = static_cast<size_t>(lua_tointeger(L, -1));
         lua_pop(L, 4);
     }
-    const auto slice = traceSlice(log, static_cast<size_t>(index - 1), ws(L).process().is64Bit(), backward, address, size, through);
+    const auto slice = traceSlice(log, static_cast<size_t>(index - 1), ws(L).process().is64Bit(), backward, address, size, through, control);
     lua_createtable(L, static_cast<int>(slice.size()), 0);
     for (size_t i = 0; i < slice.size(); ++i) {
         lua_pushinteger(L, static_cast<lua_Integer>(slice[i] + 1));
@@ -964,7 +968,7 @@ int l_help(lua_State* L)
         "            dbg.watch(a[, taille[, \"w\" | \"rw\"]]), dbg.unwatch(a) : point d'arrêt matériel sur des données",
         "            dbg.onStop(function(ev) … end) ; ev : {reason, address, thread, message, signal, breakpoint}",
         "            dbg.trace(n[, sansEntrer[, dansLeModule]]) puis dbg.traceLog([premier[, nombre]]) → {{address, text, regs, mem}…}",
-        "            dbg.traceSlice(i[, {backward, address, size, addresses}]) → indices des instructions qui dépendent de l'entrée i",
+        "            dbg.traceSlice(i[, {backward, address, size, addresses, control}]) → indices des instructions qui dépendent de l'entrée i",
         "            dbg.stealth([actif]) → état : cache le débogueur (ptrace(TRACEME), TracerPid)",
         "            dbg.hideTime([actif]) → état : au prochain lancement, horloges et rdtsc sans le temps passé à l'arrêt",
         "            dbg.runToUnpacked() : jusqu'au point d'entrée du programme décompressé en mémoire (UPX…)",

@@ -835,17 +835,19 @@ TraceDialog::TraceDialog(Process& proc, SymbolTable* symbols, std::vector<TraceE
     connect(table_, &QWidget::customContextMenuRequested, this, [this, model, applyFilter, is64](const QPoint& pos) {
         const int row = table_->rowAt(pos.y());
         QMenu menu(this);
-        auto follow = [&](bool backward, bool throughAddresses) {
+        auto follow = [&](bool backward, bool throughAddresses, bool control = false) {
             const size_t seed = model->logIndex(row);
             table_->setCurrentIndex(model->index(row, 0));
             slice_.assign(log_.size(), false);
-            for (size_t i : traceSlice(log_, seed, is64, backward, 0, 0, throughAddresses)) slice_[i] = true;
+            for (size_t i : traceSlice(log_, seed, is64, backward, 0, 0, throughAddresses, control)) slice_[i] = true;
             slice_[seed] = true;
             applyFilter();
         };
         if (row >= 0) {
             menu.addAction(tr("Suivre ce que cette instruction écrit"), this, [&] { follow(false, true); });
             menu.addAction(tr("Suivre ce qu'elle écrit, sans les indices de table"), this, [&] { follow(false, false); });
+            menu.addAction(tr("Suivre ce qu'elle écrit, sauts conditionnels compris"), this, [&] { follow(false, true, true); })
+                ->setToolTip(tr("Ajoute ce qu'un saut conditionnel qui dépend de la valeur fait exécuter (corps d'un if)."));
             menu.addAction(tr("Remonter à l'origine de ce qu'elle lit"), this, [&] { follow(true, false); });
             menu.addAction(tr("Remonter à l'origine, adresses comprises"), this, [&] { follow(true, true); });
         }

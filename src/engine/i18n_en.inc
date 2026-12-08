@@ -1646,3 +1646,5 @@
 {"Instructions du programme qui lisent ou modifient ces octets de code (vérification d'intégrité).", "Program instructions that read or modify these code bytes (integrity check)."},
 {"Registres…", "Registers…"},
 {"Modifier les registres", "Change registers"},
+{"Suivre ce qu'elle écrit, sauts conditionnels compris", "Follow what it writes, conditional jumps included"},
+{"Ajoute ce qu'un saut conditionnel qui dépend de la valeur fait exécuter (corps d'un if).", "Adds what a conditional jump that depends on the value makes run (body of an if)."},

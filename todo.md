@@ -237,7 +237,12 @@ suit. Classé par ordre d'utilité.
       écrit (ou d'octets de mémoire) ; vers l'arrière, celles dont dépend ce qu'elle lit. Registres lus / écrits par
       Capstone, drapeaux compris. Sur dollytest06 (Tigress) : 29 039 instructions → 246, où l'on lit directement
       `xor` clé, `rol`, `add` table, `cmp`, `sete`, `and` sur le drapeau de validité.
-- [ ] **Suivi de données** : dépendances de contrôle (saut pris selon une valeur suivie).
+- [x] **Dépendances de contrôle** dans le suivi vers l'avant (clic droit « …sauts conditionnels compris »,
+      `dbg.traceSlice(i, {control = true})`) : corps d'un `if` dont la condition dépend de la valeur, jusqu'à la
+      jonction ; `else` quand le `jmp` qui le saute figure dans la trace ; fonctions appelées comprises. Sur
+      `if (argc != 5) { y = 7; z++; }` : `y`, `z` et leurs lectures pour `printf` entrent dans le suivi.
+- [ ] **Dépendances de contrôle, suite** : boucles (saut vers l'arrière), `else` jamais précédé de son « then »
+      dans la trace, sens arrière.
 - [x] **Grandes traces** : modèle paresseux (le texte d'une ligne n'est calculé qu'à son affichage) ; un
       million d'instructions s'ouvrent en 16 ms ; « Tracer… » accepte jusqu'à 2 000 000 d'instructions (100 000
       avant). Test hors écran dans `--self-test`. Correction au passage : registres modifiés affichés

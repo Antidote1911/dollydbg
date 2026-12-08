@@ -3678,7 +3678,7 @@ std::optional<uint64_t> DebugSession::Impl::syscall(long, const std::array<uint6
 #endif
 
 std::vector<size_t> traceSlice(const std::vector<TraceEntry>& log, size_t seed, bool is64, bool backward, uint64_t seedAddress,
-                               size_t seedSize, bool throughAddresses)
+                               size_t seedSize, bool throughAddresses, bool control)
 {
     std::vector<size_t> out;
     if (seed >= log.size()) return out;
@@ -3756,12 +3756,68 @@ std::vector<size_t> traceSlice(const std::vector<TraceEntry>& log, size_t seed, 
             out.push_back(seed);
             first = seed + 1;
         }
+        // Dépendances de contrôle : nature des instructions (décodées une fois par adresse), « jmp » vers l'avant
+        // rangés par leur adresse de fin (fin d'un « then » qui saute le « else »), régions ouvertes par thread.
+        struct Flow {
+            bool call = false, ret = false, cond = false;
+            uint64_t target = 0; // destination directe d'un saut ou d'un appel
+            uint8_t length = 0;
+        };
+        std::unordered_map<uint64_t, Flow> flows;
+        auto flowOf = [&](const TraceEntry& e) -> const Flow& {
+            auto [it, fresh] = flows.try_emplace(e.address);
+            if (fresh) {
+                const auto v = disassemble(e.bytes.data(), e.length, e.address, is64, 1);
+                if (!v.empty())
+                    it->second = {v[0].isCall, v[0].isRet, v[0].isJump && v[0].conditional, v[0].target.value_or(0),
+                                  static_cast<uint8_t>(v[0].bytes.size())};
+            }
+            return it->second;
+        };
+        std::unordered_map<uint64_t, uint64_t> jumpEndingAt; // fin d'un jmp vers l'avant → sa cible
+        if (control)
+            for (const TraceEntry& e : log)
+                if (const Flow& f = flowOf(e); !f.cond && !f.call && !f.ret && f.target > e.address) jumpEndingAt[e.address + f.length] = f.target;
+        struct Region {
+            uint64_t origin = 0, join = 0;
+            int depth = 0;
+        };
+        struct ThreadFlow {
+            int depth = 0;
+            std::vector<Region> regions;
+        };
+        std::unordered_map<uint32_t, ThreadFlow> flowState;
+        auto nextOfThread = [&](size_t i) -> const TraceEntry* {
+            for (size_t k = i + 1; k < log.size(); ++k)
+                if (log[k].threadId == log[i].threadId) return &log[k];
+            return nullptr;
+        };
         for (size_t i = first; i < log.size(); ++i) {
             const TraceEntry& e = log[i];
             const Access a = accessOf(i);
             uint64_t& r = regs[e.threadId];
+            bool controlled = false;
+            if (control) {
+                ThreadFlow& t = flowState[e.threadId];
+                std::erase_if(t.regions, [&](const Region& g) {
+                    return t.depth < g.depth || (t.depth == g.depth && (e.address >= g.join || e.address < g.origin));
+                });
+                controlled = !t.regions.empty();
+            }
             const bool depends = !a.reg.clears && ((a.reg.read & r) || memHit(a.reads, a.nReads));
-            if (depends) {
+            if (control) {
+                ThreadFlow& t = flowState[e.threadId];
+                const Flow& f = flowOf(e);
+                const TraceEntry* next = nextOfThread(i);
+                if (depends && f.cond && f.target > e.address && next) {
+                    if (next->address != f.target) t.regions.push_back({e.address, f.target, t.depth});
+                    else if (auto j = jumpEndingAt.find(f.target); j != jumpEndingAt.end() && j->second > f.target)
+                        t.regions.push_back({f.target, j->second, t.depth});
+                }
+                if (f.call && next && next->address != e.address + f.length) ++t.depth;
+                if (f.ret) --t.depth;
+            }
+            if (depends || controlled) {
                 r |= a.reg.written;
                 memSet(a.writes, a.nWrites, true);
                 out.push_back(i);
