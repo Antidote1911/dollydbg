@@ -7,17 +7,20 @@
 #include <QApplication>
 #include <QCommandLineParser>
 #include <QDir>
+#include <QFile>
 #include <QIcon>
 #include <QFileInfo>
 #include <QLibraryInfo>
 #include <QLocale>
 #include <QSettings>
 #include <QStandardPaths>
+#include <QTemporaryDir>
 #include <QTimer>
 #include <QTranslator>
 
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 
 #ifdef DOLLYDBG_UI_TESTS
 int runUiAppearanceTest(QApplication& app);
@@ -74,11 +77,25 @@ int main(int argc, char** argv)
     bool headless = false;
     for (int i = 1; i < argc; ++i) headless = headless || std::strcmp(argv[i], "--headless") == 0;
     if (headless) qputenv("QT_QPA_PLATFORM", "offscreen");
+    // Sans interface, les réglages de l'utilisateur sont lus (serveur et modèle de l'assistant…) mais ce que le
+    // script change (journal, disposition, sessions avec leurs points d'arrêt) part dans un dossier temporaire.
+    static std::unique_ptr<QTemporaryDir> scratch; // statique : supprimé aussi par std::exit (quit() du script)
+    if (headless) {
+        const QByteArray xdg = qgetenv("XDG_CONFIG_HOME");
+        const QString config = xdg.isEmpty() ? QDir::homePath() + QStringLiteral("/.config") : QString::fromLocal8Bit(xdg);
+        scratch = std::make_unique<QTemporaryDir>(QDir::tempPath() + QStringLiteral("/dollydbg-headless-XXXXXX"));
+        if (scratch->isValid()) {
+            QDir().mkpath(scratch->filePath(QStringLiteral("config/DollyDbg")));
+            QFile::copy(config + QStringLiteral("/DollyDbg/DollyDbg.conf"), scratch->filePath(QStringLiteral("config/DollyDbg/DollyDbg.conf")));
+            qputenv("XDG_CONFIG_HOME", scratch->filePath(QStringLiteral("config")).toLocal8Bit());
+        }
+    }
     QApplication app(argc, argv);
+    if (scratch && scratch->isValid()) app.setProperty("dollydbg.sessionsDir", scratch->filePath(QStringLiteral("sessions")));
     QApplication::setApplicationName(QStringLiteral("DollyDbg"));
     QApplication::setOrganizationName(QStringLiteral("DollyDbg"));
     QApplication::setApplicationVersion(QStringLiteral(DOLLYDBG_VERSION));
-    migrateOldName();
+    if (!headless) migrateOldName();
     QApplication::setWindowIcon(QIcon(QStringLiteral(":/icons/dollydbg.svg")));
     QGuiApplication::setDesktopFileName(QStringLiteral("io.github.antidote1911.dollydbg")); // icône sous Wayland
 

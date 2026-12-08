@@ -241,9 +241,10 @@ suit. Classé par ordre d'utilité.
       journal sur la sortie standard. Test : `tests/lua_headless.lua` (CTest `lua_headless`).
 - [x] **Variables globales par leur nom** (`g_world`, symboles de données ELF) dans les expressions : « Aller
       à », points d'arrêt, `dbg.watch("g_world", 8)`.
+- [x] **`--headless` isolé** : les réglages de l'utilisateur sont lus (copie dans un dossier temporaire) mais
+      rien n'y est écrit (journal, disposition) ; sessions ni restaurées ni enregistrées (points d'arrêt).
 - [ ] **Lua, suite** : politique des signaux
-      (`dbg.signal`), saisie dans le programme lancé (arguments, entrée standard), `--headless` sans toucher aux
-      préférences de l'utilisateur (historique du journal).
+      (`dbg.signal`), saisie dans le programme lancé (arguments, entrée standard).
 
 ### 5. Analyse, moins prioritaire
 

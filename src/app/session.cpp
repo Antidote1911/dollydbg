@@ -18,6 +18,7 @@
 #include <QSaveFile>
 #include <QSet>
 #include <QSignalBlocker>
+#include <QCoreApplication>
 #include <QStandardPaths>
 
 #include <algorithm>
@@ -213,7 +214,10 @@ void Workspace::loadSession()
     for (auto& m : modules_)
         if (m.name == proc_->name()) exe = QString::fromStdString(m.path);
     if (exe.isEmpty()) exe = QString::fromStdString(proc_->name());
-    const QString dir = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + QStringLiteral("/DollyDbg/sessions");
+    // --headless : sessions dans un dossier temporaire (ni restaurées ni enregistrées chez l'utilisateur).
+    const QString isolated = qApp ? qApp->property("dollydbg.sessionsDir").toString() : QString();
+    const QString dir = !isolated.isEmpty() ? isolated
+                                            : QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + QStringLiteral("/DollyDbg/sessions");
     const QString hash = QString::fromLatin1(QCryptographicHash::hash(exe.toUtf8(), QCryptographicHash::Sha1).toHex().left(10));
     sessionPath_ = QStringLiteral("%1/%2-%3.json").arg(dir, QFileInfo(exe).fileName(), hash);
 
