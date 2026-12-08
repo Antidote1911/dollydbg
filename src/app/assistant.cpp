@@ -242,6 +242,7 @@ void Assistant::ask(const QString& question)
     }
     messages_.append(QJsonObject{{"role", "user"}, {"content", question}});
     rounds_ = 0;
+    finalOnly_ = false;
     verified_ = false;
     nudges_ = 0;
     draft_.clear();
@@ -306,6 +307,7 @@ void Assistant::send()
         const QString name = t.toObject().value("function").toObject().value("name").toString();
         if (!traced && name.startsWith(QLatin1String("trace_"))) continue;
         if (!actions && isAction(name)) continue;
+        if (finalOnly_) continue; // réponse finale demandée : plus d'outils
         tools.append(t);
     }
     const QJsonObject body{{"model", model()},
@@ -472,7 +474,21 @@ void Assistant::onDone()
         return;
     }
     if (++rounds_ > kMaxRounds) {
-        emit failed(tr("L'assistant a enchaîné trop d'appels d'outils ; question abandonnée."));
+        if (finalOnly_) {
+            emit failed(tr("L'assistant a enchaîné trop d'appels d'outils ; question abandonnée."));
+            return;
+        }
+        // Budget d'outils épuisé : plutôt que d'abandonner, le modèle répond avec ce qu'il a trouvé, sans outils.
+        for (const auto& c : std::as_const(toolCalls_)) {
+            const QString name = c.toObject().value("function").toObject().value("name").toString();
+            messages_.append(QJsonObject{{"role", "tool"}, {"tool_name", name}, {"content", QStringLiteral("not run: no tool calls left")}});
+        }
+        messages_.append(QJsonObject{{"role", "user"},
+                                     {"content", QStringLiteral("You have no tool calls left. Write the final answer now, in the language of my question, "
+                                                                "with what the tools have shown; say briefly what remains uncertain.")}});
+        finalOnly_ = true;
+        verified_ = true;
+        send();
         return;
     }
     pendingCalls_ = toolCalls_;

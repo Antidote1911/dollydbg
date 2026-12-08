@@ -89,6 +89,7 @@ private:
     QJsonArray toolCalls_;  // appels demandés par la réponse en cours
     QString streamError_;
     int rounds_ = 0;        // allers-retours d'outils pour la question en cours
+    bool finalOnly_ = false; // budget d'outils épuisé : réponse finale demandée, sans outils
     bool verified_ = false; // la vérification de la réponse a été demandée pour cette question
     int nudges_ = 0;        // relances pour une action annoncée sans appel d'outil (question en cours)
     QString draft_;         // premier jet, redonné si la vérification ne produit rien
