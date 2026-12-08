@@ -268,6 +268,8 @@ suit. Classé par ordre d'utilité.
       point d'arrêt matériel, le code n'est pas modifié ; au-delà de quatre, int3 avec une ligne au journal.
 - [x] **Lectures du code dans la trace** : filtre `mem:code` de la fenêtre de trace ; `trace_summary` de
       l'assistant signale un programme qui lit son propre code (recherche de `0xCC`, somme de contrôle).
+- [x] **Dépendances à travers `read`** : la tranche de trace compte les octets que le noyau écrit pour
+      `read`, `pread64` et `recvfrom` (64 bits ; taille d'après le résultat, 4 Kio au plus).
 - [ ] **Programmes qui vérifient leur code**, suite : signalement sans trace (pendant l'exécution).
 - [ ] **Exécution symbolique ou émulation** (Unicorn, Triton) pour les MBA et prédicats opaques de dollytest06 :
       gros chantier, à évaluer en dernier.

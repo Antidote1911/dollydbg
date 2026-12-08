@@ -3635,14 +3635,15 @@ std::vector<size_t> traceSlice(const std::vector<TraceEntry>& log, size_t seed, 
         // Octets lus et écrits : au plus deux zones de chaque (opérande explicite, second opérande ou pile).
         struct Span {
             uint64_t address = 0;
-            uint8_t size = 0;
+            uint32_t size = 0;
         };
         Span reads[2], writes[2];
         int nReads = 0, nWrites = 0;
         bool memRead() const { return nReads > 0; }
         bool memWritten() const { return nWrites > 0; }
     };
-    auto accessOf = [&](const TraceEntry& e) {
+    auto accessOf = [&](size_t index) {
+        const TraceEntry& e = log[index];
         Access a;
         a.reg = registerAccess(e.bytes.data(), e.length, e.address, is64);
         a.reg.read &= ~kStack;
@@ -3661,19 +3662,31 @@ std::vector<size_t> traceSlice(const std::vector<TraceEntry>& log, size_t seed, 
             if (e.mem2Write) a.writes[a.nWrites++] = {e.mem2Address, e.mem2Size};
             else a.reads[a.nReads++] = {e.mem2Address, e.mem2Size};
         }
+        // Appel système qui remplit un tampon (read, pread64, recvfrom : rsi, rdx) : le noyau écrit les octets
+        // reçus, d'après le résultat lu dans rax à l'entrée suivante du même thread (4 Kio au plus).
+        if (is64 && e.length == 2 && e.bytes[0] == 0x0F && e.bytes[1] == 0x05 && a.nWrites < 2 &&
+            (e.regs.rax == 0 || e.regs.rax == 17 || e.regs.rax == 45)) {
+            for (size_t k = index + 1; k < log.size(); ++k)
+                if (log[k].threadId == e.threadId) {
+                    const auto got = static_cast<int64_t>(log[k].regs.rax);
+                    if (got > 0)
+                        a.writes[a.nWrites++] = {e.regs.rsi, static_cast<uint32_t>(std::min<int64_t>({got, static_cast<int64_t>(e.regs.rdx), 4096}))};
+                    break;
+                }
+        }
         return a;
     };
     std::unordered_map<uint32_t, uint64_t> regs; // thread → registres suivis
     std::unordered_set<uint64_t> bytes;          // octets de mémoire suivis
     auto memHit = [&](const Access::Span* spans, int n) {
         for (int s = 0; s < n; ++s)
-            for (uint8_t k = 0; k < spans[s].size; ++k)
+            for (uint32_t k = 0; k < spans[s].size; ++k)
                 if (bytes.count(spans[s].address + k)) return true;
         return false;
     };
     auto memSet = [&](const Access::Span* spans, int n, bool on) {
         for (int s = 0; s < n; ++s)
-            for (uint8_t k = 0; k < spans[s].size; ++k)
+            for (uint32_t k = 0; k < spans[s].size; ++k)
                 if (on) bytes.insert(spans[s].address + k);
                 else bytes.erase(spans[s].address + k);
     };
@@ -3682,7 +3695,7 @@ std::vector<size_t> traceSlice(const std::vector<TraceEntry>& log, size_t seed, 
         if (seedSize) {
             for (size_t k = 0; k < seedSize; ++k) bytes.insert(seedAddress + k);
         } else {
-            const Access a = accessOf(log[seed]);
+            const Access a = accessOf(seed);
             regs[log[seed].threadId] |= a.reg.written;
             memSet(a.writes, a.nWrites, true);
             out.push_back(seed);
@@ -3690,7 +3703,7 @@ std::vector<size_t> traceSlice(const std::vector<TraceEntry>& log, size_t seed, 
         }
         for (size_t i = first; i < log.size(); ++i) {
             const TraceEntry& e = log[i];
-            const Access a = accessOf(e);
+            const Access a = accessOf(i);
             uint64_t& r = regs[e.threadId];
             const bool depends = !a.reg.clears && ((a.reg.read & r) || memHit(a.reads, a.nReads));
             if (depends) {
@@ -3710,11 +3723,11 @@ std::vector<size_t> traceSlice(const std::vector<TraceEntry>& log, size_t seed, 
         regs[e.threadId] |= a.reg.read;
         memSet(a.reads, a.nReads, true);
     };
-    want(log[seed], accessOf(log[seed]));
+    want(log[seed], accessOf(seed));
     out.push_back(seed);
     for (size_t i = seed; i-- > 0;) {
         const TraceEntry& e = log[i];
-        const Access a = accessOf(e);
+        const Access a = accessOf(i);
         uint64_t& r = regs[e.threadId];
         const bool produces = (a.reg.written & r) || memHit(a.writes, a.nWrites);
         if (!produces) continue;

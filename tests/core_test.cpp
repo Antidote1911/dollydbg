@@ -505,6 +505,19 @@ int main(int argc, char** argv)
         };
         CHECK(traceSlice(push, 0, true) == (Slice{0, 1, 2, 3}));
         CHECK(traceSlice(push, 3, true, true) == (Slice{0, 1, 2, 3}));
+        // read(0, buf, 16) : le noyau écrit les octets reçus (rax de l'entrée suivante), lus ensuite.
+        std::vector<TraceEntry> sys = {
+            entry({0x0F, 0x05}, 0x400000, 0, 0, false),                    // 0 syscall (read)
+            entry({0x8B, 0x11}, 0x400002, 0x6002, 4, false),               // 1 mov edx, [rcx]
+            entry({0x83, 0xFA, 0x07}, 0x400004, 0, 0, false),              // 2 cmp edx, 7
+            entry({0x8B, 0x11}, 0x400007, 0x6010, 4, false),               // 3 mov edx, [rcx] (au-delà des 5 octets reçus)
+        };
+        sys[0].regs.rax = 0, sys[0].regs.rsi = 0x6000, sys[0].regs.rdx = 16;
+        sys[1].regs.rax = 5;
+        CHECK(traceSlice(sys, 2, true, true) == (Slice{0, 1, 2}));
+        CHECK(traceSlice(sys, 0, true) == (Slice{0, 1, 2}));
+        sys[0].regs.rax = 1; // write : rien d'écrit en mémoire
+        CHECK(traceSlice(sys, 2, true, true) == (Slice{1, 2}));
     }
 
     std::cout << "== Débogueur : qu'est-ce qui écrit la vie ?\n";
