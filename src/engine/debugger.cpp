@@ -382,6 +382,7 @@ struct DebugSession::Impl {
     int64_t clockOffset();    // décalage à retrancher d'une horloge lue maintenant
     void fixTimeEntry(pid_t tid, long nr, const std::array<uint64_t, 6>& args);
     void fixTimeExit(pid_t tid);
+    void fixTimeExitI386(pid_t tid); // clock_gettime, clock_gettime64, gettimeofday, time d'un programme 32 bits
     bool emulateTsc(pid_t tid); // vrai si le SIGSEGV venait de rdtsc / rdtscp : registres mis à jour
     void noteStop(pid_t tid);
     void noteResume(pid_t tid);
@@ -1820,6 +1821,7 @@ bool DebugSession::Impl::onSyscallStop(pid_t tid)
     if (it != threads.end()) it->second.inSyscall = false;
     if (info.arch == AUDIT_ARCH_I386) {
         if (stealth || unpackWatch) fixSyscallExit(tid, true);
+        if (timeActive) fixTimeExitI386(tid);
         if (catching) catchSyscallExit(tid, true);
     }
     if (info.arch != AUDIT_ARCH_X86_64) return true;
@@ -1970,27 +1972,39 @@ void shiftTime(uint64_t v[2], int64_t deltaNs, int64_t unit)
 void DebugSession::Impl::startTimeControl(pid_t tid)
 {
     user_regs_struct r{};
-    if (::ptrace(PTRACE_GETREGS, tid, nullptr, &r) != 0 || r.cs != 0x33) return; // programmes 64 bits seulement
-    auto peek = [tid](uint64_t a, uint64_t& v) {
+    if (::ptrace(PTRACE_GETREGS, tid, nullptr, &r) != 0 || (r.cs != 0x33 && r.cs != 0x23)) return;
+    // Programme 32 bits : mots de 4 octets ; le vDSO y sert aussi d'entrée des appels système (AT_SYSINFO),
+    // la libc revient alors à int 0x80.
+    const bool i386 = r.cs == 0x23;
+    const uint64_t word = i386 ? 4 : 8, mask = i386 ? 0xFFFFFFFFull : ~0ull;
+    auto peek = [tid, mask](uint64_t a, uint64_t& v) {
         errno = 0;
         const long x = ::ptrace(PTRACE_PEEKDATA, tid, reinterpret_cast<void*>(a), nullptr);
-        v = static_cast<uint64_t>(x);
+        v = static_cast<uint64_t>(x) & mask;
         return errno == 0;
     };
+    // Type d'une entrée remplacé par AT_IGNORE (1) ; en 32 bits, la valeur qui suit est gardée.
+    auto ignore = [tid, i386](uint64_t a) {
+        errno = 0;
+        uint64_t x = static_cast<uint64_t>(::ptrace(PTRACE_PEEKDATA, tid, reinterpret_cast<void*>(a), nullptr));
+        if (errno) return false;
+        x = i386 ? (x & 0xFFFFFFFF00000000ull) | 1 : 1;
+        return ::ptrace(PTRACE_POKEDATA, tid, reinterpret_cast<void*>(a), reinterpret_cast<void*>(x)) == 0;
+    };
     // Pile initiale : argc, argv…, 0, envp…, 0, puis le vecteur auxiliaire (type, valeur).
-    uint64_t p = r.rsp, v = 0;
+    uint64_t p = r.rsp & mask, v = 0;
     if (!peek(p, v) || v > 4096) return;
-    p += 8 * (v + 2);
+    p += word * (v + 2);
     for (int n = 0; n < 65536; ++n) {
         if (!peek(p, v)) return;
-        p += 8;
+        p += word;
         if (!v) break;
     }
     bool hidden = false;
-    for (int n = 0; n < 256; ++n, p += 16) {
+    for (int n = 0; n < 256; ++n, p += 2 * word) {
         if (!peek(p, v) || v == 0 /* AT_NULL */) break;
-        if (v == 33 /* AT_SYSINFO_EHDR */)
-            hidden = ::ptrace(PTRACE_POKEDATA, tid, reinterpret_cast<void*>(p), reinterpret_cast<void*>(1L) /* AT_IGNORE */) == 0;
+        if (v == 33 /* AT_SYSINFO_EHDR */) hidden = ignore(p);
+        else if (v == 32 /* AT_SYSINFO */ && i386) ignore(p);
     }
     if (!hidden) {
         stealthLog(T("Temps caché : vDSO introuvable dans le vecteur auxiliaire, les horloges ne seront pas corrigées."));
@@ -2132,6 +2146,39 @@ void DebugSession::Impl::fixTimeExit(pid_t tid)
     } else if (nr == SYS_time && ret > 0) {
         const uint64_t now = static_cast<uint64_t>(ret - clockOffset() / 1'000'000'000);
         if (r.rdi) proc.writeRaw(r.rdi, &now, sizeof now);
+        r.rax = now;
+        ::ptrace(PTRACE_SETREGS, tid, nullptr, &r);
+    }
+}
+
+// Programme 32 bits : timespec et timeval de deux mots de 4 octets (clock_gettime64 : de 8), time() sur 4.
+void DebugSession::Impl::fixTimeExitI386(pid_t tid)
+{
+    user_regs_struct r{};
+    if (::ptrace(PTRACE_GETREGS, tid, nullptr, &r) != 0) return;
+    const long nr = static_cast<long>(r.orig_rax);
+    const auto ret = static_cast<int32_t>(r.rax);
+    const uint64_t a1 = r.rbx & 0xFFFFFFFFull, a2 = r.rcx & 0xFFFFFFFFull;
+    auto shift32 = [&](uint64_t at, int64_t unit) {
+        int32_t w[2] = {};
+        if (!at || proc.readRaw(at, w, sizeof w) != sizeof w) return;
+        uint64_t v[2] = {static_cast<uint64_t>(static_cast<int64_t>(w[0])), static_cast<uint64_t>(static_cast<int64_t>(w[1]))};
+        shiftTime(v, -clockOffset(), unit);
+        w[0] = static_cast<int32_t>(v[0]), w[1] = static_cast<int32_t>(v[1]);
+        proc.writeRaw(at, w, sizeof w);
+    };
+    if (nr == 265 /* clock_gettime */ && ret == 0 && wallClock(a1)) {
+        shift32(a2, 1);
+    } else if (nr == 403 /* clock_gettime64 */ && ret == 0 && wallClock(a1) && a2) {
+        uint64_t v[2] = {};
+        if (proc.readRaw(a2, v, sizeof v) != sizeof v) return;
+        shiftTime(v, -clockOffset(), 1);
+        proc.writeRaw(a2, v, sizeof v);
+    } else if (nr == 78 /* gettimeofday */ && ret == 0) {
+        shift32(a1, 1000);
+    } else if (nr == 13 /* time */ && ret > 0) {
+        const auto now = static_cast<uint32_t>(ret - clockOffset() / 1'000'000'000);
+        if (a1) proc.writeRaw(a1, &now, sizeof now);
         r.rax = now;
         ::ptrace(PTRACE_SETREGS, tid, nullptr, &r);
     }

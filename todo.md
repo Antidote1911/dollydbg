@@ -171,8 +171,11 @@ suit. Classé par ordre d'utilité.
 - [x] **Mode furtif pour les programmes 32 bits** : `ptrace(PTRACE_TRACEME)`, TracerPid, nom du parent,
       corrigés sur une vue x86-64 des registres (numéro traduit, arguments ebx… ebp), résultat réécrit dans eax.
       Sonde 32 bits : TRACEME 0 au lieu de -1, TracerPid 0.
+- [x] **Temps caché pour les programmes 32 bits** : vecteur auxiliaire 32 bits (AT_SYSINFO_EHDR et AT_SYSINFO
+      ignorés : la libc passe par int 0x80), `clock_gettime`, `clock_gettime64`, `gettimeofday`, `time` corrigés,
+      rdtsc émulée. Sonde 32 bits arrêtée 2 s : 0 ms vu par le programme.
 - [ ] **Appels système, suite** : filtre du noyau (seccomp) pour ne pas arrêter le programme à chaque appel non
-      surveillé ; temps caché pour les programmes 32 bits.
+      surveillé ; échéances absolues (`clock_nanosleep` avec TIMER_ABSTIME…) des programmes 32 bits.
 - [x] **Temps caché** (Débogueur › Cacher le temps passé à l'arrêt, `dbg.hideTime()`, `setHideTime`) : pour un
       programme lancé, le temps passé à l'arrêt, en pas à pas, en trace et dans les arrêts internes du débogueur
       est retranché de ses horloges. vDSO retiré au lancement (`AT_SYSINFO_EHDR`) : `clock_gettime`,
@@ -183,7 +186,7 @@ suit. Classé par ordre d'utilité.
       La boucle de `ad::timingAnomaly()` est la même ; dollytest04 lui-même (fenêtre Qt) reste à essayer.
 - [x] **Trace** : cadence d'attente courte pendant une trace (elle avançait à 1 ms par instruction hors mode
       furtif ; environ 50 µs maintenant).
-- [ ] **Temps caché, suite** : processus auquel on s'attache (vDSO déjà utilisé), programmes 32 bits, Wine ;
+- [ ] **Temps caché, suite** : processus auquel on s'attache (vDSO déjà utilisé), Wine ;
       une paire de `rdtsc` consécutifs coûte encore ~20 000 tops ; l'horloge fait un bond au détachement ;
       `futex_waitv`, dates des fichiers (`stat`), `/proc/uptime`.
 - [x] **Nom du parent** : en mode furtif, ce que le programme lit de `/proc/<débogueur>/comm`, `cmdline`,
