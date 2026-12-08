@@ -99,7 +99,8 @@ Ce qui reste de la feuille de route et des manques relevés en construisant la t
       points d'arrêt, threads actifs et chargement/déchargement des modules.
 - [x] **Points d'arrêt avancés** : compteur, conditions d'expression, journal personnalisé ; conditions Lua :
       `dbg.breakpoint(a, matériel, function(regs) … end)`, fausse → le programme repart sans arrêt visible (erreur
-      dans la fonction : arrêt). testgame, `(rdi & 3) == 2` sur tally : arrêts à rdi 2, 6, 2.
+      dans la fonction : arrêt). testgame, `(rdi & 3) == 2` sur tally : arrêts à rdi 2, 6, 2. Dans le dialogue
+      Condition… : `lua: regs.rdi % 4 == 3` (ou des instructions avec `return`) ; Lua : `dbg.condition(a, texte)`.
 - [x] **Désassembleur** : recherche d'instructions et références croisées, avec navigation précédent / suivant
       dans les résultats et ouverture directe de l'instruction.
 
@@ -195,8 +196,8 @@ suit. Classé par ordre d'utilité.
       comme s'il était lancé depuis un terminal. Test : stealthprobe (`parent=zsh` au lieu de `core_test`).
 - [x] **TracerPid lu par `readv`** (`preadv`, `preadv2`) : tampons rassemblés, corrigés et répartis de nouveau,
       64 et 32 bits. (Les fichiers de `/proc` ne se projettent pas par `mmap` : pas d'indice de ce côté.)
-- [ ] **Autres indices** : `int3` et sommes de contrôle du code (« Qu'est-ce qui lit ce code ? » aide à les
-      trouver), équivalent Windows (`IsDebuggerPresent`, `NtQueryInformationProcess`).
+- [ ] **Autres indices** : équivalent Windows (`IsDebuggerPresent`, `NtQueryInformationProcess`). (`int3` et
+      sommes de contrôle du code : lecture sous un point d'arrêt signalée, « Qu'est-ce qui lit ce code ? ».)
 
 ### 2. Décompression manuelle (dollytest05)
 

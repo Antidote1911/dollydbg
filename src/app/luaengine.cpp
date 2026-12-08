@@ -609,6 +609,21 @@ int l_dbgLogpoint(lua_State* L)
     lua_pushboolean(L, ok);
     return 1;
 }
+// dbg.condition(a, texte) → vrai : condition du point d'arrêt en 'a' (« rax == 5 », « lua: regs.rdi % 4 == 2 »,
+// vide : toujours), comme dans le dialogue Condition… ; faux et message si elle est invalide.
+int l_dbgCondition(lua_State* L)
+{
+    const uint64_t a = checkAddress(L, 1);
+    const char* text = luaL_checkstring(L, 2);
+    DebugSession& d = attachedDebugger(L);
+    const int id = d.breakpointAt(a);
+    std::string err = T("aucun point d'arrêt à cette adresse");
+    const bool ok = id && d.setBreakpointCondition(id, text, &err);
+    lua_pushboolean(L, ok);
+    if (ok) emit ws(L).breakpointsChanged();
+    else lua_pushstring(L, err.c_str());
+    return ok ? 1 : 2;
+}
 // dbg.watch(a[, taille[, "w" | "rw"]]) → vrai : point d'arrêt matériel sur les données (1, 2, 4 ou 8 octets),
 // en écriture ("w", par défaut) ou en lecture et écriture ("rw").
 int l_dbgWatch(lua_State* L)
@@ -1043,6 +1058,7 @@ int l_help(lua_State* L)
         "Débogueur   dbg.pause(), dbg.continue(), dbg.step(), dbg.stepOver(), dbg.stepOut(), dbg.detach()",
         "            dbg.breakpoint(a[, matériel[, condition]]), dbg.removeBreakpoint(a), dbg.stopped(), dbg.registers()",
         "            condition : function(regs) … end, faux → le programme repart sans arrêt visible",
+        "            dbg.condition(a, texte) : condition du dialogue (« rax == 5 », « lua: regs.rdi % 4 == 2 », vide : toujours)",
         "            dbg.logpoint(a, \"opcode {[rsi]:1} rax={rax}\") : journal sans arrêt",
         "            dbg.setRegister(nom, valeur), dbg.onBreak(function(regs) … return true pour continuer end)",
         "            dbg.watch(a[, taille[, \"w\" | \"rw\"]]), dbg.unwatch(a) : point d'arrêt matériel sur des données",
@@ -1191,6 +1207,32 @@ LuaEngine::LuaEngine(Workspace& ws, QObject* parent) : QObject(parent), ws_(ws)
     ws_.setBreakHandler(this, [this](const StopEvent& ev) {
         if (!L_) return false;
         const bool sys = ev.reason == StopReason::Syscall;
+        // Condition « lua: expression » saisie dans le dialogue Condition… : regs = registres de l'arrêt ; fausse,
+        // on repart. Une instruction return peut aussi être écrite (« lua: local x = regs.rdi return x > 3 »).
+        if (!sys && ev.breakpoint && ws_.debugger()) {
+            std::string cond;
+            for (const Breakpoint& b : ws_.debugger()->breakpoints())
+                if (b.id == ev.breakpoint) cond = b.condition;
+            if (cond.rfind("lua:", 0) == 0) {
+                std::string code = cond.substr(4);
+                const bool statements = code.find("return") != std::string::npos;
+                code = "local regs = ...\n" + (statements ? code : "return (" + code + ")");
+                bool stop = true; // erreur : arrêt, l'erreur est dans la console
+                if (luaL_loadbuffer(L_, code.data(), code.size(), "condition") != LUA_OK) {
+                    emitOutput(QString::fromUtf8(lua_tostring(L_, -1)), true);
+                    lua_pop(L_, 1);
+                } else {
+                    auto r = ws_.debugger()->registers(ev.threadId);
+                    if (r) pushRegisters(L_, *r);
+                    else lua_pushnil(L_);
+                    if (protectedCall(L_, *this, 1, 1)) {
+                        stop = lua_toboolean(L_, -1);
+                        lua_pop(L_, 1);
+                    }
+                }
+                if (!stop) return true;
+            }
+        }
         // Condition Lua du point d'arrêt (dbg.breakpoint(a, matériel, fonction)) : fausse, on repart.
         if (!sys) {
             lua_getfield(L_, LUA_REGISTRYINDEX, ConditionsKey);
@@ -1358,6 +1400,7 @@ void LuaEngine::open()
         {"runToUnpacked", l_dbgRunToUnpacked},
         {"stopped", l_dbgStopped},
         {"breakpoint", l_dbgBreakpoint},
+        {"condition", l_dbgCondition},
         {"logpoint", l_dbgLogpoint},
         {"removeBreakpoint", l_dbgRemoveBreakpoint},
         {"registers", l_dbgRegisters},

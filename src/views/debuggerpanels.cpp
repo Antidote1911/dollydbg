@@ -419,7 +419,8 @@ void BreakpointsPanel::editCondition(int id)
         current = QInputDialog::getText(this, tr("Condition du point d'arrêt"),
                                         tr("S'arrêter seulement si (vide : toujours) :\n"
                                            "ex. : rax == 5   ·   rdi != 0 && [rdi+10] > #100   ·   ecx < 3 || edx == 0\n"
-                                           "Nombres en hexadécimal (#10 = décimal), [x] lit 8 octets."),
+                                           "Nombres en hexadécimal (#10 = décimal), [x] lit 8 octets.\n"
+                                           "En Lua : lua: regs.rdi % 4 == 2   (registres dans regs, nombres décimaux)"),
                                         QLineEdit::Normal, current, &ok);
         if (!ok) return;
         std::string err;

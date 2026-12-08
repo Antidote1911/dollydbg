@@ -630,6 +630,7 @@ struct DebugSession::Impl {
     bool conditionHolds(const Breakpoint& b, const CpuRegisters& regs) const
     {
         if (b.condition.empty()) return true;
+        if (b.condition.rfind("lua:", 0) == 0) return true; // condition Lua : décidée par la console Lua (Workspace)
         auto r = evaluateCondition(&proc, b.condition, regs, nullptr);
         return !r || *r; // condition invalide : on s'arrête, l'utilisateur verra pourquoi
     }
@@ -1581,7 +1582,8 @@ bool DebugSession::setBreakpointCondition(int id, const std::string& condition, 
     // Vérifie avec des registres nuls. Une condition qui lit la mémoire ([rdi+10]) ne peut pas être
     // vérifiée ainsi (adresse invalide) : elle est acceptée telle quelle.
     std::string err;
-    if (!evaluateCondition(&d->proc, condition, CpuRegisters{}, &err) && condition.find('[') == std::string::npos) {
+    const bool lua = trim(condition).rfind("lua:", 0) == 0; // évaluée en Lua à chaque arrêt
+    if (!lua && !evaluateCondition(&d->proc, condition, CpuRegisters{}, &err) && condition.find('[') == std::string::npos) {
         if (error) *error = err;
         return false;
     }
