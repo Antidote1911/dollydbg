@@ -251,8 +251,10 @@ suit. Classé par ordre d'utilité.
       `{[rdi]:s}` ; `{address}` et `{rip}` en hexadécimal. Vue CPU › Point d'arrêt journal… ; sur le `jmp` d'un
       switch, « Journaliser le cas pris à chaque passage… » propose `cas {rdi:d}` (registre d'indice relevé par
       l'analyse). Lua : `dbg.logpoint(a, texte)`. Sur tally() de testgame : cas 0, 1, 2, 3…
-- [ ] **Traçage de VM, suite** : regrouper le journal par opcode (fréquences, premier passage) et relier
-      chaque cas à son bloc dans le graphe.
+- [x] **Journal regroupé** (clic droit dans le Journal) : lignes identiques, l'heure retirée, comptées avec leur
+      première apparition, de la sélection ou de tout le journal ; « Effacer le journal ». Avec un point d'arrêt
+      journal sur un répartiteur : fréquence de chaque opcode.
+- [ ] **Traçage de VM, suite** : relier chaque cas journalisé à son bloc dans le graphe.
 
 ### 4. Lua
 
