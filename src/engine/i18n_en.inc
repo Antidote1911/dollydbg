@@ -1596,3 +1596,6 @@
 {"Taille du contexte", "Context size"},
 {"Taille du contexte du modèle, en jetons : plus grande, l'assistant garde plus de résultats d'outils, mais le modèle demande plus de mémoire à la carte graphique", "Model context size, in tokens: larger, the assistant keeps more tool results, but the model needs more graphics memory"},
 {"%1 k", "%1 k"},
+{"Appels système surveillés : %1.", "Watched system calls: %1."},
+{"tous", "all"},
+{"arrêt", "stop"},

@@ -150,13 +150,15 @@ suit. Classé par ordre d'utilité.
       dollytest04 (`ad::token()` + `cm4::check`) accepte `07A5-D4A2` sous le débogueur.
 - [x] **Arrêt sur appel système** (équivalent de `catch syscall`, menu Débogueur › Appels système…) : pour des
       appels choisis ou pour tous, arrêt à l'entrée puis à la sortie (`StopReason::Syscall`), ou ligne au
-      journal `openat(AT_FDCWD, "/proc/self/status", 0x0, 0) = 3`. Noms des 385 appels x86-64, arguments
+      journal `openat(AT_FDCWD, "/proc/self/status", O_RDONLY, 0) = 3`. Noms des 385 appels x86-64, arguments
       décodés pour les plus courants (`syscalls.cpp`). Lua : `dbg.catchSyscall`, `dbg.uncatchSyscall`,
       `dbg.syscallCatches`, `dbg.onSyscall(function(appel, regs) … end)`. Test : `core_test` sur stealthprobe.
 - [x] **Drapeaux des appels système** décodés au journal : `O_RDONLY|O_CLOEXEC`, `PROT_READ|PROT_EXEC`,
       `MAP_PRIVATE|MAP_ANONYMOUS`, `PTRACE_TRACEME` (open, openat, mmap, mprotect, pkey_mprotect, ptrace).
+- [x] **Appels système surveillés enregistrés** dans les préférences, rappelés au journal à chaque lancement
+      ou attachement (`Appels système surveillés : openat (journal), ptrace (arrêt).`).
 - [ ] **Appels système, suite** : programmes 32 bits (`int 0x80`, table i386), filtre du noyau (seccomp) pour
-      ne pas arrêter le programme à chaque appel non surveillé, liste enregistrée d'une session à l'autre.
+      ne pas arrêter le programme à chaque appel non surveillé.
 - [x] **Temps caché** (Débogueur › Cacher le temps passé à l'arrêt, `dbg.hideTime()`, `setHideTime`) : pour un
       programme lancé, le temps passé à l'arrêt, en pas à pas, en trace et dans les arrêts internes du débogueur
       est retranché de ses horloges. vDSO retiré au lancement (`AT_SYSINFO_EHDR`) : `clock_gettime`,

@@ -121,8 +121,8 @@ public:
     // lancement d'un programme.
     bool hideTime() const;
     void setHideTime(bool on);
-    // Appels système surveillés (DebugSession::setSyscallCatches) ; gardés d'une session de débogage à l'autre
-    // tant que la fenêtre est ouverte.
+    // Appels système surveillés (DebugSession::setSyscallCatches) ; enregistrés dans les préférences et
+    // annoncés au journal quand ils s'appliquent à une nouvelle session de débogage.
     const std::vector<cm::SyscallCatch>& syscallCatches() const { return syscallCatches_; }
     void setSyscallCatches(std::vector<cm::SyscallCatch> catches);
 
@@ -180,6 +180,7 @@ signals:
     void toolRequested(const QString& id); // montrer ce panneau (et sa page)
 
 private:
+    void announceSyscallCatches(); // rappel au journal des appels système surveillés
     void onEvent(const cm::StopEvent& e);
     void loadSession();
     void snapshotModules();

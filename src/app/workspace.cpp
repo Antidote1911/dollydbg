@@ -7,6 +7,7 @@
 #include "cheattable.h"
 #include "process.hpp"
 #include "symbols.hpp"
+#include "syscalls.hpp"
 #include "types.hpp"
 
 #include <QApplication>
@@ -31,6 +32,12 @@ Workspace::Workspace(QObject* parent)
       table_(new CheatTableModel(*proc_, this))
 {
     eventHistory_ = QSettings().value(QStringLiteral("debugger/eventHistory")).toStringList();
+    // Appels système surveillés, enregistrés comme « openat:stop » ou « ptrace:log » (« *: » pour tous).
+    for (const QString& item : QSettings().value(QStringLiteral("debugger/syscallCatches")).toStringList()) {
+        const QString name = item.section(QLatin1Char(':'), 0, 0);
+        const long nr = name == QLatin1String("*") ? -1 : syscallNumber(name.toStdString());
+        if (nr >= 0 || name == QLatin1String("*")) syscallCatches_.push_back({nr, item.section(QLatin1Char(':'), 1) != QLatin1String("log")});
+    }
     connect(table_, &CheatTableModel::errorOccurred, this, &Workspace::error);
     // Dossiers de symboles PDB réglés par l'utilisateur.
     {
@@ -130,6 +137,16 @@ DebugSession* Workspace::debugger()
     return debugger_.get();
 }
 
+void Workspace::announceSyscallCatches()
+{
+    // Liste reprise des préférences : rappelée à chaque session, elle peut arrêter le programme.
+    if (syscallCatches_.empty()) return;
+    QStringList what;
+    for (const SyscallCatch& c : syscallCatches_)
+        what << QStringLiteral("%1 (%2)").arg(c.nr < 0 ? tr("tous") : QString::fromStdString(syscallName(c.nr)), c.stop ? tr("arrêt") : tr("journal"));
+    log(tr("Appels système surveillés : %1.").arg(what.join(QStringLiteral(", "))));
+}
+
 bool Workspace::isOpen() const { return proc_->isOpen(); }
 bool Workspace::attached() const { return debugger_ && debugger_->attached(); }
 bool Workspace::stopped() const { return attached() && debugger_->stopped(); }
@@ -184,6 +201,7 @@ bool Workspace::launch(const QString& path, QString* error)
     table_->processChanged();
     if (table_->processName.isEmpty()) table_->processName = QString::fromStdString(proc_->name());
     log(tr("Programme lancé sous le débogueur : %1").arg(processLabel()));
+    announceSyscallCatches();
     loadSession();
     emit processChanged();
     emit debugStateChanged();
@@ -205,6 +223,7 @@ bool Workspace::attach(QString* error)
         return false;
     }
     log(tr("Débogueur attaché à %1.").arg(processLabel()));
+    announceSyscallCatches();
     restoreBreakpoints();
     emit debugStateChanged();
     return true;
@@ -458,6 +477,11 @@ void Workspace::setSyscallCatches(std::vector<SyscallCatch> catches)
 {
     syscallCatches_ = std::move(catches);
     if (debugger_) debugger_->setSyscallCatches(syscallCatches_);
+    QStringList saved;
+    for (const SyscallCatch& c : syscallCatches_)
+        saved << QStringLiteral("%1:%2").arg(c.nr < 0 ? QStringLiteral("*") : QString::fromStdString(syscallName(c.nr)),
+                                             c.stop ? QStringLiteral("stop") : QStringLiteral("log"));
+    QSettings().setValue(QStringLiteral("debugger/syscallCatches"), saved);
 }
 
 // ====================================================================== analyse statique
