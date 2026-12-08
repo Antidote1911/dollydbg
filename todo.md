@@ -422,5 +422,6 @@ suit. Classé par ordre d'utilité.
     -O2 : `p`, `total`, `scaled = rdx*4+1` lus) ; restent `DW_OP_entry_value`, les registres des cadres
     appelants (CFI) et les variables des PDB ;
   - trace : le modèle ne peut pas l'enregistrer lui-même ;
-  - outils qui agissent (point d'arrêt, pas, étiquette, commentaire), avec confirmation ;
+  - ~~étiquette, commentaire~~ : `set_label`, `set_comment` (annotations seulement, relues par `disassemble`
+    en « note: ») ; restent les outils qui agissent sur le programme (point d'arrêt, pas), avec confirmation ;
 

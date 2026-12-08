@@ -10,6 +10,7 @@
 #include "process.hpp"
 #include "sourcelines.hpp"
 #include "symbols.hpp"
+#include "cheattable.h"
 #include "workspace.h"
 
 #include <QHash>
@@ -366,6 +367,12 @@ QJsonArray Assistant::toolSchemas()
               {"direction", param("string", "'backward' (default) or 'forward'.")},
               {"control", param("boolean", "Also control dependencies: forward, the instructions run because a conditional jump depended on the value (body of an if, next loop iteration); backward, the conditional jumps that decided whether the instruction ran, and what their condition came from.")}},
              {"index"}),
+        tool("set_label",
+             "Name an address (a function or data you have understood), shown everywhere in the debugger instead of sub_XXXX. Only names: it does not change the program. Empty name removes the label.",
+             {{"address", address}, {"name", param("string", "Short identifier, e.g. check_password")}}, {"address", "name"}),
+        tool("set_comment",
+             "Write a comment on an instruction, shown in the CPU view (e.g. what a check compares). It does not change the program. Empty text removes it.",
+             {{"address", address}, {"text", param("string", "One short line")}}, {"address", "text"}),
         tool("type_layout",
              "Layout of a structure, class or union of the program from its debug information: size, then each member with its offset, size and type. Use it to read a structure in memory (read_memory at the address of a variable or pointer).",
              {{"name", param("string", "Type name, e.g. Player or struct node")}}, {"name"}),
@@ -625,6 +632,12 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
                     lastLocation = location;
                 }
             }
+            // Commentaire de l'utilisateur (ou posé par set_comment) : en tête.
+            if (ws_.table()) {
+                const QString key = ws_.addressExpression(at);
+                for (const auto& n : ws_.table()->comments())
+                    if (n.address == key) comment = QStringLiteral("note: ") + n.text + (comment.isEmpty() ? QString() : QStringLiteral(" ; ") + comment);
+            }
             out << QStringLiteral("%1  %2%3").arg(hex(at), QString::fromStdString(ins->text()), comment.isEmpty() ? QString() : QStringLiteral("    ; ") + comment);
             seen.push_back(*ins);
             at = ins->end();
@@ -728,6 +741,23 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
             for (qsizetype k = 0; k < notes.size(); ++k) out.insert(at + k, notes[k]);
         }
         return finish();
+    }
+    if (name == QLatin1String("set_label") || name == QLatin1String("set_comment")) {
+        auto a = address("address");
+        if (!a) return error;
+        const bool label = name == QLatin1String("set_label");
+        QString text = args.value(label ? "name" : "text").toString().trimmed();
+        if (label) {
+            static const QRegularExpression valid(QStringLiteral("^[A-Za-z_][A-Za-z0-9_:.@]{0,63}$"));
+            if (!text.isEmpty() && !valid.match(text).hasMatch())
+                return QStringLiteral("error: a label is an identifier (letters, digits, _), at most 64 characters");
+            ws_.setLabel(*a, text);
+        } else {
+            if (!ws_.table()) return QStringLiteral("error: comments are not available");
+            ws_.table()->setComment(ws_.addressExpression(*a), text.left(200));
+        }
+        return text.isEmpty() ? QStringLiteral("removed at %1").arg(hex(*a))
+                              : QStringLiteral("done: %1 at %2").arg(label ? QStringLiteral("label") : QStringLiteral("comment"), hex(*a));
     }
     if (name == QLatin1String("type_layout")) {
         const QString type = args.value("name").toString().trimmed();
