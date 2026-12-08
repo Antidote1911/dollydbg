@@ -1348,13 +1348,18 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
                         }
                     }
                     // Le changement d'octets qui fait toujours prendre le côté de la réussite.
+                    // Forme module+décalage : la seule à redonner à l'utilisateur, les adresses d'exécution
+                    // changeant à chaque lancement (ASLR).
+                    const QString stable = QString::fromStdString(proc.describeAddress(jcc.address));
                     const QString patch = jumpFails
                         ? QStringLiteral("replace the %1 bytes of the jump at %2 with NOP (90…), so it never jumps to the failure side")
-                              .arg(jcc.bytes.size()).arg(hex(jcc.address))
-                        : QStringLiteral("make the jump unconditional: at %1, replace %2 with a jmp to %3")
-                              .arg(hex(jcc.address), QString::fromStdString(jcc.mnemonic), hex(taken->to));
-                    QString line = QStringLiteral("gate at %1: %2   jumping LEADS TO %3 (jump target %4, fall-through %5)")
-                                       .arg(hex(jcc.address), QString::fromStdString(jcc.text()), jumpFails ? QStringLiteral("FAILURE") : QStringLiteral("SUCCESS"),
+                              .arg(jcc.bytes.size()).arg(stable)
+                        : QStringLiteral("make the jump unconditional: at %1, replace the %2-byte %3 with a jmp to the same target, keeping the "
+                                         "SAME total length (2-byte jcc -> EB xx; 6-byte jcc -> E9 + 4 bytes + one 90)")
+                              .arg(stable).arg(jcc.bytes.size()).arg(QString::fromStdString(jcc.mnemonic));
+                    QString line = QStringLiteral("gate at %1 (runtime %2): %3   jumping goes to the %4 (jump target %5, fall-through %6)")
+                                       .arg(stable, hex(jcc.address), QString::fromStdString(jcc.text()),
+                                            jumpFails ? QStringLiteral("FAILURE side") : QStringLiteral("side that CONTINUES toward success (later gates may still fail)"),
                                             hex(taken->to), hex(jcc.end()));
                     if (!decided.isEmpty()) line += QStringLiteral("\n    decided by: ") + decided;
                     const QString location = sourceOf(jcc.address);
@@ -1370,6 +1375,9 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
                 out << QStringLiteral("deciding function: %1 at %2 (%3 gate(s) between the two outcomes)")
                            .arg(QString::fromStdString(f.displayName()), hex(f.start)).arg(gates.size());
                 for (const QString& gate : std::as_const(gates)) out << QStringLiteral("  ") + gate;
+                out << QStringLiteral("  Give the user the module+offset form of each address, not the runtime one: the program is relocated at "
+                                      "every launch (ASLR), and only module+offset still points at the right byte after a restart. A patch applied "
+                                      "in DollyDbg is kept in the session and reapplied at the next launch.");
                 if (gates.size() > 1)
                     out << QStringLiteral("  Every gate above must take the success side to win: patching only one is not enough. "
                                           "The check is done in several steps (one per character or per part); disassemble %1 to see what each step compares.")
