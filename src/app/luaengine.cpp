@@ -565,11 +565,32 @@ int l_dbgStopped(lua_State* L)
     lua_pushboolean(L, ws(L).attached() && ws(L).stopped());
     return 1;
 }
+// dbg.breakpoint(a[, matériel[, condition]]) : condition, fonction(regs) appelée à chaque passage ; faux ou
+// nil en retour, le programme repart sans arrêt visible (rien n'est rafraîchi ni journalisé).
+constexpr const char* ConditionsKey = "dollydbg.bpConditions";
+void setCondition(lua_State* L, uint64_t a, int fn) // fn : index de la fonction, 0 pour retirer
+{
+    lua_getfield(L, LUA_REGISTRYINDEX, ConditionsKey);
+    if (!lua_istable(L, -1)) {
+        lua_pop(L, 1);
+        lua_newtable(L);
+        lua_pushvalue(L, -1);
+        lua_setfield(L, LUA_REGISTRYINDEX, ConditionsKey);
+    }
+    lua_pushinteger(L, static_cast<lua_Integer>(a));
+    if (fn) lua_pushvalue(L, fn);
+    else lua_pushnil(L);
+    lua_settable(L, -3);
+    lua_pop(L, 1);
+}
 int l_dbgBreakpoint(lua_State* L)
 {
     const uint64_t a = checkAddress(L, 1);
-    attachedDebugger(L);
-    lua_pushboolean(L, ws(L).addBreakpoint(a, WatchKind::Execute, 1, lua_toboolean(L, 2)));
+    DebugSession& d = attachedDebugger(L);
+    if (!lua_isnoneornil(L, 3)) luaL_checktype(L, 3, LUA_TFUNCTION);
+    const bool ok = d.breakpointAt(a) || ws(L).addBreakpoint(a, WatchKind::Execute, 1, lua_toboolean(L, 2));
+    if (ok) setCondition(L, a, lua_isfunction(L, 3) ? 3 : 0);
+    lua_pushboolean(L, ok);
     return 1;
 }
 // dbg.logpoint(a, texte) → vrai : point d'arrêt journal, le programme n'est pas arrêté. Le texte accepte
@@ -628,6 +649,7 @@ int l_dbgRemoveBreakpoint(lua_State* L)
     const uint64_t a = checkAddress(L, 1);
     DebugSession& d = attachedDebugger(L);
     const int id = d.breakpointAt(a);
+    setCondition(L, a, 0);
     lua_pushboolean(L, id && d.removeBreakpoint(id));
     if (id) emit ws(L).breakpointsChanged();
     return 1;
@@ -1004,7 +1026,8 @@ int l_help(lua_State* L)
         "Table       tableEntries(), setActive(e[, on]), getValue(e), setValue(e, v), addValue(desc, adr[, type])",
         "            e : numéro de ligne ou description exacte",
         "Débogueur   dbg.pause(), dbg.continue(), dbg.step(), dbg.stepOver(), dbg.stepOut(), dbg.detach()",
-        "            dbg.breakpoint(a[, matériel]), dbg.removeBreakpoint(a), dbg.stopped(), dbg.registers()",
+        "            dbg.breakpoint(a[, matériel[, condition]]), dbg.removeBreakpoint(a), dbg.stopped(), dbg.registers()",
+        "            condition : function(regs) … end, faux → le programme repart sans arrêt visible",
         "            dbg.logpoint(a, \"opcode {[rsi]:1} rax={rax}\") : journal sans arrêt",
         "            dbg.setRegister(nom, valeur), dbg.onBreak(function(regs) … return true pour continuer end)",
         "            dbg.watch(a[, taille[, \"w\" | \"rw\"]]), dbg.unwatch(a) : point d'arrêt matériel sur des données",
@@ -1152,6 +1175,30 @@ LuaEngine::LuaEngine(Workspace& ws, QObject* parent) : QObject(parent), ws_(ws)
     ws_.setBreakHandler(this, [this](const StopEvent& ev) {
         if (!L_) return false;
         const bool sys = ev.reason == StopReason::Syscall;
+        // Condition Lua du point d'arrêt (dbg.breakpoint(a, matériel, fonction)) : fausse, on repart.
+        if (!sys) {
+            lua_getfield(L_, LUA_REGISTRYINDEX, ConditionsKey);
+            if (lua_istable(L_, -1)) {
+                lua_pushinteger(L_, static_cast<lua_Integer>(ev.address));
+                lua_gettable(L_, -2);
+                lua_remove(L_, -2);
+                if (lua_isfunction(L_, -1)) {
+                    auto r = ws_.debugger() ? ws_.debugger()->registers(ev.threadId) : std::nullopt;
+                    if (r) pushRegisters(L_, *r);
+                    else lua_pushnil(L_);
+                    bool stop = true; // erreur dans la condition : arrêt, l'erreur est dans la console
+                    if (protectedCall(L_, *this, 1, 1)) {
+                        stop = lua_toboolean(L_, -1);
+                        lua_pop(L_, 1);
+                    }
+                    if (!stop) return true;
+                } else {
+                    lua_pop(L_, 1);
+                }
+            } else {
+                lua_pop(L_, 1);
+            }
+        }
         lua_getfield(L_, LUA_REGISTRYINDEX, sys ? "dollydbg.onSyscall" : "dollydbg.onBreak");
         if (!lua_isfunction(L_, -1)) {
             lua_pop(L_, 1);

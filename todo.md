@@ -97,8 +97,9 @@ Ce qui reste de la feuille de route et des manques relevés en construisant la t
 - [x] **Autocomplétion des symboles** dans « Aller au symbole ou à l'adresse », avec fonctions, modules et historique.
 - [x] **Historique global du débogueur** : journal persistant (2000 événements) avec arrêts, exceptions,
       points d'arrêt, threads actifs et chargement/déchargement des modules.
-- [ ] **Points d'arrêt avancés** : compteur, conditions d'expression et journal personnalisé réalisés ; conditions
-      Lua directement évaluées dans le moteur restent à concevoir.
+- [x] **Points d'arrêt avancés** : compteur, conditions d'expression, journal personnalisé ; conditions Lua :
+      `dbg.breakpoint(a, matériel, function(regs) … end)`, fausse → le programme repart sans arrêt visible (erreur
+      dans la fonction : arrêt). testgame, `(rdi & 3) == 2` sur tally : arrêts à rdi 2, 6, 2.
 - [x] **Désassembleur** : recherche d'instructions et références croisées, avec navigation précédent / suivant
       dans les résultats et ouverture directe de l'instruction.
 
