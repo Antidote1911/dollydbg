@@ -755,7 +755,8 @@ int l_dbgTraceLog(lua_State* L)
 }
 
 // dbg.traceSlice(index[, {backward = bool, address = a, size = n, addresses = bool, control = bool}]) → {index…}
-// control (vers l'avant) : dépendances de contrôle (corps d'un if dont la condition dépend de la valeur).
+// control : dépendances de contrôle ; vers l'avant, corps d'un if (ou tour de boucle) dont la condition dépend de
+// la valeur ; vers l'arrière, sauts conditionnels qui ont décidé de l'exécution, et l'origine de leur condition.
 // Suivi de données dans la dernière trace : instructions qui dépendent de ce qu'écrit l'entrée 'index' (ou des
 // octets [address, address + size) à partir de cette entrée) ; backward : instructions dont dépend ce qu'elle lit.
 // addresses = false : une valeur suivie utilisée comme adresse ne transmet pas la dépendance.

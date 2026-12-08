@@ -260,7 +260,11 @@ suit. Classé par ordre d'utilité.
       `if (argc != 5) { y = 7; z++; }` : `y`, `z` et leurs lectures pour `printf` entrent dans le suivi.
 - [x] **Boucles** : un saut conditionnel vers l'arrière pris, qui dépend de la valeur suivie, rend dépendant le
       tour suivant (de sa cible jusqu'après le saut) ; la suite après la sortie de boucle ne l'est pas.
-- [ ] **Dépendances de contrôle, suite** : `else` jamais précédé de son « then » dans la trace, sens arrière.
+- [x] **Dépendances de contrôle en arrière** : « Remonter à l'origine, sauts conditionnels compris » (Lua
+      `control` avec `backward`, `trace_slice` de l'assistant) : sauts qui ont décidé de l'exécution d'une entrée
+      retenue (if, tour de boucle), puis l'origine de leur condition. 200 000 instructions : 0,11 s. Dans une
+      boucle principale, presque tout en dépend : à utiliser sur une trace courte.
+- [ ] **Dépendances de contrôle, suite** : `else` jamais précédé de son « then » dans la trace.
 - [x] **Grandes traces** : modèle paresseux (le texte d'une ligne n'est calculé qu'à son affichage) ; un
       million d'instructions s'ouvrent en 16 ms ; « Tracer… » accepte jusqu'à 2 000 000 d'instructions (100 000
       avant). Test hors écran dans `--self-test`. Correction au passage : registres modifiés affichés

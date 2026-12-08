@@ -4045,15 +4045,72 @@ std::vector<size_t> traceSlice(const std::vector<TraceEntry>& log, size_t seed, 
     };
     want(log[seed], accessOf(seed));
     out.push_back(seed);
+    // Dépendances de contrôle : un saut conditionnel qui a décidé de l'exécution d'une entrée déjà retenue
+    // (corps d'un if sauté ou non, tour de boucle suivant) est retenu, avec ce qui a fait sa condition.
+    std::unordered_set<size_t> kept{seed};
+    std::unordered_map<uint64_t, std::array<uint64_t, 3>> flowCache; // adresse → (conditionnel, cible, longueur)
+    auto branchOf = [&](const TraceEntry& e) -> const std::array<uint64_t, 3>& {
+        auto [it, fresh] = flowCache.try_emplace(e.address, std::array<uint64_t, 3>{0, 0, 0});
+        if (fresh) {
+            const auto v = disassemble(e.bytes.data(), e.length, e.address, is64, 1);
+            if (!v.empty() && v[0].isJump && v[0].conditional && v[0].target)
+                it->second = {1, *v[0].target, static_cast<uint64_t>(v[0].bytes.size())};
+        }
+        return it->second;
+    };
+    std::unordered_map<uint64_t, uint8_t> callRet; // adresse → 1 call, 2 ret, 0 autre
+    auto governs = [&](size_t j) {
+        const TraceEntry& b = log[j];
+        const auto& f = branchOf(b);
+        if (!f[0]) return false;
+        const uint64_t end = b.address + f[2];
+        // Région décidée par le saut : « then » sauté ou non [fin du saut, cible) pour un saut vers l'avant ;
+        // tour suivant [cible, fin du saut) pour un saut vers l'arrière pris.
+        uint64_t lo = 0, hi = 0;
+        size_t k = j + 1;
+        while (k < log.size() && log[k].threadId != b.threadId) ++k;
+        if (k >= log.size()) return false;
+        if (f[1] > b.address) {
+            if (log[k].address != end) return false; // pris : le bloc sauté n'a rien exécuté
+            lo = end, hi = f[1];
+        } else {
+            if (log[k].address != f[1]) return false; // non pris : sortie de boucle
+            lo = f[1], hi = end;
+        }
+        // Borné (boucles de milliers de tours) : au-delà, le saut n'est pas retenu.
+        int depth = 0;
+        for (size_t n = 0; k < log.size() && n < 20000; ++k) {
+            const TraceEntry& x = log[k];
+            if (x.threadId != b.threadId) continue;
+            ++n;
+            if (depth == 0 && (x.address < lo || x.address >= hi)) return false;
+            if (kept.count(k)) return true;
+            auto [it, fresh] = callRet.try_emplace(x.address, 0);
+            if (fresh) {
+                const auto v = disassemble(x.bytes.data(), x.length, x.address, is64, 1);
+                it->second = v.empty() ? 0 : v[0].isCall ? 1 : v[0].isRet ? 2 : 0;
+            }
+            if (it->second == 1) ++depth;
+            else if (it->second == 2 && depth > 0) --depth;
+        }
+        return false;
+    };
     for (size_t i = seed; i-- > 0;) {
         const TraceEntry& e = log[i];
         const Access a = accessOf(i);
         uint64_t& r = regs[e.threadId];
+        if (control && governs(i)) {
+            want(e, a);
+            kept.insert(i);
+            out.push_back(i);
+            continue;
+        }
         const bool produces = (a.reg.written & r) || memHit(a.writes, a.nWrites);
         if (!produces) continue;
         r &= ~(a.reg.written & ~a.reg.partial);
         memSet(a.writes, a.nWrites, false);
         want(e, a);
+        kept.insert(i);
         out.push_back(i);
     }
     std::reverse(out.begin(), out.end());

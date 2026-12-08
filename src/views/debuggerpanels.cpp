@@ -860,6 +860,8 @@ TraceDialog::TraceDialog(Process& proc, SymbolTable* symbols, std::vector<TraceE
                 ->setToolTip(tr("Ajoute ce qu'un saut conditionnel qui dépend de la valeur fait exécuter (corps d'un if)."));
             menu.addAction(tr("Remonter à l'origine de ce qu'elle lit"), this, [&] { follow(true, false); });
             menu.addAction(tr("Remonter à l'origine, adresses comprises"), this, [&] { follow(true, true); });
+            menu.addAction(tr("Remonter à l'origine, sauts conditionnels compris"), this, [&] { follow(true, false, true); })
+                ->setToolTip(tr("Ajoute les sauts conditionnels qui ont décidé de son exécution, et ce dont dépend leur condition."));
         }
         if (!slice_.empty()) {
             menu.addSeparator();

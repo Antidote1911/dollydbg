@@ -1667,3 +1667,5 @@
 {"Afficher le bloc dans le graphe", "Show the block in the graph"},
 {"Double-clic sur une ligne « … → adresse » : le graphe à ce bloc.", "Double-click a \"… → address\" line: the graph at that block."},
 {"Ouvrir avec un modèle dans l'éditeur hexa", "Open with a template in the hex editor"},
+{"Remonter à l'origine, sauts conditionnels compris", "Trace back to the origin, conditional jumps included"},
+{"Ajoute les sauts conditionnels qui ont décidé de son exécution, et ce dont dépend leur condition.", "Adds the conditional jumps that decided whether it ran, and what their condition depends on."},

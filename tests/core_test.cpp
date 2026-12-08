@@ -539,6 +539,9 @@ int main(int argc, char** argv)
         };
         CHECK(traceSlice(branch, 0, true) == (Slice{0, 1, 2}));
         CHECK(traceSlice(branch, 0, true, false, 0, 0, true, true) == (Slice{0, 1, 2, 3, 4, 6}));
+        // Sens arrière : ce qu'écrit le bloc dépend aussi du saut qui l'a laissé s'exécuter, et de x.
+        CHECK(traceSlice(branch, 4, true, true) == (Slice{3, 4}));
+        CHECK(traceSlice(branch, 4, true, true, 0, 0, true, true) == (Slice{0, 1, 2, 3, 4}));
         // Saut pris (bloc sauté) : rien ne dépend de lui.
         std::vector<TraceEntry> taken;
         for (size_t k : {0, 1, 2, 5}) taken.push_back(branch[k]);
@@ -574,6 +577,10 @@ int main(int argc, char** argv)
         };
         CHECK(traceSlice(loop, 0, true) == (Slice{0, 2, 3, 5, 6}));
         CHECK(traceSlice(loop, 0, true, false, 0, 0, true, true) == (Slice{0, 2, 3, 4, 5, 6}));
+        // Sens arrière depuis le second tour : le saut pris qui y a mené, sa condition, eax.
+        CHECK(traceSlice(loop, 4, true, true, 0, 0, true, true) == (Slice{0, 2, 3, 4}));
+        // La suite après la boucle ne dépend pas du saut de sortie.
+        CHECK(traceSlice(loop, 7, true, true, 0, 0, true, true) == (Slice{7}));
         // movdqu [rdi], xmm0 écrit 16 octets : une lecture de l'octet 12 en dépend.
         std::vector<TraceEntry> sse = {
             entry({0xF3, 0x0F, 0x7F, 0x07}, 0x400000, 0x7000, 8, true),    // 0 movdqu [rdi], xmm0

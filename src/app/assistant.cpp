@@ -364,7 +364,7 @@ QJsonArray Assistant::toolSchemas()
              "Data-flow slice of the recorded trace from the line 'index': with direction 'backward', the earlier instructions that produced the values it reads (where does this value come from); with 'forward', the later instructions that depend on what it writes (what is this value used for).",
              {{"index", param("integer", "Line index in the trace.")},
               {"direction", param("string", "'backward' (default) or 'forward'.")},
-              {"control", param("boolean", "Forward only: also the instructions run because a conditional jump depended on the value (body of an if).")}},
+              {"control", param("boolean", "Also control dependencies: forward, the instructions run because a conditional jump depended on the value (body of an if, next loop iteration); backward, the conditional jumps that decided whether the instruction ran, and what their condition came from.")}},
              {"index"}),
         tool("known_constants", "Constants of known algorithms found in the code and data (CRC32, FNV-1a, AES, SHA-256, MD5…), with their address.", {}),
         tool("hash_text",
@@ -1014,7 +1014,7 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
             const bool backward = !args.value("direction").toString().startsWith(QLatin1String("for"), Qt::CaseInsensitive);
             // Booléen, ou « true » / 1 écrit par un petit modèle.
             const QJsonValue c = args.value("control");
-            const bool control = !backward && (c.toBool() || c.toInt() == 1 || c.toString().compare(QLatin1String("true"), Qt::CaseInsensitive) == 0);
+            const bool control = (c.toBool() || c.toInt() == 1 || c.toString().compare(QLatin1String("true"), Qt::CaseInsensitive) == 0);
             const auto slice = traceSlice(log, static_cast<size_t>(index - 1), is64, backward, 0, 0, !backward, control);
             out << QStringLiteral("%1 line(s) %2 #%3:").arg(slice.size()).arg(backward ? "that produced what is read by" : "that depend on what is written by").arg(index);
             // Les plus proches de la ligne demandée d'abord gardées : la fin d'une remontée, le début d'une descente.
