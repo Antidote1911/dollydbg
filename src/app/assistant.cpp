@@ -45,6 +45,111 @@ QJsonObject tool(const char* name, const char* description, const QJsonObject& p
                                                 {"description", description},
                                                 {"parameters", QJsonObject{{"type", "object"}, {"properties", properties}, {"required", required}}}}}};
 }
+// Texte imprimable lu à 'a' (64 caractères au plus) : vide si les premiers octets ne sont pas du texte.
+QString textAt(const Process& proc, uint64_t a, size_t max = 64)
+{
+    std::string buf(max, '\0');
+    buf.resize(proc.read(a, buf.data(), max));
+    QString out;
+    for (char c : buf) {
+        if (c == 0) break;
+        if (static_cast<unsigned char>(c) < 0x20 || static_cast<unsigned char>(c) > 0x7e) return out.size() >= 4 ? out : QString();
+        out += QLatin1Char(c);
+    }
+    return out.size() >= 3 ? out : QString();
+}
+
+// Vérification du tas de la glibc (zone [heap], blocs contigus : taille à +8, bits bas = drapeaux). Le premier
+// en-tête invalide vient presque toujours d'un débordement du bloc qui le précède (copie trop longue) : free ou
+// malloc plantent ensuite, loin de la faute.
+QString heapCheck(const Process& proc)
+{
+    for (const MemoryRegion& r : proc.regions()) {
+        if (r.file != "[heap]" || !r.readable) continue;
+        uint64_t chunk = r.base, prev = 0;
+        for (int n = 0; n < 200000 && chunk + 16 <= r.end(); ++n) {
+            uint64_t size = 0;
+            if (proc.read(chunk + 8, &size, 8) != 8) break;
+            size &= ~uint64_t(7);
+            if (chunk + size == r.end() || (size >= 0x20 && chunk + size + 16 > r.end() && chunk + size <= r.end())) break; // bloc final
+            if (size >= 0x20 && size % 16 == 0 && chunk + size <= r.end()) {
+                prev = chunk;
+                chunk += size;
+                continue;
+            }
+            // En-tête invalide.
+            QString what;
+            uint8_t raw[8] = {};
+            proc.read(chunk + 8, raw, 8);
+            QString text;
+            for (uint8_t c : raw) {
+                if (c == 0) break;
+                text += (c >= 0x20 && c < 0x7f) ? QLatin1Char(char(c)) : QLatin1Char('.');
+            }
+            QString out = QStringLiteral("heap check: the heap is CORRUPTED. The header (size field) of the heap block at %1 (user pointer %2) "
+                                         "is not a valid size")
+                              .arg(hex(chunk), hex(chunk + 16));
+            if (text.size() >= 3) out += QStringLiteral(": it holds the text \"%1\"").arg(text);
+            if (prev) {
+                uint64_t psize = 0;
+                proc.read(prev + 8, &psize, 8);
+                psize &= ~uint64_t(7);
+                out += QStringLiteral(". Something wrote past the end of the previous block, user pointer %1, which has room for at most %2 bytes")
+                           .arg(hex(prev + 16))
+                           .arg(psize - 8);
+                const QString inside = textAt(proc, prev + 16, 96);
+                if (!inside.isEmpty())
+                    out += QStringLiteral(" but holds the text \"%1\" (%2 bytes with its final zero)").arg(inside).arg(inside.size() + 1);
+            }
+            out += QStringLiteral(". A copy longer than its block (strcpy, memcpy, a loop) overflowed it; free or malloc crash later. "
+                                  "Find the code that allocates that block with a too small size and copies into it.");
+            return out;
+        }
+    }
+    return {};
+}
+
+// Adresse fautive hors de toute zone : un indice ou une taille trop grands. Le gros bloc alloué par malloc (sa
+// propre projection, drapeau IS_MMAPPED) le plus proche en dessous est donné avec sa taille : c'est souvent le
+// tableau parcouru ; sinon la zone qui se termine juste avant l'adresse.
+QString pastEndNote(const Process& proc, uint64_t fault, uint8_t accessSize)
+{
+    const auto regions = proc.regions();
+    const MemoryRegion* below = nullptr;
+    const MemoryRegion* block = nullptr;
+    uint64_t blockBytes = 0;
+    for (const MemoryRegion& r : regions) {
+        if (fault >= r.base && fault < r.end()) return {}; // dans une zone : autre cause (droits)
+        if (r.end() > fault) continue;
+        if (!below || r.end() > below->end()) below = &r;
+        uint64_t head[2] = {};
+        if (r.file.empty() && r.readable && fault - r.end() < 0x10000000 && proc.read(r.base, head, 16) == 16 && head[0] == 0 &&
+            (head[1] & 2) && (head[1] & ~uint64_t(7)) <= r.size && (head[1] & ~uint64_t(7)) + 0x1000 > r.size &&
+            (head[1] & ~uint64_t(7)) >= 0x1000 && (!block || r.base > block->base)) {
+            block = &r;
+            blockBytes = (head[1] & ~uint64_t(7)) - 16;
+        }
+    }
+    if (block) {
+        const uint64_t endOfBlock = block->base + 16 + blockBytes;
+        QString out = QStringLiteral("note: the fault address is %1 bytes past the end of the nearest large block allocated by malloc below it: "
+                                     "pointer %2, room for about %3 bytes")
+                          .arg(fault - endOfBlock)
+                          .arg(hex(block->base + 16))
+                          .arg(blockBytes);
+        if (accessSize > 1) out += QStringLiteral(" = about %1 elements of %2 bytes").arg(blockBytes / accessSize).arg(accessSize);
+        return out + QStringLiteral(". If the code walks that block, an index, a count or a size is too large for it: compare them with its real size "
+                                    "(a size in bytes used as a number of elements?).");
+    }
+    if (below && fault - below->end() < 0x1000)
+        return QStringLiteral("note: the fault address is %1 bytes past the end of the memory zone %2-%3 (%4 bytes): an index, a count or a size is "
+                              "too large for that zone.")
+            .arg(fault - below->end())
+            .arg(hex(below->base), hex(below->end()))
+            .arg(below->size);
+    return {};
+}
+
 bool looksLikeToolCall(const QString& text)
 {
     const QString t = text.trimmed();
@@ -194,8 +299,15 @@ void Assistant::send()
     // Sans trace enregistrée, les outils de trace ne sont pas proposés : le modèle n'a pas à en réclamer une.
     QJsonArray tools;
     const bool traced = ws_.attached() && !ws_.debugger()->traceLog().empty();
-    for (const auto& t : toolSchemas())
-        if (traced || !t.toObject().value("function").toObject().value("name").toString().startsWith(QLatin1String("trace_"))) tools.append(t);
+    // Actions sur le programme : seulement si quelqu'un peut les autoriser (panneau) ou si le script les permet ;
+    // refusées à chaque fois, elles faisaient perdre des tours au modèle.
+    const bool actions = actionsAllowed_ || receivers(SIGNAL(actionRequested(QString))) > 0;
+    for (const auto& t : toolSchemas()) {
+        const QString name = t.toObject().value("function").toObject().value("name").toString();
+        if (!traced && name.startsWith(QLatin1String("trace_"))) continue;
+        if (!actions && isAction(name)) continue;
+        tools.append(t);
+    }
     const QJsonObject body{{"model", model()},
                            {"messages", messages},
                            {"tools", tools},
@@ -1359,6 +1471,14 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
                             fault = *ea;
                             faultKnown = true;
                         }
+            if (stop->reason == StopReason::Signal)
+                if (const QString heap = heapCheck(proc); !heap.isEmpty()) out << heap;
+            if (faultKnown && fault >= 0x10000 && stop->reason == StopReason::Signal) {
+                uint8_t access = 0;
+                if (auto regs = dbg->registers(tid))
+                    if (auto ins = disassembleOne(proc, regs->rip); ins && ins->mem.present) access = ins->mem.size;
+                if (const QString past = pastEndNote(proc, fault, access); !past.isEmpty()) out << past;
+            }
             if (faultKnown) {
                 out << QStringLiteral("fault address: %1").arg(hex(fault));
                 // Une adresse fautive proche de 0 : un pointeur nul, plus un décalage (champ, index, p + 1).

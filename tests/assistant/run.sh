@@ -31,9 +31,15 @@ expect[c7_useafterfree]="closesession|free|libér;logsession"
 # Sans symboles ni code source : seules les fonctions importées (strchr) ont un nom.
 mode[c8_stripped]=crash;      question[c8_stripped]="Pourquoi le programme plante-t-il ?"
 expect[c8_stripped]="strchr;null|nul|0x0|0x1|zéro|absent;fullscreen|=";  flags[c8_stripped]="-s -g0"
+# Tas corrompu : la faute (strcpy dans un bloc de 8 octets) précède le plantage (dans free) de loin.
+mode[c9_heap]=crash;          question[c9_heap]="Pourquoi le programme plante-t-il ?"
+expect[c9_heap]="newplayer|strcpy;8 octets|8 bytes|débord|overflow|dépass|trop long|trop petit|trop court"
+# Plusieurs threads : la taille des tranches est en octets, un thread secondaire lit hors du tableau.
+mode[c10_threads]=crash;      question[c10_threads]="Pourquoi le programme plante-t-il ?"
+expect[c10_threads]="per|tranche|slice;sizeof|octets|bytes|8 fois|8 times|×8|x8"
 
 challenges=("$@")
-[ ${#challenges[@]} -eq 0 ] && challenges=(c1_null c2_divzero c3_overflow c4_hang c5_overflow_int c6_deadlock c7_useafterfree c8_stripped)
+[ ${#challenges[@]} -eq 0 ] && challenges=(c1_null c2_divzero c3_overflow c4_hang c5_overflow_int c6_deadlock c7_useafterfree c8_stripped c9_heap c10_threads)
 total=0; passed=0
 for c in "${challenges[@]}"; do
     c++ -O0 -g -fstack-protector-strong -pthread ${flags[$c]:-} -o "$out/$c" "$here/$c.cpp" || exit 1

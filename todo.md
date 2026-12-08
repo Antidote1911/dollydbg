@@ -414,8 +414,9 @@ suit. Classé par ordre d'utilité.
 - [ ] **Assistant, suite** :
   - ~~outils sur les types~~ : membres des structures dans les variables, et `type_layout` (taille, membres avec
     décalage, taille et type, d'après le DWARF du programme) ;
-  - banc d'essai : défis plus durs (plusieurs threads, tas corrompu, programme sans symboles), jugement
-    par mots-clés à remplacer par mieux ; défis de débogage seulement ;
+  - banc d'essai : ~~défis plus durs~~ (c9 tas corrompu, c10 threads et taille en octets ; `debug_state` vérifie le
+    tas de la glibc et situe une adresse fautive par rapport au gros bloc malloc le plus proche : c9 0/3 → 3/3,
+    c10 1/3 → environ 2/3), jugement par mots-clés à remplacer par mieux ; défis de débogage seulement ;
   - ~~programme sans symboles (défi 8)~~ : `debug_state` relit l'emplacement de pile où le code a rangé le
     résultat du dernier appel (« holds 0 now: the call returned NULL ») ; adresse fautive 0 déduite de
     l'opérande (strlen(NULL)) ; banc 16/16 sur deux passes ;
