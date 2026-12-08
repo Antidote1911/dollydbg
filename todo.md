@@ -284,8 +284,11 @@ suit. Classé par ordre d'utilité.
       congruentiels, Mersenne Twister, ChaCha, Blowfish, SipHash) et tables dans les données (CRC32, CRC32C,
       S-box AES, constantes MD5 et SHA-256, alphabet Base64). Sur dollytest03 : `mov r8d, 0x1505` (djb2),
       `mov r9d, 0x811c9dc5` et `imul r9d, r9d, 0x1000193` (FNV-1a), rien d'autre.
-- [ ] **Tables de données** : repérer les tableaux d'octets ou de pointeurs (`PROG`, `K`, `EXP`) et proposer de
-      les ouvrir avec un modèle dans l'éditeur hexa.
+- [x] **Tables de données** (Analyse › Tables de données, commentaire dans le CPU, `dataTables([a])` en Lua) :
+      accès indexés dont la base est une adresse de données, fixe ou chargée par `lea [rip+X]` plus haut (registre
+      d'indice compris, forme `-O0`) ; taille d'élément, nombre estimé (jusqu'à la donnée désignée suivante).
+- [ ] **Tables de données, suite** : tableaux parcourus par un pointeur (`PROG` lu par `[rcx]` puis `rcx += 2`) ;
+      ouverture avec un modèle dans l'éditeur hexa, copie en tableau C.
 - [x] **Points d'arrêt matériels par défaut** (menu Débogueur, réglage enregistré) : F5 et le clic posent un
       point d'arrêt matériel, le code n'est pas modifié ; au-delà de quatre, int3 avec une ligne au journal.
 - [x] **Lectures du code dans la trace** : filtre `mem:code` de la fenêtre de trace ; `trace_summary` de

@@ -57,6 +57,15 @@ struct JumpTable {
     std::vector<uint64_t> targets;
 };
 
+// Tableau de données indexé par le code : « movzx eax, byte ptr [rdx + rax] » après « lea rdx, [rip + T] »,
+// « mov eax, [T + rcx*4] ». Bytecode d'une machine virtuelle, table de clés, S-box maison…
+struct DataTable {
+    uint64_t address = 0;
+    uint8_t elementSize = 1;     // octets par élément (échelle de l'indice, ou taille de l'accès)
+    uint32_t count = 0;          // éléments estimés : jusqu'à la donnée désignée suivante, 4 Kio au plus
+    std::vector<uint64_t> users; // instructions qui l'indexent, triées
+};
+
 struct FieldUse {
     uint64_t at = 0;      // instruction
     int64_t disp = 0;     // décalage du champ
@@ -94,6 +103,7 @@ public:
     std::vector<JumpTable> jumpTables;       // triées par adresse du jmp
     std::vector<FoundString> strings;        // triées par adresse
     std::vector<KnownConstant> constants;    // triées par adresse
+    std::vector<DataTable> dataTables;       // triées par adresse
 
     bool contains(uint64_t a) const { return a >= module.base && a < module.end(); }
     const AnalyzedFunction* functionAt(uint64_t address) const;
@@ -105,6 +115,8 @@ public:
     std::vector<std::pair<uint64_t, std::vector<int>>> casesAt(uint64_t target) const;
     const FoundString* stringAt(uint64_t address) const;
     const KnownConstant* constantAt(uint64_t address) const;
+    // Table indexée par l'instruction 'user', s'il y en a une.
+    const DataTable* dataTableUsedBy(uint64_t user) const;
 
 private:
     friend std::shared_ptr<ModuleAnalysis> analyzeModule(const Process&, SymbolTable*, const ModuleInfo&,

@@ -301,6 +301,9 @@ QString DisasmView::autoComment(const Instruction& ins) const
     // Constante d'un algorithme connu (base FNV-1a, polynôme CRC32…).
     if (an)
         if (const KnownConstant* c = an->constantAt(ins.address)) parts << QString::fromUtf8(T(c->name.c_str()));
+    if (an)
+        if (const cm::DataTable* t = an->dataTableUsedBy(ins.address))
+            parts << tr("table %1 : %2 × %3 o").arg(QString::fromStdString(proc_.describeAddress(t->address))).arg(t->count).arg(t->elementSize);
     // Références vers cette instruction (sauts, appels, cas) : point d'arrivée visible.
     if (an)
         if (size_t n = an->refCount(ins.address)) parts << tr("← %n réf.", nullptr, static_cast<int>(n));

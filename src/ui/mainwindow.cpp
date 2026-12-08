@@ -378,6 +378,25 @@ void MainWindow::createActions()
     });
     constants->setStatusTip(tr("Constantes d'algorithmes reconnus dans le module : FNV-1a, djb2, CRC32, TEA, MD5, SHA, AES, générateurs aléatoires…"));
     constants->setToolTip(constants->statusTip());
+    auto* tables = anMenu->addAction(theme::icon("search"), tr("Tables de données"), this, [this] {
+        if (!requireProcess()) return;
+        const auto an = ws_->analysis(ws_->codeCursor() ? ws_->codeCursor() : ws_->defaultCodeAddress());
+        if (!an) {
+            statusBar()->showMessage(tr("Module non analysé : Analyse › Analyser le module du CPU."), 6000);
+            return;
+        }
+        QList<Workspace::ResultRow> rows;
+        for (const DataTable& t : an->dataTables) {
+            const AnalyzedFunction* f = t.users.empty() ? nullptr : an->functionAt(t.users.front());
+            rows.push_back({t.address, tr("%1 × %2 o, indexée par %n instruction(s)%3", nullptr, static_cast<int>(t.users.size()))
+                                           .arg(t.count)
+                                           .arg(t.elementSize)
+                                           .arg(f ? tr(" (%1)").arg(QString::fromStdString(f->displayName())) : QString())});
+        }
+        ws_->showResults(tr("Tables de données de %1").arg(QString::fromStdString(an->module.name)), rows);
+    });
+    tables->setStatusTip(tr("Tableaux indexés par le code : bytecode d'une machine virtuelle, tables de clés ou de substitution…"));
+    tables->setToolTip(tables->statusTip());
     anMenu->addSeparator();
     auto* gotoSymbol = anMenu->addAction(theme::icon("search"), tr("Aller au symbole ou à l'adresse…"), this, [this] {
         if (!requireProcess()) return;

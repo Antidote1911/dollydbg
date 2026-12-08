@@ -5,6 +5,7 @@
 #include "types.hpp"
 
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <cmath>
 #include <cstdio>
@@ -459,6 +460,13 @@ const KnownConstant* ModuleAnalysis::constantAt(uint64_t address) const
     return it != constants.end() && it->address == address ? &*it : nullptr;
 }
 
+const DataTable* ModuleAnalysis::dataTableUsedBy(uint64_t user) const
+{
+    for (const DataTable& t : dataTables)
+        if (std::binary_search(t.users.begin(), t.users.end(), user)) return &t;
+    return nullptr;
+}
+
 std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* symbols, const ModuleInfo& module,
                                               const SweepOptions& options)
 {
@@ -481,6 +489,9 @@ std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* 
     };
 
     std::vector<TableCandidate> tables;
+    std::map<uint64_t, DataTable> dataTables; // adresse → table indexée
+    // Registres chargés par « lea reg, [rip + X] » et pas réécrits depuis (ordre du balayage) : X.
+    std::array<std::optional<uint64_t>, 16> leaBase;
     std::set<uint64_t> guessed; // fonctions dont la taille est déduite du début de la suivante
     std::set<uint64_t> callTargets;
     std::set<uint64_t> codePointers; // adresses de code prises par « lea » (rappels, main, lambdas)
@@ -563,6 +574,31 @@ std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* 
         }
         if (i.isJump && !i.target && !i.isCall)
             if (auto c = matchJumpTable(prev, i, is64)) tables.push_back(*c);
+        // Accès indexé à un tableau de données : base fixe (adresse absolue, ou registre chargé par
+        // « lea reg, [rip + T] » plus haut ; à -O0, l'adresse est parfois dans le registre d'indice, « [rax + rdx] »).
+        if (i.mem.present && i.mem.index != kNoReg && !i.mem.segment && !i.isJump && !i.isCall && i.mem.base != kRegRip &&
+            i.mem.base != 7 /* rsp */ && i.mnemonic != "nop") {
+            std::optional<uint64_t> base;
+            if (i.mem.base == kNoReg) base = static_cast<uint64_t>(i.mem.disp);
+            else if (i.mem.base < 16 && leaBase[i.mem.base]) base = *leaBase[i.mem.base] + static_cast<uint64_t>(i.mem.disp);
+            else if (i.mem.scale == 1 && i.mem.index < 16 && leaBase[i.mem.index]) base = *leaBase[i.mem.index] + static_cast<uint64_t>(i.mem.disp);
+            if (base && inData(*base)) {
+                DataTable& t = dataTables[*base];
+                const uint8_t size = i.mem.scale > 1 ? i.mem.scale : i.mem.size ? std::min<uint8_t>(i.mem.size, 8) : 1;
+                if (t.users.empty() || size < t.elementSize) t.elementSize = size;
+                t.address = *base;
+                t.users.push_back(i.address);
+            }
+        }
+        {
+            const int dst = registerFamily(splitOperands(i.operands).first);
+            if (i.isRet) leaBase.fill(std::nullopt);
+            else if (i.isCall)
+                for (int r : {0, 2, 3, 4, 5, 8, 9, 10, 11}) leaBase[static_cast<size_t>(r)].reset(); // registres volatils
+            else if (i.mnemonic == "lea" && i.ripTarget() && dst >= 0 && dst < 16) leaBase[static_cast<size_t>(dst)] = *i.ripTarget();
+            else if (dst >= 0 && dst < 16 && i.mnemonic != "cmp" && i.mnemonic != "test" && i.mnemonic != "push" && i.mnemonic != "bt")
+                leaBase[static_cast<size_t>(dst)].reset();
+        }
         prev.push_back(i);
         if (prev.size() > 12) prev.pop_front();
         return true;
@@ -746,6 +782,27 @@ std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* 
     for (auto& f : a->functions) {
         for (auto& r : a->refsTo(f.start))
             if (r.kind == RefKind::Call) ++f.callers;
+    }
+    // Tableaux de données : les tables de sauts en sont retirées ; taille jusqu'à la donnée désignée suivante
+    // (référence du code ou autre table), la fin de la zone de données, 4 Kio au plus.
+    {
+        std::set<uint64_t> jumpTableAddresses;
+        for (const JumpTable& j : a->jumpTables) jumpTableAddresses.insert(j.table);
+        std::set<uint64_t> marks;
+        for (const CodeRef& r : a->refs)
+            if (r.kind == RefKind::Read || r.kind == RefKind::Write || r.kind == RefKind::Address) marks.insert(r.to);
+        for (const auto& [address, t] : dataTables) marks.insert(address);
+        for (auto& [address, t] : dataTables) {
+            if (jumpTableAddresses.count(address)) continue;
+            uint64_t end = address + 4096;
+            if (auto next = marks.upper_bound(address); next != marks.end()) end = std::min(end, *next);
+            for (auto [lo, hi] : data)
+                if (address >= lo && address < hi) end = std::min(end, hi);
+            t.count = static_cast<uint32_t>(std::max<uint64_t>(1, (end - address) / t.elementSize));
+            std::sort(t.users.begin(), t.users.end());
+            t.users.erase(std::unique(t.users.begin(), t.users.end()), t.users.end());
+            a->dataTables.push_back(std::move(t));
+        }
     }
     std::sort(a->fields.begin(), a->fields.end(), [](const FieldUse& x, const FieldUse& y) {
         return x.disp != y.disp ? x.disp < y.disp : x.at < y.at;

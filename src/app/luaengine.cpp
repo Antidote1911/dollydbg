@@ -830,6 +830,33 @@ int l_constants(lua_State* L)
     return 1;
 }
 
+// dataTables([a]) → {{address, elementSize, count, users = {…}}…} : tableaux indexés par le code du module.
+int l_dataTables(lua_State* L)
+{
+    const uint64_t a = lua_isnoneornil(L, 1) ? ws(L).defaultCodeAddress() : checkAddress(L, 1);
+    auto an = ws(L).analysis(a);
+    if (!an) return luaL_error(L, T("module non analysé (Analyse › Analyser le module du CPU)"));
+    lua_createtable(L, int(an->dataTables.size()), 0);
+    int i = 1;
+    for (const DataTable& t : an->dataTables) {
+        lua_createtable(L, 0, 4);
+        lua_pushinteger(L, lua_Integer(t.address));
+        lua_setfield(L, -2, "address");
+        lua_pushinteger(L, t.elementSize);
+        lua_setfield(L, -2, "elementSize");
+        lua_pushinteger(L, t.count);
+        lua_setfield(L, -2, "count");
+        lua_createtable(L, int(t.users.size()), 0);
+        for (size_t k = 0; k < t.users.size(); ++k) {
+            lua_pushinteger(L, lua_Integer(t.users[k]));
+            lua_rawseti(L, -2, lua_Integer(k + 1));
+        }
+        lua_setfield(L, -2, "users");
+        lua_rawseti(L, -2, i++);
+    }
+    return 1;
+}
+
 // ai.tool(nom[, {arguments}]) → texte : exécute un outil de l'assistant (ceux que le modèle peut appeler).
 int l_aiTool(lua_State* L)
 {
@@ -977,6 +1004,7 @@ int l_help(lua_State* L)
         "            dbg.onSyscall(function(appel, regs) … return true pour continuer end) ; appel : {name, nr, exit, text, thread}",
         "            dbg.signal(nom | code[, {stop, pass}]) → {name, code, stop, pass} ; dbg.signal() → tous les signaux",
         "Analyse     functions([a]), xrefs(a), fieldUses(décalage[, a]), constants([a]) → {{address, name, data}…}",
+        "            dataTables([a]) → {{address, elementSize, count, users}…} : tableaux indexés par le code",
         "Assistant   ai.ask(question, function(réponse, erreur) … end) : question au modèle local (Ollama)",
         "            ai.tool(nom[, {arguments}]) → texte : outil de l'assistant (disassemble, list_functions, xrefs, debug_state…)",
         "            ai.model([nom]) → modèle utilisé, ai.context([jetons]) → taille du contexte, ai.clear() : nouvelle conversation",
@@ -1221,6 +1249,7 @@ void LuaEngine::open()
         {"modules", l_modules},
         {"regions", l_regions},
         {"constants", l_constants},
+        {"dataTables", l_dataTables},
         {"launch", l_launch},
         {"quit", l_quit},
         {"dumpModule", l_dumpModule},
