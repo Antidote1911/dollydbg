@@ -324,7 +324,8 @@ BreakpointsPanel::BreakpointsPanel(Process& proc, QWidget* parent) : QWidget(par
     lay->addWidget(table_, 1);
     auto* buttons = new QHBoxLayout;
     auto* cond = new QPushButton(tr("Condition…"));
-    auto* regs = new QPushButton(tr("Modifier les registres…"));
+    auto* regs = new QPushButton(tr("Registres…")); // libellé court : le panneau est souvent étroit
+    regs->setAccessibleName(tr("Modifier les registres"));
     regs->setToolTip(tr("Au lieu d'arrêter le jeu, le point d'arrêt modifie des registres puis continue "
                         "(ex. : eax = #9999 juste avant l'écriture de la vie)."));
     auto* del = new QPushButton(tr("Supprimer"));
