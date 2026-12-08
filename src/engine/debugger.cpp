@@ -2192,6 +2192,33 @@ void DebugSession::Impl::fixTimeExit(pid_t tid)
     if (::ptrace(PTRACE_GETREGS, tid, nullptr, &r) != 0) return;
     const long long nr = static_cast<long long>(r.orig_rax), ret = static_cast<long long>(r.rax);
     uint64_t v[2] = {};
+    // /proc/uptime lu par read / pread64 : la durée depuis le démarrage (premier nombre) perd le temps caché.
+    if ((nr == SYS_read || nr == SYS_pread64) && ret > 0 && ret < 256) {
+        char link[64] = {};
+        const std::string fd = "/proc/" + std::to_string(tid) + "/fd/" + std::to_string(static_cast<int>(r.rdi));
+        if (::readlink(fd.c_str(), link, sizeof link - 1) > 0 && std::string_view(link) == "/proc/uptime") {
+            std::string data(static_cast<size_t>(ret), '\0');
+            if (proc.readRaw(r.rsi, data.data(), data.size()) != data.size()) return;
+            // « 12345.67 23456.78 » : lu et réécrit sans la locale (le débogueur peut être en français).
+            const size_t sp = data.find(' '), dot = data.find('.');
+            if (sp == std::string::npos || dot == std::string::npos || dot > sp || sp - dot != 3) return;
+            int64_t cs = 0; // centièmes de seconde
+            for (size_t i = 0; i < sp; ++i)
+                if (i != dot) {
+                    if (data[i] < '0' || data[i] > '9') return;
+                    cs = cs * 10 + (data[i] - '0');
+                }
+            cs = std::max<int64_t>(0, cs - clockOffset() / 10'000'000);
+            char first[32];
+            std::snprintf(first, sizeof first, "%lld.%02lld", static_cast<long long>(cs / 100), static_cast<long long>(cs % 100));
+            data.replace(0, sp, first);
+            if (data.size() > r.rdx) data.resize(r.rdx);
+            if (!proc.writeRaw(r.rsi, data.data(), data.size())) return;
+            r.rax = data.size();
+            ::ptrace(PTRACE_SETREGS, tid, nullptr, &r);
+        }
+        return;
+    }
     if (nr == SYS_clock_gettime && ret == 0 && wallClock(r.rdi) && r.rsi) {
         if (proc.readRaw(r.rsi, v, sizeof v) != sizeof v) return;
         shiftTime(v, -clockOffset(), 1);
