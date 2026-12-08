@@ -2689,6 +2689,10 @@ bool DebugSession::Impl::shieldRead(pid_t tid)
     if (page == shieldPages.end()) return false;
     user_regs_struct r{};
     ::ptrace(PTRACE_GETREGS, tid, nullptr, &r);
+    // Protection actuelle : le programme a pu la changer (mprotect garde la clé).
+    for (const MemoryRegion& m : proc.regions())
+        if (page->first >= m.base && page->first < m.end())
+            page->second = (m.readable ? PROT_READ : 0) | (m.writable ? PROT_WRITE : 0) | (m.executable ? PROT_EXEC : 0);
     remoteCall(tid, 329, {page->first, 4096, static_cast<uint64_t>(page->second), 0, 0, 0});
     std::vector<std::pair<uint64_t, uint8_t>> here;
     {
@@ -2708,7 +2712,15 @@ bool DebugSession::Impl::shieldRead(pid_t tid)
         }
     clearDr6(tid);
     const uint8_t cc = 0xCC;
-    for (auto& [a, b] : here) proc.writeRaw(a, &cc, 1);
+    for (auto& [a, b] : here) {
+        // Écriture du programme par-dessus l'int3 pendant le pas : son octet devient l'octet d'origine.
+        uint8_t now = b;
+        if (proc.readRaw(a, &now, 1) == 1 && now != b) {
+            std::lock_guard lock(mtx);
+            if (auto it = swOrig.find(a); it != swOrig.end()) it->second = now;
+        }
+        proc.writeRaw(a, &cc, 1);
+    }
     remoteCall(tid, 329, {page->first, 4096, static_cast<uint64_t>(page->second), static_cast<uint64_t>(shieldKey), 0, 0});
     if (!here.empty() && shieldReported.insert(page->first).second) {
         char text[320];

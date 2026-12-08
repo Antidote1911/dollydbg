@@ -355,8 +355,9 @@ suit. Classé par ordre d'utilité.
       d'un pas, le programme lit les octets d'origine. Actif quand des int3 échappent aux registres de surveillance,
       ou dès qu'un registre a vu le programme lire son code. Sonde qui somme six fonctions sous six int3 : 1961 →
       1835, comme sans débogueur ; avec deux int3, première somme encore fausse puis juste. Pas pour Wine.)
-      Restent : les autres threads qui tournent pendant le pas, les écritures dans ces pages (un int3 écrasé est
-      remis), lectures d'autres octets du code.
+      ~~Écritures dans ces pages~~ (l'octet écrit par-dessus un int3 devient son octet d'origine, la protection
+      actuelle de la page relue : code modifié par le programme après son `mprotect`, `g=7`, point d'arrêt sur `g`
+      toujours atteint). Restent : les autres threads qui tournent pendant le pas, lectures d'autres octets du code.
 - [ ] **Exécution symbolique ou émulation** (Unicorn, Triton) pour les MBA et prédicats opaques de dollytest06 :
       gros chantier, à évaluer en dernier.
 
