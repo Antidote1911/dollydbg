@@ -192,9 +192,10 @@ suit. Classé par ordre d'utilité.
       furtif ; environ 50 µs maintenant).
 - [ ] **Temps caché, suite** : processus auquel on s'attache (vDSO déjà utilisé), Wine ;
       une paire de `rdtsc` consécutifs coûte encore ~20 000 tops ; l'horloge fait un bond au détachement ;
-      `futex_waitv`, dates des fichiers des programmes 32 bits (`stat64`, `fstatat64`). (`/proc/uptime` lu par
+      `futex_waitv`. (`/proc/uptime` lu par
       read / pread64 : corrigé, 2,01 s → 0,00 s ; dates des fichiers en 64 bits, `stat` / `fstat` / `lstat` /
-      `newfstatat` / `statx` : écart de deux fichiers écrits de part et d'autre d'un arrêt de 2 s, 2,01 s → 0,0001 s.)
+      `newfstatat` / `statx`, et en 32 bits `stat64` / `lstat64` / `fstat64` / `fstatat64` / `statx` : écart de deux
+      fichiers écrits de part et d'autre d'un arrêt de 2 s, 2,01 s → moins d'une milliseconde.)
 - [x] **Nom du parent** : en mode furtif, ce que le programme lit de `/proc/<débogueur>/comm`, `cmdline`,
       `status` (ligne Name) et `exe` (readlink) devient l'interpréteur de commandes de l'utilisateur (`$SHELL`),
       comme s'il était lancé depuis un terminal. Test : stealthprobe (`parent=zsh` au lieu de `core_test`).

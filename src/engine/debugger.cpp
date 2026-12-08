@@ -325,7 +325,8 @@ struct DebugSession::Impl {
                                    [](int64_t v, const std::pair<int64_t, int64_t>& h) { return v < h.first; });
         return it == hideHistory.begin() ? 0 : std::prev(it)->second;
     }
-    void fixStatTimes(uint64_t buf, std::initializer_list<uint32_t> offsets, bool statx);
+    // Dates aux décalages 'offsets' de 'buf' : secondes sur secBytes (4 ou 8), nanosecondes sur nsecBytes, à la suite.
+    void fixStatTimes(uint64_t buf, std::initializer_list<uint32_t> offsets, int secBytes, int nsecBytes);
     int64_t timeOffset() const { return hiddenNs + (hideFrom ? monoNs() - hideFrom : 0); }
     int unpackBp = 0;                 // point d'arrêt interne de runToUnpacked() (0 : aucun), sous mtx
 
@@ -2210,34 +2211,34 @@ void DebugSession::Impl::fixTimeEntry(pid_t tid, long nr, const std::array<uint6
 }
 
 // Sortie d'un appel système : l'heure lue est ramenée dans le temps du programme.
-// struct stat : timespec (sec, nsec sur 8 octets chacun) ; struct statx : statx_timestamp (sec sur 8, nsec sur 4).
-void DebugSession::Impl::fixStatTimes(uint64_t buf, std::initializer_list<uint32_t> offsets, bool statx)
+// struct stat : timespec (sec, nsec sur 8 octets chacun) ; struct statx : statx_timestamp (sec sur 8, nsec sur 4) ;
+// struct stat64 des programmes 32 bits : sec et nsec sur 4.
+void DebugSession::Impl::fixStatTimes(uint64_t buf, std::initializer_list<uint32_t> offsets, int secBytes, int nsecBytes)
 {
     if (!buf || hideHistory.empty()) return;
-    for (uint32_t off : offsets) {
-        int64_t sec = 0;
-        uint32_t nsec32 = 0;
-        int64_t nsec = 0;
-        if (proc.readRaw(buf + off, &sec, 8) != 8) return;
-        if (statx) {
-            if (proc.readRaw(buf + off + 8, &nsec32, 4) != 4) return;
-            nsec = nsec32;
-        } else if (proc.readRaw(buf + off + 8, &nsec, 8) != 8) {
-            return;
+    auto readInt = [&](uint64_t at, int bytes, int64_t& out) {
+        if (bytes == 8) return proc.readRaw(at, &out, 8) == 8;
+        int32_t v = 0;
+        if (proc.readRaw(at, &v, 4) != 4) return false;
+        out = int64_t(uint32_t(v)); // 32 bits non signé : st_atime de stat64, nanosecondes
+        return true;
+    };
+    auto writeInt = [&](uint64_t at, int bytes, int64_t v) {
+        if (bytes == 8) proc.writeRaw(at, &v, 8);
+        else {
+            const uint32_t w = static_cast<uint32_t>(v);
+            proc.writeRaw(at, &w, 4);
         }
+    };
+    for (uint32_t off : offsets) {
+        int64_t sec = 0, nsec = 0;
+        if (!readInt(buf + off, secBytes, sec) || !readInt(buf + off + uint32_t(secBytes), nsecBytes, nsec)) return;
         if (sec == 0 && nsec == 0) continue; // date absente (stx_btime non fournie)
         const int64_t t = sec * 1'000'000'000 + nsec;
         const int64_t shifted = t - offsetAt(t);
         if (shifted == t) continue;
-        sec = shifted / 1'000'000'000;
-        nsec = shifted % 1'000'000'000;
-        proc.writeRaw(buf + off, &sec, 8);
-        if (statx) {
-            nsec32 = static_cast<uint32_t>(nsec);
-            proc.writeRaw(buf + off + 8, &nsec32, 4);
-        } else {
-            proc.writeRaw(buf + off + 8, &nsec, 8);
-        }
+        writeInt(buf + off, secBytes, shifted / 1'000'000'000);
+        writeInt(buf + off + uint32_t(secBytes), nsecBytes, shifted % 1'000'000'000);
     }
 }
 
@@ -2254,9 +2255,9 @@ void DebugSession::Impl::fixTimeExit(pid_t tid)
         switch (nr) {
         case SYS_stat:
         case SYS_fstat:
-        case SYS_lstat: fixStatTimes(r.rsi, {72, 88, 104}, false); return;
-        case SYS_newfstatat: fixStatTimes(r.rdx, {72, 88, 104}, false); return;
-        case SYS_statx: fixStatTimes(r.r8, {0x40, 0x50, 0x60, 0x70}, true); return;
+        case SYS_lstat: fixStatTimes(r.rsi, {72, 88, 104}, 8, 8); return;
+        case SYS_newfstatat: fixStatTimes(r.rdx, {72, 88, 104}, 8, 8); return;
+        case SYS_statx: fixStatTimes(r.r8, {0x40, 0x50, 0x60, 0x70}, 8, 4); return;
         default: break;
         }
     }
@@ -2319,6 +2320,11 @@ void DebugSession::Impl::fixTimeExitI386(pid_t tid)
         w[0] = static_cast<int32_t>(v[0]), w[1] = static_cast<int32_t>(v[1]);
         proc.writeRaw(at, w, sizeof w);
     };
+    // Dates des fichiers : stat64 (195), lstat64 (196), fstat64 (197) → tampon en 2e argument ; fstatat64 (300) en
+    // 3e ; statx (383) en 5e (même disposition qu'en 64 bits).
+    if (ret == 0 && (nr == 195 || nr == 196 || nr == 197)) return fixStatTimes(a2, {64, 72, 80}, 4, 4);
+    if (ret == 0 && nr == 300) return fixStatTimes(r.rdx & 0xFFFFFFFFull, {64, 72, 80}, 4, 4);
+    if (ret == 0 && nr == 383) return fixStatTimes(r.rdi & 0xFFFFFFFFull, {0x40, 0x50, 0x60, 0x70}, 8, 4);
     if (nr == 265 /* clock_gettime */ && ret == 0 && wallClock(a1)) {
         shift32(a2, 1);
     } else if (nr == 403 /* clock_gettime64 */ && ret == 0 && wallClock(a1) && a2) {
