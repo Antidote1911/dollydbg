@@ -39,6 +39,7 @@
 #include <linux/audit.h>
 #include <signal.h>
 #include <sys/mman.h>
+#include <elf.h>
 #include <sys/prctl.h>
 #include <sys/ptrace.h>
 #include <sys/syscall.h>
@@ -420,6 +421,10 @@ struct DebugSession::Impl {
     int64_t lastVirtual = 0;  // dernière heure monotone rendue, en temps du programme
     bool silentHid = false;   // silentStop() a ouvert une période cachée
     void startTimeControl(pid_t tid);
+    // Processus auquel on s'attache (64 bits) : le vDSO est déjà utilisé ; ses fonctions d'horloge sont remplacées
+    // par de vrais appels système (corrigés ensuite comme les autres), remises au détachement.
+    void startTimeControlAttached();
+    std::vector<std::pair<uint64_t, std::array<uint8_t, 8>>> vdsoPatches;
     int64_t clockOffset();    // décalage à retrancher d'une horloge lue maintenant
     void fixTimeEntry(pid_t tid, long nr, const std::array<uint64_t, 6>& args);
     void fixTimeExit(pid_t tid);
@@ -1766,8 +1771,109 @@ bool DebugSession::Impl::platformAttach(std::string* error)
     traceMeDone = false;
     assignSlots();
     stopAll();
+    if (hideTime && is64) startTimeControlAttached();
     resumeAll(0);
     return true;
+}
+
+void DebugSession::Impl::startTimeControlAttached()
+{
+    // [vdso] : petite image ELF en mémoire ; symboles dynamiques par les en-têtes de sections.
+    std::optional<MemoryRegion> vdso;
+    for (const MemoryRegion& r : proc.regions())
+        if (r.file == "[vdso]") vdso = r;
+    if (!vdso || vdso->size > (1u << 16)) {
+        stealthLog(T("Temps caché : vDSO introuvable, les horloges ne seront pas corrigées."));
+        return;
+    }
+    std::vector<uint8_t> img(vdso->size);
+    if (proc.readRaw(vdso->base, img.data(), img.size()) != img.size() || img.size() < sizeof(Elf64_Ehdr) ||
+        std::memcmp(img.data(), ELFMAG, SELFMAG) != 0)
+        return;
+    Elf64_Ehdr eh;
+    std::memcpy(&eh, img.data(), sizeof eh);
+    auto section = [&](size_t i) {
+        Elf64_Shdr sh{};
+        const size_t at = eh.e_shoff + i * sizeof(Elf64_Shdr);
+        if (at + sizeof sh <= img.size()) std::memcpy(&sh, img.data() + at, sizeof sh);
+        return sh;
+    };
+    uint64_t loadVaddr = 0;
+    for (size_t i = 0; i < eh.e_phnum; ++i) {
+        Elf64_Phdr ph{};
+        const size_t at = eh.e_phoff + i * sizeof(Elf64_Phdr);
+        if (at + sizeof ph > img.size()) break;
+        std::memcpy(&ph, img.data() + at, sizeof ph);
+        if (ph.p_type == PT_LOAD) {
+            loadVaddr = ph.p_vaddr;
+            break;
+        }
+    }
+    // Nom → numéro de l'appel système qui fait la même chose.
+    const std::pair<const char*, int> wanted[] = {{"clock_gettime", SYS_clock_gettime}, {"__vdso_clock_gettime", SYS_clock_gettime},
+                                                  {"gettimeofday", SYS_gettimeofday},   {"__vdso_gettimeofday", SYS_gettimeofday},
+                                                  {"time", SYS_time},                   {"__vdso_time", SYS_time}};
+    std::set<uint64_t> done;
+    for (size_t i = 0; i < eh.e_shnum; ++i) {
+        const Elf64_Shdr sym = section(i);
+        if (sym.sh_type != SHT_DYNSYM || !sym.sh_entsize) continue;
+        const Elf64_Shdr str = section(sym.sh_link);
+        for (size_t k = 0; k < sym.sh_size / sym.sh_entsize; ++k) {
+            Elf64_Sym e{};
+            const size_t at = sym.sh_offset + k * sym.sh_entsize;
+            if (at + sizeof e > img.size()) break;
+            std::memcpy(&e, img.data() + at, sizeof e);
+            if (!e.st_value || e.st_name >= str.sh_size || str.sh_offset + e.st_name >= img.size()) continue;
+            const char* name = reinterpret_cast<const char*>(img.data() + str.sh_offset + e.st_name);
+            for (const auto& [n, nr] : wanted) {
+                if (std::strcmp(name, n) != 0) continue;
+                const uint64_t addr = vdso->base + e.st_value - loadVaddr;
+                if (!done.insert(addr).second) break;
+                // Un thread arrêté au début de la fonction exécuterait un mélange des deux codes.
+                bool inside = false;
+                for (auto& [tid, t] : threads) {
+                    user_regs_struct r{};
+                    if (::ptrace(PTRACE_GETREGS, tid, nullptr, &r) == 0 && r.rip >= addr && r.rip < addr + 8) inside = true;
+                }
+                if (inside) break;
+                // mov eax, nr ; syscall ; ret — arguments déjà dans rdi, rsi (même convention).
+                const uint8_t stub[8] = {0xB8, uint8_t(nr), uint8_t(nr >> 8), 0, 0, 0x0F, 0x05, 0xC3};
+                std::array<uint8_t, 8> orig{};
+                if (proc.readRaw(addr, orig.data(), 8) != 8 || !proc.writeRaw(addr, stub, 8)) break;
+                vdsoPatches.emplace_back(addr, orig);
+                break;
+            }
+        }
+    }
+    if (vdsoPatches.empty()) {
+        stealthLog(T("Temps caché : fonctions d'horloge du vDSO introuvables, les horloges ne seront pas corrigées."));
+        return;
+    }
+    // rdtsc : fautive dans chaque thread (réglage propre à chaque thread).
+    tscActive = false;
+    if (const uint64_t gadget = ptraceutil::findSyscallGadget(static_cast<uint32_t>(pid))) {
+        tscActive = true;
+        for (auto& [tid, t] : threads) {
+            long pending = 0;
+            const auto res = ptraceutil::syscallOnStoppedThread(tid, gadget, SYS_prctl, {PR_SET_TSC, PR_TSC_SIGSEGV, 0, 0, 0, 0}, &pending);
+            if (pending && !t.pendingSig) t.pendingSig = static_cast<int>(pending);
+            tscActive = tscActive && res && *res == 0;
+        }
+    }
+    const int64_t t0 = monoNs();
+    const uint64_t c0 = __rdtsc();
+    ::usleep(5000);
+    const int64_t t1 = monoNs();
+    tscPerNs = t1 > t0 ? static_cast<double>(__rdtsc() - c0) / static_cast<double>(t1 - t0) : 0;
+    hiddenNs = 0;
+    hideHistory.clear();
+    hideEndedAt = 0;
+    lastVirtual = 0;
+    lastTsc = 0;
+    timeActive = true;
+    hideFrom = 0;
+    stealthLog(std::string(T("Temps caché : fonctions d'horloge du vDSO remplacées par des appels système (")) +
+               std::to_string(vdsoPatches.size()) + ")" + (tscActive ? T(", rdtsc émulée.") : T(" ; rdtsc n'a pas pu être interceptée.")));
 }
 
 namespace {
@@ -2970,6 +3076,9 @@ void DebugSession::Impl::platformDetach()
         swOrig.clear();
         swRefs.clear();
     }
+    // Temps caché après attachement : fonctions du vDSO remises.
+    for (const auto& [addr, orig] : vdsoPatches) proc.writeRaw(addr, orig.data(), orig.size());
+    vdsoPatches.clear();
     // Temps caché : rdtsc redevient permise dans chaque thread, sinon le programme relâché mourrait dessus.
     const uint64_t gadget = tscActive ? ptraceutil::findSyscallGadget(pid) : 0;
     for (auto& [tid, t] : threads) {

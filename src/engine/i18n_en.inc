@@ -1691,3 +1691,8 @@
 {"L'assistant veut relancer le programme jusqu'au prochain arrêt (10 s au plus, puis pause).", "The assistant wants to resume the program until the next stop (10 s at most, then pause)."},
 {"L'assistant veut poser un point d'arrêt sur %1.", "The assistant wants to set a breakpoint on %1."},
 {"L'assistant veut poser un point d'arrêt sur %1, condition : %2.", "The assistant wants to set a breakpoint on %1, condition: %2."},
+{"Temps caché : vDSO introuvable, les horloges ne seront pas corrigées.", "Hidden time: vDSO not found, clocks will not be corrected."},
+{"Temps caché : fonctions d'horloge du vDSO introuvables, les horloges ne seront pas corrigées.", "Hidden time: vDSO clock functions not found, clocks will not be corrected."},
+{"Temps caché : fonctions d'horloge du vDSO remplacées par des appels système (", "Hidden time: vDSO clock functions replaced by system calls ("},
+{", rdtsc émulée.", ", rdtsc emulated."},
+{" ; rdtsc n'a pas pu être interceptée.", "; rdtsc could not be intercepted."},
