@@ -251,8 +251,9 @@ suit. Classé par ordre d'utilité.
       `dbg.traceSlice(i, {control = true})`) : corps d'un `if` dont la condition dépend de la valeur, jusqu'à la
       jonction ; `else` quand le `jmp` qui le saute figure dans la trace ; fonctions appelées comprises. Sur
       `if (argc != 5) { y = 7; z++; }` : `y`, `z` et leurs lectures pour `printf` entrent dans le suivi.
-- [ ] **Dépendances de contrôle, suite** : boucles (saut vers l'arrière), `else` jamais précédé de son « then »
-      dans la trace, sens arrière.
+- [x] **Boucles** : un saut conditionnel vers l'arrière pris, qui dépend de la valeur suivie, rend dépendant le
+      tour suivant (de sa cible jusqu'après le saut) ; la suite après la sortie de boucle ne l'est pas.
+- [ ] **Dépendances de contrôle, suite** : `else` jamais précédé de son « then » dans la trace, sens arrière.
 - [x] **Grandes traces** : modèle paresseux (le texte d'une ligne n'est calculé qu'à son affichage) ; un
       million d'instructions s'ouvrent en 16 ms ; « Tracer… » accepte jusqu'à 2 000 000 d'instructions (100 000
       avant). Test hors écran dans `--self-test`. Correction au passage : registres modifiés affichés

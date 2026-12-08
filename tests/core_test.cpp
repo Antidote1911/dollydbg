@@ -560,6 +560,20 @@ int main(int argc, char** argv)
         ifElse.push_back(pass1[5]);
         CHECK(traceSlice(ifElse, 0, true, false, 0x1000, 4) == (Slice{0, 1, 2, 6, 7, 8}));
         CHECK(traceSlice(ifElse, 0, true, false, 0x1000, 4, true, true) == (Slice{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10}));
+        // Boucle : « do { esi = 1; } while (eax != 5) » parcourue deux fois ; le second tour dépend de eax, pas la
+        // suite après la sortie.
+        const std::vector<TraceEntry> loop = {
+            entry({0x8B, 0x03}, 0x400000, 0x1000, 4, false),               // 0 mov eax, [rbx]
+            entry({0xBE, 0x01, 0x00, 0x00, 0x00}, 0x400002, 0, 0, false),  // 1 mov esi, 1
+            entry({0x83, 0xF8, 0x05}, 0x400007, 0, 0, false),              // 2 cmp eax, 5
+            entry({0x75, 0xF6}, 0x40000A, 0, 0, false),                    // 3 jne 0x400002 (pris)
+            entry({0xBE, 0x01, 0x00, 0x00, 0x00}, 0x400002, 0, 0, false),  // 4 mov esi, 1
+            entry({0x83, 0xF8, 0x05}, 0x400007, 0, 0, false),              // 5 cmp eax, 5
+            entry({0x75, 0xF6}, 0x40000A, 0, 0, false),                    // 6 jne (non pris)
+            entry({0xBF, 0x02, 0x00, 0x00, 0x00}, 0x40000C, 0, 0, false),  // 7 mov edi, 2
+        };
+        CHECK(traceSlice(loop, 0, true) == (Slice{0, 2, 3, 5, 6}));
+        CHECK(traceSlice(loop, 0, true, false, 0, 0, true, true) == (Slice{0, 2, 3, 4, 5, 6}));
         // movdqu [rdi], xmm0 écrit 16 octets : une lecture de l'octet 12 en dépend.
         std::vector<TraceEntry> sse = {
             entry({0xF3, 0x0F, 0x7F, 0x07}, 0x400000, 0x7000, 8, true),    // 0 movdqu [rdi], xmm0

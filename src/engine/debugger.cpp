@@ -3945,6 +3945,14 @@ std::vector<size_t> traceSlice(const std::vector<TraceEntry>& log, size_t seed, 
                     else if (auto j = jumpEndingAt.find(f.target); j != jumpEndingAt.end() && j->second > f.target)
                         t.regions.push_back({f.target, j->second, t.depth});
                 }
+                // Boucle : saut vers l'arrière pris, le tour suivant (de la cible jusqu'après le saut) en dépend.
+                if (depends && f.cond && f.target && f.target <= e.address && next && next->address == f.target) {
+                    const Region loop{f.target, e.address + f.length, t.depth};
+                    if (std::none_of(t.regions.begin(), t.regions.end(), [&](const Region& g) {
+                            return g.origin == loop.origin && g.join == loop.join && g.depth == loop.depth;
+                        }))
+                        t.regions.push_back(loop);
+                }
                 if (f.call && next && next->address != e.address + f.length) ++t.depth;
                 if (f.ret) --t.depth;
             }
