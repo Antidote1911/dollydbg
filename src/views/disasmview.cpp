@@ -948,6 +948,11 @@ void DisasmView::contextMenuEvent(QContextMenuEvent* e)
                 static const char* const names[16] = {"rax", "rbx", "rcx", "rdx", "rsi", "rdi", "rbp", "rsp",
                                                        "r8",  "r9",  "r10", "r11", "r12", "r13", "r14", "r15"};
                 suggestion = tr("cas {%1:d}").arg(QString::fromLatin1(names[t->indexReg]));
+                // « jmp rax » : la destination du cas (bloc du graphe, double-clic dans le journal regroupé).
+                if (cur && cur->mem.present == false) {
+                    const int dest = cm::registerFamily(cur->operands);
+                    if (dest >= 0 && dest < 16) suggestion += QStringLiteral(" \u2192 {%1}").arg(QString::fromLatin1(names[dest]));
+                }
                 label = tr("Journaliser le cas pris à chaque passage…");
             }
         m.addAction(label, this, [this, a, suggestion] { emit logBreakpoint(a, suggestion); });

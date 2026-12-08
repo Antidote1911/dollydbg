@@ -1662,3 +1662,5 @@
 {"Tables de données de %1", "Data tables of %1"},
 {"Tableaux indexés par le code : bytecode d'une machine virtuelle, tables de clés ou de substitution…", "Arrays indexed by the code: virtual machine bytecode, key or substitution tables…"},
 {"            dataTables([a]) → {{address, elementSize, count, users}…} : tableaux indexés par le code", "            dataTables([a]) → {{address, elementSize, count, users}…}: arrays indexed by the code"},
+{"Afficher le bloc dans le graphe", "Show the block in the graph"},
+{"Double-clic sur une ligne « … → adresse » : le graphe à ce bloc.", "Double-click a \"… → address\" line: the graph at that block."},

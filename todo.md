@@ -265,7 +265,10 @@ suit. Classé par ordre d'utilité.
 - [x] **Journal regroupé** (clic droit dans le Journal) : lignes identiques, l'heure retirée, comptées avec leur
       première apparition, de la sélection ou de tout le journal ; « Effacer le journal ». Avec un point d'arrêt
       journal sur un répartiteur : fréquence de chaque opcode.
-- [ ] **Traçage de VM, suite** : relier chaque cas journalisé à son bloc dans le graphe.
+- [x] **Cas journalisé relié à son bloc** : sur un `jmp reg` de switch, la suggestion devient
+      `cas {rdi:d} → {rax}` (destination du cas) ; dans « Regrouper les lignes identiques… », double-clic sur une
+      ligne « … → adresse » : le graphe centré sur ce bloc (menu : graphe ou CPU). testgame : cas 0 → tally+50,
+      cas 1 → tally+60…
 
 ### 4. Lua
 
