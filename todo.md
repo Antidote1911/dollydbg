@@ -406,8 +406,8 @@ suit. Classé par ordre d'utilité.
 - [x] **Relance de l'assistant** quand sa réponse finit par une action annoncée sans appel d'outil (« Let me
       check the caller: », « Je vais lire main. ») : deux fois au plus par question. Testé avec le faux serveur.
 - [ ] **Assistant, suite** :
-  - outils sur les types : membres des structures montrés (voir plus bas) ; reste une disposition de type à la
-    demande (`type_layout`) ;
+  - ~~outils sur les types~~ : membres des structures dans les variables, et `type_layout` (taille, membres avec
+    décalage, taille et type, d'après le DWARF du programme) ;
   - banc d'essai : défis plus durs (plusieurs threads, tas corrompu, programme sans symboles), jugement
     par mots-clés à remplacer par mieux ; défis de débogage seulement ;
   - programme sans symboles (défi 8) : environ une réussite sur deux, le modèle invente souvent un

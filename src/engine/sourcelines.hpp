@@ -69,6 +69,9 @@ public:
     std::optional<std::string> sourceText(const SourceLine& line);
     // Arguments et variables locales visibles à 'address' (ELF avec DWARF seulement).
     std::optional<FrameVariables> variablesAt(uint64_t address);
+    // Disposition d'une structure, classe ou union nommée 'name' dans le DWARF du module qui contient 'address' :
+    // type (nom C), size et fields (un niveau). Première définition complète trouvée.
+    std::optional<SourceVariable> typeLayout(uint64_t address, const std::string& name);
     void clear();
 
     struct ModuleLines;

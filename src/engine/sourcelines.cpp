@@ -3,7 +3,9 @@
 #include "pdb.hpp"
 
 #include <algorithm>
+#include <cstring>
 #include <fstream>
+#include <functional>
 
 #ifdef DD_HAVE_LIBDW
 #include <dwarf.h>
@@ -145,8 +147,9 @@ std::string typeName(Dwarf_Die* die, int depth = 0)
             } while (dwarf_siblingof(&child, &child) == 0);
         return innerName() + dims;
     }
-    case DW_TAG_structure_type: return std::string("struct ") + (name ? name : "");
-    case DW_TAG_union_type: return std::string("union ") + (name ? name : "");
+    case DW_TAG_structure_type: return std::string("struct ") + (name ? name : "{…}");
+    case DW_TAG_class_type: return std::string("class ") + (name ? name : "{…}");
+    case DW_TAG_union_type: return std::string("union ") + (name ? name : "{…}");
     case DW_TAG_enumeration_type: return std::string("enum ") + (name ? name : "");
     default: return name ? name : "?";
     }
@@ -307,6 +310,58 @@ template <typename Fn> bool withDwarf(const std::string& path, Fn&& fn, int dept
 #endif
 
 } // namespace
+
+std::optional<SourceVariable> SourceLines::typeLayout(uint64_t address, const std::string& name)
+{
+#ifdef DD_HAVE_LIBDW
+    auto mod = proc_.moduleAt(address);
+    if (!mod || mod->path.empty() || name.empty()) return std::nullopt;
+    std::string want = name;
+    for (const char* prefix : {"struct ", "class ", "union "})
+        if (want.rfind(prefix, 0) == 0) want = want.substr(std::strlen(prefix));
+    std::optional<SourceVariable> result;
+    withDwarf(mod->path, [&](Dwarf* dw, uint64_t) {
+        Dwarf_Off off = 0, next = 0;
+        size_t headerSize = 0;
+        while (!result && dwarf_nextcu(dw, off, &next, &headerSize, nullptr, nullptr, nullptr) == 0) {
+            Dwarf_Die cu;
+            if (dwarf_offdie(dw, off + headerSize, &cu)) {
+                // Types au premier niveau de l'unité et dans les espaces de noms.
+                std::function<void(Dwarf_Die*, int)> walk = [&](Dwarf_Die* parent, int depth) {
+                    Dwarf_Die child;
+                    if (result || depth > 4 || dwarf_child(parent, &child) != 0) return;
+                    do {
+                        const int tag = dwarf_tag(&child);
+                        if (tag == DW_TAG_namespace) {
+                            walk(&child, depth + 1);
+                        } else if ((tag == DW_TAG_structure_type || tag == DW_TAG_class_type || tag == DW_TAG_union_type ||
+                                    tag == DW_TAG_typedef) &&
+                                   !dwarf_hasattr(&child, DW_AT_declaration)) {
+                            const char* n = dwarf_diename(&child);
+                            if (!n || want != n) continue;
+                            SourceVariable v;
+                            v.name = n;
+                            v.type = typeName(&child);
+                            describeType(&child, v);
+                            if (v.fields.empty() && tag == DW_TAG_typedef) continue; // typedef d'un type simple
+                            result = std::move(v);
+                        }
+                        if (result) return;
+                    } while (dwarf_siblingof(&child, &child) == 0);
+                };
+                walk(&cu, 0);
+            }
+            off = next;
+        }
+        return result.has_value();
+    });
+    return result;
+#else
+    (void)address;
+    (void)name;
+    return std::nullopt;
+#endif
+}
 
 std::optional<FrameVariables> SourceLines::variablesAt(uint64_t address)
 {

@@ -366,6 +366,9 @@ QJsonArray Assistant::toolSchemas()
               {"direction", param("string", "'backward' (default) or 'forward'.")},
               {"control", param("boolean", "Also control dependencies: forward, the instructions run because a conditional jump depended on the value (body of an if, next loop iteration); backward, the conditional jumps that decided whether the instruction ran, and what their condition came from.")}},
              {"index"}),
+        tool("type_layout",
+             "Layout of a structure, class or union of the program from its debug information: size, then each member with its offset, size and type. Use it to read a structure in memory (read_memory at the address of a variable or pointer).",
+             {{"name", param("string", "Type name, e.g. Player or struct node")}}, {"name"}),
         tool("known_constants", "Constants of known algorithms found in the code and data (CRC32, FNV-1a, AES, SHA-256, MD5…), with their address.", {}),
         tool("hash_text",
              "Compute hashes of a text exactly, as a key generator does from a user name: djb2 (h=5381; h=h*33+c), djb2-xor (h=h*33^c), sdbm, FNV-1 and FNV-1a (32 and 64 bits), CRC32. Each value is shown in hex with its high and low 16 bits, ready for a format like %04X-%04X. Apply first the same changes as the program (upper case, trimming). Never compute a hash by hand: use this tool.",
@@ -724,6 +727,19 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
             const qsizetype at = !out.isEmpty() && out.front().startsWith(QLatin1String("function ")) ? 1 : 0;
             for (qsizetype k = 0; k < notes.size(); ++k) out.insert(at + k, notes[k]);
         }
+        return finish();
+    }
+    if (name == QLatin1String("type_layout")) {
+        const QString type = args.value("name").toString().trimmed();
+        if (type.isEmpty()) return QStringLiteral("error: missing 'name'");
+        if (!sources) return QStringLiteral("error: no debug information");
+        std::optional<SourceVariable> layout;
+        if (auto m = proc.mainModule()) layout = sources->typeLayout(m->base, type.toStdString());
+        if (!layout) layout = sources->typeLayout(ws_.defaultCodeAddress(), type.toStdString());
+        if (!layout) return QStringLiteral("error: type '%1' not found in the debug information of the program").arg(type);
+        out << QStringLiteral("%1  size=%2").arg(QString::fromStdString(layout->type)).arg(layout->size);
+        for (const auto& f : layout->fields)
+            out << QStringLiteral("  +0x%1  %2  size=%3  %4").arg(QString::number(f.offset, 16).toUpper(), QString::fromStdString(f.name)).arg(f.count ? f.size * f.count : f.size).arg(QString::fromStdString(f.type));
         return finish();
     }
     if (name == QLatin1String("list_functions") || name == QLatin1String("list_strings") || name == QLatin1String("known_constants")) {
