@@ -341,6 +341,8 @@ suit. Classé par ordre d'utilité.
       en rouge, double-clic vers la mémoire. Calcul partagé avec l'assistant (`readFrameVariables`).
 - [x] **Texte ASCII des valeurs immédiates dans le CPU** : `movabs rdx, 0x617365536e65704f` commenté
       `"OpenSesa"` (`cm::immediateAscii`, partagé avec l'assistant).
+- [x] **Relance de l'assistant** quand sa réponse finit par une action annoncée sans appel d'outil (« Let me
+      check the caller: », « Je vais lire main. ») : deux fois au plus par question. Testé avec le faux serveur.
 - [ ] **Assistant, suite** :
   - outils sur les types (structures DWARF) ;
   - banc d'essai : défis plus durs (plusieurs threads, tas corrompu, programme sans symboles), jugement
@@ -349,8 +351,6 @@ suit. Classé par ordre d'utilité.
     pointeur nul dans les données au lieu de lire la chaîne en cours que montre `debug_state` ;
   - variables : membres des structures, variables des programmes optimisés (emplacements à plusieurs
     opérations, listes de localisation) et des PDB ;
-  - relance automatique quand le modèle annonce une action
-    sans appeler d'outil ;
   - trace : le modèle ne peut pas l'enregistrer lui-même ;
   - outils qui agissent (point d'arrêt, pas, étiquette, commentaire), avec confirmation ;
 

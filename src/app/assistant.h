@@ -68,6 +68,7 @@ private:
     QString streamError_;
     int rounds_ = 0;        // allers-retours d'outils pour la question en cours
     bool verified_ = false; // la vérification de la réponse a été demandée pour cette question
+    int nudges_ = 0;        // relances pour une action annoncée sans appel d'outil (question en cours)
     QString draft_;         // premier jet, redonné si la vérification ne produit rien
     // Variantes de hachage relevées par disassemble dans cette conversation : hash_text les rappelle, et refuse
     // de calculer tant que le modèle n'a pas lu la fonction qui hache (il prenait une ligne au hasard).

@@ -49,6 +49,27 @@ bool looksLikeToolCall(const QString& text)
     return t.startsWith(QLatin1Char('{')) || t.startsWith(QLatin1String("```json")) || t.startsWith(QLatin1String("<tool_call>")) ||
            (t.size() < 7 && QStringLiteral("```json").startsWith(t)) || (t.size() < 11 && QStringLiteral("<tool_call>").startsWith(t));
 }
+// Fin de réponse qui annonce une action au lieu de la faire (« Let me check the caller: », « Je vais lire main. ») :
+// le modèle s'arrête là sans appeler d'outil. Seule la dernière phrase compte.
+bool announcesAction(const QString& text)
+{
+    const QString t = text.trimmed();
+    if (t.isEmpty()) return false;
+    qsizetype cut = -1;
+    for (const QChar end : {QLatin1Char('.'), QLatin1Char('!'), QLatin1Char('?'), QLatin1Char('\n')}) {
+        const qsizetype at = t.lastIndexOf(end, t.size() - 2);
+        cut = std::max(cut, at);
+    }
+    const QString last = t.mid(cut + 1).trimmed().toLower();
+    if (last.isEmpty() || last.size() > 240) return false;
+    static const char* const starts[] = {"let me ", "let's ", "i'll ", "i will ", "i am going to ", "i'm going to ", "next, i", "now i ",
+                                         "je vais ", "je regarde", "laissez-moi ", "voyons ", "regardons ", "vérifions ", "examinons ",
+                                         "maintenant, je ", "ensuite, je "};
+    for (const char* s : starts)
+        if (last.startsWith(QLatin1String(s))) return true;
+    return last.endsWith(QLatin1Char(':')) && (last.contains(QLatin1String("check")) || last.contains(QLatin1String("look")) ||
+                                                last.contains(QLatin1String("vérifi")) || last.contains(QLatin1String("regard")));
+}
 QJsonObject param(const char* type, const char* description) { return QJsonObject{{"type", type}, {"description", description}}; }
 
 const char* const kAddressHelp = "Address: hexadecimal (401000 or 0x401000), a function or global variable name (main), or module+offset (testgame+1A40).";
@@ -111,6 +132,7 @@ void Assistant::ask(const QString& question)
     messages_.append(QJsonObject{{"role", "user"}, {"content", question}});
     rounds_ = 0;
     verified_ = false;
+    nudges_ = 0;
     draft_.clear();
     send();
 }
@@ -257,6 +279,17 @@ void Assistant::onDone()
     QJsonObject message{{"role", "assistant"}, {"content", answer_}};
     if (!toolCalls_.isEmpty()) message.insert("tool_calls", toolCalls_);
     messages_.append(message);
+    if (toolCalls_.isEmpty() && nudges_ < 2 && announcesAction(answer_)) {
+        // Action annoncée sans appel d'outil : relance, deux fois au plus par question.
+        ++nudges_;
+        messages_.append(QJsonObject{
+            {"role", "user"},
+            {"content", QStringLiteral("You announced what you would do next but did not call any tool. Do it now: call the tool (do not describe "
+                                       "the call). If you already have everything you need, write the final answer instead.")}});
+        emit textAdded(QStringLiteral("\n"));
+        send();
+        return;
+    }
     if (toolCalls_.isEmpty()) {
         // Un petit modèle s'arrête volontiers au symptôme (« n vaut zéro, probablement parce que… ») : une fois par
         // question, il lui est demandé de vérifier avec les outils ce qui reste supposé, puis de tout redonner.

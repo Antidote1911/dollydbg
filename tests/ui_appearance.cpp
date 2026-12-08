@@ -265,7 +265,8 @@ static bool testAssistantPanel(MainWindow& window)
 }
 
 // Boucle de l'assistant contre un faux serveur Ollama qui rejoue une conversation écrite d'avance : appel d'outil
-// déclaré, appel écrit en JSON dans le texte, premier jet puis passe de vérification, enfin erreur du serveur.
+// déclaré, appel écrit en JSON dans le texte, action annoncée sans appel (relance), premier jet puis passe de
+// vérification, enfin erreur du serveur.
 static bool testAssistantLoop(MainWindow& window)
 {
     auto* ws = window.findChild<Workspace*>();
@@ -279,6 +280,7 @@ static bool testAssistantLoop(MainWindow& window)
         line(QJsonObject{{"role", "assistant"}, {"content", ""},
                          {"tool_calls", QJsonArray{QJsonObject{{"function", QJsonObject{{"name", "list_functions"}, {"arguments", QJsonObject{}}}}}}}}) + done,
         say("Je regarde. ") + say("```json\n{\"name\": \"debug_state\", \"arguments\": {}}\n```") + done,
+        say("La pile est lue. Je vais maintenant lire main.") + done,
         say("Premier ") + say("jet.") + done,
         say("Réponse ") + say("vérifiée.") + done,
     };
@@ -326,7 +328,8 @@ static bool testAssistantLoop(MainWindow& window)
     };
     assistant.ask(QStringLiteral("Pourquoi ?"));
     const bool ended = wait();
-    const bool verifyAsked = requests.size() == 4 && requests[3].contains("Before this answer is shown") && requests[1].contains("\"role\":\"tool\"");
+    const bool verifyAsked = requests.size() == 5 && requests[4].contains("Before this answer is shown") && requests[1].contains("\"role\":\"tool\"") &&
+                             requests[3].contains("You announced what you would do next") && !requests[2].contains("You announced");
     if (!ended || !error.isEmpty() || tools != QStringList{"list_functions", "debug_state"} || !revised || answer != QStringLiteral("Réponse vérifiée.") || !verifyAsked) {
         std::fprintf(stderr, "\nAssistant loop: ended %d, error '%s', tools '%s', revised %d, answer '%s', requests %lld, verification asked %d\n", ended,
                      qPrintable(error), qPrintable(tools.join(',')), revised, qPrintable(answer), static_cast<long long>(requests.size()), verifyAsked);
