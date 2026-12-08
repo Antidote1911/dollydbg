@@ -908,7 +908,7 @@ std::optional<SymbolHit> SymbolTable::variableAt(uint64_t address)
             s.name = demangle(s.raw);
             s.shortName = shortSymbolName(s.name);
         }
-        return SymbolHit{s.name, s.shortName, s.start, address - s.start};
+        return SymbolHit{s.name, s.shortName, s.start, address - s.start, s.size};
     }
     return std::nullopt;
 }

@@ -492,6 +492,28 @@ std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* 
     std::map<uint64_t, DataTable> dataTables; // adresse → table indexée
     // Registres chargés par « lea reg, [rip + X] » et pas réécrits depuis (ordre du balayage) : X.
     std::array<std::optional<uint64_t>, 16> leaBase;
+    // Parcours par pointeur : lectures « [reg + k] » d'un registre chargé par lea, et « add reg, n » (avant ou
+    // après, l'ordre du balayage n'est pas celui de la boucle). Table à la plus petite adresse lue.
+    struct Walk {
+        uint64_t lo = ~0ull;
+        uint8_t size = 8;
+        bool walked = false;
+        std::vector<uint64_t> users;
+        std::vector<uint64_t> related; // adresses chargées par lea pour ce parcours (bornes à ne pas compter)
+    };
+    std::array<Walk, 16> walks;
+    std::map<uint64_t, std::set<uint64_t>> tableRelated;
+    auto finishWalk = [&](size_t r) {
+        Walk& w = walks[r];
+        if (w.walked && !w.users.empty() && inData(w.lo)) {
+            DataTable& t = dataTables[w.lo];
+            if (t.users.empty() || w.size < t.elementSize) t.elementSize = w.size;
+            t.address = w.lo;
+            t.users.insert(t.users.end(), w.users.begin(), w.users.end());
+            tableRelated[w.lo].insert(w.related.begin(), w.related.end());
+        }
+        w = Walk{};
+    };
     std::set<uint64_t> guessed; // fonctions dont la taille est déduite du début de la suivante
     std::set<uint64_t> callTargets;
     std::set<uint64_t> codePointers; // adresses de code prises par « lea » (rappels, main, lambdas)
@@ -590,20 +612,46 @@ std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* 
                 t.users.push_back(i.address);
             }
         }
+        // Lecture ou écriture « [reg + k] » sans indice, reg chargé par lea : candidat au parcours par pointeur.
+        if (i.mem.present && i.mem.index == kNoReg && !i.mem.segment && i.mem.base < 16 && i.mem.base != 7 && leaBase[i.mem.base] &&
+            i.mnemonic != "lea" && i.mnemonic != "nop") {
+            Walk& w = walks[i.mem.base];
+            w.lo = std::min(w.lo, *leaBase[i.mem.base] + static_cast<uint64_t>(i.mem.disp));
+            w.size = std::min<uint8_t>(w.size, i.mem.size ? std::min<uint8_t>(i.mem.size, 8) : 1);
+            w.users.push_back(i.address);
+        }
         {
             const int dst = registerFamily(splitOperands(i.operands).first);
-            if (i.isRet) leaBase.fill(std::nullopt);
-            else if (i.isCall)
-                for (int r : {0, 2, 3, 4, 5, 8, 9, 10, 11}) leaBase[static_cast<size_t>(r)].reset(); // registres volatils
-            else if (i.mnemonic == "lea" && i.ripTarget() && dst >= 0 && dst < 16) leaBase[static_cast<size_t>(dst)] = *i.ripTarget();
-            else if (dst >= 0 && dst < 16 && i.mnemonic != "cmp" && i.mnemonic != "test" && i.mnemonic != "push" && i.mnemonic != "bt")
-                leaBase[static_cast<size_t>(dst)].reset();
+            const auto d = static_cast<size_t>(dst);
+            // Avance du pointeur : « add reg, n », « sub reg, n », « inc reg », « lea reg, [reg + n] ».
+            const bool step = dst >= 0 && dst < 16 && leaBase[d] &&
+                              (((i.mnemonic == "add" || i.mnemonic == "sub") && i.imm) || i.mnemonic == "inc" || i.mnemonic == "dec" ||
+                               (i.mnemonic == "lea" && i.mem.base == dst && i.mem.index == kNoReg));
+            if (i.isRet) {
+                for (size_t r = 0; r < 16; ++r) finishWalk(r);
+                leaBase.fill(std::nullopt);
+            } else if (i.isCall) {
+                for (size_t r : {0, 2, 3, 4, 5, 8, 9, 10, 11}) { // registres volatils
+                    finishWalk(r);
+                    leaBase[r].reset();
+                }
+            } else if (step) {
+                walks[d].walked = true;
+            } else if (i.mnemonic == "lea" && i.ripTarget() && dst >= 0 && dst < 16) {
+                finishWalk(d);
+                leaBase[d] = *i.ripTarget();
+                walks[d].related.push_back(*i.ripTarget());
+            } else if (dst >= 0 && dst < 16 && i.mnemonic != "cmp" && i.mnemonic != "test" && i.mnemonic != "push" && i.mnemonic != "bt") {
+                finishWalk(d);
+                leaBase[d].reset();
+            }
         }
         prev.push_back(i);
         if (prev.size() > 12) prev.pop_front();
         return true;
     });
     if (cancelled) return nullptr;
+    for (size_t r = 0; r < 16; ++r) finishWalk(r);
     for (auto& h : pendingHints) hints.push_back(h);
 
     // Fonctions : symboles du module, puis destinations d'appels qui n'en ont pas.
@@ -795,9 +843,17 @@ std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* 
         for (auto& [address, t] : dataTables) {
             if (jumpTableAddresses.count(address)) continue;
             uint64_t end = address + 4096;
-            if (auto next = marks.upper_bound(address); next != marks.end()) end = std::min(end, *next);
+            const auto rel = tableRelated.find(address);
+            for (auto next = marks.upper_bound(address); next != marks.end(); ++next)
+                if (rel == tableRelated.end() || !rel->second.count(*next)) { // pas une adresse du même parcours
+                    end = std::min(end, *next);
+                    break;
+                }
             for (auto [lo, hi] : data)
                 if (address >= lo && address < hi) end = std::min(end, hi);
+            // Variable du programme (symbole de données avec sa taille) : sa taille fait foi.
+            if (symbols)
+                if (auto v = symbols->variableAt(address); v && v->offset == 0 && v->size) end = address + v->size;
             t.count = static_cast<uint32_t>(std::max<uint64_t>(1, (end - address) / t.elementSize));
             std::sort(t.users.begin(), t.users.end());
             t.users.erase(std::unique(t.users.begin(), t.users.end()), t.users.end());

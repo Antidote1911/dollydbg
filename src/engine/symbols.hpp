@@ -23,6 +23,7 @@ struct SymbolHit {
     std::string shortName; // nom court : Game::update
     uint64_t start = 0;    // adresse du début de la fonction
     uint64_t offset = 0;   // décalage de l'adresse demandée dans la fonction
+    uint64_t size = 0;     // taille du symbole (0 : inconnue ; renseignée pour les variables)
 };
 
 // Fonction nommée d'un module (symbole), pour les listes.
