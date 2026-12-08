@@ -38,6 +38,7 @@
 #include <time.h>
 #include <linux/audit.h>
 #include <signal.h>
+#include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/ptrace.h>
 #include <sys/syscall.h>
@@ -355,6 +356,18 @@ struct DebugSession::Impl {
     bool unpackWatch = false;
     bool unpackCheck = false;           // un appel qui modifie les projections vient de se terminer
     int unpackBudget = 0;               // appels système restants avant d'abandonner
+    // Code écrit puis rendu exécutable dans une zone anonyme (sans en-tête ELF) : la zone est gardée non
+    // exécutable ; sa première exécution (SIGSEGV) arrête le programme, les droits sont rendus.
+    struct ArmedExec {
+        uint64_t lo = 0, hi = 0;
+        int prot = 0;
+    };
+    std::vector<ArmedExec> armedExec;
+    uint64_t execGadget = 0;
+    bool protectRemote(pid_t tid, uint64_t lo, uint64_t len, int prot);
+    void armExec(pid_t tid, uint64_t lo, uint64_t len, int prot);
+    void disarmExec(pid_t tid); // droits rendus à toutes les zones gardées
+    bool firstExec(pid_t tid);  // SIGSEGV d'exécution dans une zone gardée : arrêt
     bool armUnpackedEntry();            // vrai si l'image existe et que le point d'arrêt est posé
     int idlePolls = 0;                  // tours de boucle sans événement (attente courte tant qu'il est petit)
     bool onSyscallStop(pid_t tid);      // vrai en sortie d'appel système
@@ -2278,8 +2291,16 @@ void DebugSession::Impl::fixSyscallExit(pid_t tid, bool i386)
     const long long nr = static_cast<long long>(r.orig_rax), ret = static_cast<long long>(r.rax);
     if (unpackWatch) {
         if (nr == SYS_mmap || nr == SYS_mprotect || nr == SYS_munmap) unpackCheck = true;
+        // Zone anonyme rendue exécutable (mprotect), ou projetée exécutable sans fichier (mmap anonyme).
+        if (nr == SYS_mprotect && ret == 0) {
+            if (r.rdx & PROT_EXEC) armExec(tid, r.rdi, r.rsi, static_cast<int>(r.rdx));
+            else std::erase_if(armedExec, [&](const ArmedExec& z) { return z.lo >= r.rdi && z.hi <= r.rdi + r.rsi; });
+        } else if (nr == SYS_mmap && ret > 0 && (r.rdx & PROT_EXEC) && (r.r10 & MAP_ANONYMOUS)) {
+            armExec(tid, static_cast<uint64_t>(ret), r.rsi, static_cast<int>(r.rdx));
+        }
         if (--unpackBudget <= 0) {
             unpackWatch = unpackCheck = false;
+            disarmExec(tid);
             stealthLog(T("Aucun programme décompressé en mémoire n'a été trouvé : le programme continue."));
         }
     }
@@ -2434,6 +2455,57 @@ void DebugSession::Impl::hideTracerPidVec(pid_t tid, user_regs_struct& r)
     r.rax = data.size();
     setSyscallResult(tid, r);
     stealthLog(std::string(T("Mode furtif : TracerPid masqué dans ")) + target + " (readv)");
+}
+
+bool DebugSession::Impl::protectRemote(pid_t tid, uint64_t lo, uint64_t len, int prot)
+{
+    if (!execGadget) execGadget = ptraceutil::findSyscallGadget(static_cast<uint32_t>(pid));
+    if (!execGadget) return false;
+    long pending = 0;
+    const auto res = ptraceutil::syscallOnStoppedThread(tid, execGadget, SYS_mprotect,
+                                                        {lo, len, static_cast<uint64_t>(prot), 0, 0, 0}, &pending);
+    return res && *res == 0;
+}
+
+void DebugSession::Impl::armExec(pid_t tid, uint64_t lo, uint64_t len, int prot)
+{
+    if (!len) return;
+    const uint64_t page = 4096, hi = (lo + len + page - 1) & ~(page - 1);
+    lo &= ~(page - 1);
+    // Seulement la mémoire anonyme : pas une bibliothèque, ni l'image décompressée (memfd « …mem »), que
+    // armUnpackedEntry() traite par son point d'entrée.
+    for (const auto& reg : proc.regions())
+        if (reg.base < hi && reg.end() > lo && !reg.file.empty() && reg.file.front() != '[') return;
+    if (!protectRemote(tid, lo, hi - lo, prot & ~PROT_EXEC)) return;
+    std::erase_if(armedExec, [&](const ArmedExec& z) { return z.lo >= lo && z.hi <= hi; });
+    armedExec.push_back({lo, hi, prot});
+}
+
+void DebugSession::Impl::disarmExec(pid_t tid)
+{
+    for (const ArmedExec& z : std::exchange(armedExec, {})) protectRemote(tid, z.lo, z.hi - z.lo, z.prot);
+}
+
+bool DebugSession::Impl::firstExec(pid_t tid)
+{
+    user_regs_struct r{};
+    siginfo_t si{};
+    if (::ptrace(PTRACE_GETREGS, tid, nullptr, &r) != 0 || ::ptrace(PTRACE_GETSIGINFO, tid, nullptr, &si) != 0) return false;
+    const auto fault = reinterpret_cast<uint64_t>(si.si_addr);
+    if (fault != r.rip) return false; // lecture ou écriture : pas une exécution
+    bool armed = false;
+    for (const ArmedExec& z : armedExec) armed = armed || (r.rip >= z.lo && r.rip < z.hi);
+    if (!armed) return false;
+    disarmExec(tid);
+    unpackWatch = unpackCheck = false;
+    threads[tid].pendingSig = 0;
+    mode = Mode::None;
+    stopAll();
+    char text[200];
+    std::snprintf(text, sizeof text, T("Arrêté à la première exécution du code écrit puis rendu exécutable en %s."),
+                  proc.describeAddress(r.rip).c_str());
+    report(StopReason::Step, static_cast<uint32_t>(tid), 0, text);
+    return true;
 }
 
 bool DebugSession::Impl::armUnpackedEntry()
@@ -3265,6 +3337,7 @@ bool DebugSession::Impl::pollEvent()
         if (unpackCheck) {
             unpackCheck = false;
             armUnpackedEntry();
+            if (!unpackWatch && !armedExec.empty()) disarmExec(w); // image ELF trouvée : son point d'entrée suffit
             it = threads.find(w);
             // L'arrêt invisible qui applique le point d'arrêt matériel a déjà relancé ce thread.
             if (it == threads.end() || isStopped || !it->second.stopped) return true;
@@ -3297,6 +3370,7 @@ bool DebugSession::Impl::pollEvent()
         handleTrap(w);
         return true;
     }
+    if (sig == SIGSEGV && !armedExec.empty() && firstExec(w)) return true;
     if (sig == SIGSEGV && tscActive && emulateTsc(w)) {
         // rdtsc émulée ; si un pas portait dessus, il est fait.
         if (threads[w].stepping) {

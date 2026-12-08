@@ -219,8 +219,11 @@ suit. Classé par ordre d'utilité.
       `__libc_start_main`. dollytest05 : 45 fonctions dont 37 nommées (`ptrace@plt`, `read@plt`, `main`…).
 - [x] **Point d'entrée** nommé (`_start`, d'après `e_entry` lu dans l'en-tête ELF en mémoire) dans la liste des
       fonctions, quand aucun symbole ne le nomme. Test : image décompressée de `testgame.upx`.
-- [ ] **Autres compresseurs** : arrêt à la première exécution d'une page écrite puis rendue exécutable (cas
-      sans en-tête ELF en mémoire) ; signature UPX modifiée dans un PE.
+- [x] **Code décompressé sans en-tête ELF** : pendant « Exécuter jusqu'au programme décompressé », une zone
+      anonyme rendue exécutable (mprotect, ou mmap anonyme exécutable) est gardée non exécutable ; sa première
+      exécution arrête le programme, les droits rendus. Sonde : arrêt sur `mov eax, 0x2a` écrit en mémoire, le
+      programme finit ensuite normalement (42).
+- [ ] **Autres compresseurs** : signature UPX modifiée dans un PE ; programmes 32 bits (mmap2).
 
 ### 3. Trace d'exécution (dollytest05, dollytest06)
 
