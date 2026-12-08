@@ -24,6 +24,7 @@ void registerBuiltins()
     add({"stack", tr("Pile"), "stack", debug, createStackTool});
     add({"breakpoints", tr("Points d'arrêt"), "breakpoints", debug, createBreakpointsTool});
     add({"callstack", tr("Pile d'appels"), "callstack", debug, createCallStackTool});
+    add({"locals", tr("Variables locales"), "callstack", debug, createLocalsTool});
     add({"threads", tr("Threads"), "threads", debug, createThreadsTool});
     add({"functions", tr("Fonctions"), "function", analysis, [](Workspace& ws) { return new FunctionsTool(ws); }});
     add({"strings", tr("Chaînes"), "string", analysis, [](Workspace& ws) { return new StringsTool(ws); }});

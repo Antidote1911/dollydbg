@@ -9,5 +9,6 @@ QWidget* createStackTool(Workspace& ws);
 QWidget* createBreakpointsTool(Workspace& ws);
 QWidget* createThreadsTool(Workspace& ws);
 QWidget* createCallStackTool(Workspace& ws);
+QWidget* createLocalsTool(Workspace& ws);
 QWidget* createPatchesTool(Workspace& ws);
 QWidget* createNotesTool(Workspace& ws);

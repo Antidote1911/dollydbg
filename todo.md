@@ -329,6 +329,9 @@ suit. Classé par ordre d'utilité.
       écrit comme en C et valeur pour les quatre premiers cadres qui ont des informations de débogage
       (entiers, booléens, flottants, pointeurs, chaînes, tableaux de valeurs simples). Base du cadre déduite
       de l'emplacement de l'adresse de retour du cadre appelé. Banc d'essai : 23/24.
+- [x] **Panneau « Variables locales »** (onglet de la page Débogage, à côté de la pile d'appels) : arguments et
+      variables des huit premiers cadres qui ont des informations DWARF, valeurs changées depuis l'arrêt précédent
+      en rouge, double-clic vers la mémoire. Calcul partagé avec l'assistant (`readFrameVariables`).
 - [x] **Texte ASCII des valeurs immédiates dans le CPU** : `movabs rdx, 0x617365536e65704f` commenté
       `"OpenSesa"` (`cm::immediateAscii`, partagé avec l'assistant).
 - [ ] **Assistant, suite** :
@@ -338,7 +341,7 @@ suit. Classé par ordre d'utilité.
   - programme sans symboles (défi 8) : environ une réussite sur deux, le modèle invente souvent un
     pointeur nul dans les données au lieu de lire la chaîne en cours que montre `debug_state` ;
   - variables : membres des structures, variables des programmes optimisés (emplacements à plusieurs
-    opérations, listes de localisation) et des PDB ; panneau « Variables locales » dans l'interface ;
+    opérations, listes de localisation) et des PDB ;
   - relance automatique quand le modèle annonce une action
     sans appeler d'outil ;
   - trace : le modèle ne peut pas l'enregistrer lui-même ;

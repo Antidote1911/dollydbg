@@ -827,12 +827,12 @@ void MainWindow::applyDefaultLayout(Page page)
         ads::CDockAreaWidget* cpu = dm_->addDockWidget(ads::LeftDockWidgetArea, dock("cpu"));
         ads::CDockAreaWidget* regs = dm_->addDockWidget(ads::RightDockWidgetArea, dock("registers"));
         ads::CDockAreaWidget* stack = dm_->addDockWidget(ads::BottomDockWidgetArea, dock("stack"), regs);
-        tabs(stack, {"callstack", "notes"});
+        tabs(stack, {"callstack", "locals", "notes"});
         ads::CDockAreaWidget* hex = dm_->addDockWidget(ads::BottomDockWidgetArea, dock("hex"), cpu);
         ads::CDockAreaWidget* bps = dm_->addDockWidget(ads::RightDockWidgetArea, dock("breakpoints"), hex);
         tabs(bps, {"threads", "log", "console", "assistant"});
         tabs(hex, {"memorymap", "modules", "patches"});
-        visible = {"cpu", "registers", "stack", "callstack", "hex", "breakpoints", "threads", "notes", "patches", "log", "console", "assistant"};
+        visible = {"cpu", "registers", "stack", "callstack", "locals", "hex", "breakpoints", "threads", "notes", "patches", "log", "console", "assistant"};
         break;
     }
     case PageMemory: {

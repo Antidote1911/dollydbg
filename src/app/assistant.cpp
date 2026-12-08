@@ -1,4 +1,5 @@
 #include "assistant.h"
+#include "framevariables.h"
 
 #include "analysis.hpp"
 #include "callstack.hpp"
@@ -376,107 +377,25 @@ static bool parseBytes(const QString& spec, std::vector<uint8_t>& out, QString& 
     return true;
 }
 
-// Arguments et variables locales des cadres qui ont des informations de débogage, avec leur valeur. La base d'un
-// cadre (CFA) se déduit du cadre appelant : l'adresse de retour est rangée juste sous elle.
+// Arguments et variables locales des cadres qui ont des informations de débogage, avec leur valeur.
 static QStringList frameVariablesText(Process& proc, SourceLines* sources, const std::vector<CallFrame>& frames, const CpuRegisters& regs)
 {
     QStringList out;
-    if (!sources) return out;
-    auto regValue = [&](int dwarfReg) -> std::optional<uint64_t> {
-        // Numéros DWARF x86-64 : 0 rax, 1 rdx, 2 rcx, 3 rbx, 4 rsi, 5 rdi, 6 rbp, 7 rsp, 8-15 r8-r15.
-        const uint64_t low[] = {regs.rax, regs.rdx, regs.rcx, regs.rbx, regs.rsi, regs.rdi, regs.rbp, regs.rsp};
-        if (dwarfReg >= 0 && dwarfReg < 8) return low[dwarfReg];
-        const uint64_t high[] = {regs.r8, regs.r9, regs.r10, regs.r11, regs.r12, regs.r13, regs.r14, regs.r15};
-        if (dwarfReg >= 8 && dwarfReg < 16) return high[dwarfReg - 8];
-        return std::nullopt;
-    };
-    auto text = [&](uint64_t a) -> QString {
-        char buf[65] = {};
-        const size_t got = proc.read(a, buf, 64);
-        QString t;
-        for (size_t i = 0; i < got && buf[i]; ++i) {
-            const auto c = static_cast<unsigned char>(buf[i]);
-            if (c < 0x20 || c > 0x7e) return {};
-            t += QChar(c);
-        }
-        return t;
-    };
-    auto scalar = [&](const SourceVariable& v, uint64_t a) -> QString {
-        uint64_t raw = 0;
-        if (v.size == 0 || v.size > 8 || proc.read(a, &raw, v.size) != v.size) return QStringLiteral("?");
-        switch (v.kind) {
-        case SourceVariable::Kind::Signed: {
-            const int shift = 64 - 8 * int(v.size);
-            return QString::number(static_cast<int64_t>(raw << shift) >> shift);
-        }
-        case SourceVariable::Kind::Unsigned: return QString::number(raw);
-        case SourceVariable::Kind::Bool: return raw ? QStringLiteral("true") : QStringLiteral("false");
-        case SourceVariable::Kind::Float: {
-            if (v.size == 4) {
-                float f;
-                std::memcpy(&f, &raw, 4);
-                return QString::number(f);
-            }
-            double d;
-            std::memcpy(&d, &raw, 8);
-            return QString::number(d);
-        }
-        case SourceVariable::Kind::Pointer: return raw ? QStringLiteral("0x%1").arg(raw, 0, 16) : QStringLiteral("NULL");
-        case SourceVariable::Kind::CharPointer: {
-            if (!raw) return QStringLiteral("NULL");
-            const QString t = text(raw);
-            return QStringLiteral("0x%1%2").arg(raw, 0, 16).arg(t.isEmpty() ? QString() : QStringLiteral(" \"%1\"").arg(t));
-        }
-        case SourceVariable::Kind::Other: break;
-        }
-        return QStringLiteral("(%1 bytes at 0x%2)").arg(v.size).arg(a, 0, 16);
-    };
-    int shown = 0;
-    for (size_t k = 0; k < frames.size() && shown < 4; ++k) {
-        // Cadre appelant : l'instruction de l'appel, pour être dans la bonne portée.
-        const uint64_t pc = k ? frames[k].address - 1 : frames[k].address;
-        const auto fv = sources->variablesAt(pc);
-        if (!fv || fv->variables.empty()) continue;
-        std::optional<uint64_t> base;
-        if (fv->frameBaseReg < 0) {
-            if (k + 1 < frames.size() && frames[k + 1].stackSlot) base = frames[k + 1].stackSlot + 8;
-        } else if (k == 0) {
-            if (auto r = regValue(fv->frameBaseReg)) base = *r + fv->frameBaseOffset;
-        }
-        QStringList vars;
-        for (const SourceVariable& v : fv->variables) {
-            std::optional<uint64_t> at;
+    for (const FrameVariableValues& f : readFrameVariables(proc, sources, frames, regs, 4)) {
+        out << QStringLiteral("  #%1 %2:").arg(f.frame).arg(f.function);
+        for (const VariableValue& v : f.variables) {
             QString value;
-            if (v.where == SourceVariable::Where::FrameBase && base) at = *base + v.offset;
-            else if (v.where == SourceVariable::Where::Static) at = v.address;
-            else if (v.where == SourceVariable::Where::Register && k == 0) {
-                if (auto r = regValue(v.reg)) {
-                    const uint64_t r64 = *r;
-                    if (v.kind == SourceVariable::Kind::Pointer || v.kind == SourceVariable::Kind::CharPointer)
-                        value = r64 ? QStringLiteral("0x%1").arg(r64, 0, 16) : QStringLiteral("NULL");
-                    else {
-                        const int shift = 64 - 8 * int(std::clamp<uint32_t>(v.size, 1, 8));
-                        value = v.kind == SourceVariable::Kind::Signed ? QString::number(static_cast<int64_t>(r64 << shift) >> shift)
-                                                                       : QString::number((r64 << shift) >> shift);
-                    }
-                }
+            switch (v.state) {
+            case VariableValue::State::Value: value = v.value; break;
+            case VariableValue::State::Unavailable: value = QStringLiteral("(not available here)"); break;
+            case VariableValue::State::Opaque: value = QStringLiteral("(%1 bytes at 0x%2)").arg(v.var.size).arg(*v.address, 0, 16); break;
+            case VariableValue::State::LargeArray:
+                value = QStringLiteral("(%1 elements of %2 bytes at 0x%3; read_memory to see them)").arg(v.var.count).arg(v.var.size).arg(*v.address, 0, 16);
+                break;
             }
-            if (at) {
-                if (v.count && (v.kind == SourceVariable::Kind::Other || v.size > 8))
-                    value = QStringLiteral("(%1 elements of %2 bytes at 0x%3; read_memory to see them)").arg(v.count).arg(v.size).arg(*at, 0, 16);
-                else if (v.count) {
-                    QStringList items;
-                    for (uint32_t i = 0; i < std::min<uint32_t>(v.count, 16); ++i) items << scalar(v, *at + uint64_t(i) * v.size);
-                    value = QStringLiteral("{%1%2}").arg(items.join(QStringLiteral(", ")), v.count > 16 ? QStringLiteral(", …") : QString());
-                } else
-                    value = scalar(v, *at);
-            }
-            if (value.isEmpty()) value = QStringLiteral("(not available here)");
-            vars << QStringLiteral("    %1%2 (%3) = %4").arg(v.parameter ? QStringLiteral("argument ") : QString(), QString::fromStdString(v.name), QString::fromStdString(v.type), value);
+            out << QStringLiteral("    %1%2 (%3) = %4").arg(v.var.parameter ? QStringLiteral("argument ") : QString(), QString::fromStdString(v.var.name),
+                                                       QString::fromStdString(v.var.type), value);
         }
-        out << QStringLiteral("  #%1 %2:").arg(k).arg(QString::fromStdString(fv->function));
-        out << vars;
-        ++shown;
     }
     if (!out.isEmpty()) out.prepend(QStringLiteral("arguments and local variables (debug information; values at the moment of the stop):"));
     return out;

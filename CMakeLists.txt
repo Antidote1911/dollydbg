@@ -137,6 +137,7 @@ qt_add_executable(dollydbg WIN32
     src/tools/consoletool.cpp src/tools/consoletool.h
     src/app/luaengine.cpp src/app/luaengine.h
     src/app/assistant.cpp src/app/assistant.h
+    src/app/framevariables.cpp src/app/framevariables.h
     src/tools/assistanttool.cpp src/tools/assistanttool.h
     src/tools/debugtools.cpp src/tools/debugtools.h
     src/tools/processtools.cpp src/tools/processtools.h
