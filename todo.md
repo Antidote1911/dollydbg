@@ -229,7 +229,10 @@ suit. Classé par ordre d'utilité.
       anonyme rendue exécutable (mprotect, ou mmap anonyme exécutable) est gardée non exécutable ; sa première
       exécution arrête le programme, les droits rendus. Sonde : arrêt sur `mov eax, 0x2a` écrit en mémoire, le
       programme finit ensuite normalement (42).
-- [ ] **Autres compresseurs** : signature UPX modifiée dans un PE ; programmes 32 bits (mmap2).
+- [x] **Programmes 32 bits** : UPX 32 bits (statique) décompressé jusqu'à `_start` ; zone anonyme exécutable
+      créée par `mmap2` gardée comme en 64 bits (sonde 32 bits : arrêt sur `mov eax, 0x2a` ; avant, le programme
+      allait jusqu'au bout).
+- [ ] **Autres compresseurs** : signature UPX modifiée dans un PE.
 
 ### 3. Trace d'exécution (dollytest05, dollytest06)
 

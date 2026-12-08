@@ -2389,7 +2389,9 @@ void DebugSession::Impl::fixSyscallExit(pid_t tid, bool i386)
         const uint64_t m = 0xFFFFFFFFull;
         const int32_t v = static_cast<int32_t>(r.rax);
         user_regs_struct x = r;
-        x.orig_rax = static_cast<unsigned long long>(syscallI386ToX64(static_cast<int32_t>(r.orig_rax)));
+        // mmap2 (192) : mêmes arguments que mmap en 64 bits, le décalage compté en pages (sans effet ici).
+        const int32_t nr32 = static_cast<int32_t>(r.orig_rax);
+        x.orig_rax = static_cast<unsigned long long>(nr32 == 192 ? SYS_mmap : syscallI386ToX64(nr32));
         x.rdi = r.rbx & m, x.rsi = r.rcx & m, x.rdx = r.rdx & m, x.r10 = r.rsi & m, x.r8 = r.rdi & m, x.r9 = r.rbp & m;
         x.rax = v < 0 && v >= -4095 ? static_cast<unsigned long long>(static_cast<int64_t>(v)) : static_cast<uint32_t>(v);
         r = x;
