@@ -125,6 +125,10 @@ public:
     // lancement d'un programme.
     bool hideTime() const;
     void setHideTime(bool on);
+    // Points d'arrêt d'exécution posés par F5 / clic : registres de débogage plutôt que int3 (le code n'est pas
+    // modifié : un programme qui vérifie son code ne les voit pas). Au-delà de 4, int3 de nouveau.
+    bool hardwareBreakpointsByDefault() const;
+    void setHardwareBreakpointsByDefault(bool on);
     // Appels système surveillés (DebugSession::setSyscallCatches) ; enregistrés dans les préférences et
     // annoncés au journal quand ils s'appliquent à une nouvelle session de débogage.
     const std::vector<cm::SyscallCatch>& syscallCatches() const { return syscallCatches_; }

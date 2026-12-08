@@ -326,6 +326,15 @@ bool Workspace::toggleBreakpoint(uint64_t address)
         emit breakpointsChanged();
         return true;
     }
+    if (hardwareBreakpointsByDefault()) {
+        std::string err;
+        if (debugger_->addBreakpoint(address, WatchKind::Execute, 1, true, &err)) {
+            emit breakpointsChanged();
+            return true;
+        }
+        log(tr("Point d'arrêt matériel impossible en %1 (%2) : int3 à la place.")
+                .arg(QString::fromStdString(hexAddress(address)), QString::fromStdString(err)));
+    }
     return addBreakpoint(address, WatchKind::Execute, 1, false);
 }
 
@@ -487,6 +496,13 @@ void Workspace::setSignalPolicy(uint32_t code, SignalPolicy policy)
     applySignalPolicies();
     if (debugger_) debugger_->setSignalPolicy(code, policy); // code hors de la liste connue compris
 }
+
+bool Workspace::hardwareBreakpointsByDefault() const
+{
+    return QSettings().value(QStringLiteral("debugger/hardwareBreakpoints"), false).toBool();
+}
+
+void Workspace::setHardwareBreakpointsByDefault(bool on) { QSettings().setValue(QStringLiteral("debugger/hardwareBreakpoints"), on); }
 
 bool Workspace::stealth() const { return QSettings().value(QStringLiteral("debugger/stealth"), false).toBool(); }
 

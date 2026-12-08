@@ -1611,3 +1611,6 @@
 {"En %1 — double-clic : afficher en mémoire", "At %1 — double-click: show in memory"},
 {"Thread %1 : %n variable(s)", "Thread %1: %n variable(s)"},
 {" — arguments en bleu, valeurs changées depuis l'arrêt précédent en rouge.", " — arguments in blue, values changed since the previous stop in red."},
+{"Point d'arrêt matériel impossible en %1 (%2) : int3 à la place.", "Hardware breakpoint impossible at %1 (%2): int3 instead."},
+{"Points d'arrêt matériels par défaut", "Hardware breakpoints by default"},
+{"F5 et le clic dans la marge posent un point d'arrêt matériel (registres de débogage) au lieu d'un int3 : le code n'est pas modifié, un programme qui vérifie son code ne le voit pas. Quatre au plus, int3 ensuite.", "F5 and a click in the margin set a hardware breakpoint (debug registers) instead of an int3: the code is not modified, so a program that checks its own code does not see it. Four at most, then int3."},

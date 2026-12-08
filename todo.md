@@ -259,8 +259,10 @@ suit. Classé par ordre d'utilité.
       `mov r9d, 0x811c9dc5` et `imul r9d, r9d, 0x1000193` (FNV-1a), rien d'autre.
 - [ ] **Tables de données** : repérer les tableaux d'octets ou de pointeurs (`PROG`, `K`, `EXP`) et proposer de
       les ouvrir avec un modèle dans l'éditeur hexa.
-- [ ] **Programmes qui vérifient leur code** : points d'arrêt matériels par défaut en option, et signalement
-      des lectures du programme dans son propre code (recherche de `0xCC`, sommes de contrôle).
+- [x] **Points d'arrêt matériels par défaut** (menu Débogueur, réglage enregistré) : F5 et le clic posent un
+      point d'arrêt matériel, le code n'est pas modifié ; au-delà de quatre, int3 avec une ligne au journal.
+- [ ] **Programmes qui vérifient leur code** : signalement des lectures du programme dans son propre code
+      (recherche de `0xCC`, sommes de contrôle).
 - [ ] **Exécution symbolique ou émulation** (Unicorn, Triton) pour les MBA et prédicats opaques de dollytest06 :
       gros chantier, à évaluer en dernier.
 

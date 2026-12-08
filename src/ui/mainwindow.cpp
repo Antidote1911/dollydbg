@@ -310,6 +310,13 @@ void MainWindow::createActions()
                               "de ses horloges (clock_gettime, rdtsc). Ses appels à l'horloge sont plus lents."));
     hideTime->setToolTip(hideTime->statusTip());
     connect(hideTime, &QAction::toggled, this, [this](bool on) { ws_->setHideTime(on); });
+    auto* hwBp = dbgMenu->addAction(tr("Points d'arrêt matériels par défaut"));
+    hwBp->setCheckable(true);
+    hwBp->setChecked(ws_->hardwareBreakpointsByDefault());
+    hwBp->setStatusTip(tr("F5 et le clic dans la marge posent un point d'arrêt matériel (registres de débogage) au lieu d'un int3 : "
+                          "le code n'est pas modifié, un programme qui vérifie son code ne le voit pas. Quatre au plus, int3 ensuite."));
+    hwBp->setToolTip(hwBp->statusTip());
+    connect(hwBp, &QAction::toggled, this, [this](bool on) { ws_->setHardwareBreakpointsByDefault(on); });
     auto* sysAct = dbgMenu->addAction(tr("Appels système…"));
     sysAct->setStatusTip(tr("Arrêter le programme ou écrire au journal quand il fait certains appels système (open, ptrace, mprotect…)."));
     sysAct->setToolTip(sysAct->statusTip());
