@@ -1429,7 +1429,20 @@ std::vector<SyscallCatch> DebugSession::syscallCatches() const
 
 bool DebugSession::stealth() const { return d->stealth; }
 
-void DebugSession::setHideTime(bool on) { d->hideTime = on; }
+void DebugSession::setHideTime(bool on)
+{
+    d->hideTime = on;
+#ifndef _WIN32
+    // Activé pendant une session (programme 64 bits arrêté) : effet immédiat, par le vDSO comme après attachement.
+    if (on && d->isAttached && !d->timeActive)
+        d->post([this] {
+            if (d->isStopped && d->is64 && !d->timeActive && d->vdsoPatches.empty() && d->peWatch.empty()) {
+                d->startTimeControlAttached();
+                if (d->timeActive) d->hideBegin(); // arrêté maintenant : ce temps-là est déjà caché
+            }
+        });
+#endif
+}
 bool DebugSession::hideTime() const { return d->hideTime; }
 bool DebugSession::timeHidden() const { return d->timeActive; }
 
