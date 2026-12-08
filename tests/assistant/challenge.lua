@@ -7,7 +7,8 @@
 --   MODEL    modèle (facultatif)
 -- Écrit « RESULT PASS » ou « RESULT FAIL », puis la réponse.
 local mode, asked = os.getenv("MODE") or "crash", false
-if os.getenv("MODEL") then ai.model(os.getenv("MODEL")) end
+local model = os.getenv("MODEL")
+if model and model ~= "" then ai.model(model) end -- vide : modèle des préférences
 
 local function check(answer)
   local text = answer:lower()

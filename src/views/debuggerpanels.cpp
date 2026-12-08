@@ -602,6 +602,7 @@ public:
 
     // Lignes affichées : celles de 'slice' (vide : toutes) qui passent le filtre. Mots du filtre, tous exigés :
     //   reg:rax          le registre change            mem  mem:r  mem:w  mem:ADRESSE   accès mémoire
+    //   mem:code         lecture du code exécutable (programme qui vérifie son code : recherche d'int3, somme)
     //   addr:A  addr:A-B adresse de l'instruction      type:call|jmp|jcc|ret|<mnémonique>
     //   tout autre mot   texte cherché dans l'adresse, l'instruction, les registres modifiés ou la mémoire
     void setFilter(const QString& filter, const std::vector<bool>& slice)
@@ -611,7 +612,13 @@ public:
             QString text;
             uint64_t CpuRegisters::*field = nullptr;
             uint64_t lo = 0, hi = 0;
-            int mem = 0; // 0 : tout accès, 1 : lecture, 2 : écriture, 3 : adresse lo
+            int mem = 0; // 0 : tout accès, 1 : lecture, 2 : écriture, 3 : adresse lo, 4 : lecture du code
+        };
+        std::vector<std::pair<uint64_t, uint64_t>> code; // zones exécutables, lues si mem:code est demandé
+        auto inCode = [&](uint64_t a) {
+            for (const auto& [lo, hi] : code)
+                if (a >= lo && a < hi) return true;
+            return false;
         };
         std::vector<Test> tests;
         for (const QString& word : filter.split(QLatin1Char(' '), Qt::SkipEmptyParts)) {
@@ -630,7 +637,12 @@ public:
                 if (arg.isEmpty()) t.mem = 0;
                 else if (arg == QLatin1String("r")) t.mem = 1;
                 else if (arg == QLatin1String("w")) t.mem = 2;
-                else {
+                else if (arg == QLatin1String("code")) {
+                    t.mem = 4;
+                    if (code.empty())
+                        for (const auto& r : proc_.regions())
+                            if (r.executable) code.emplace_back(r.base, r.base + r.size);
+                } else {
                     t.lo = arg.toULongLong(&ok, 16);
                     t.mem = 3;
                     if (!ok) t.kind = Test::Text;
@@ -659,6 +671,8 @@ public:
                                             (t.mem == 3 && t.lo >= e.memAddress && t.lo < e.memAddress + e.memSize));
                     ok = ok || (e.mem2Size != 0 && ((t.mem == 1 && !e.mem2Write) || (t.mem == 2 && e.mem2Write) ||
                                                     (t.mem == 3 && t.lo >= e.mem2Address && t.lo < e.mem2Address + e.mem2Size)));
+                    if (t.mem == 4)
+                        ok = (e.memSize && !e.memWrite && inCode(e.memAddress)) || (e.mem2Size && !e.mem2Write && inCode(e.mem2Address));
                     break;
                 case Test::Addr: ok = e.address >= t.lo && e.address <= t.hi; break;
                 case Test::Type: {
@@ -717,6 +731,7 @@ TraceDialog::TraceDialog(Process& proc, SymbolTable* symbols, std::vector<TraceE
     filter->setToolTip(tr("Mots séparés par des espaces, tous exigés :\n"
                           "reg:rax — l'instruction modifie ce registre\n"
                           "mem, mem:r, mem:w, mem:ADRESSE — accès mémoire, en lecture, en écriture, à cette adresse\n"
+                          "mem:code — lecture du code exécutable (programme qui vérifie son code)\n"
                           "addr:A ou addr:A-B — adresse de l'instruction (hexadécimal)\n"
                           "type:call, type:jmp, type:jcc, type:ret, type:xor… — type ou début du mnémonique\n"
                           "tout autre mot — texte cherché dans l'adresse, l'instruction, les registres ou la mémoire"));

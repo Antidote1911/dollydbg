@@ -894,6 +894,13 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
             };
             std::map<uint64_t, Written> written;
             int reads = 0, writes = 0, stackWrites = 0;
+            // Lectures du code exécutable : programme qui vérifie son code (recherche d'int3, somme de contrôle).
+            std::vector<std::pair<uint64_t, uint64_t>> code;
+            for (const auto& r : regions.empty() ? (regions = proc.regions()) : regions)
+                if (r.executable) code.emplace_back(r.base, r.end());
+            int codeReads = 0;
+            size_t firstCodeRead = 0;
+            uint64_t codeLo = ~0ull, codeHi = 0;
             for (size_t i = 0; i < log.size(); ++i) {
                 const TraceEntry& e = log[i];
                 auto [it, fresh] = byAddress.try_emplace(e.address, 0, i);
@@ -901,6 +908,12 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
                 auto access = [&](uint64_t address, uint8_t size, bool write, uint64_t after) {
                     if (!write) {
                         ++reads;
+                        for (const auto& [lo, hi] : code)
+                            if (address >= lo && address < hi) {
+                                if (!codeReads++) firstCodeRead = i;
+                                codeLo = std::min(codeLo, address);
+                                codeHi = std::max(codeHi, address + size);
+                            }
                         return;
                     }
                     ++writes;
@@ -940,6 +953,12 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
                 if (!count) out << QStringLiteral("  %1  %2  %3  (%4, first at #%5)").arg(it->second.first, 7).arg(hex(it->first), textOf(log[it->second.second]), where(it->first)).arg(it->second.second + 1);
                 return it->second.first;
             });
+            if (codeReads)
+                out << QStringLiteral("the program reads its own executable code %1 times (%2..%3, first at #%4): it may check its code for "
+                                      "breakpoints (0xCC) or compute a checksum; software breakpoints there would be seen")
+                           .arg(codeReads)
+                           .arg(hex(codeLo), hex(codeHi))
+                           .arg(firstCodeRead + 1);
             out << QStringLiteral("memory written outside the stack (%1 writes went to the stack): writes, address, size, first value written -> last value written, first line").arg(stackWrites);
             if (written.empty()) out << QStringLiteral("  none");
             top(written, 20, [&](auto it, bool count) {

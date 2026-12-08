@@ -266,8 +266,9 @@ suit. Classé par ordre d'utilité.
       les ouvrir avec un modèle dans l'éditeur hexa.
 - [x] **Points d'arrêt matériels par défaut** (menu Débogueur, réglage enregistré) : F5 et le clic posent un
       point d'arrêt matériel, le code n'est pas modifié ; au-delà de quatre, int3 avec une ligne au journal.
-- [ ] **Programmes qui vérifient leur code** : signalement des lectures du programme dans son propre code
-      (recherche de `0xCC`, sommes de contrôle).
+- [x] **Lectures du code dans la trace** : filtre `mem:code` de la fenêtre de trace ; `trace_summary` de
+      l'assistant signale un programme qui lit son propre code (recherche de `0xCC`, somme de contrôle).
+- [ ] **Programmes qui vérifient leur code**, suite : signalement sans trace (pendant l'exécution).
 - [ ] **Exécution symbolique ou émulation** (Unicorn, Triton) pour les MBA et prédicats opaques de dollytest06 :
       gros chantier, à évaluer en dernier.
 
