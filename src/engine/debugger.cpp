@@ -333,6 +333,7 @@ struct DebugSession::Impl {
 #endif
     std::string tempMessage;  // message du prochain arrêt sur point d'arrêt temporaire
     bool launching = false;   // launch() en cours : le processus reste arrêté au premier événement
+    LaunchOptions launchOptions; // arguments et entrée standard du programme lancé
     std::map<uint32_t, SignalPolicy> policies; // protégé par mtx
     SignalPolicy otherPolicy{false, true};
     SignalPolicy policyFor(uint32_t code) const
@@ -1004,8 +1005,9 @@ bool DebugSession::attach(std::string* error)
     return d->start([this](std::string* err) { return d->platformAttach(err); }, error);
 }
 
-uint32_t DebugSession::launch(const std::string& path, const std::string& workingDir, std::string* error)
+uint32_t DebugSession::launch(const std::string& path, const std::string& workingDir, std::string* error, const LaunchOptions& options)
 {
+    d->launchOptions = options;
     if (attached()) detach();
     if (d->worker.joinable()) d->worker.join();
     d->pid = 0;
@@ -2421,25 +2423,33 @@ bool DebugSession::Impl::platformLaunch(const std::string& path, const std::stri
         exePath = abs;
         std::free(abs);
     }
+    // Ligne de commande et entrée standard préparées avant fork (l'enfant n'alloue rien).
+    std::vector<char*> argv;
+    if (!wine.empty()) argv.push_back(const_cast<char*>(wine.c_str()));
+    argv.push_back(const_cast<char*>(exePath.c_str()));
+    for (const std::string& a : launchOptions.args) argv.push_back(const_cast<char*>(a.c_str()));
+    argv.push_back(nullptr);
+    int input = -1;
+    if (!launchOptions.stdinPath.empty() && (input = ::open(launchOptions.stdinPath.c_str(), O_RDONLY | O_CLOEXEC)) < 0) {
+        *error = T("Entrée standard illisible : ") + launchOptions.stdinPath + " (" + std::strerror(errno) + ")";
+        return false;
+    }
     // L'enfant s'arrête avant execve : on s'y attache (PTRACE_SEIZE), puis on le laisse exécuter le programme
     // jusqu'à l'événement EXEC, avant la première instruction de celui-ci.
     const pid_t c = ::fork();
     if (c < 0) {
         *error = std::string("fork : ") + std::strerror(errno);
+        if (input >= 0) ::close(input);
         return false;
     }
     if (c == 0) {
         if (!cwd.empty() && ::chdir(cwd.c_str()) != 0) ::_exit(126);
+        if (input >= 0 && ::dup2(input, 0) < 0) ::_exit(126); // dup2 retire O_CLOEXEC de la copie
         ::raise(SIGSTOP);
-        if (!wine.empty()) {
-            char* argv[] = {const_cast<char*>(wine.c_str()), const_cast<char*>(exePath.c_str()), nullptr};
-            ::execv(wine.c_str(), argv);
-        } else {
-            char* argv[] = {const_cast<char*>(exePath.c_str()), nullptr};
-            ::execv(exePath.c_str(), argv);
-        }
+        ::execv(argv[0], argv.data());
         ::_exit(127);
     }
+    if (input >= 0) ::close(input);
     int st = 0;
     if (::waitpid(c, &st, WUNTRACED) != c || !WIFSTOPPED(st)) {
         *error = T("Impossible de lancer le programme.");
@@ -3269,6 +3279,15 @@ bool DebugSession::Impl::platformLaunch(const std::string& path, const std::stri
     };
     std::wstring app = wide(path), dir = wide(cwd);
     std::wstring cmd = L"\"" + app + L"\"";
+    // Arguments : entre guillemets s'ils contiennent un espace (règles simples de CommandLineToArgvW).
+    for (const std::string& a : launchOptions.args) {
+        std::wstring w = wide(a);
+        cmd += w.empty() || w.find_first_of(L" \t\"") != std::wstring::npos ? L" \"" + w + L"\"" : L" " + w;
+    }
+    if (!launchOptions.stdinPath.empty()) {
+        *error = T("Entrée standard depuis un fichier : pas encore prise en charge sous Windows.");
+        return false;
+    }
     STARTUPINFOW si{};
     si.cb = sizeof si;
     PROCESS_INFORMATION pi{};

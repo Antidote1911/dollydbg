@@ -129,11 +129,24 @@ int l_regions(lua_State* L)
     return 1;
 }
 
-// launch(chemin) : lance un programme sous le débogueur ; il s'arrête à son point d'entrée (voir dbg.onStop).
+// Le programme lancé s'arrête à son point d'entrée (voir dbg.onStop).
+// launch(chemin[, {arg1, arg2…, stdin = "fichier"}]) → PID : lance le programme sous le débogueur.
 int l_launch(lua_State* L)
 {
     QString err;
-    if (!ws(L).launch(QString::fromUtf8(luaL_checkstring(L, 1)), &err)) return luaL_error(L, "%s", err.toUtf8().constData());
+    LaunchOptions options;
+    if (lua_istable(L, 2)) {
+        const lua_Integer n = luaL_len(L, 2);
+        for (lua_Integer i = 1; i <= n; ++i) {
+            lua_geti(L, 2, i);
+            options.args.push_back(luaL_tolstring(L, -1, nullptr));
+            lua_pop(L, 2); // valeur et sa conversion
+        }
+        lua_getfield(L, 2, "stdin");
+        if (lua_isstring(L, -1)) options.stdinPath = lua_tostring(L, -1);
+        lua_pop(L, 1);
+    }
+    if (!ws(L).launch(QString::fromUtf8(luaL_checkstring(L, 1)), &err, options)) return luaL_error(L, "%s", err.toUtf8().constData());
     lua_pushinteger(L, lua_Integer(ws(L).process().pid()));
     return 1;
 }
@@ -923,6 +936,7 @@ int l_help(lua_State* L)
         "            a : entier ou expression « module+décalage », « [pgame]+18C », symbole",
         "Processus   process() → {pid, name, is64}, modules() → {{name, path, base, size}…}",
         "            regions() → {{base, size, read, write, exec, image, shared, file}…}, launch(chemin) → pid, dbg.kill()",
+        "            launch(chemin, {arg1, arg2…, stdin = \"fichier\"}) : avec des arguments et une entrée standard",
         "            dumpModule(a, chemin) → taille : image mémoire du module en fichier ELF (Linux)",
         "Table       tableEntries(), setActive(e[, on]), getValue(e), setValue(e, v), addValue(desc, adr[, type])",
         "            e : numéro de ligne ou description exacte",

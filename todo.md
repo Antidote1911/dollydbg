@@ -251,7 +251,9 @@ suit. Classé par ordre d'utilité.
       rien n'y est écrit (journal, disposition) ; sessions ni restaurées ni enregistrées (points d'arrêt).
 - [x] **`dbg.signal(nom | code[, {stop, pass}])`** : politique des signaux en Lua (`"segv"`, `"SIGUSR1"`, 11),
       enregistrée comme celle du dialogue ; `dbg.signal()` les liste.
-- [ ] **Lua, suite** : saisie dans le programme lancé (arguments, entrée standard).
+- [x] **Arguments et entrée standard** du programme lancé : Fichier › Lancer avec des arguments… (Ctrl+Maj+L,
+      valeurs mémorisées), `launch(chemin, {arg1, …, stdin = "fichier"})` en Lua. Entrée standard depuis un
+      fichier : Linux seulement.
 
 ### 5. Analyse, moins prioritaire
 

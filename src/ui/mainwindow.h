@@ -67,6 +67,7 @@ private:
 
     void chooseProcess();
     void launchProgram();
+    void launchWithArguments(); // programme, arguments, entrée standard
     void toggleAttach();
     void startTrace();
     QAction* unpackedAct_ = nullptr; // « Exécuter jusqu'au programme décompressé » (Linux)

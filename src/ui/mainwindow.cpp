@@ -42,6 +42,7 @@
 #include <QDesktopServices>
 #include <QDir>
 #include <QFileDialog>
+#include <QFormLayout>
 #include <QFileInfo>
 #include <QFile>
 #include <QHBoxLayout>
@@ -52,6 +53,8 @@
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QPointer>
+#include <QProcess>
+#include <QPushButton>
 #include <QSet>
 #include <QSettings>
 #include <QSplitter>
@@ -222,6 +225,7 @@ void MainWindow::createActions()
     auto* fileMenu = menuBar()->addMenu(tr("&Fichier"));
     openAct_ = fileMenu->addAction(theme::icon("process"), tr("Ouvrir un processus…"), QKeySequence(tr("Ctrl+O")), this, &MainWindow::chooseProcess);
     launchAct_ = fileMenu->addAction(theme::icon("launch"), tr("Lancer un programme…"), QKeySequence(tr("Ctrl+L")), this, &MainWindow::launchProgram);
+    fileMenu->addAction(tr("Lancer avec des arguments…"), QKeySequence(tr("Ctrl+Shift+L")), this, &MainWindow::launchWithArguments);
     launchAct_->setToolTip(tr("Démarre un programme sous le débogueur, arrêté à son point d'entrée."));
     closeAct_ = fileMenu->addAction(theme::icon("close"), tr("Fermer le processus"), this, [this] { ws_->closeProcess(); });
     fileMenu->addSeparator();
@@ -1076,6 +1080,56 @@ void MainWindow::launchProgram()
     QSettings().setValue("lastLaunchDir", QFileInfo(path).absolutePath());
     QString err;
     if (!ws_->launch(path, &err)) QMessageBox::warning(this, tr("Lancer un programme"), err);
+}
+
+void MainWindow::launchWithArguments()
+{
+    QSettings s;
+    QDialog dlg(this);
+    dlg.setWindowTitle(tr("Lancer avec des arguments"));
+    auto* form = new QFormLayout(&dlg);
+    auto field = [&](const QString& value, bool browse, const QString& title) {
+        auto* row = new QWidget;
+        auto* h = new QHBoxLayout(row);
+        h->setContentsMargins(0, 0, 0, 0);
+        auto* edit = new QLineEdit(value);
+        edit->setMinimumWidth(420);
+        h->addWidget(edit, 1);
+        if (browse) {
+            auto* b = new QPushButton(tr("Parcourir…"));
+            h->addWidget(b);
+            connect(b, &QPushButton::clicked, &dlg, [&dlg, edit, title] {
+                const QString f = QFileDialog::getOpenFileName(&dlg, title, QFileInfo(edit->text()).absolutePath());
+                if (!f.isEmpty()) edit->setText(f);
+            });
+        }
+        return std::pair{row, edit};
+    };
+    auto [progRow, prog] = field(s.value("launch/program").toString(), true, tr("Programme à lancer"));
+    auto [argsRow, args] = field(s.value("launch/arguments").toString(), false, {});
+    auto [inRow, input] = field(s.value("launch/stdin").toString(), true, tr("Fichier lu comme entrée standard"));
+    args->setPlaceholderText(tr("ex. : --niveau 3 \"nom avec espaces\""));
+    input->setPlaceholderText(tr("facultatif : fichier lu par le programme sur son entrée standard"));
+    form->addRow(tr("Programme :"), progRow);
+    form->addRow(tr("Arguments :"), argsRow);
+    form->addRow(tr("Entrée standard :"), inRow);
+    prog->setAccessibleName(tr("Programme"));
+    args->setAccessibleName(tr("Arguments"));
+    input->setAccessibleName(tr("Entrée standard"));
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+    buttons->button(QDialogButtonBox::Ok)->setText(tr("Lancer"));
+    form->addRow(buttons);
+    connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    if (dlg.exec() != QDialog::Accepted || prog->text().trimmed().isEmpty()) return;
+    s.setValue("launch/program", prog->text().trimmed());
+    s.setValue("launch/arguments", args->text());
+    s.setValue("launch/stdin", input->text().trimmed());
+    cm::LaunchOptions options;
+    for (const QString& a : QProcess::splitCommand(args->text())) options.args.push_back(a.toStdString());
+    options.stdinPath = input->text().trimmed().toStdString();
+    QString err;
+    if (!ws_->launch(prog->text().trimmed(), &err, options)) QMessageBox::warning(this, tr("Lancer un programme"), err);
 }
 
 void MainWindow::toggleAttach()

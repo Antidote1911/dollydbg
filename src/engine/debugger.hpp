@@ -85,6 +85,12 @@ struct SignalInfo {
     SignalPolicy defaults;
 };
 
+// Lancement d'un programme : arguments (sans le nom du programme) et fichier lu comme entrée standard (Linux).
+struct LaunchOptions {
+    std::vector<std::string> args;
+    std::string stdinPath; // vide : entrée standard de DollyDbg
+};
+
 // Arrêt sur appel système (Linux x86-64), équivalent de « catch syscall ».
 struct SyscallCatch {
     long nr = -1;     // numéro de l'appel (cm::syscallNumber) ; -1 : tous les appels
@@ -145,7 +151,7 @@ public:
     // Démarre 'path' sous le débogueur et le garde arrêté avant sa première instruction (Linux : juste après
     // l'execve ; Windows : point d'arrêt initial du chargeur). Renvoie son PID, 0 en cas d'échec.
     // Ouvrir ensuite ce PID dans 'proc', puis appeler runToEntry().
-    uint32_t launch(const std::string& path, const std::string& workingDir, std::string* error);
+    uint32_t launch(const std::string& path, const std::string& workingDir, std::string* error, const LaunchOptions& options = {});
     // Après launch() : continue jusqu'au point d'entrée de l'exécutable et s'y arrête.
     void runToEntry();
     // Retire les points d'arrêt, efface les registres de débogage et relâche le processus.

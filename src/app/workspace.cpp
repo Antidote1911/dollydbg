@@ -180,12 +180,12 @@ bool Workspace::openProcess(uint32_t pid, bool debug, QString* error)
     return true;
 }
 
-bool Workspace::launch(const QString& path, QString* error)
+bool Workspace::launch(const QString& path, QString* error, const LaunchOptions& options)
 {
     closeProcess();
     std::string err;
     const uint32_t pid = debugger()->launch(QDir::toNativeSeparators(path).toStdString(),
-                                            QFileInfo(path).absolutePath().toStdString(), &err);
+                                            QFileInfo(path).absolutePath().toStdString(), &err, options);
     if (!pid) {
         if (error) *error = QString::fromStdString(err);
         return false;

@@ -60,7 +60,7 @@ public:
     // Ouvre un processus (sans l'arrêter) ; 'debug' : y attache aussi le débogueur.
     bool openProcess(uint32_t pid, bool debug, QString* error);
     // Démarre un programme sous le débogueur, arrêté à son point d'entrée.
-    bool launch(const QString& path, QString* error);
+    bool launch(const QString& path, QString* error, const cm::LaunchOptions& options = {});
     bool attach(QString* error);
     void detach();
     void closeProcess(const QString& reason = {});
