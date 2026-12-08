@@ -1209,6 +1209,13 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
     // vérifié par morceaux). Lecture seule : rien n'est modifié, seul le changement d'octets est décrit.
     if (name == QLatin1String("find_verdict")) {
         if (analyses.isEmpty()) return QStringLiteral("error: no module has been analyzed yet (the analysis may still be running; try again)");
+        // Même écriture que les autres outils et que la vue CPU : adresse d'exécution, puis fonction+décalage.
+        auto at = [&](uint64_t a) { return QStringLiteral("%1 (%2)").arg(hex(a), where(a)); };
+        // Adresse d'un patch : la forme module+décalage en plus, la seule à désigner encore le bon octet après
+        // un relancement (ASLR).
+        auto toPatch = [&](uint64_t a) {
+            return QStringLiteral("%1 (%2; %3)").arg(hex(a), where(a), QString::fromStdString(proc.describeAddress(a)));
+        };
         auto words = [&](const char* key, std::initializer_list<const char*> fallback) {
             QStringList w;
             const QString hint = args.value(QLatin1String(key)).toString();
@@ -1350,7 +1357,7 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
                             if (winSites.contains(i.address)) here = true;
                             if (loseSites.contains(i.address)) there = true;
                             if (i.mnemonic.rfind("cmov", 0) == 0)
-                                move = QStringLiteral("%1  %2").arg(QString::fromStdString(proc.describeAddress(i.address)), QString::fromStdString(i.text()));
+                                move = QStringLiteral("%1  %2").arg(toPatch(i.address), QString::fromStdString(i.text()));
                         }
                         if (here && there && !move.isEmpty() && noBranch.size() < 6) noBranch << move;
                     }
@@ -1382,7 +1389,7 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
                             } else if (it->imm) {
                                 if (auto t = immediateAscii(*it)) note = QStringLiteral("  (ASCII \"%1\")").arg(QString::fromStdString(*t));
                             }
-                            decided = QStringLiteral("%1  %2%3").arg(hex(it->address), QString::fromStdString(it->text()), note);
+                            decided = QStringLiteral("%1  %2%3").arg(at(it->address), QString::fromStdString(it->text()), note);
                             // « call check » puis « test eax, eax » : c'est la valeur rendue par cette fonction qui
                             // décide, et le vrai contrôle est à l'intérieur (un test par caractère, par exemple).
                             for (auto c = it; c != b.instructions.rend(); ++c)
@@ -1395,24 +1402,19 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
                         }
                     }
                     // Le changement d'octets qui fait toujours prendre le côté de la réussite.
-                    // Forme module+décalage : la seule à redonner à l'utilisateur, les adresses d'exécution
-                    // changeant à chaque lancement (ASLR).
-                    const QString stable = QString::fromStdString(proc.describeAddress(jcc.address));
                     const QString patch = jumpFails
                         ? QStringLiteral("replace the %1 bytes of the jump at %2 with NOP (90…), so it never jumps to the failure side")
-                              .arg(jcc.bytes.size()).arg(stable)
-                        : QStringLiteral("make the jump unconditional: at %1, replace the %2-byte %3 with a jmp to the same target, keeping the "
-                                         "SAME total length (2-byte jcc -> EB xx; 6-byte jcc -> E9 + 4 bytes + one 90)")
-                              .arg(stable).arg(jcc.bytes.size()).arg(QString::fromStdString(jcc.mnemonic));
-                    QString line = QStringLiteral("gate at %1 (runtime %2): %3   jumping goes to the %4 (jump target %5, fall-through %6)")
-                                       .arg(stable, hex(jcc.address), QString::fromStdString(jcc.text()),
+                              .arg(jcc.bytes.size()).arg(toPatch(jcc.address))
+                        : QStringLiteral("make the jump unconditional: at %1, replace the %2-byte %3 with a jmp to the same target")
+                              .arg(toPatch(jcc.address)).arg(jcc.bytes.size()).arg(QString::fromStdString(jcc.mnemonic));
+                    QString line = QStringLiteral("gate at %1: %2   jumping goes to the %3 (jump target %4, fall-through %5)")
+                                       .arg(at(jcc.address), QString::fromStdString(jcc.text()),
                                             jumpFails ? QStringLiteral("FAILURE side") : QStringLiteral("side that CONTINUES toward success (later gates may still fail)"),
-                                            hex(taken->to), hex(jcc.end()));
+                                            at(taken->to), at(jcc.end()));
                     if (!decided.isEmpty()) line += QStringLiteral("\n    decided by: ") + decided;
                     const QString location = sourceOf(jcc.address);
                     if (!location.isEmpty()) line += QStringLiteral("\n    source: ") + location;
                     line += QStringLiteral("\n    to always take the success side: ") + patch;
-                    line += QStringLiteral("\n    or invert the condition (je<->jne, jg<->jle, ja<->jbe…), same length, no NOP needed");
                     gates << line;
                     if (gates.size() >= 12) break;
                 }
@@ -1424,6 +1426,10 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
                                 gates.isEmpty() ? QStringLiteral("no jump decides the outcome")
                                                 : QStringLiteral("%1 gate(s) between the two outcomes").arg(gates.size()));
                 for (const QString& gate : std::as_const(gates)) out << QStringLiteral("  ") + gate;
+                if (!gates.isEmpty())
+                    out << QStringLiteral("  For any gate above you may instead invert the condition (je<->jne, jg<->jle, ja<->jbe…), which always "
+                                          "keeps the instruction length. When replacing a jcc with a jmp, keep the same total length: a 2-byte jcc "
+                                          "becomes EB xx, a 6-byte jcc becomes E9 + 4 bytes + one 90.");
                 if (!noBranch.isEmpty()) {
                     out << QStringLiteral("  The outcome is chosen WITHOUT any jump: both messages are loaded, then a conditional move keeps one. "
                                           "Do not look for a jump to patch here.");
@@ -1431,9 +1437,10 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
                     out << QStringLiteral("    To always win: invert that move's condition (cmovne <-> cmove, cmovg <-> cmovle…), same length, "
                                           "or use the patch described below.");
                 }
-                out << QStringLiteral("  Give the user the module+offset form of each address, not the runtime one: the program is relocated at "
-                                      "every launch (ASLR), and only module+offset still points at the right byte after a restart. A patch applied "
-                                      "in DollyDbg is kept in the session and reapplied at the next launch.");
+                out << QStringLiteral("  Every address above is written: runtime address (function+offset), exactly as the CPU view and the other tools "
+                                      "show it — quote it that way so the user finds the line. A patch address has a third form, module+offset: that "
+                                      "is the one to note down, as it still points at the right byte after a restart (the program is relocated at "
+                                      "every launch). A patch applied in DollyDbg is kept in the session and reapplied at the next launch.");
                 if (gates.size() > 1)
                     out << QStringLiteral("  Every gate above must take the success side to win: patching only one is not enough. "
                                           "The check is done in several steps (one per character or per part); disassemble %1 to see what each step compares.")
@@ -1470,7 +1477,7 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
                 const int64_t moved = int64_t(winAt) - int64_t(ins->end());
                 if (moved < -2147483648LL || moved > 2147483647LL) continue;
                 lines << QStringLiteral("  %1  %2  ->  %3 [rip + 0x%4]: the %5 displacement bytes at offset %6 of the instruction become 0x%4")
-                             .arg(QString::fromStdString(proc.describeAddress(a)), QString::fromStdString(ins->text()),
+                             .arg(toPatch(a), QString::fromStdString(ins->text()),
                                   QString::fromStdString(ins->mnemonic), QString::number(uint32_t(moved), 16).toUpper())
                              .arg(ins->dispSize).arg(ins->dispOffset);
             }
