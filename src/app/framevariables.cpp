@@ -66,6 +66,27 @@ std::vector<FrameVariableValues> readFrameVariables(Process& proc, SourceLines* 
         }
         return std::nullopt;
     };
+    // Structure : « {x = 3, y = 4.5, name = 0x… "abc", inner = {…}} », tableaux courts de valeurs simples compris.
+    auto structValue = [&](const SourceVariable& v, uint64_t at) {
+        QStringList parts;
+        for (const auto& f : v.fields) {
+            SourceVariable fv;
+            fv.kind = f.kind, fv.size = f.size, fv.count = f.count;
+            const uint64_t a = at + f.offset;
+            QString value;
+            if (f.count && f.kind != SourceVariable::Kind::Other && f.size <= 8) {
+                QStringList items;
+                for (uint32_t i = 0; i < std::min<uint32_t>(f.count, 8); ++i) items << scalar(fv, a + uint64_t(i) * f.size).value_or(QStringLiteral("?"));
+                value = QStringLiteral("{%1%2}").arg(items.join(QStringLiteral(", ")), f.count > 8 ? QStringLiteral(", …") : QString());
+            } else if (f.count) {
+                value = QStringLiteral("[%1]").arg(f.count);
+            } else {
+                value = scalar(fv, a).value_or(QStringLiteral("{…}"));
+            }
+            parts << QStringLiteral("%1 = %2").arg(QString::fromStdString(f.name), value);
+        }
+        return QStringLiteral("{%1}").arg(parts.join(QStringLiteral(", ")));
+    };
     for (size_t k = 0; k < frames.size() && static_cast<int>(out.size()) < maxFrames; ++k) {
         // Cadre appelant : l'instruction de l'appel, pour être dans la bonne portée.
         const uint64_t pc = k ? frames[k].address - 1 : frames[k].address;
@@ -87,8 +108,10 @@ std::vector<FrameVariableValues> readFrameVariables(Process& proc, SourceLines* 
                 if (auto r = regValue(v.reg)) {
                     const uint64_t r64 = *r;
                     val.state = VariableValue::State::Value;
-                    if (v.kind == SourceVariable::Kind::Pointer || v.kind == SourceVariable::Kind::CharPointer)
+                    if (v.kind == SourceVariable::Kind::Pointer || v.kind == SourceVariable::Kind::CharPointer) {
                         val.value = r64 ? QStringLiteral("0x%1").arg(r64, 0, 16) : QStringLiteral("NULL");
+                        if (r64 && !v.fields.empty()) val.value += QStringLiteral(" \u2192 ") + structValue(v, r64);
+                    }
                     else {
                         const int shift = 64 - 8 * int(std::clamp<uint32_t>(v.size, 1, 8));
                         val.value = v.kind == SourceVariable::Kind::Signed ? QString::number(static_cast<int64_t>(r64 << shift) >> shift)
@@ -109,6 +132,12 @@ std::vector<FrameVariableValues> readFrameVariables(Process& proc, SourceLines* 
                 } else if (auto s = scalar(v, at)) {
                     val.state = VariableValue::State::Value;
                     val.value = *s;
+                    uint64_t target = 0;
+                    if (v.kind == SourceVariable::Kind::Pointer && !v.fields.empty() && proc.read(at, &target, 8) == 8 && target)
+                        val.value += QStringLiteral(" \u2192 ") + structValue(v, target);
+                } else if (!v.fields.empty()) {
+                    val.state = VariableValue::State::Value;
+                    val.value = structValue(v, at);
                 } else {
                     val.state = VariableValue::State::Opaque;
                 }

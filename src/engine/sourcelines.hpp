@@ -36,6 +36,15 @@ struct SourceVariable {
     int64_t offset = 0;     // FrameBase : décalage depuis la base du cadre
     int reg = -1;           // Register : numéro DWARF (0 rax, 1 rdx, 2 rcx, 3 rbx, 4 rsi, 5 rdi, 6 rbp, 7 rsp, 8-15 r8-r15)
     uint64_t address = 0;   // Static : adresse dans le processus
+    // Structure ou union : ses membres (un niveau ; un membre structure a le genre Other et ses propres membres
+    // non relevés). Les champs de bits sont omis.
+    struct Field {
+        std::string name, type;
+        uint32_t offset = 0;
+        Kind kind = Kind::Other;
+        uint32_t size = 0, count = 0;
+    };
+    std::vector<Field> fields;
 };
 
 struct FrameVariables {

@@ -165,7 +165,8 @@ Dwarf_Die* coreType(Dwarf_Die* die, Dwarf_Die* out)
     return nullptr;
 }
 
-// Genre, taille (d'un élément) et nombre d'éléments d'une valeur de ce type.
+// Genre, taille (d'un élément) et nombre d'éléments d'une valeur de ce type ; membres d'une structure.
+thread_local int fieldsDepth = 0; // membres relevés sur un seul niveau
 void describeType(Dwarf_Die* type, SourceVariable& v)
 {
     Dwarf_Die core;
@@ -201,6 +202,15 @@ void describeType(Dwarf_Die* type, SourceVariable& v)
             if (dwarf_attr_integrate(&pc, DW_AT_encoding, &e)) dwarf_formudata(&e, &enc);
             if (enc == DW_ATE_signed_char || enc == DW_ATE_unsigned_char) v.kind = SourceVariable::Kind::CharPointer;
         }
+        // Pointeur vers une structure : ses membres, pour montrer la structure pointée.
+        if (fieldsDepth == 0 && dwarf_attr_integrate(&core, DW_AT_type, &a) && dwarf_formref_die(&a, &pointee) && coreType(&pointee, &pc)) {
+            const int tag = dwarf_tag(&pc);
+            if (tag == DW_TAG_structure_type || tag == DW_TAG_class_type || tag == DW_TAG_union_type) {
+                SourceVariable target;
+                describeType(&pc, target);
+                v.fields = std::move(target.fields);
+            }
+        }
         break;
     }
     case DW_TAG_array_type: {
@@ -220,6 +230,26 @@ void describeType(Dwarf_Die* type, SourceVariable& v)
     default: {
         Dwarf_Word size = 0;
         if (dwarf_aggregate_size(&core, &size) == 0) v.size = uint32_t(size);
+        const int tag = dwarf_tag(&core);
+        if (fieldsDepth == 0 && (tag == DW_TAG_structure_type || tag == DW_TAG_class_type || tag == DW_TAG_union_type)) {
+            Dwarf_Die child;
+            if (dwarf_child(&core, &child) == 0)
+                do {
+                    if (dwarf_tag(&child) != DW_TAG_member || v.fields.size() >= 64) continue;
+                    if (dwarf_hasattr_integrate(&child, DW_AT_bit_size)) continue;
+                    const char* name = dwarf_diename(&child);
+                    Dwarf_Word offset = 0;
+                    Dwarf_Attribute m;
+                    if (dwarf_attr_integrate(&child, DW_AT_data_member_location, &m) && dwarf_formudata(&m, &offset) != 0) continue;
+                    Dwarf_Die ft;
+                    if (!dwarf_attr_integrate(&child, DW_AT_type, &m) || !dwarf_formref_die(&m, &ft)) continue;
+                    SourceVariable f;
+                    ++fieldsDepth;
+                    describeType(&ft, f);
+                    --fieldsDepth;
+                    v.fields.push_back({name ? name : "", typeName(&ft), static_cast<uint32_t>(offset), f.kind, f.size, f.count});
+                } while (dwarf_siblingof(&child, &child) == 0);
+        }
         break;
     }
     }
