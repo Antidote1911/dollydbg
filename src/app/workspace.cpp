@@ -457,6 +457,37 @@ void Workspace::applySignalPolicies()
     debugger_->setOtherSignalsPolicy({s.value("other/stop", false).toBool(), s.value("other/pass", true).toBool()});
 }
 
+SignalPolicy Workspace::signalPolicy(uint32_t code) const
+{
+    SignalPolicy p;
+    bool known = false;
+    for (const SignalInfo& i : DebugSession::knownSignals())
+        if (i.code == code) {
+            p = i.defaults;
+            known = true;
+        }
+    QSettings s;
+    s.beginGroup(QStringLiteral("signals"));
+    // Code hors de la liste : son propre réglage (dbg.signal) s'il en a un, sinon celui des autres signaux.
+    const QString key = known || s.contains(QString::number(code) + "/stop") ? QString::number(code) : QStringLiteral("other");
+    if (!known && key == QLatin1String("other")) p = {false, true};
+    p.stop = s.value(key + "/stop", p.stop).toBool();
+    p.pass = s.value(key + "/pass", p.pass).toBool();
+    return p;
+}
+
+void Workspace::setSignalPolicy(uint32_t code, SignalPolicy policy)
+{
+    QSettings s;
+    s.beginGroup(QStringLiteral("signals"));
+    const QString key = QString::number(code);
+    s.setValue(key + "/stop", policy.stop);
+    s.setValue(key + "/pass", policy.pass);
+    s.endGroup();
+    applySignalPolicies();
+    if (debugger_) debugger_->setSignalPolicy(code, policy); // code hors de la liste connue compris
+}
+
 bool Workspace::stealth() const { return QSettings().value(QStringLiteral("debugger/stealth"), false).toBool(); }
 
 void Workspace::setStealth(bool on)

@@ -24,6 +24,7 @@
 #include <QTimer>
 
 #include <algorithm>
+#include <cctype>
 #include <csignal>
 #include <cstdio>
 #include <set>
@@ -476,6 +477,69 @@ int l_dbgSyscallCatches(lua_State* L)
     }
     return 1;
 }
+// Table {name, code, stop, pass} d'un signal.
+void pushSignal(lua_State* L, uint32_t code, const SignalPolicy& p)
+{
+    // Nom court (SIGSEGV) ; signalName() y ajoute la description.
+    std::string name = DebugSession::signalName(code);
+    for (const SignalInfo& s : DebugSession::knownSignals())
+        if (s.code == code) name = s.name;
+    lua_createtable(L, 0, 4);
+    lua_pushstring(L, name.c_str());
+    lua_setfield(L, -2, "name");
+    lua_pushinteger(L, code);
+    lua_setfield(L, -2, "code");
+    lua_pushboolean(L, p.stop);
+    lua_setfield(L, -2, "stop");
+    lua_pushboolean(L, p.pass);
+    lua_setfield(L, -2, "pass");
+}
+// dbg.signal(nom | code[, {stop = bool, pass = bool}]) → {name, code, stop, pass} : s'arrêter sur un signal
+// (SIGSEGV, "segv", 11…) et le transmettre au programme ou non ; réglage enregistré comme celui du dialogue.
+// dbg.signal() → liste de tous les signaux connus.
+int l_dbgSignal(lua_State* L)
+{
+    Workspace& w = ws(L);
+    if (lua_isnoneornil(L, 1)) {
+        const auto& all = DebugSession::knownSignals();
+        lua_createtable(L, int(all.size()), 0);
+        int i = 1;
+        for (const SignalInfo& s : all) {
+            pushSignal(L, s.code, w.signalPolicy(s.code));
+            lua_rawseti(L, -2, i++);
+        }
+        return 1;
+    }
+    uint32_t code = 0;
+    bool found = false;
+    if (lua_type(L, 1) == LUA_TNUMBER) {
+        code = static_cast<uint32_t>(luaL_checkinteger(L, 1));
+        found = true;
+    } else {
+        std::string want = luaL_checkstring(L, 1);
+        for (char& c : want) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        for (const SignalInfo& s : DebugSession::knownSignals()) {
+            const std::string name = s.name;
+            if (name == want || name == "SIG" + want) {
+                code = s.code;
+                found = true;
+                break;
+            }
+        }
+        if (!found) return luaL_error(L, T("signal inconnu : %s"), lua_tostring(L, 1));
+    }
+    SignalPolicy p = w.signalPolicy(code);
+    if (lua_istable(L, 2)) {
+        lua_getfield(L, 2, "stop");
+        if (!lua_isnil(L, -1)) p.stop = lua_toboolean(L, -1);
+        lua_getfield(L, 2, "pass");
+        if (!lua_isnil(L, -1)) p.pass = lua_toboolean(L, -1);
+        lua_pop(L, 2);
+        w.setSignalPolicy(code, p);
+    }
+    pushSignal(L, code, p);
+    return 1;
+}
 // dbg.runToUnpacked() : reprend jusqu'au point d'entrée du programme décompressé en mémoire (UPX…).
 int l_dbgRunToUnpacked(lua_State* L) { attachedDebugger(L).runToUnpacked(); return 0; }
 int l_dbgDetach(lua_State* L)
@@ -871,6 +935,7 @@ int l_help(lua_State* L)
         "            dbg.runToUnpacked() : jusqu'au point d'entrée du programme décompressé en mémoire (UPX…)",
         "            dbg.catchSyscall(nom | numéro | \"*\"[, arrêter]), dbg.uncatchSyscall([nom]), dbg.syscallCatches()",
         "            dbg.onSyscall(function(appel, regs) … return true pour continuer end) ; appel : {name, nr, exit, text, thread}",
+        "            dbg.signal(nom | code[, {stop, pass}]) → {name, code, stop, pass} ; dbg.signal() → tous les signaux",
         "Analyse     functions([a]), xrefs(a), fieldUses(décalage[, a]), constants([a]) → {{address, name, data}…}",
         "Assistant   ai.ask(question, function(réponse, erreur) … end) : question au modèle local (Ollama)",
         "            ai.tool(nom[, {arguments}]) → texte : outil de l'assistant (disassemble, list_functions, xrefs, debug_state…)",
@@ -1158,6 +1223,7 @@ void LuaEngine::open()
         {"unwatch", l_dbgUnwatch},
         {"kill", l_dbgKill},
         {"catchSyscall", l_dbgCatchSyscall},
+        {"signal", l_dbgSignal},
         {"uncatchSyscall", l_dbgUncatchSyscall},
         {"syscallCatches", l_dbgSyscallCatches},
         {"onSyscall", l_dbgOnSyscall},

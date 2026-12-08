@@ -47,4 +47,9 @@ dbg.onStop(function(ev)
     quit(stage == 5 and ev.reason == "exited" and 0 or 3)
   end
 end)
+-- Politique des signaux (réglages isolés en --headless) : nom court, réglage relu.
+if dbg.signal("segv").name ~= "SIGSEGV" then quit(16) end
+local usr1 = dbg.signal("usr1", {stop = true, pass = false})
+if not usr1.stop or usr1.pass or dbg.signal(usr1.code).pass then quit(17) end
+if pcall(dbg.signal, "pas_un_signal") then quit(18) end
 launch(os.getenv("TESTGAME"))

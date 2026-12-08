@@ -114,6 +114,10 @@ public:
 
     // Réglages des signaux et exceptions (enregistrés dans les préférences) appliqués au moteur.
     void applySignalPolicies();
+    // Réglage d'un signal (ou d'une exception) : préférences de l'utilisateur, sinon valeur par défaut.
+    cm::SignalPolicy signalPolicy(uint32_t code) const;
+    // Enregistré dans les préférences (comme le dialogue des signaux) et appliqué à la session en cours.
+    void setSignalPolicy(uint32_t code, cm::SignalPolicy policy);
     // Mode furtif du débogueur (DebugSession::setStealth), enregistré dans les préférences.
     bool stealth() const;
     void setStealth(bool on);

@@ -1599,3 +1599,5 @@
 {"Appels système surveillés : %1.", "Watched system calls: %1."},
 {"tous", "all"},
 {"arrêt", "stop"},
+{"signal inconnu : %s", "unknown signal: %s"},
+{"            dbg.signal(nom | code[, {stop, pass}]) → {name, code, stop, pass} ; dbg.signal() → tous les signaux", "            dbg.signal(name | code[, {stop, pass}]) → {name, code, stop, pass}; dbg.signal() → all signals"},

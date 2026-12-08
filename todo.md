@@ -246,8 +246,9 @@ suit. Classé par ordre d'utilité.
       à », points d'arrêt, `dbg.watch("g_world", 8)`.
 - [x] **`--headless` isolé** : les réglages de l'utilisateur sont lus (copie dans un dossier temporaire) mais
       rien n'y est écrit (journal, disposition) ; sessions ni restaurées ni enregistrées (points d'arrêt).
-- [ ] **Lua, suite** : politique des signaux
-      (`dbg.signal`), saisie dans le programme lancé (arguments, entrée standard).
+- [x] **`dbg.signal(nom | code[, {stop, pass}])`** : politique des signaux en Lua (`"segv"`, `"SIGUSR1"`, 11),
+      enregistrée comme celle du dialogue ; `dbg.signal()` les liste.
+- [ ] **Lua, suite** : saisie dans le programme lancé (arguments, entrée standard).
 
 ### 5. Analyse, moins prioritaire
 
