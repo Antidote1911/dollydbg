@@ -33,7 +33,12 @@ public:
     void ask(const QString& question);
     void stop();
     void clear(); // nouvelle conversation
-    bool busy() const { return reply_ != nullptr; }
+    bool busy() const { return reply_ != nullptr || !pendingCalls_.isEmpty() || awaiting_ != Awaiting::None; }
+    // Outils qui agissent sur le programme (record_trace : le fait avancer) : demandés par actionRequested,
+    // exécutés après answerAction(true). Sans personne pour répondre (aucun panneau), refusés, sauf si
+    // setActionsAllowed(true) (scripts, banc d'essai).
+    void answerAction(bool allowed);
+    void setActionsAllowed(bool allowed) { actionsAllowed_ = allowed; }
 
     // Outils offerts au modèle (schémas au format « function calling ») et leur exécution : le résultat est
     // un texte, y compris pour une erreur (le modèle la lit et corrige sa demande).
@@ -48,6 +53,8 @@ signals:
     // en entier. Ce qui a été affiché de cette réponse est à retirer.
     void revising();
     void toolCalled(const QString& name, const QString& arguments, const QString& result);
+    // Le modèle veut agir sur le programme : 'description' dit quoi ; répondre par answerAction().
+    void actionRequested(const QString& description);
     void finished();
     void failed(const QString& error);
 
@@ -56,6 +63,16 @@ private:
     void onData();
     void onDone();
     QString context() const;
+    void runPendingCalls();          // appels d'outils de la réponse, un à un ; puis envoi des résultats
+    void toolDone(const QString& name, const QJsonObject& args, const QString& result);
+    void startAction();              // record_trace : vérification, puis confirmation
+    void executeAction();
+    enum class Awaiting { None, Confirmation, Trace };
+    Awaiting awaiting_ = Awaiting::None;
+    QJsonArray pendingCalls_;        // appels restant à exécuter pour la réponse en cours
+    QJsonObject actionArgs_;         // arguments de l'action en attente
+    QMetaObject::Connection traceConn_;
+    bool actionsAllowed_ = false;
 
     Workspace& ws_;
     QNetworkAccessManager* net_;

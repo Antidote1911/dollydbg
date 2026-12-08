@@ -975,6 +975,14 @@ int l_aiContext(lua_State* L)
     return 1;
 }
 
+// ai.allowActions(oui) : le modèle peut agir sur le programme (record_trace) sans demander ; refusé sinon dans
+// un script (personne pour confirmer).
+int l_aiAllowActions(lua_State* L)
+{
+    engine(L).assistant().setActionsAllowed(lua_toboolean(L, 1));
+    return 0;
+}
+
 // ai.clear() : oublie la conversation en cours.
 int l_aiClear(lua_State* L)
 {
@@ -1077,6 +1085,7 @@ int l_help(lua_State* L)
         "Assistant   ai.ask(question, function(réponse, erreur) … end) : question au modèle local (Ollama)",
         "            ai.tool(nom[, {arguments}]) → texte : outil de l'assistant (disassemble, list_functions, xrefs, debug_state…)",
         "            ai.model([nom]) → modèle utilisé, ai.context([jetons]) → taille du contexte, ai.clear() : nouvelle conversation",
+        "            ai.allowActions(oui) : le modèle peut tracer le programme sans confirmation (refusé sinon dans un script)",
         "Minuteurs   id = every(ms, fonction), stopTimer(id)",
         "Divers      print(…), log(texte) → Journal, help(), quit([code]) : ferme DollyDbg (scripts --headless)",
         "Console     Tab : compléter un nom (« dbg. » puis Tab : ses fonctions)",
@@ -1423,7 +1432,7 @@ void LuaEngine::open()
     luaL_newlib(L_, dbg);
     lua_setglobal(L_, "dbg");
     static const luaL_Reg ai[] = {
-        {"tool", l_aiTool}, {"ask", l_aiAsk}, {"model", l_aiModel}, {"context", l_aiContext}, {"clear", l_aiClear}, {nullptr, nullptr},
+        {"tool", l_aiTool}, {"ask", l_aiAsk}, {"model", l_aiModel}, {"context", l_aiContext}, {"clear", l_aiClear}, {"allowActions", l_aiAllowActions}, {nullptr, nullptr},
     };
     luaL_newlib(L_, ai);
     lua_setglobal(L_, "ai");

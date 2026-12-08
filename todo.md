@@ -423,7 +423,8 @@ suit. Classé par ordre d'utilité.
     (fait : registre + décalage, constante, petit calcul DWARF terminé par `DW_OP_stack_value`, premier morceau ;
     -O2 : `p`, `total`, `scaled = rdx*4+1` lus) ; restent `DW_OP_entry_value`, les registres des cadres
     appelants (CFI) et les variables des PDB ;
-  - trace : le modèle ne peut pas l'enregistrer lui-même ;
+  - ~~trace~~ : `record_trace` (nombre, sans entrer dans les appels, module seul) fait avancer le programme après
+    accord de l'utilisateur (dialogue du panneau ; `ai.allowActions(true)` dans un script, refusé sinon) ;
   - ~~étiquette, commentaire~~ : `set_label`, `set_comment` (annotations seulement, relues par `disassemble`
     en « note: ») ; restent les outils qui agissent sur le programme (point d'arrêt, pas), avec confirmation ;
 

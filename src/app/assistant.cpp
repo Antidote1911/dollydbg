@@ -114,6 +114,10 @@ void Assistant::clear()
 
 void Assistant::stop()
 {
+    // Action en attente (confirmation, trace en cours) : abandonnée ; une trace lancée finit seule.
+    pendingCalls_ = {};
+    awaiting_ = Awaiting::None;
+    QObject::disconnect(traceConn_);
     if (!reply_) return;
     auto* r = reply_;
     reply_ = nullptr;
@@ -323,17 +327,109 @@ void Assistant::onDone()
         emit failed(tr("L'assistant a enchaîné trop d'appels d'outils ; question abandonnée."));
         return;
     }
-    const QJsonArray calls = toolCalls_;
-    for (const auto& c : calls) {
-        const QJsonObject fn = c.toObject().value("function").toObject();
+    pendingCalls_ = toolCalls_;
+    runPendingCalls();
+}
+
+namespace {
+QJsonObject callArguments(const QJsonObject& fn)
+{
+    if (fn.value("arguments").isString()) return QJsonDocument::fromJson(fn.value("arguments").toString().toUtf8()).object();
+    return fn.value("arguments").toObject();
+}
+} // namespace
+
+void Assistant::toolDone(const QString& name, const QJsonObject& args, const QString& result)
+{
+    emit toolCalled(name, QString::fromUtf8(QJsonDocument(args).toJson(QJsonDocument::Compact)), result);
+    messages_.append(QJsonObject{{"role", "tool"}, {"tool_name", name}, {"content", result}});
+}
+
+void Assistant::runPendingCalls()
+{
+    while (!pendingCalls_.isEmpty()) {
+        const QJsonObject fn = pendingCalls_.first().toObject().value("function").toObject();
         const QString name = fn.value("name").toString();
-        QJsonObject args = fn.value("arguments").toObject();
-        if (fn.value("arguments").isString()) args = QJsonDocument::fromJson(fn.value("arguments").toString().toUtf8()).object();
-        const QString result = callTool(name, args);
-        emit toolCalled(name, QString::fromUtf8(QJsonDocument(args).toJson(QJsonDocument::Compact)), result);
-        messages_.append(QJsonObject{{"role", "tool"}, {"tool_name", name}, {"content", result}});
+        const QJsonObject args = callArguments(fn);
+        if (name == QLatin1String("record_trace")) {
+            actionArgs_ = args;
+            startAction(); // la suite reprend à la fin de l'action (ou tout de suite si elle est refusée)
+            return;
+        }
+        pendingCalls_.removeFirst();
+        toolDone(name, args, callTool(name, args));
     }
     send();
+}
+
+void Assistant::startAction()
+{
+    auto refuse = [this](const QString& why) {
+        pendingCalls_.removeFirst();
+        toolDone(QStringLiteral("record_trace"), actionArgs_, why);
+        runPendingCalls();
+    };
+    if (!ws_.attached() || !ws_.stopped() || !ws_.debugger())
+        return refuse(QStringLiteral("error: the program must be stopped in the debugger (a breakpoint, a pause or a crash) to record a trace"));
+    const int count = std::clamp(actionArgs_.value("count").toInt(2000), 1, 20000);
+    actionArgs_.insert("count", count);
+    const bool over = actionArgs_.value("step_over_calls").toBool(false);
+    const bool module = actionArgs_.value("module_only").toBool(false);
+    if (actionsAllowed_) return executeAction();
+    if (receivers(SIGNAL(actionRequested(QString))) == 0)
+        return refuse(QStringLiteral("error: actions on the program are not allowed here; ask the user to record the trace (Debug > Trace)"));
+    awaiting_ = Awaiting::Confirmation;
+    QString what = tr("L'assistant veut tracer %1 instructions à partir de l'arrêt actuel").arg(count);
+    if (over) what += tr(", sans entrer dans les appels");
+    if (module) what += tr(", dans le module courant seulement");
+    emit actionRequested(what + tr(". Le programme avancera d'autant."));
+}
+
+void Assistant::answerAction(bool allowed)
+{
+    if (awaiting_ != Awaiting::Confirmation) return;
+    awaiting_ = Awaiting::None;
+    if (allowed) {
+        executeAction();
+        return;
+    }
+    pendingCalls_.removeFirst();
+    toolDone(QStringLiteral("record_trace"), actionArgs_,
+             QStringLiteral("refused by the user: do not record a trace; answer with what the other tools show"));
+    runPendingCalls();
+}
+
+void Assistant::executeAction()
+{
+    DebugSession* d = ws_.debugger();
+    std::optional<ModuleInfo> mod;
+    if (actionArgs_.value("module_only").toBool(false))
+        if (auto r = d->registers(d->currentThread())) mod = ws_.process().moduleAt(r->rip);
+    awaiting_ = Awaiting::Trace;
+    traceConn_ = connect(&ws_, &Workspace::debugEvent, this, [this](const StopEvent& e) {
+        QObject::disconnect(traceConn_);
+        if (awaiting_ != Awaiting::Trace) return;
+        awaiting_ = Awaiting::None;
+        const std::vector<TraceEntry> log = ws_.debugger() ? ws_.debugger()->traceLog() : std::vector<TraceEntry>();
+        QString result;
+        if (log.empty()) result = QStringLiteral("no instruction recorded");
+        else
+            result = QStringLiteral("trace recorded: %1 instructions, from %2 to %3. Read it with trace_summary, then trace_read and trace_slice.")
+                         .arg(log.size())
+                         .arg(hex(log.front().address), hex(log.back().address));
+        switch (e.reason) {
+        case StopReason::Trace: break;
+        case StopReason::Exited: result += QStringLiteral(" The program exited during the trace."); break;
+        case StopReason::Signal: result += QStringLiteral(" The trace stopped on a signal: call debug_state."); break;
+        case StopReason::Breakpoint: result += QStringLiteral(" The trace stopped on a breakpoint."); break;
+        default: break;
+        }
+        if (!e.message.empty()) result += QStringLiteral(" (") + QString::fromStdString(e.message) + QStringLiteral(")");
+        pendingCalls_.removeFirst();
+        toolDone(QStringLiteral("record_trace"), actionArgs_, result);
+        runPendingCalls();
+    });
+    d->trace(actionArgs_.value("count").toInt(), actionArgs_.value("step_over_calls").toBool(false), mod ? mod->base : 0, mod ? mod->end() : 0);
 }
 
 // ====================================================================== outils
@@ -367,6 +463,11 @@ QJsonArray Assistant::toolSchemas()
               {"direction", param("string", "'backward' (default) or 'forward'.")},
               {"control", param("boolean", "Also control dependencies: forward, the instructions run because a conditional jump depended on the value (body of an if, next loop iteration); backward, the conditional jumps that decided whether the instruction ran, and what their condition came from.")}},
              {"index"}),
+        tool("record_trace",
+             "Record an execution trace from where the program is stopped: runs 'count' instructions one by one and records each (registers, memory read and written). The program moves forward. The user is asked to confirm. Then read it with trace_summary, trace_read and trace_slice.",
+             {{"count", param("integer", "Instructions to run (default 2000, max 20000).")},
+              {"step_over_calls", param("boolean", "Do not enter the called functions (default false).")},
+              {"module_only", param("boolean", "Record only the instructions of the current module; calls to libraries run at once (default false).")}}),
         tool("set_label",
              "Name an address (a function or data you have understood), shown everywhere in the debugger instead of sub_XXXX. Only names: it does not change the program. Empty name removes the label.",
              {{"address", address}, {"name", param("string", "Short identifier, e.g. check_password")}}, {"address", "name"}),
@@ -742,6 +843,8 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
         }
         return finish();
     }
+    if (name == QLatin1String("record_trace"))
+        return QStringLiteral("error: record_trace runs only during a question (it waits for the trace and the user's confirmation)");
     if (name == QLatin1String("set_label") || name == QLatin1String("set_comment")) {
         auto a = address("address");
         if (!a) return error;

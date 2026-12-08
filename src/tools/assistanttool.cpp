@@ -9,6 +9,7 @@
 #include <QInputDialog>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QRegularExpression>
 #include <QScrollBar>
@@ -160,6 +161,17 @@ AssistantTool::AssistantTool(Workspace& ws, QWidget* parent) : QWidget(parent), 
         append(QStringLiteral("→ %1 %2  (%3)").arg(name, args == QLatin1String("{}") ? QString() : args, tr("%n ligne(s)", nullptr, int(result.count('\n')) + 1)),
                theme::surfaces().TextDim);
         status_->setText(tr("outil : %1").arg(name));
+    });
+    // Action sur le programme (tracer) : demandée à l'utilisateur, la conversation attend la réponse.
+    connect(assistant_, &Assistant::actionRequested, this, [this](const QString& description) {
+        answering_ = false;
+        status_->setText(tr("en attente de votre accord"));
+        const auto choice = QMessageBox::question(this, tr("Assistant"), description + QStringLiteral("\n\n") + tr("Autoriser ?"),
+                                                  QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes);
+        const bool ok = choice == QMessageBox::Yes;
+        append(ok ? tr("trace autorisée, enregistrement…") : tr("trace refusée"), theme::surfaces().TextDim);
+        status_->setText(ok ? tr("trace en cours…") : tr("réflexion…"));
+        assistant_->answerAction(ok);
     });
     // Premier jet remplacé : la réponse vérifiée arrive ensuite.
     connect(assistant_, &Assistant::revising, this, [this] {
