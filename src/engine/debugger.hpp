@@ -107,6 +107,13 @@ struct TraceEntry {
     bool memDone = false;   // memAfter relevé (instruction exécutée)
     uint64_t memBefore = 0; // valeur avant l'instruction
     uint64_t memAfter = 0;  // valeur après (écriture)
+    // Second accès, plus rare : source de movs / cmps, ou pile de push [mem], pop [mem], call [mem] (l'opérande
+    // explicite est le premier). Lecture seule ou écriture seule ; mem2Size == 0 : aucun.
+    uint64_t mem2Address = 0;
+    uint8_t mem2Size = 0;
+    bool mem2Write = false;
+    uint64_t mem2Before = 0;
+    uint64_t mem2After = 0; // relevé avec memDone
 };
 
 // Suivi de données dans une trace. Vers l'avant : instructions dont le résultat dépend de ce que l'entrée 'seed'

@@ -664,22 +664,25 @@ int l_dbgTraceLog(lua_State* L)
         lua_setfield(L, -2, "text");
         pushRegisters(L, e.regs);
         lua_setfield(L, -2, "regs");
-        if (e.memSize) {
+        // mem : accès de l'opérande (ou de la pile) ; mem2 : second accès (source de movs, pile de push [x]).
+        auto pushAccess = [&](uint64_t address, uint8_t size, bool write, uint64_t before, uint64_t after, const char* field) {
             lua_createtable(L, 0, 5);
-            lua_pushinteger(L, static_cast<lua_Integer>(e.memAddress));
+            lua_pushinteger(L, static_cast<lua_Integer>(address));
             lua_setfield(L, -2, "address");
-            lua_pushinteger(L, e.memSize);
+            lua_pushinteger(L, size);
             lua_setfield(L, -2, "size");
-            lua_pushboolean(L, e.memWrite);
+            lua_pushboolean(L, write);
             lua_setfield(L, -2, "write");
-            lua_pushinteger(L, static_cast<lua_Integer>(e.memBefore));
+            lua_pushinteger(L, static_cast<lua_Integer>(before));
             lua_setfield(L, -2, "before");
-            if (e.memDone) {
-                lua_pushinteger(L, static_cast<lua_Integer>(e.memAfter));
+            if (e.memDone && write) {
+                lua_pushinteger(L, static_cast<lua_Integer>(after));
                 lua_setfield(L, -2, "after");
             }
-            lua_setfield(L, -2, "mem");
-        }
+            lua_setfield(L, -2, field);
+        };
+        if (e.memSize) pushAccess(e.memAddress, e.memSize, e.memWrite, e.memBefore, e.memAfter, "mem");
+        if (e.mem2Size) pushAccess(e.mem2Address, e.mem2Size, e.mem2Write, e.mem2Before, e.mem2After, "mem2");
         lua_rawseti(L, -2, out++);
     }
     return 1;

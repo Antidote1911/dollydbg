@@ -94,18 +94,19 @@ std::vector<Instruction> disassemble(const uint8_t* data, size_t len, uint64_t a
                     i.imm = op.imm;
                     i.immOperandSize = op.size;
                 }
-                if (op.type == X86_OP_MEM && !i.mem.present) {
-                    i.mem.present = true;
-                    i.mem.base = family(op.mem.base);
-                    i.mem.index = family(op.mem.index);
-                    i.mem.scale = static_cast<uint8_t>(op.mem.scale);
-                    i.mem.disp = op.mem.disp;
-                    i.mem.size = op.size;
-                    i.mem.segment = op.mem.segment == X86_REG_FS || op.mem.segment == X86_REG_GS;
-                    i.mem.gs = op.mem.segment == X86_REG_GS;
-                    i.mem.write = (op.access & CS_AC_WRITE) != 0;
+                if (op.type == X86_OP_MEM && !i.mem2.present) {
+                    MemOperand& m = i.mem.present ? i.mem2 : i.mem;
+                    m.present = true;
+                    m.base = family(op.mem.base);
+                    m.index = family(op.mem.index);
+                    m.scale = static_cast<uint8_t>(op.mem.scale);
+                    m.disp = op.mem.disp;
+                    m.size = op.size;
+                    m.segment = op.mem.segment == X86_REG_FS || op.mem.segment == X86_REG_GS;
+                    m.gs = op.mem.segment == X86_REG_GS;
+                    m.write = (op.access & CS_AC_WRITE) != 0;
                     // lea ne lit pas la mémoire : l'adresse calculée reste utile, la taille non.
-                    if (insn->id == X86_INS_LEA) i.mem.size = 0;
+                    if (insn->id == X86_INS_LEA) m.size = 0;
                 }
             }
         }
@@ -271,17 +272,22 @@ uint64_t registerValue(const CpuRegisters& r, uint8_t family)
 
 std::optional<uint64_t> effectiveAddress(const Instruction& ins, const CpuRegisters& regs, bool is64)
 {
-    if (!ins.mem.present) return std::nullopt;
-    uint64_t a = static_cast<uint64_t>(ins.mem.disp);
+    return effectiveAddress(ins, ins.mem, regs, is64);
+}
+
+std::optional<uint64_t> effectiveAddress(const Instruction& ins, const MemOperand& m, const CpuRegisters& regs, bool is64)
+{
+    if (!m.present) return std::nullopt;
+    uint64_t a = static_cast<uint64_t>(m.disp);
     // fs: / gs: (zone des threads, canari de pile fs:[0x28]) : base du segment, si le système la donne.
-    if (ins.mem.segment) {
-        const uint64_t segBase = ins.mem.gs ? regs.gsBase : regs.fsBase;
+    if (m.segment) {
+        const uint64_t segBase = m.gs ? regs.gsBase : regs.fsBase;
         if (!segBase) return std::nullopt;
         a += segBase;
     }
-    if (ins.mem.base == kRegRip) a += ins.end();
-    else if (ins.mem.base != kNoReg) a += registerValue(regs, ins.mem.base);
-    if (ins.mem.index != kNoReg) a += registerValue(regs, ins.mem.index) * ins.mem.scale;
+    if (m.base == kRegRip) a += ins.end();
+    else if (m.base != kNoReg) a += registerValue(regs, m.base);
+    if (m.index != kNoReg) a += registerValue(regs, m.index) * m.scale;
     return is64 ? a : (a & 0xFFFFFFFFull);
 }
 

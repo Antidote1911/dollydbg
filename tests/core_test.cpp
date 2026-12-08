@@ -477,6 +477,34 @@ int main(int argc, char** argv)
         partial.push_back(tlog[10]);
         CHECK(traceSlice(partial, 0, true) == (Slice{0, 2, 4}));
         std::cout << "     avant : " << traceSlice(tlog, 0, true).size() << " instructions sur " << tlog.size() << "\n";
+        // Second accès mémoire : source de movs, pile de push [mem].
+        auto entry = [](std::vector<uint8_t> b, uint64_t addr, uint64_t mem, uint8_t size, bool write, uint64_t mem2 = 0, uint8_t size2 = 0,
+                        bool write2 = false) {
+            TraceEntry e;
+            e.address = addr;
+            e.threadId = 1;
+            e.length = static_cast<uint8_t>(b.size());
+            std::copy(b.begin(), b.end(), e.bytes.begin());
+            e.memAddress = mem, e.memSize = size, e.memWrite = write;
+            e.mem2Address = mem2, e.mem2Size = size2, e.mem2Write = write2;
+            return e;
+        };
+        const std::vector<TraceEntry> movs = {
+            entry({0x89, 0x03}, 0x400000, 0x3000, 4, true),                // 0 mov [rbx], eax
+            entry({0xA5}, 0x400002, 0x4000, 4, true, 0x3000, 4, false),    // 1 movsd [rdi], [rsi]
+            entry({0x8B, 0x11}, 0x400003, 0x4000, 4, false),               // 2 mov edx, [rcx]
+            entry({0x83, 0xFA, 0x07}, 0x400005, 0, 0, false),              // 3 cmp edx, 7
+        };
+        CHECK(traceSlice(movs, 0, true) == (Slice{0, 1, 2, 3}));
+        CHECK(traceSlice(movs, 3, true, true) == (Slice{0, 1, 2, 3}));
+        const std::vector<TraceEntry> push = {
+            entry({0x48, 0x89, 0x03}, 0x400000, 0x5000, 8, true),          // 0 mov [rbx], rax
+            entry({0xFF, 0x30}, 0x400003, 0x5000, 8, false, 0x7FF8, 8, true), // 1 push qword ptr [rax]
+            entry({0x5A}, 0x400005, 0x7FF8, 8, false),                     // 2 pop rdx
+            entry({0x48, 0x83, 0xFA, 0x07}, 0x400006, 0, 0, false),        // 3 cmp rdx, 7
+        };
+        CHECK(traceSlice(push, 0, true) == (Slice{0, 1, 2, 3}));
+        CHECK(traceSlice(push, 3, true, true) == (Slice{0, 1, 2, 3}));
     }
 
     std::cout << "== Débogueur : qu'est-ce qui écrit la vie ?\n";

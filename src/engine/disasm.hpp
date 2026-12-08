@@ -40,6 +40,7 @@ struct Instruction {
     std::optional<int64_t> imm;     // valeur immédiate (hors cible de saut)
     uint8_t immOperandSize = 0;     // taille de l'opérande qui reçoit l'immédiat (octets)
     MemOperand mem;
+    MemOperand mem2; // second opérande mémoire (source [rsi] de movs, [rdi] de cmps), rare
     std::string text() const { return operands.empty() ? mnemonic : mnemonic + " " + operands; }
     uint64_t end() const { return address + bytes.size(); }
     // Adresse visée par un opérande [rip ± X].
@@ -57,6 +58,8 @@ uint64_t registerValue(const CpuRegisters& regs, uint8_t family);
 // Adresse visée par l'opérande mémoire, d'après les registres avant l'exécution de l'instruction (fs: / gs:
 // comprises si la base du segment est connue).
 std::optional<uint64_t> effectiveAddress(const Instruction& ins, const CpuRegisters& regs, bool is64);
+// Même calcul pour un opérande donné de l'instruction ('m' : ins.mem ou ins.mem2).
+std::optional<uint64_t> effectiveAddress(const Instruction& ins, const MemOperand& m, const CpuRegisters& regs, bool is64);
 // Saut conditionnel (jcc, jrcxz, loop…) : vrai s'il sera pris d'après les registres avant son exécution,
 // vide pour une autre instruction.
 std::optional<bool> branchTaken(const Instruction& ins, const CpuRegisters& regs, bool is64);

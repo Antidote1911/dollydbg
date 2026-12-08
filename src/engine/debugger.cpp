@@ -657,15 +657,19 @@ struct DebugSession::Impl {
     // octets et son accès mémoire. Les lectures se font hors de mtx (elles passent par maskRead).
     void traceRecord(uint32_t tid, const CpuRegisters& regs)
     {
-        uint64_t prevAddress = 0;
-        uint8_t prevSize = 0;
+        uint64_t prevAddress = 0, prev2Address = 0;
+        uint8_t prevSize = 0, prev2Size = 0;
         {
             std::lock_guard lock(mtx);
-            if (!traceLog.empty() && traceLog.back().memSize && !traceLog.back().memDone && traceLog.back().threadId == tid)
-                prevAddress = traceLog.back().memAddress, prevSize = traceLog.back().memSize;
+            if (!traceLog.empty() && !traceLog.back().memDone && traceLog.back().threadId == tid) {
+                const TraceEntry& p = traceLog.back();
+                if (p.memSize) prevAddress = p.memAddress, prevSize = p.memSize;
+                if (p.mem2Size && p.mem2Write) prev2Address = p.mem2Address, prev2Size = p.mem2Size;
+            }
         }
-        uint64_t after = 0;
+        uint64_t after = 0, after2 = 0;
         const bool gotAfter = prevSize && proc.read(prevAddress, &after, prevSize) == prevSize;
+        const bool gotAfter2 = prev2Size && proc.read(prev2Address, &after2, prev2Size) == prev2Size;
         TraceEntry e;
         e.address = regs.rip;
         e.threadId = tid;
@@ -675,23 +679,39 @@ struct DebugSession::Impl {
             std::copy_n(ins->bytes.begin(), e.length, e.bytes.begin());
             const uint8_t word = is64 ? 8 : 4;
             const uint64_t mask = is64 ? ~0ull : 0xFFFFFFFFull;
+            const bool pushes = ins->mnemonic == "push" || ins->isCall, pops = ins->mnemonic == "pop" || ins->isRet;
             if (auto ea = effectiveAddress(*ins, regs, is64); ea && ins->mem.size && ins->mnemonic != "lea" && ins->mnemonic != "nop") {
                 e.memAddress = *ea;
                 e.memSize = std::min<uint8_t>(ins->mem.size, 8);
                 e.memWrite = ins->mem.write;
-            } else if (ins->mnemonic == "push" || ins->isCall) {
+                // Second accès : autre opérande mémoire (movs, cmps), ou la pile (push [mem], pop [mem], call [mem]).
+                if (auto ea2 = effectiveAddress(*ins, ins->mem2, regs, is64); ea2 && ins->mem2.size) {
+                    e.mem2Address = *ea2;
+                    e.mem2Size = std::min<uint8_t>(ins->mem2.size, 8);
+                    e.mem2Write = ins->mem2.write;
+                } else if (pushes) {
+                    e.mem2Address = (regs.rsp - word) & mask;
+                    e.mem2Size = word;
+                    e.mem2Write = true;
+                } else if (pops) {
+                    e.mem2Address = regs.rsp & mask;
+                    e.mem2Size = word;
+                }
+            } else if (pushes) {
                 e.memAddress = (regs.rsp - word) & mask;
                 e.memSize = word;
                 e.memWrite = true;
-            } else if (ins->mnemonic == "pop" || ins->isRet) {
+            } else if (pops) {
                 e.memAddress = regs.rsp & mask;
                 e.memSize = word;
             }
             if (e.memSize && proc.read(e.memAddress, &e.memBefore, e.memSize) != e.memSize) e.memSize = 0;
+            if (e.mem2Size && proc.read(e.mem2Address, &e.mem2Before, e.mem2Size) != e.mem2Size) e.mem2Size = 0;
         }
         std::lock_guard lock(mtx);
-        if (gotAfter && !traceLog.empty()) {
-            traceLog.back().memAfter = after;
+        if ((gotAfter || gotAfter2) && !traceLog.empty()) {
+            if (gotAfter) traceLog.back().memAfter = after;
+            if (gotAfter2) traceLog.back().mem2After = after2;
             traceLog.back().memDone = true;
         }
         traceLog.push_back(e);
@@ -3593,7 +3613,15 @@ std::vector<size_t> traceSlice(const std::vector<TraceEntry>& log, size_t seed, 
     const uint64_t kStack = 1ull << 4; // rsp : jamais suivi (toute la pile en dépendrait)
     struct Access {
         RegAccess reg;
-        bool memRead = false, memWritten = false;
+        // Octets lus et écrits : au plus deux zones de chaque (opérande explicite, second opérande ou pile).
+        struct Span {
+            uint64_t address = 0;
+            uint8_t size = 0;
+        };
+        Span reads[2], writes[2];
+        int nReads = 0, nWrites = 0;
+        bool memRead() const { return nReads > 0; }
+        bool memWritten() const { return nWrites > 0; }
     };
     auto accessOf = [&](const TraceEntry& e) {
         Access a;
@@ -3602,23 +3630,33 @@ std::vector<size_t> traceSlice(const std::vector<TraceEntry>& log, size_t seed, 
         a.reg.written &= ~kStack;
         if (!throughAddresses) a.reg.read &= ~a.reg.addressing;
         if (e.memSize) {
-            // Opérande explicite : accès donné par le désassembleur ; sinon pile (push / call écrivent, pop / ret lisent).
-            if (a.reg.memRead || a.reg.memWritten) a.memRead = a.reg.memRead, a.memWritten = a.reg.memWritten;
-            else a.memRead = !e.memWrite, a.memWritten = e.memWrite;
+            // Opérande explicite : accès donné par le désassembleur (add [x], 1 lit et écrit) ; sinon pile (push /
+            // call écrivent, pop / ret lisent).
+            // Deux accès : les drapeaux du désassembleur mêlent les deux, le premier garde son propre sens.
+            bool r = !e.memWrite, w = e.memWrite;
+            if (!e.mem2Size && (a.reg.memRead || a.reg.memWritten)) r = a.reg.memRead, w = a.reg.memWritten;
+            if (r) a.reads[a.nReads++] = {e.memAddress, e.memSize};
+            if (w) a.writes[a.nWrites++] = {e.memAddress, e.memSize};
+        }
+        if (e.mem2Size) {
+            if (e.mem2Write) a.writes[a.nWrites++] = {e.mem2Address, e.mem2Size};
+            else a.reads[a.nReads++] = {e.mem2Address, e.mem2Size};
         }
         return a;
     };
     std::unordered_map<uint32_t, uint64_t> regs; // thread → registres suivis
     std::unordered_set<uint64_t> bytes;          // octets de mémoire suivis
-    auto memHit = [&](const TraceEntry& e) {
-        for (uint8_t k = 0; k < e.memSize; ++k)
-            if (bytes.count(e.memAddress + k)) return true;
+    auto memHit = [&](const Access::Span* spans, int n) {
+        for (int s = 0; s < n; ++s)
+            for (uint8_t k = 0; k < spans[s].size; ++k)
+                if (bytes.count(spans[s].address + k)) return true;
         return false;
     };
-    auto memSet = [&](const TraceEntry& e, bool on) {
-        for (uint8_t k = 0; k < e.memSize; ++k)
-            if (on) bytes.insert(e.memAddress + k);
-            else bytes.erase(e.memAddress + k);
+    auto memSet = [&](const Access::Span* spans, int n, bool on) {
+        for (int s = 0; s < n; ++s)
+            for (uint8_t k = 0; k < spans[s].size; ++k)
+                if (on) bytes.insert(spans[s].address + k);
+                else bytes.erase(spans[s].address + k);
     };
     if (!backward) {
         size_t first = seed;
@@ -3627,7 +3665,7 @@ std::vector<size_t> traceSlice(const std::vector<TraceEntry>& log, size_t seed, 
         } else {
             const Access a = accessOf(log[seed]);
             regs[log[seed].threadId] |= a.reg.written;
-            if (a.memWritten) memSet(log[seed], true);
+            memSet(a.writes, a.nWrites, true);
             out.push_back(seed);
             first = seed + 1;
         }
@@ -3635,14 +3673,14 @@ std::vector<size_t> traceSlice(const std::vector<TraceEntry>& log, size_t seed, 
             const TraceEntry& e = log[i];
             const Access a = accessOf(e);
             uint64_t& r = regs[e.threadId];
-            const bool depends = !a.reg.clears && ((a.reg.read & r) || (a.memRead && memHit(e)));
+            const bool depends = !a.reg.clears && ((a.reg.read & r) || memHit(a.reads, a.nReads));
             if (depends) {
                 r |= a.reg.written;
-                if (a.memWritten) memSet(e, true);
+                memSet(a.writes, a.nWrites, true);
                 out.push_back(i);
             } else {
                 r &= ~(a.reg.written & ~a.reg.partial);
-                if (a.memWritten) memSet(e, false);
+                memSet(a.writes, a.nWrites, false);
             }
         }
         return out;
@@ -3651,7 +3689,7 @@ std::vector<size_t> traceSlice(const std::vector<TraceEntry>& log, size_t seed, 
     auto want = [&](const TraceEntry& e, const Access& a) {
         if (a.reg.clears) return;
         regs[e.threadId] |= a.reg.read;
-        if (a.memRead) memSet(e, true);
+        memSet(a.reads, a.nReads, true);
     };
     want(log[seed], accessOf(log[seed]));
     out.push_back(seed);
@@ -3659,10 +3697,10 @@ std::vector<size_t> traceSlice(const std::vector<TraceEntry>& log, size_t seed, 
         const TraceEntry& e = log[i];
         const Access a = accessOf(e);
         uint64_t& r = regs[e.threadId];
-        const bool produces = (a.reg.written & r) || (a.memWritten && memHit(e));
+        const bool produces = (a.reg.written & r) || memHit(a.writes, a.nWrites);
         if (!produces) continue;
         r &= ~(a.reg.written & ~a.reg.partial);
-        if (a.memWritten) memSet(e, false);
+        memSet(a.writes, a.nWrites, false);
         want(e, a);
         out.push_back(i);
     }

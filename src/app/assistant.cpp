@@ -840,11 +840,13 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
             if (i + 1 < log.size())
                 for (const Reg& r : regs)
                     if (e.regs.*r.field != log[i + 1].regs.*r.field) effects << QStringLiteral("%1=%2").arg(QLatin1String(r.name), hex(log[i + 1].regs.*r.field));
-            if (e.memSize) {
-                QString mem = QStringLiteral("[%1] %2").arg(hex(e.memAddress), hex(e.memBefore));
-                if (e.memWrite) mem += QStringLiteral(" -> ") + (e.memDone ? hex(e.memAfter) : QStringLiteral("?"));
+            auto access = [&](uint64_t address, bool write, uint64_t before, uint64_t after) {
+                QString mem = QStringLiteral("[%1] %2").arg(hex(address), hex(before));
+                if (write) mem += QStringLiteral(" -> ") + (e.memDone ? hex(after) : QStringLiteral("?"));
                 effects << mem;
-            }
+            };
+            if (e.memSize) access(e.memAddress, e.memWrite, e.memBefore, e.memAfter);
+            if (e.mem2Size) access(e.mem2Address, e.mem2Write, e.mem2Before, e.mem2After);
             return effects.isEmpty() ? line : line + QStringLiteral("    ; ") + effects.join(QStringLiteral(" ; "));
         };
         if (name == QLatin1String("trace_summary")) {
@@ -863,21 +865,24 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
                 const TraceEntry& e = log[i];
                 auto [it, fresh] = byAddress.try_emplace(e.address, 0, i);
                 ++it->second.first;
-                if (!e.memSize) continue;
-                if (!e.memWrite) {
-                    ++reads;
-                    continue;
-                }
-                ++writes;
-                // Pile : à moins d'un Mo du pointeur de pile.
-                if (e.memAddress + 0x100000 >= e.regs.rsp && e.memAddress < e.regs.rsp + 0x100000) {
-                    ++stackWrites;
-                    continue;
-                }
-                Written& w = written[e.memAddress];
-                if (!w.count++) w.first = e.memAfter, w.line = i;
-                w.last = e.memAfter;
-                w.size = e.memSize;
+                auto access = [&](uint64_t address, uint8_t size, bool write, uint64_t after) {
+                    if (!write) {
+                        ++reads;
+                        return;
+                    }
+                    ++writes;
+                    // Pile : à moins d'un Mo du pointeur de pile.
+                    if (address + 0x100000 >= e.regs.rsp && address < e.regs.rsp + 0x100000) {
+                        ++stackWrites;
+                        return;
+                    }
+                    Written& w = written[address];
+                    if (!w.count++) w.first = after, w.line = i;
+                    w.last = after;
+                    w.size = size;
+                };
+                if (e.memSize) access(e.memAddress, e.memSize, e.memWrite, e.memAfter);
+                if (e.mem2Size) access(e.mem2Address, e.mem2Size, e.mem2Write, e.mem2After);
             }
             for (auto& [address, n] : byAddress) {
                 QString fn = where(address);
@@ -932,7 +937,9 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
             for (; i < log.size() && kept < count; ++i) {
                 const TraceEntry& e = log[i];
                 if (onlyAddress && e.address != *onlyAddress) continue;
-                if (onlyMemory && !(e.memSize && *onlyMemory >= e.memAddress && *onlyMemory < e.memAddress + e.memSize)) continue;
+                if (onlyMemory && !(e.memSize && *onlyMemory >= e.memAddress && *onlyMemory < e.memAddress + e.memSize) &&
+                    !(e.mem2Size && *onlyMemory >= e.mem2Address && *onlyMemory < e.mem2Address + e.mem2Size))
+                    continue;
                 out << lineOf(i);
                 ++kept;
             }

@@ -575,15 +575,21 @@ public:
         return out.join(' ');
     }
     // « [adresse] valeur » pour une lecture, « [adresse] avant → après » pour une écriture.
+    // Second accès (source de movs, pile de push [x]) à la suite, après « ; ».
     static QString memory(const TraceEntry& e)
     {
         if (!e.memSize) return {};
-        const int digits = e.memSize * 2;
-        const QString at = QStringLiteral("[%1]").arg(e.memAddress, 0, 16).toUpper();
-        const QString before = QStringLiteral("%1").arg(e.memBefore, digits, 16, QLatin1Char('0')).toUpper();
-        if (!e.memWrite) return at + QLatin1Char(' ') + before;
-        if (!e.memDone) return at + QLatin1Char(' ') + before + QStringLiteral(" → ?");
-        return at + QLatin1Char(' ') + before + QStringLiteral(" → ") + QStringLiteral("%1").arg(e.memAfter, digits, 16, QLatin1Char('0')).toUpper();
+        auto one = [&](uint64_t address, uint8_t size, bool write, uint64_t before, uint64_t after) {
+            const int digits = size * 2;
+            const QString at = QStringLiteral("[%1]").arg(address, 0, 16).toUpper();
+            const QString b = QStringLiteral("%1").arg(before, digits, 16, QLatin1Char('0')).toUpper();
+            if (!write) return at + QLatin1Char(' ') + b;
+            if (!e.memDone) return at + QLatin1Char(' ') + b + QStringLiteral(" → ?");
+            return at + QLatin1Char(' ') + b + QStringLiteral(" → ") + QStringLiteral("%1").arg(after, digits, 16, QLatin1Char('0')).toUpper();
+        };
+        QString out = one(e.memAddress, e.memSize, e.memWrite, e.memBefore, e.memAfter);
+        if (e.mem2Size) out += QStringLiteral(" ; ") + one(e.mem2Address, e.mem2Size, e.mem2Write, e.mem2Before, e.mem2After);
+        return out;
     }
 
     size_t logIndex(int row) const { return rows_[static_cast<size_t>(row)]; }
@@ -651,6 +657,8 @@ public:
                 case Test::Mem:
                     ok = e.memSize != 0 && (t.mem == 0 || (t.mem == 1 && !e.memWrite) || (t.mem == 2 && e.memWrite) ||
                                             (t.mem == 3 && t.lo >= e.memAddress && t.lo < e.memAddress + e.memSize));
+                    ok = ok || (e.mem2Size != 0 && ((t.mem == 1 && !e.mem2Write) || (t.mem == 2 && e.mem2Write) ||
+                                                    (t.mem == 3 && t.lo >= e.mem2Address && t.lo < e.mem2Address + e.mem2Size)));
                     break;
                 case Test::Addr: ok = e.address >= t.lo && e.address <= t.hi; break;
                 case Test::Type: {
