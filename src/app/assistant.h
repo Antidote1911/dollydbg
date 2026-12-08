@@ -1,6 +1,8 @@
 // Assistant : dialogue avec un modèle de langage local (serveur Ollama, http://localhost:11434 par défaut).
 // Rien ne sort de la machine. Le modèle ne devine pas : il interroge DollyDbg par des outils en lecture seule
-// (désassembler, lister les fonctions et les chaînes, références, mémoire, état du débogueur).
+// (désassembler, lister les fonctions et les chaînes, références, mémoire, état du débogueur), plus des
+// annotations (étiquettes, commentaires) et trois actions qui font avancer le programme après accord de
+// l'utilisateur (record_trace, run_to, step).
 #pragma once
 
 #include <QJsonArray>
@@ -34,7 +36,7 @@ public:
     void stop();
     void clear(); // nouvelle conversation
     bool busy() const { return reply_ != nullptr || !pendingCalls_.isEmpty() || awaiting_ != Awaiting::None; }
-    // Outils qui agissent sur le programme (record_trace : le fait avancer) : demandés par actionRequested,
+    // Outils qui agissent sur le programme (record_trace, run_to, step : le font avancer) : demandés par actionRequested,
     // exécutés après answerAction(true). Sans personne pour répondre (aucun panneau), refusés, sauf si
     // setActionsAllowed(true) (scripts, banc d'essai).
     void answerAction(bool allowed);
@@ -65,9 +67,12 @@ private:
     QString context() const;
     void runPendingCalls();          // appels d'outils de la réponse, un à un ; puis envoi des résultats
     void toolDone(const QString& name, const QJsonObject& args, const QString& result);
-    void startAction();              // record_trace : vérification, puis confirmation
+    static bool isAction(const QString& name); // record_trace, run_to, step : font avancer le programme
+    void startAction();              // vérification, puis confirmation
     void executeAction();
-    enum class Awaiting { None, Confirmation, Trace };
+    void finishAction(const QString& result);
+    enum class Awaiting { None, Confirmation, Run };
+    QString actionName_;
     Awaiting awaiting_ = Awaiting::None;
     QJsonArray pendingCalls_;        // appels restant à exécuter pour la réponse en cours
     QJsonObject actionArgs_;         // arguments de l'action en attente

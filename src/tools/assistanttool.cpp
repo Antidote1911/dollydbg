@@ -98,7 +98,7 @@ AssistantTool::AssistantTool(Workspace& ws, QWidget* parent) : QWidget(parent), 
     lay->addWidget(split, 1);
 
     append(tr("Assistant local : le modèle tourne sur cette machine (serveur Ollama), rien n'est envoyé ailleurs. "
-              "Il lit le programme (désassemblage, chaînes, mémoire, état du débogueur) mais ne le modifie pas. "
+              "Il lit le programme (désassemblage, chaînes, mémoire, état du débogueur) sans le modifier ; il ne le fait avancer (pas à pas, trace) qu'avec votre accord. "
               "Ses réponses peuvent être fausses : vérifiez les adresses qu'il cite."),
            theme::surfaces().TextDim);
 
@@ -169,8 +169,8 @@ AssistantTool::AssistantTool(Workspace& ws, QWidget* parent) : QWidget(parent), 
         const auto choice = QMessageBox::question(this, tr("Assistant"), description + QStringLiteral("\n\n") + tr("Autoriser ?"),
                                                   QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes);
         const bool ok = choice == QMessageBox::Yes;
-        append(ok ? tr("trace autorisée, enregistrement…") : tr("trace refusée"), theme::surfaces().TextDim);
-        status_->setText(ok ? tr("trace en cours…") : tr("réflexion…"));
+        append(ok ? tr("action autorisée") : tr("action refusée"), theme::surfaces().TextDim);
+        status_->setText(ok ? tr("le programme tourne…") : tr("réflexion…"));
         assistant_->answerAction(ok);
     });
     // Premier jet remplacé : la réponse vérifiée arrive ensuite.

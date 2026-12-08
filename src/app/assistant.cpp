@@ -21,6 +21,7 @@
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QRegularExpression>
+#include <QTimer>
 #include <QSettings>
 #include <QUrl>
 
@@ -345,13 +346,19 @@ void Assistant::toolDone(const QString& name, const QJsonObject& args, const QSt
     messages_.append(QJsonObject{{"role", "tool"}, {"tool_name", name}, {"content", result}});
 }
 
+bool Assistant::isAction(const QString& name)
+{
+    return name == QLatin1String("record_trace") || name == QLatin1String("run_to") || name == QLatin1String("step");
+}
+
 void Assistant::runPendingCalls()
 {
     while (!pendingCalls_.isEmpty()) {
         const QJsonObject fn = pendingCalls_.first().toObject().value("function").toObject();
         const QString name = fn.value("name").toString();
         const QJsonObject args = callArguments(fn);
-        if (name == QLatin1String("record_trace")) {
+        if (isAction(name)) {
+            actionName_ = name;
             actionArgs_ = args;
             startAction(); // la suite reprend à la fin de l'action (ou tout de suite si elle est refusée)
             return;
@@ -362,74 +369,137 @@ void Assistant::runPendingCalls()
     send();
 }
 
+void Assistant::finishAction(const QString& result)
+{
+    pendingCalls_.removeFirst();
+    toolDone(actionName_, actionArgs_, result);
+    runPendingCalls();
+}
+
 void Assistant::startAction()
 {
-    auto refuse = [this](const QString& why) {
-        pendingCalls_.removeFirst();
-        toolDone(QStringLiteral("record_trace"), actionArgs_, why);
-        runPendingCalls();
-    };
     if (!ws_.attached() || !ws_.stopped() || !ws_.debugger())
-        return refuse(QStringLiteral("error: the program must be stopped in the debugger (a breakpoint, a pause or a crash) to record a trace"));
-    const int count = std::clamp(actionArgs_.value("count").toInt(2000), 1, 20000);
-    actionArgs_.insert("count", count);
-    const bool over = actionArgs_.value("step_over_calls").toBool(false);
-    const bool module = actionArgs_.value("module_only").toBool(false);
+        return finishAction(QStringLiteral("error: the program must be stopped in the debugger (a breakpoint, a pause or a crash)"));
+    QString what;
+    if (actionName_ == QLatin1String("record_trace")) {
+        const int count = std::clamp(actionArgs_.value("count").toInt(2000), 1, 20000);
+        actionArgs_.insert("count", count);
+        what = tr("L'assistant veut tracer %1 instructions à partir de l'arrêt actuel").arg(count);
+        if (actionArgs_.value("step_over_calls").toBool(false)) what += tr(", sans entrer dans les appels");
+        if (actionArgs_.value("module_only").toBool(false)) what += tr(", dans le module courant seulement");
+        what += tr(". Le programme avancera d'autant (30 s au plus, puis pause).");
+    } else if (actionName_ == QLatin1String("run_to")) {
+        // Même résolution que les autres outils (expression, nom de l'analyse), puis code exécutable seulement.
+        const QString text = actionArgs_.value("address").toString().trimmed();
+        std::string err;
+        std::optional<uint64_t> a = evaluateAddress(&ws_.process(), text.toStdString(), &err);
+        if (!a)
+            for (const auto& an : ws_.analyses())
+                for (const AnalyzedFunction& f : an->functions)
+                    if (!a && QString::fromStdString(f.displayName()).compare(text, Qt::CaseInsensitive) == 0) a = f.start;
+        if (!a) return finishAction(QStringLiteral("error: cannot resolve address '%1' (%2). %3").arg(text, QString::fromStdString(err), QLatin1String(kAddressHelp)));
+        bool code = false;
+        for (const MemoryRegion& r : ws_.process().regions())
+            if (*a >= r.base && *a < r.end()) code = r.executable;
+        if (!code) return finishAction(QStringLiteral("error: %1 is not in executable code").arg(hex(*a)));
+        actionArgs_.insert("resolved", hex(*a));
+        // Nom lisible : symbole ou fonction de l'analyse, sinon module+décalage.
+        QString name;
+        if (ws_.symbols())
+            if (auto sym = ws_.symbols()->lookup(*a)) name = QString::fromStdString(sym->shortName) + (sym->offset ? QStringLiteral("+%1").arg(hex(sym->offset)) : QString());
+        if (name.isEmpty())
+            if (auto an = ws_.analysis(*a))
+                if (auto* f = an->functionAt(*a)) name = QString::fromStdString(f->displayName()) + (*a != f->start ? QStringLiteral("+%1").arg(hex(*a - f->start)) : QString());
+        if (name.isEmpty()) name = QString::fromStdString(ws_.process().describeAddress(*a));
+        what = tr("L'assistant veut faire tourner le programme jusqu'à %1 (10 s au plus, puis pause).").arg(name);
+    } else {
+        const QString kind = actionArgs_.value("kind").toString(QStringLiteral("over"));
+        if (kind != QLatin1String("into") && kind != QLatin1String("over") && kind != QLatin1String("out"))
+            return finishAction(QStringLiteral("error: kind is 'into', 'over' or 'out'"));
+        what = kind == QLatin1String("into") ? tr("L'assistant veut exécuter un pas (en entrant dans les appels).")
+             : kind == QLatin1String("over") ? tr("L'assistant veut exécuter un pas (sans entrer dans les appels).")
+                                             : tr("L'assistant veut exécuter jusqu'au retour de la fonction courante.");
+        what += tr(" 10 s au plus, puis pause.");
+    }
     if (actionsAllowed_) return executeAction();
     if (receivers(SIGNAL(actionRequested(QString))) == 0)
-        return refuse(QStringLiteral("error: actions on the program are not allowed here; ask the user to record the trace (Debug > Trace)"));
+        return finishAction(QStringLiteral("error: actions on the program are not allowed here; ask the user to do it (Debug menu)"));
     awaiting_ = Awaiting::Confirmation;
-    QString what = tr("L'assistant veut tracer %1 instructions à partir de l'arrêt actuel").arg(count);
-    if (over) what += tr(", sans entrer dans les appels");
-    if (module) what += tr(", dans le module courant seulement");
-    emit actionRequested(what + tr(". Le programme avancera d'autant."));
+    emit actionRequested(what);
 }
 
 void Assistant::answerAction(bool allowed)
 {
     if (awaiting_ != Awaiting::Confirmation) return;
     awaiting_ = Awaiting::None;
-    if (allowed) {
-        executeAction();
-        return;
-    }
-    pendingCalls_.removeFirst();
-    toolDone(QStringLiteral("record_trace"), actionArgs_,
-             QStringLiteral("refused by the user: do not record a trace; answer with what the other tools show"));
-    runPendingCalls();
+    if (allowed) executeAction();
+    else finishAction(QStringLiteral("refused by the user: do not do it again; answer with what the other tools show"));
 }
 
 void Assistant::executeAction()
 {
     DebugSession* d = ws_.debugger();
-    std::optional<ModuleInfo> mod;
-    if (actionArgs_.value("module_only").toBool(false))
-        if (auto r = d->registers(d->currentThread())) mod = ws_.process().moduleAt(r->rip);
-    awaiting_ = Awaiting::Trace;
-    traceConn_ = connect(&ws_, &Workspace::debugEvent, this, [this](const StopEvent& e) {
+    awaiting_ = Awaiting::Run;
+    auto* timeout = new QTimer(this);
+    timeout->setSingleShot(true);
+    traceConn_ = connect(&ws_, &Workspace::debugEvent, this, [this, timeout](const StopEvent& e) {
         QObject::disconnect(traceConn_);
-        if (awaiting_ != Awaiting::Trace) return;
+        const bool timedOut = timeout->property("fired").toBool();
+        timeout->deleteLater();
+        if (awaiting_ != Awaiting::Run) return;
         awaiting_ = Awaiting::None;
-        const std::vector<TraceEntry> log = ws_.debugger() ? ws_.debugger()->traceLog() : std::vector<TraceEntry>();
         QString result;
-        if (log.empty()) result = QStringLiteral("no instruction recorded");
-        else
-            result = QStringLiteral("trace recorded: %1 instructions, from %2 to %3. Read it with trace_summary, then trace_read and trace_slice.")
-                         .arg(log.size())
-                         .arg(hex(log.front().address), hex(log.back().address));
+        if (actionName_ == QLatin1String("record_trace")) {
+            const std::vector<TraceEntry> log = ws_.debugger() ? ws_.debugger()->traceLog() : std::vector<TraceEntry>();
+            if (timedOut) result = QStringLiteral("the trace did not end within 30 s and was paused; ");
+            if (log.empty()) result += QStringLiteral("no instruction recorded.");
+            else
+                result += QStringLiteral("trace recorded: %1 instructions, from %2 to %3. Read it with trace_summary, then trace_read and trace_slice.")
+                             .arg(log.size())
+                             .arg(hex(log.front().address), hex(log.back().address));
+        } else if (e.reason == StopReason::Exited) {
+            result = QStringLiteral("the program exited.");
+        } else {
+            result = QStringLiteral("now stopped at %1 (%2)").arg(hex(e.address), QString::fromStdString(ws_.process().describeAddress(e.address)));
+            if (timedOut)
+                result += actionName_ == QLatin1String("run_to")
+                              ? QStringLiteral(": %1 was not reached within 10 s, the program was paused").arg(actionArgs_.value("resolved").toString())
+                              : QStringLiteral(": the step did not end within 10 s (a call that waits or loops), the program was paused");
+            result += QStringLiteral(". Call debug_state for the registers and the call stack.");
+        }
         switch (e.reason) {
-        case StopReason::Trace: break;
-        case StopReason::Exited: result += QStringLiteral(" The program exited during the trace."); break;
-        case StopReason::Signal: result += QStringLiteral(" The trace stopped on a signal: call debug_state."); break;
-        case StopReason::Breakpoint: result += QStringLiteral(" The trace stopped on a breakpoint."); break;
+        case StopReason::Signal: result += QStringLiteral(" Stopped by a signal (a crash?)."); break;
+        case StopReason::Breakpoint:
+            if (actionName_ != QLatin1String("run_to") || e.address != actionArgs_.value("resolved").toString().toULongLong(nullptr, 16))
+                result += QStringLiteral(" Stopped on a breakpoint.");
+            break;
+        case StopReason::Exited:
+            if (actionName_ == QLatin1String("record_trace")) result += QStringLiteral(" The program exited.");
+            break;
         default: break;
         }
         if (!e.message.empty()) result += QStringLiteral(" (") + QString::fromStdString(e.message) + QStringLiteral(")");
-        pendingCalls_.removeFirst();
-        toolDone(QStringLiteral("record_trace"), actionArgs_, result);
-        runPendingCalls();
+        finishAction(result);
     });
-    d->trace(actionArgs_.value("count").toInt(), actionArgs_.value("step_over_calls").toBool(false), mod ? mod->base : 0, mod ? mod->end() : 0);
+    // Une action qui ne finit pas (appel bloqué, boucle, adresse jamais atteinte) : pause au bout du délai.
+    connect(timeout, &QTimer::timeout, this, [this, timeout] {
+        timeout->setProperty("fired", true);
+        if (awaiting_ == Awaiting::Run && ws_.debugger()) ws_.debugger()->pause();
+    });
+    timeout->start(actionName_ == QLatin1String("record_trace") ? 30000 : 10000);
+    if (actionName_ == QLatin1String("record_trace")) {
+        std::optional<ModuleInfo> mod;
+        if (actionArgs_.value("module_only").toBool(false))
+            if (auto r = d->registers(d->currentThread())) mod = ws_.process().moduleAt(r->rip);
+        d->trace(actionArgs_.value("count").toInt(), actionArgs_.value("step_over_calls").toBool(false), mod ? mod->base : 0, mod ? mod->end() : 0);
+    } else if (actionName_ == QLatin1String("run_to")) {
+        d->runTo(actionArgs_.value("resolved").toString().toULongLong(nullptr, 16));
+    } else {
+        const QString kind = actionArgs_.value("kind").toString(QStringLiteral("over"));
+        if (kind == QLatin1String("into")) d->stepInto();
+        else if (kind == QLatin1String("out")) d->stepOut();
+        else d->stepOver();
+    }
 }
 
 // ====================================================================== outils
@@ -468,6 +538,12 @@ QJsonArray Assistant::toolSchemas()
              {{"count", param("integer", "Instructions to run (default 2000, max 20000).")},
               {"step_over_calls", param("boolean", "Do not enter the called functions (default false).")},
               {"module_only", param("boolean", "Record only the instructions of the current module; calls to libraries run at once (default false).")}}),
+        tool("run_to",
+             "Let the program run until it reaches an address (a function or an instruction), then stop there: to see the registers, arguments and variables at that point. The user is asked to confirm. At most 10 seconds, then the program is paused.",
+             {{"address", address}}, {"address"}),
+        tool("step",
+             "Execute one step from where the program is stopped: 'into' one instruction (entering a call), 'over' one instruction (a call runs whole), 'out' until the current function returns. The user is asked to confirm.",
+             {{"kind", param("string", "'into', 'over' (default) or 'out'.")}}),
         tool("set_label",
              "Name an address (a function or data you have understood), shown everywhere in the debugger instead of sub_XXXX. Only names: it does not change the program. Empty name removes the label.",
              {{"address", address}, {"name", param("string", "Short identifier, e.g. check_password")}}, {"address", "name"}),
@@ -843,8 +919,8 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
         }
         return finish();
     }
-    if (name == QLatin1String("record_trace"))
-        return QStringLiteral("error: record_trace runs only during a question (it waits for the trace and the user's confirmation)");
+    if (isAction(name))
+        return QStringLiteral("error: %1 runs only during a question (it waits for the program and the user's confirmation)").arg(name);
     if (name == QLatin1String("set_label") || name == QLatin1String("set_comment")) {
         auto a = address("address");
         if (!a) return error;

@@ -426,5 +426,6 @@ suit. Classé par ordre d'utilité.
   - ~~trace~~ : `record_trace` (nombre, sans entrer dans les appels, module seul) fait avancer le programme après
     accord de l'utilisateur (dialogue du panneau ; `ai.allowActions(true)` dans un script, refusé sinon) ;
   - ~~étiquette, commentaire~~ : `set_label`, `set_comment` (annotations seulement, relues par `disassemble`
-    en « note: ») ; restent les outils qui agissent sur le programme (point d'arrêt, pas), avec confirmation ;
+    en « note: ») ; ~~outils qui agissent~~ : `run_to` (adresse ou nom) et `step` (into / over / out), après
+    accord, pause au bout de 10 s (30 s pour `record_trace`) ; restent les points d'arrêt posés par le modèle ;
 
