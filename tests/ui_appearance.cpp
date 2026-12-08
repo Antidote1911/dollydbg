@@ -34,6 +34,7 @@
 #include <QTimer>
 #include <QSettings>
 #include <functional>
+#include <csignal>
 #include <QSet>
 #include <QMenu>
 #include <QMenuBar>
@@ -243,7 +244,7 @@ static bool testTraceDialog()
             return false;
         }
     }
-    std::fprintf(stderr, "\nTrace dialog: %zu instructions opened in %lld ms", n, static_cast<long long>(openMs));
+    std::fprintf(stderr, "\nTrace dialog: %zu instructions opened in %lld ms\n", n, static_cast<long long>(openMs));
     delete dlg;
     return true;
 }
@@ -393,6 +394,22 @@ static bool testDialogNames(MainWindow& window)
         accessibility::nameControls(w); // comme à l'affichage (le filtre agit après un tour de boucle)
         for (const QString& c : accessibility::unnamedControls(w)) problems << QStringLiteral("%1 › %2 : %3").arg(from, w->windowTitle(), c);
     };
+    // Deux passes : sans processus, puis (TESTGAME fourni) avec testgame lancé et arrêté au point d'entrée,
+    // pour les dialogues qui exigent un processus (régions, surveillance, structure, trace…).
+    for (int pass = 0; pass < 2; ++pass) {
+    auto* ws = window.findChild<Workspace*>();
+    if (pass == 1) {
+        const QString game = qEnvironmentVariable("TESTGAME");
+        if (game.isEmpty() || !ws) break;
+        QString err;
+        if (!ws->launch(game, &err)) {
+            std::fprintf(stderr, "\nNoms accessibles : lancement de testgame impossible (%s)\n", qPrintable(err));
+            return false;
+        }
+        QElapsedTimer t;
+        t.start();
+        while (!ws->stopped() && t.elapsed() < 5000) QApplication::processEvents(QEventLoop::AllEvents, 20);
+    }
     QList<QAction*> actions;
     std::function<void(QMenu*)> walk = [&](QMenu* menu) {
         for (QAction* a : menu->actions()) {
@@ -426,6 +443,16 @@ static bool testDialogNames(MainWindow& window)
                 inspect(w, from);
                 w->close();
             }
+    }
+    if (pass == 1 && ws) {
+        // closeProcess détache : testgame est tué d'abord (il tournerait après l'autotest).
+        const pid_t pid = static_cast<pid_t>(ws->process().pid());
+        ::kill(pid, SIGKILL);
+        QElapsedTimer t;
+        t.start();
+        while (ws->isOpen() && ws->attached() && t.elapsed() < 3000) QApplication::processEvents(QEventLoop::AllEvents, 20);
+        ws->closeProcess();
+    }
     }
     if (!problems.isEmpty() || audited < 5) {
         std::fprintf(stderr, "\nNoms accessibles : %d dialogue(s) inspecté(s), %lld contrôle(s) sans nom\n", audited, static_cast<long long>(problems.size()));

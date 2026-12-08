@@ -128,8 +128,9 @@ Ce qui reste de la feuille de route et des manques relevés en construisant la t
       titre du panneau ou du dialogue). `--self-test` ouvre les 14 dialogues des entrées « … » des menus et
       échoue si un contrôle visible reste sans nom, fenêtre principale comprise. `DOLLYDBG_A11Y_DUMP=1` écrit
       les noms déduits.
-- [ ] **Accessibilité** : dialogues qui exigent un processus (non couverts par l'audit), parcours avec un
-      lecteur d'écran (Orca) ; boutons d'ADS en anglais.
+- [x] **Audit avec un processus** : `--self-test` relance l'audit avec testgame arrêté au point d'entrée (variable
+      `TESTGAME`, fournie par ctest) : 20 dialogues inspectés, testgame tué à la fin.
+- [ ] **Accessibilité** : parcours avec un lecteur d'écran (Orca) ; boutons d'ADS en anglais.
 - [x] **Greffons** : activation / désactivation individuelle mémorisée pour le prochain lancement ; le
       déchargement à chaud reste volontairement exclu (les panneaux utilisent le code du greffon).
 
