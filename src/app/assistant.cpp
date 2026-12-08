@@ -1032,7 +1032,16 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
         DebugSession* dbg = ws_.debugger();
         const uint32_t tid = dbg->currentThread();
         if (auto stop = dbg->lastStop()) {
-            out << QStringLiteral("stopped: %1").arg(stop->message.empty() ? QStringLiteral("paused by the user while it was running (no crash)") : QString::fromStdString(stop->message));
+            // Sans message : la raison de l'arrêt (un point d'arrêt, un pas ou la fin d'une trace n'est pas une pause).
+            QString why;
+            switch (stop->reason) {
+            case StopReason::Breakpoint: why = QStringLiteral("at a breakpoint (no crash)"); break;
+            case StopReason::Step: why = QStringLiteral("after a single step (no crash)"); break;
+            case StopReason::Trace: why = QStringLiteral("at the end of a recorded trace (no crash)"); break;
+            case StopReason::Syscall: why = QStringLiteral("at a watched system call (no crash)"); break;
+            default: why = QStringLiteral("paused by the user while it was running (no crash)"); break;
+            }
+            out << QStringLiteral("stopped: %1").arg(stop->message.empty() ? why : QString::fromStdString(stop->message));
             if (stop->faultAddress) {
                 out << QStringLiteral("fault address: %1").arg(hex(stop->faultAddress));
                 // Une adresse fautive proche de 0 : un pointeur nul, plus un décalage (champ, index, p + 1).
