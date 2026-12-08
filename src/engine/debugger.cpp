@@ -363,8 +363,9 @@ struct DebugSession::Impl {
         bool exit = false;
     } sysStop;
     const SyscallCatch* catchFor(long nr) const; // sous mtx
-    void catchSyscallEntry(pid_t tid, long nr, const std::array<uint64_t, 6>& args);
-    void catchSyscallExit(pid_t tid);
+    // nr : numéro x86-64 (-1 : appel i386 sans équivalent, alors nommé d'après nr32).
+    void catchSyscallEntry(pid_t tid, long nr, const std::array<uint64_t, 6>& args, long nr32 = -1);
+    void catchSyscallExit(pid_t tid, bool i386 = false);
     void logSysStop();                  // l'arrêt demandé n'aura pas lieu : il va au journal
     void followSyscallsChanged(bool was);
     // Temps caché.
@@ -1799,11 +1800,18 @@ bool DebugSession::Impl::onSyscallStop(pid_t tid)
             for (size_t i = 0; i < 6; ++i) args[i] = info.entry.args[i];
             if (timeActive) fixTimeEntry(tid, static_cast<long>(info.entry.nr), args);
             if (catching) catchSyscallEntry(tid, static_cast<long>(info.entry.nr), args);
+        } else if (catching && info.arch == AUDIT_ARCH_I386) {
+            // Programme 32 bits : arguments ebx, ecx, edx, esi, edi, ebp ; numéro traduit par le nom.
+            std::array<uint64_t, 6> args{};
+            for (size_t i = 0; i < 6; ++i) args[i] = info.entry.args[i] & 0xFFFFFFFFull;
+            const long nr32 = static_cast<long>(info.entry.nr);
+            catchSyscallEntry(tid, syscallI386ToX64(nr32), args, nr32);
         }
         return false;
     }
     if (info.op != PTRACE_SYSCALL_INFO_EXIT) return false;
     if (it != threads.end()) it->second.inSyscall = false;
+    if (info.arch == AUDIT_ARCH_I386 && catching) catchSyscallExit(tid, true);
     if (info.arch != AUDIT_ARCH_X86_64) return true;
     if (stealth || unpackWatch) fixSyscallExit(tid);
     if (timeActive) fixTimeExit(tid);
@@ -1840,7 +1848,24 @@ void DebugSession::Impl::logSysStop()
     sysStop = {};
 }
 
-void DebugSession::Impl::catchSyscallEntry(pid_t tid, long nr, const std::array<uint64_t, 6>& args)
+// Appel i386 sans équivalent x86-64 : nom et six arguments bruts ; mmap2 mis en forme comme mmap (même ordre,
+// décalage compté en pages).
+static std::string formatI386Raw(long nr32, const std::array<uint64_t, 6>& args)
+{
+    if (syscallNameI386(nr32) == "mmap2") {
+        std::string text = formatSyscall(syscallNumber("mmap"), args);
+        if (text.rfind("mmap(", 0) == 0) return "mmap2(" + text.substr(5);
+    }
+    std::string text = syscallNameI386(nr32) + "(";
+    for (size_t i = 0; i < args.size(); ++i) {
+        char hex[24];
+        std::snprintf(hex, sizeof hex, "%s0x%llx", i ? ", " : "", static_cast<unsigned long long>(args[i]));
+        text += hex;
+    }
+    return text + ")";
+}
+
+void DebugSession::Impl::catchSyscallEntry(pid_t tid, long nr, const std::array<uint64_t, 6>& args, long nr32)
 {
     bool stop = false;
     {
@@ -1849,7 +1874,7 @@ void DebugSession::Impl::catchSyscallEntry(pid_t tid, long nr, const std::array<
         if (!c) return;
         stop = c->stop;
     }
-    const std::string text = formatSyscall(nr, args, [this](uint64_t a, size_t max, std::string& out) {
+    const std::string text = nr < 0 && nr32 >= 0 ? formatI386Raw(nr32, args) : formatSyscall(nr, args, [this](uint64_t a, size_t max, std::string& out) {
         out.assign(max, '\0');
         // Lecture par morceaux : la chaîne peut finir juste avant une page illisible.
         size_t got = 0;
@@ -1872,11 +1897,17 @@ void DebugSession::Impl::catchSyscallEntry(pid_t tid, long nr, const std::array<
     else if (nr == SYS_exit || nr == SYS_exit_group) stealthLog(std::string(T("Appel système : ")) + text + where);
 }
 
-void DebugSession::Impl::catchSyscallExit(pid_t tid)
+void DebugSession::Impl::catchSyscallExit(pid_t tid, bool i386)
 {
     user_regs_struct r{};
     if (::ptrace(PTRACE_GETREGS, tid, nullptr, &r) != 0) return;
-    const long nr = static_cast<long>(r.orig_rax);
+    const long nr32 = i386 ? static_cast<long>(static_cast<int32_t>(r.orig_rax)) : -1;
+    const long nr = i386 ? syscallI386ToX64(nr32) : static_cast<long>(r.orig_rax);
+    if (i386) {
+        // Résultat sur 32 bits : erreur (-4095 à -1) étendue avec son signe, adresse ou nombre sans.
+        const int32_t v = static_cast<int32_t>(r.rax);
+        r.rax = v < 0 && v >= -4095 ? static_cast<uint64_t>(static_cast<int64_t>(v)) : static_cast<uint32_t>(v);
+    }
     bool stop = false;
     {
         std::lock_guard lock(mtx);
@@ -1887,7 +1918,10 @@ void DebugSession::Impl::catchSyscallExit(pid_t tid)
     std::string text;
     if (auto it = threads.find(tid); it != threads.end() && it->second.sysNr == nr) text = std::exchange(it->second.sysText, {});
     // Surveillance posée pendant l'appel : arguments relus dans les registres, que le noyau conserve.
-    if (text.empty()) text = formatSyscall(nr, {r.rdi, r.rsi, r.rdx, r.r10, r.r8, r.r9});
+    if (text.empty())
+        text = !i386  ? formatSyscall(nr, {r.rdi, r.rsi, r.rdx, r.r10, r.r8, r.r9})
+               : nr >= 0 ? formatSyscall(nr, {r.rbx, r.rcx, r.rdx, r.rsi, r.rdi, r.rbp})
+                         : formatI386Raw(nr32, {r.rbx, r.rcx, r.rdx, r.rsi, r.rdi, r.rbp});
     text += " = " + formatSyscallResult(r.rax) + " (thread " + std::to_string(tid) + ")";
     if (stop) sysStop = {std::string(T("Retour de l'appel système : ")) + text, nr, true};
     else stealthLog(std::string(T("Appel système : ")) + text);
@@ -2540,11 +2574,24 @@ bool DebugSession::Impl::platformLaunch(const std::string& path, const std::stri
         if (ev == PTRACE_EVENT_EXEC) {
             pid = static_cast<uint32_t>(c);
             threads[c].stopped = true;
-            // Point d'entrée : AT_ENTRY du vecteur auxiliaire.
+            // Point d'entrée : AT_ENTRY du vecteur auxiliaire, fait de paires de mots de la taille du programme
+            // (32 bits pour un ELF de classe 1, lu dans l'exécutable).
+            bool elf32 = false;
+            if (FILE* f = std::fopen(("/proc/" + std::to_string(c) + "/exe").c_str(), "rb")) {
+                unsigned char ident[5] = {};
+                elf32 = std::fread(ident, 1, 5, f) == 5 && std::memcmp(ident, "\x7f" "ELF", 4) == 0 && ident[4] == 1;
+                std::fclose(f);
+            }
             if (FILE* f = std::fopen(("/proc/" + std::to_string(c) + "/auxv").c_str(), "rb")) {
-                uint64_t kv[2];
-                while (std::fread(kv, sizeof kv, 1, f) == 1 && kv[0] != 0)
-                    if (kv[0] == 9 /* AT_ENTRY */) entryPoint = kv[1];
+                if (elf32) {
+                    uint32_t kv[2];
+                    while (std::fread(kv, sizeof kv, 1, f) == 1 && kv[0] != 0)
+                        if (kv[0] == 9 /* AT_ENTRY */) entryPoint = kv[1];
+                } else {
+                    uint64_t kv[2];
+                    while (std::fread(kv, sizeof kv, 1, f) == 1 && kv[0] != 0)
+                        if (kv[0] == 9 /* AT_ENTRY */) entryPoint = kv[1];
+                }
                 std::fclose(f);
             }
             assignSlots();

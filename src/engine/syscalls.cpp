@@ -1,5 +1,6 @@
 #include "syscalls.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -116,6 +117,40 @@ std::string syscallName(long nr)
     }
     if (lo < t.size() && t[lo].first == nr) return t[lo].second;
     return "syscall_" + std::to_string(nr);
+}
+
+namespace {
+const std::vector<std::pair<int, const char*>>& i386Table()
+{
+    static const std::vector<std::pair<int, const char*>> table = {
+#include "syscalls_i386.inc"
+    };
+    return table;
+}
+} // namespace
+
+std::string syscallNameI386(long nr)
+{
+    const auto& t = i386Table();
+    auto it = std::lower_bound(t.begin(), t.end(), nr, [](const auto& e, long n) { return e.first < n; });
+    if (it != t.end() && it->first == nr) return it->second;
+    return "syscall_" + std::to_string(nr);
+}
+
+long syscallI386ToX64(long nr)
+{
+    static const std::vector<long> map = [] {
+        std::vector<long> m;
+        for (const auto& [n, name] : i386Table()) {
+            if (m.size() <= static_cast<size_t>(n)) m.resize(static_cast<size_t>(n) + 1, -1);
+            const std::string s = name;
+            if (s == "mmap" || s == "select") continue; // anciennes versions à structure
+            for (const auto& [n64, name64] : syscallTable())
+                if (s == name64) m[static_cast<size_t>(n)] = n64;
+        }
+        return m;
+    }();
+    return nr >= 0 && static_cast<size_t>(nr) < map.size() ? map[static_cast<size_t>(nr)] : -1;
 }
 
 long syscallNumber(const std::string& name)

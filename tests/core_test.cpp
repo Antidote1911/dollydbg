@@ -540,8 +540,8 @@ int main(int argc, char** argv)
         CHECK(traceSlice(branch, 0, true) == (Slice{0, 1, 2}));
         CHECK(traceSlice(branch, 0, true, false, 0, 0, true, true) == (Slice{0, 1, 2, 3, 4, 6}));
         // Saut pris (bloc sauté) : rien ne dépend de lui.
-        std::vector<TraceEntry> taken(branch.begin(), branch.begin() + 3);
-        taken.push_back(branch[5]);
+        std::vector<TraceEntry> taken;
+        for (size_t k : {0, 1, 2, 5}) taken.push_back(branch[k]);
         taken.push_back(branch[6]);
         CHECK(traceSlice(taken, 0, true, false, 0, 0, true, true) == (Slice{0, 1, 2}));
         // if / else sur deux passages : « then » d'abord (je non pris, jmp vers la fin), puis « else » (je pris) :
@@ -555,7 +555,7 @@ int main(int argc, char** argv)
             entry({0x89, 0xCE}, 0x400013, 0, 0, false),                    // mov esi, ecx
         };
         std::vector<TraceEntry> ifElse = pass1;
-        ifElse.insert(ifElse.end(), pass1.begin(), pass1.begin() + 3);
+        for (size_t k : {0, 1, 2}) ifElse.push_back(pass1[k]);
         ifElse.push_back(entry({0xB9, 0x02, 0x00, 0x00, 0x00}, 0x40000E, 0, 0, false)); // mov ecx, 2 (else)
         ifElse.push_back(pass1[5]);
         CHECK(traceSlice(ifElse, 0, true, false, 0x1000, 4) == (Slice{0, 1, 2, 6, 7, 8}));
@@ -1235,6 +1235,11 @@ int main(int argc, char** argv)
             {
                 CHECK(syscallNumber("openat") == 257 && syscallName(257) == "openat" && syscallNumber("0x101") == 257);
                 CHECK(syscallNumber("pas_un_appel") == -1 && syscallName(99999) == "syscall_99999");
+                // Programmes 32 bits : table i386, équivalents x86-64 d'après le nom.
+                CHECK(syscallNameI386(5) == "open" && syscallI386ToX64(5) == 2 && syscallI386ToX64(3) == 0);
+                CHECK(syscallNameI386(192) == "mmap2" && syscallI386ToX64(192) == -1);
+                CHECK(syscallI386ToX64(90) == -1 && syscallI386ToX64(295) == 257); // mmap à structure ; openat
+                CHECK(syscallNameI386(99999) == "syscall_99999" && syscallI386ToX64(99999) == -1);
                 CHECK(formatSyscall(syscallNumber("openat"), {static_cast<uint64_t>(-100), 0, 0x80000, 0, 0, 0}) ==
                       "openat(AT_FDCWD, NULL, O_RDONLY|O_CLOEXEC, 0)");
                 CHECK(formatSyscall(syscallNumber("openat"), {3, 0, 0x241, 0644, 0, 0}) == "openat(3, NULL, O_WRONLY|O_CREAT|O_TRUNC, 0644)");

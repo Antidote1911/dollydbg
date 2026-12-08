@@ -163,8 +163,12 @@ suit. Classé par ordre d'utilité.
       `MAP_PRIVATE|MAP_ANONYMOUS`, `PTRACE_TRACEME` (open, openat, mmap, mprotect, pkey_mprotect, ptrace).
 - [x] **Appels système surveillés enregistrés** dans les préférences, rappelés au journal à chaque lancement
       ou attachement (`Appels système surveillés : openat (journal), ptrace (arrêt).`).
-- [ ] **Appels système, suite** : programmes 32 bits (`int 0x80`, table i386), filtre du noyau (seccomp) pour
-      ne pas arrêter le programme à chaque appel non surveillé.
+- [x] **Programmes Linux 32 bits** : arrêt au point d'entrée (vecteur auxiliaire lu en mots de 32 bits ; le
+      programme filait jusqu'au bout) ; appels système surveillés et journalisés (table i386 tirée de
+      `asm/unistd_32.h`, équivalent x86-64 d'après le nom pour la surveillance et les arguments ; `mmap2` décodé
+      comme `mmap`, les autres appels propres à i386 en arguments bruts ; résultat sur 32 bits).
+- [ ] **Appels système, suite** : filtre du noyau (seccomp) pour ne pas arrêter le programme à chaque appel non
+      surveillé ; temps caché et mode furtif pour les programmes 32 bits.
 - [x] **Temps caché** (Débogueur › Cacher le temps passé à l'arrêt, `dbg.hideTime()`, `setHideTime`) : pour un
       programme lancé, le temps passé à l'arrêt, en pas à pas, en trace et dans les arrêts internes du débogueur
       est retranché de ses horloges. vDSO retiré au lancement (`AT_SYSINFO_EHDR`) : `clock_gettime`,

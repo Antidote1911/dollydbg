@@ -19,6 +19,11 @@ const std::vector<std::pair<int, const char*>>& syscallTable();
 std::string syscallName(long nr);
 // Numéro d'après le nom (« openat ») ou un nombre (« 257 », « 0x101 ») ; -1 si inconnu.
 long syscallNumber(const std::string& name);
+// Programmes 32 bits (i386) : nom d'un appel (« mmap2 », ou « syscall_999 »), et son équivalent x86-64 d'après le
+// nom (open → 2), pour la surveillance et la mise en forme ; -1 s'il n'en a pas (mmap2, socketcall…) ou si
+// l'appel du même nom prend d'autres arguments (mmap et select d'i386 reçoivent une structure).
+std::string syscallNameI386(long nr);
+long syscallI386ToX64(long nr);
 // Nom d'une erreur du noyau (« ENOENT ») ; vide si inconnue.
 const char* errnoName(long code);
 
