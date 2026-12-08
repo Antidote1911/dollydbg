@@ -798,7 +798,7 @@ int l_dbgTraceSlice(lua_State* L)
         size = static_cast<size_t>(lua_tointeger(L, -1));
         lua_pop(L, 4);
     }
-    const auto slice = traceSlice(log, static_cast<size_t>(index - 1), ws(L).process().is64Bit(), backward, address, size, through, control);
+    const auto slice = traceSlice(log, static_cast<size_t>(index - 1), ws(L).process().is64Bit(), backward, address, size, through, control, &ws(L).process());
     lua_createtable(L, static_cast<int>(slice.size()), 0);
     for (size_t i = 0; i < slice.size(); ++i) {
         lua_pushinteger(L, static_cast<lua_Integer>(slice[i] + 1));

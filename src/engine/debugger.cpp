@@ -4019,7 +4019,7 @@ std::string wideHex(const TraceEntry& e, bool after)
 }
 
 std::vector<size_t> traceSlice(const std::vector<TraceEntry>& log, size_t seed, bool is64, bool backward, uint64_t seedAddress,
-                               size_t seedSize, bool throughAddresses, bool control)
+                               size_t seedSize, bool throughAddresses, bool control, const Process* code)
 {
     std::vector<size_t> out;
     if (seed >= log.size()) return out;
@@ -4154,6 +4154,21 @@ std::vector<size_t> traceSlice(const std::vector<TraceEntry>& log, size_t seed, 
                     if (next->address != f.target) t.regions.push_back({e.address, f.target, t.depth});
                     else if (auto j = jumpEndingAt.find(f.target); j != jumpEndingAt.end() && j->second > f.target)
                         t.regions.push_back({f.target, j->second, t.depth});
+                    else if (code) {
+                        // « then » jamais exécuté dans la trace : le « jmp » qui saute le « else » est lu dans le code,
+                        // juste avant la cible (jmp court EB xx ou proche E9 xx xx xx xx).
+                        for (size_t len : {size_t(2), size_t(5)}) {
+                            uint8_t b[5] = {};
+                            if (f.target < e.address + f.length + len || code->read(f.target - len, b, len) != len) continue;
+                            const auto v = disassemble(b, len, f.target - len, is64, 1);
+                            if (v.empty() || v[0].bytes.size() != len || !v[0].isJump || v[0].conditional || !v[0].target ||
+                                *v[0].target <= f.target)
+                                continue;
+                            jumpEndingAt[f.target] = *v[0].target;
+                            t.regions.push_back({f.target, *v[0].target, t.depth});
+                            break;
+                        }
+                    }
                 }
                 // Boucle : saut vers l'arrière pris, le tour suivant (de la cible jusqu'après le saut) en dépend.
                 if (depends && f.cond && f.target && f.target <= e.address && next && next->address == f.target) {

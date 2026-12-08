@@ -270,7 +270,10 @@ suit. Classé par ordre d'utilité.
       `control` avec `backward`, `trace_slice` de l'assistant) : sauts qui ont décidé de l'exécution d'une entrée
       retenue (if, tour de boucle), puis l'origine de leur condition. 200 000 instructions : 0,11 s. Dans une
       boucle principale, presque tout en dépend : à utiliser sur une trace courte.
-- [ ] **Dépendances de contrôle, suite** : `else` jamais précédé de son « then » dans la trace.
+- [x] **`else` sans son « then » dans la trace** : le `jmp` qui saute le `else` est lu dans le code du processus,
+      juste avant la cible du saut conditionnel (jmp court ou proche). `if (argc == 5) {…} else { y = 3; z += 2; }`
+      lancé sans arguments : le corps du `else` et ses lectures pour `printf` entrent dans le suivi (avant : rien
+      après le saut).
 - [x] **Grandes traces** : modèle paresseux (le texte d'une ligne n'est calculé qu'à son affichage) ; un
       million d'instructions s'ouvrent en 16 ms ; « Tracer… » accepte jusqu'à 2 000 000 d'instructions (100 000
       avant). Test hors écran dans `--self-test`. Correction au passage : registres modifiés affichés

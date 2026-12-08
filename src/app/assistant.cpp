@@ -1443,7 +1443,7 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
             // Booléen, ou « true » / 1 écrit par un petit modèle.
             const QJsonValue c = args.value("control");
             const bool control = (c.toBool() || c.toInt() == 1 || c.toString().compare(QLatin1String("true"), Qt::CaseInsensitive) == 0);
-            const auto slice = traceSlice(log, static_cast<size_t>(index - 1), is64, backward, 0, 0, !backward, control);
+            const auto slice = traceSlice(log, static_cast<size_t>(index - 1), is64, backward, 0, 0, !backward, control, &proc);
             out << QStringLiteral("%1 line(s) %2 #%3:").arg(slice.size()).arg(backward ? "that produced what is read by" : "that depend on what is written by").arg(index);
             // Les plus proches de la ligne demandée d'abord gardées : la fin d'une remontée, le début d'une descente.
             const size_t limit = 120, from = backward && slice.size() > limit ? slice.size() - limit : 0;

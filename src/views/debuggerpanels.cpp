@@ -850,7 +850,7 @@ TraceDialog::TraceDialog(Process& proc, SymbolTable* symbols, std::vector<TraceE
             const size_t seed = model->logIndex(row);
             table_->setCurrentIndex(model->index(row, 0));
             slice_.assign(log_.size(), false);
-            for (size_t i : traceSlice(log_, seed, is64, backward, 0, 0, throughAddresses, control)) slice_[i] = true;
+            for (size_t i : traceSlice(log_, seed, is64, backward, 0, 0, throughAddresses, control, &proc_)) slice_[i] = true;
             slice_[seed] = true;
             applyFilter();
         };
