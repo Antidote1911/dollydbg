@@ -132,7 +132,9 @@ Ce qui reste de la feuille de route et des manques relevés en construisant la t
       les noms déduits.
 - [x] **Audit avec un processus** : `--self-test` relance l'audit avec testgame arrêté au point d'entrée (variable
       `TESTGAME`, fournie par ctest) : 20 dialogues inspectés, testgame tué à la fin.
-- [ ] **Accessibilité** : parcours avec un lecteur d'écran (Orca) ; boutons d'ADS en anglais.
+- [x] **Boutons d'ADS en français** : traducteur des 21 libellés des panneaux ancrables (Fermer le groupe,
+      Liste des onglets, Épingler sur…), contextes `ads::` et `QObject`, installé avec l'interface française.
+- [ ] **Accessibilité** : parcours avec un lecteur d'écran (Orca).
 - [x] **Greffons** : activation / désactivation individuelle mémorisée pour le prochain lancement ; le
       déchargement à chaud reste volontairement exclu (les panneaux utilisent le code du greffon).
 

@@ -11,6 +11,7 @@
 #include <QFile>
 #include <QIcon>
 #include <QFileInfo>
+#include <QHash>
 #include <QLibraryInfo>
 #include <QLocale>
 #include <QSettings>
@@ -38,6 +39,44 @@ public:
     {
         const char* en = sourceText ? cm::englishFor(sourceText) : nullptr;
         return en ? QString::fromUtf8(en) : QString();
+    }
+    bool isEmpty() const override { return false; }
+};
+
+// Libellés anglais des panneaux ancrables (Qt Advanced Docking System) quand l'interface est en français :
+// infobulles et menus des onglets, lus aussi par les lecteurs d'écran.
+class AdsFrench : public QTranslator {
+public:
+    using QTranslator::QTranslator;
+    QString translate(const char* context, const char* sourceText, const char*, int) const override
+    {
+        // Contextes d'ADS (ads::CDockAreaTitleBar…) et QObject (QObject::tr d'ADS : textes anglais, sans
+        // collision avec ceux du programme, écrits en français).
+        if (!context || !sourceText || (std::strncmp(context, "ads::", 5) != 0 && std::strcmp(context, "QObject") != 0)) return {};
+        static const QHash<QByteArray, QString> fr{
+            {"Bottom", QStringLiteral("Bas")},
+            {"Close", QStringLiteral("Fermer")},
+            {"Close Active Tab", QStringLiteral("Fermer l'onglet actif")},
+            {"Close Group", QStringLiteral("Fermer le groupe")},
+            {"Close Other Groups", QStringLiteral("Fermer les autres groupes")},
+            {"Close Others", QStringLiteral("Fermer les autres")},
+            {"Close Tab", QStringLiteral("Fermer l'onglet")},
+            {"Detach", QStringLiteral("Détacher")},
+            {"Detach Group", QStringLiteral("Détacher le groupe")},
+            {"Left", QStringLiteral("Gauche")},
+            {"List All Tabs", QStringLiteral("Liste des onglets")},
+            {"Minimize", QStringLiteral("Réduire")},
+            {"Pin", QStringLiteral("Épingler")},
+            {"Pin Active Tab (Press Ctrl to Pin Group)", QStringLiteral("Épingler l'onglet actif (Ctrl : tout le groupe)")},
+            {"Pin Group", QStringLiteral("Épingler le groupe")},
+            {"Pin Group To...", QStringLiteral("Épingler le groupe sur…")},
+            {"Pin To...", QStringLiteral("Épingler sur…")},
+            {"Right", QStringLiteral("Droite")},
+            {"Show View", QStringLiteral("Afficher le panneau")},
+            {"Top", QStringLiteral("Haut")},
+            {"Unpin (Dock)", QStringLiteral("Détacher de la bordure (ancrer)")},
+        };
+        return fr.value(QByteArray(sourceText));
     }
     bool isEmpty() const override { return false; }
 };
@@ -103,6 +142,7 @@ int main(int argc, char** argv)
     const cm::Lang lang = pickLanguage(argc, argv);
     cm::setLanguage(lang);
     TableTranslator english;
+    AdsFrench adsFrench;
     QTranslator qtFrench;
     if (lang == cm::Lang::English) {
         QLocale::setDefault(QLocale(QLocale::English));
@@ -111,6 +151,7 @@ int main(int argc, char** argv)
         // Boutons et dialogues standard de Qt (Annuler, sélecteur de fichiers…) en français aussi.
         QLocale::setDefault(QLocale(QLocale::French, QLocale::France));
         if (qtFrench.load(QStringLiteral("qtbase_fr"), QLibraryInfo::path(QLibraryInfo::TranslationsPath))) app.installTranslator(&qtFrench);
+        app.installTranslator(&adsFrench);
     }
 
     QCommandLineParser cli;
