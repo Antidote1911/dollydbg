@@ -1231,7 +1231,8 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
         QStringList winMsgs, loseMsgs;
         // 'excluded' écarte les négations qui contiennent le mot cherché (« Code incorrect » contient « correct »,
         // « invalide » contient « valide ») : l'échec l'emporte toujours sur la réussite.
-        auto collect = [&](const QStringList& wanted, const QStringList& excluded, QSet<uint64_t>& sites, QStringList& msgs) {
+        QList<uint64_t> winStrings, loseStrings;
+        auto collect = [&](const QStringList& wanted, const QStringList& excluded, QSet<uint64_t>& sites, QStringList& msgs, QList<uint64_t>& found) {
             for (const auto& an : analyses)
                 for (const FoundString& s : an->strings) {
                     const QString text = QString::fromStdString(s.text);
@@ -1253,11 +1254,13 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
                                 if (c.kind == RefKind::Call) sites.insert(c.from);
                         }
                     }
-                    if (used && msgs.size() < 6) msgs << QStringLiteral("%1 \"%2\"").arg(hex(s.address), text.left(70));
+                    if (!used) continue;
+                    found << s.address;
+                    if (msgs.size() < 6) msgs << QStringLiteral("%1 \"%2\"").arg(hex(s.address), text.left(70));
                 }
         };
-        collect(loseWords, {}, loseSites, loseMsgs);
-        collect(winWords, loseWords, winSites, winMsgs);
+        collect(loseWords, {}, loseSites, loseMsgs, loseStrings);
+        collect(winWords, loseWords, winSites, winMsgs, winStrings);
         if (winSites.isEmpty() || loseSites.isEmpty()) {
             out << QStringLiteral("find_verdict: could not find both a success and a failure message by keyword (success: %1, failure: %2).")
                        .arg(winSites.isEmpty() ? QStringLiteral("none") : QStringLiteral("found"), loseSites.isEmpty() ? QStringLiteral("none") : QStringLiteral("found"));
@@ -1283,32 +1286,74 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
                 const auto& blocks = g->blocks;
                 QHash<uint64_t, int> byStart;
                 for (int i = 0; i < int(blocks.size()); ++i) byStart.insert(blocks[i].start, i);
-                auto holds = [&](const BasicBlock& b, const QSet<uint64_t>& sites) {
-                    for (uint64_t a : sites)
-                        if (a >= b.start && a < b.end) return true;
-                    return false;
-                };
-                // Issues atteignables depuis un bloc : (réussite, échec).
-                auto reach = [&](uint64_t from) {
-                    std::pair<bool, bool> r{false, false};
-                    QSet<int> seen;
-                    QList<int> todo;
-                    if (byStart.contains(from)) todo << byStart.value(from);
-                    while (!todo.isEmpty()) {
-                        const int i = todo.takeLast();
-                        if (seen.contains(i)) continue;
-                        seen.insert(i);
-                        const BasicBlock& b = blocks[size_t(i)];
-                        if (holds(b, winSites)) r.first = true;
-                        if (holds(b, loseSites)) r.second = true;
-                        for (const BlockEdge& e : b.successors)
-                            if (byStart.contains(e.to) && !seen.contains(byStart.value(e.to))) todo << byStart.value(e.to);
+                // Verdict qu'un bloc met en main : sa dernière instruction qui désigne un message (1 réussite,
+                // 2 échec, 0 aucune). Le verdict voyage dans un registre bien plus souvent qu'on ne croit : le
+                // compilateur charge le message d'échec AVANT le test et ne l'écrase que sur le chemin de la
+                // réussite, avec un seul affichage à la fin. Le bloc qui échoue ne désigne alors aucun message,
+                // et chercher quel bloc référence quelle chaîne manque complètement cette porte.
+                auto own = [&](const BasicBlock& b) {
+                    int v = 0;
+                    for (const Instruction& i : b.instructions) {
+                        if (winSites.contains(i.address)) v = 1;
+                        else if (loseSites.contains(i.address)) v = 2;
                     }
-                    return r;
+                    return v;
                 };
-                QStringList gates;
-                for (const BasicBlock& b : blocks) {
+                // Verdict en vigueur à l'entrée de chaque bloc, depuis l'entrée de la fonction (masque : 1
+                // réussite, 2 échec, 3 les deux selon le chemin).
+                std::vector<int> carriedIn(blocks.size(), 0);
+                for (bool again = true; again;) {
+                    again = false;
+                    for (size_t i = 0; i < blocks.size(); ++i) {
+                        const int mine = own(blocks[i]);
+                        const int leaving = mine ? mine : carriedIn[i];
+                        for (const BlockEdge& e : blocks[i].successors) {
+                            if (!byStart.contains(e.to)) continue;
+                            const size_t j = size_t(byStart.value(e.to));
+                            if ((carriedIn[j] | leaving) != carriedIn[j]) { carriedIn[j] |= leaving; again = true; }
+                        }
+                    }
+                }
+                // Verdicts possibles au moment où le message est affiché, en partant de 'from' avec 'carried'
+                // déjà en main. Un bloc sans message laisse passer ce qu'il a reçu.
+                auto verdicts = [&](uint64_t from, int carried) {
+                    if (!byStart.contains(from)) return carried;
+                    int result = 0;
+                    QSet<int> seen;                                          // (bloc << 2) | masque porté
+                    QList<int> todo{(byStart.value(from) << 2) | carried};
+                    while (!todo.isEmpty()) {
+                        const int state = todo.takeLast();
+                        if (seen.contains(state)) continue;
+                        seen.insert(state);
+                        const BasicBlock& b = blocks[size_t(state >> 2)];
+                        const int mine = own(b);
+                        const int v = mine ? mine : (state & 3);
+                        bool leaves = b.successors.empty();
+                        for (const BlockEdge& e : b.successors) {
+                            if (byStart.contains(e.to)) todo << ((byStart.value(e.to) << 2) | v);
+                            else leaves = true; // sortie de la fonction : le message est affiché avec ce verdict
+                        }
+                        if (leaves) result |= v;
+                    }
+                    return result;
+                };
+                QStringList gates, noBranch;
+                for (size_t bi = 0; bi < blocks.size(); ++bi) {
+                    const BasicBlock& b = blocks[bi];
                     if (b.instructions.empty()) continue;
+                    // Verdict choisi sans branchement : les deux messages sont chargés, puis un « cmov » garde
+                    // l'un des deux. Il n'y a alors aucun saut à patcher, et il faut le dire.
+                    {
+                        bool here = false, there = false;
+                        QString move;
+                        for (const Instruction& i : b.instructions) {
+                            if (winSites.contains(i.address)) here = true;
+                            if (loseSites.contains(i.address)) there = true;
+                            if (i.mnemonic.rfind("cmov", 0) == 0)
+                                move = QStringLiteral("%1  %2").arg(QString::fromStdString(proc.describeAddress(i.address)), QString::fromStdString(i.text()));
+                        }
+                        if (here && there && !move.isEmpty() && noBranch.size() < 6) noBranch << move;
+                    }
                     const BlockEdge* taken = nullptr;
                     const BlockEdge* through = nullptr;
                     for (const BlockEdge& e : b.successors) {
@@ -1316,11 +1361,13 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
                         else if (e.kind == EdgeKind::NotTaken) through = &e;
                     }
                     if (!taken || !through) continue;
-                    const auto rt = reach(taken->to), rn = reach(through->to);
-                    // Côté qui mène à l'échec sans jamais atteindre la réussite, l'autre pouvant y mener.
+                    const int mine = own(b);
+                    const int carried = mine ? mine : carriedIn[bi];
+                    const int vt = verdicts(taken->to, carried), vn = verdicts(through->to, carried);
+                    // Côté dont le seul verdict possible est l'échec, l'autre pouvant encore réussir.
                     bool jumpFails = false;
-                    if (rt.second && !rt.first && rn.first) jumpFails = true;
-                    else if (!(rn.second && !rn.first && rt.first)) continue;
+                    if (vt == 2 && (vn & 1)) jumpFails = true;
+                    else if (!(vn == 2 && (vt & 1))) continue;
                     const Instruction& jcc = b.instructions.back();
                     // Instruction qui a posé les drapeaux, dans le même bloc.
                     QString decided;
@@ -1369,12 +1416,21 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
                     gates << line;
                     if (gates.size() >= 12) break;
                 }
-                if (gates.isEmpty()) continue;
+                if (gates.isEmpty() && noBranch.isEmpty()) continue;
                 ++functions;
                 gatesShown += gates.size();
-                out << QStringLiteral("deciding function: %1 at %2 (%3 gate(s) between the two outcomes)")
-                           .arg(QString::fromStdString(f.displayName()), hex(f.start)).arg(gates.size());
+                out << QStringLiteral("deciding function: %1 at %2 (%3)")
+                           .arg(QString::fromStdString(f.displayName()), hex(f.start),
+                                gates.isEmpty() ? QStringLiteral("no jump decides the outcome")
+                                                : QStringLiteral("%1 gate(s) between the two outcomes").arg(gates.size()));
                 for (const QString& gate : std::as_const(gates)) out << QStringLiteral("  ") + gate;
+                if (!noBranch.isEmpty()) {
+                    out << QStringLiteral("  The outcome is chosen WITHOUT any jump: both messages are loaded, then a conditional move keeps one. "
+                                          "Do not look for a jump to patch here.");
+                    for (const QString& m : std::as_const(noBranch)) out << QStringLiteral("    ") + m;
+                    out << QStringLiteral("    To always win: invert that move's condition (cmovne <-> cmove, cmovg <-> cmovle…), same length, "
+                                          "or use the patch described below.");
+                }
                 out << QStringLiteral("  Give the user the module+offset form of each address, not the runtime one: the program is relocated at "
                                       "every launch (ASLR), and only module+offset still points at the right byte after a restart. A patch applied "
                                       "in DollyDbg is kept in the session and reapplied at the next launch.");
@@ -1399,6 +1455,33 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
             show("success:", winSites);
             show("failure:", loseSites);
             out << QStringLiteral("Call xrefs on these addresses and disassemble the function around them to find the test that decides.");
+        }
+        // Patch qui ne dépend pas du tout du flot : chaque instruction qui désigne le message d'échec peut
+        // désigner celui de la réussite. Même longueur, seul le déplacement change, et le nombre de portes
+        // n'a plus d'importance — bien plus sûr que de modifier trois sauts dont un fait 6 octets.
+        if (!winStrings.isEmpty()) {
+            const uint64_t winAt = winStrings.first();
+            QList<uint64_t> sorted(loseSites.cbegin(), loseSites.cend());
+            std::sort(sorted.begin(), sorted.end());
+            QStringList lines;
+            for (uint64_t a : std::as_const(sorted)) {
+                auto ins = disassembleOne(proc, a);
+                if (!ins || !ins->ripTarget() || !loseStrings.contains(*ins->ripTarget()) || ins->dispSize != 4) continue;
+                const int64_t moved = int64_t(winAt) - int64_t(ins->end());
+                if (moved < -2147483648LL || moved > 2147483647LL) continue;
+                lines << QStringLiteral("  %1  %2  ->  %3 [rip + 0x%4]: the %5 displacement bytes at offset %6 of the instruction become 0x%4")
+                             .arg(QString::fromStdString(proc.describeAddress(a)), QString::fromStdString(ins->text()),
+                                  QString::fromStdString(ins->mnemonic), QString::number(uint32_t(moved), 16).toUpper())
+                             .arg(ins->dispSize).arg(ins->dispOffset);
+            }
+            if (!lines.isEmpty()) {
+                out << QStringLiteral("SIMPLER PATCH, independent of the control flow and usually the one to give the user: make every instruction that "
+                                      "loads the FAILURE message load the SUCCESS message at %1 instead. Each instruction keeps its length (only its "
+                                      "rip-relative displacement changes), and no gate matters any more: whatever the program decides, it shows the "
+                                      "success message. Prefer this when there are several gates, or when a gate is a 6-byte jcc.")
+                           .arg(hex(winAt));
+                out << lines;
+            }
         }
         return finish();
     }
