@@ -21,6 +21,7 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include <span>
 #include <fstream>
 #include <thread>
 #include <unordered_map>
@@ -424,7 +425,7 @@ struct DebugSession::Impl {
     // Processus auquel on s'attache (64 bits) : le vDSO est déjà utilisé ; ses fonctions d'horloge sont remplacées
     // par de vrais appels système (corrigés ensuite comme les autres), remises au détachement.
     void startTimeControlAttached();
-    std::vector<std::pair<uint64_t, std::array<uint8_t, 8>>> vdsoPatches;
+    std::vector<std::pair<uint64_t, std::vector<uint8_t>>> vdsoPatches;
     int64_t clockOffset();    // décalage à retrancher d'une horloge lue maintenant
     void fixTimeEntry(pid_t tid, long nr, const std::array<uint64_t, 6>& args);
     void fixTimeEntryI386(pid_t tid, long nr, const std::array<uint64_t, 6>& args);
@@ -1437,10 +1438,10 @@ void DebugSession::setHideTime(bool on)
 {
     d->hideTime = on;
 #ifndef _WIN32
-    // Activé pendant une session (programme 64 bits arrêté) : effet immédiat, par le vDSO comme après attachement.
+    // Activé pendant une session (programme arrêté) : effet immédiat, par le vDSO comme après attachement.
     if (on && d->isAttached && !d->timeActive)
         d->post([this] {
-            if (d->isStopped && d->is64 && !d->timeActive && d->vdsoPatches.empty() && d->peWatch.empty()) {
+            if (d->isStopped && !d->timeActive && d->vdsoPatches.empty() && d->peWatch.empty()) {
                 d->startTimeControlAttached();
                 if (d->timeActive) d->hideBegin(); // arrêté maintenant : ce temps-là est déjà caché
             }
@@ -1788,10 +1789,60 @@ bool DebugSession::Impl::platformAttach(std::string* error)
     traceMeDone = false;
     assignSlots();
     stopAll();
-    if (hideTime && is64) startTimeControlAttached();
+    if (hideTime) startTimeControlAttached();
     resumeAll(0);
     return true;
 }
+
+namespace {
+struct ElfSymbol {
+    std::string name;
+    uint64_t value; // relatif au début de l'image en mémoire
+    uint64_t size;
+};
+
+// Symboles dynamiques d'une image ELF en mémoire (le vDSO), par les en-têtes de sections.
+template <class Ehdr, class Phdr, class Shdr, class Sym>
+std::vector<ElfSymbol> elfDynamicSymbols(const std::vector<uint8_t>& img)
+{
+    std::vector<ElfSymbol> out;
+    Ehdr eh{};
+    if (img.size() < sizeof eh) return out;
+    std::memcpy(&eh, img.data(), sizeof eh);
+    auto section = [&](size_t i) {
+        Shdr sh{};
+        const size_t at = eh.e_shoff + i * sizeof(Shdr);
+        if (at + sizeof sh <= img.size()) std::memcpy(&sh, img.data() + at, sizeof sh);
+        return sh;
+    };
+    uint64_t loadVaddr = 0;
+    for (size_t i = 0; i < eh.e_phnum; ++i) {
+        Phdr ph{};
+        const size_t at = eh.e_phoff + i * sizeof(Phdr);
+        if (at + sizeof ph > img.size()) break;
+        std::memcpy(&ph, img.data() + at, sizeof ph);
+        if (ph.p_type == PT_LOAD) {
+            loadVaddr = ph.p_vaddr;
+            break;
+        }
+    }
+    for (size_t i = 0; i < eh.e_shnum; ++i) {
+        const Shdr sym = section(i);
+        if (sym.sh_type != SHT_DYNSYM || !sym.sh_entsize) continue;
+        const Shdr str = section(sym.sh_link);
+        for (size_t k = 0; k < sym.sh_size / sym.sh_entsize; ++k) {
+            Sym e{};
+            const size_t at = sym.sh_offset + k * sym.sh_entsize;
+            if (at + sizeof e > img.size()) break;
+            std::memcpy(&e, img.data() + at, sizeof e);
+            if (!e.st_value || e.st_name >= str.sh_size || str.sh_offset + e.st_name >= img.size()) continue;
+            const char* p = reinterpret_cast<const char*>(img.data() + str.sh_offset + e.st_name);
+            out.push_back({std::string(p, strnlen(p, img.size() - (str.sh_offset + e.st_name))), e.st_value - loadVaddr, e.st_size});
+        }
+    }
+    return out;
+}
+} // namespace
 
 void DebugSession::Impl::startTimeControlAttached()
 {
@@ -1807,60 +1858,38 @@ void DebugSession::Impl::startTimeControlAttached()
     if (proc.readRaw(vdso->base, img.data(), img.size()) != img.size() || img.size() < sizeof(Elf64_Ehdr) ||
         std::memcmp(img.data(), ELFMAG, SELFMAG) != 0)
         return;
-    Elf64_Ehdr eh;
-    std::memcpy(&eh, img.data(), sizeof eh);
-    auto section = [&](size_t i) {
-        Elf64_Shdr sh{};
-        const size_t at = eh.e_shoff + i * sizeof(Elf64_Shdr);
-        if (at + sizeof sh <= img.size()) std::memcpy(&sh, img.data() + at, sizeof sh);
-        return sh;
-    };
-    uint64_t loadVaddr = 0;
-    for (size_t i = 0; i < eh.e_phnum; ++i) {
-        Elf64_Phdr ph{};
-        const size_t at = eh.e_phoff + i * sizeof(Elf64_Phdr);
-        if (at + sizeof ph > img.size()) break;
-        std::memcpy(&ph, img.data() + at, sizeof ph);
-        if (ph.p_type == PT_LOAD) {
-            loadVaddr = ph.p_vaddr;
-            break;
-        }
-    }
+    const bool i386 = img[EI_CLASS] == ELFCLASS32;
+    const auto syms = i386 ? elfDynamicSymbols<Elf32_Ehdr, Elf32_Phdr, Elf32_Shdr, Elf32_Sym>(img)
+                           : elfDynamicSymbols<Elf64_Ehdr, Elf64_Phdr, Elf64_Shdr, Elf64_Sym>(img);
     // Nom → numéro de l'appel système qui fait la même chose.
-    const std::pair<const char*, int> wanted[] = {{"clock_gettime", SYS_clock_gettime}, {"__vdso_clock_gettime", SYS_clock_gettime},
-                                                  {"gettimeofday", SYS_gettimeofday},   {"__vdso_gettimeofday", SYS_gettimeofday},
-                                                  {"time", SYS_time},                   {"__vdso_time", SYS_time}};
+    static const std::pair<const char*, int> wanted64[] = {
+        {"clock_gettime", SYS_clock_gettime}, {"__vdso_clock_gettime", SYS_clock_gettime}, {"gettimeofday", SYS_gettimeofday},
+        {"__vdso_gettimeofday", SYS_gettimeofday}, {"time", SYS_time}, {"__vdso_time", SYS_time}};
+    static const std::pair<const char*, int> wanted32[] = {
+        {"__vdso_clock_gettime", 265}, {"__vdso_clock_gettime64", 403}, {"__vdso_gettimeofday", 78}, {"__vdso_time", 13}};
     std::set<uint64_t> done;
-    for (size_t i = 0; i < eh.e_shnum; ++i) {
-        const Elf64_Shdr sym = section(i);
-        if (sym.sh_type != SHT_DYNSYM || !sym.sh_entsize) continue;
-        const Elf64_Shdr str = section(sym.sh_link);
-        for (size_t k = 0; k < sym.sh_size / sym.sh_entsize; ++k) {
-            Elf64_Sym e{};
-            const size_t at = sym.sh_offset + k * sym.sh_entsize;
-            if (at + sizeof e > img.size()) break;
-            std::memcpy(&e, img.data() + at, sizeof e);
-            if (!e.st_value || e.st_name >= str.sh_size || str.sh_offset + e.st_name >= img.size()) continue;
-            const char* name = reinterpret_cast<const char*>(img.data() + str.sh_offset + e.st_name);
-            for (const auto& [n, nr] : wanted) {
-                if (std::strcmp(name, n) != 0) continue;
-                const uint64_t addr = vdso->base + e.st_value - loadVaddr;
-                if (!done.insert(addr).second) break;
-                // Un thread arrêté au début de la fonction exécuterait un mélange des deux codes.
-                bool inside = false;
-                for (auto& [tid, t] : threads) {
-                    user_regs_struct r{};
-                    if (::ptrace(PTRACE_GETREGS, tid, nullptr, &r) == 0 && r.rip >= addr && r.rip < addr + 8) inside = true;
-                }
-                if (inside) break;
-                // mov eax, nr ; syscall ; ret — arguments déjà dans rdi, rsi (même convention).
-                const uint8_t stub[8] = {0xB8, uint8_t(nr), uint8_t(nr >> 8), 0, 0, 0x0F, 0x05, 0xC3};
-                std::array<uint8_t, 8> orig{};
-                if (proc.readRaw(addr, orig.data(), 8) != 8 || !proc.writeRaw(addr, stub, 8)) break;
-                vdsoPatches.emplace_back(addr, orig);
-                break;
-            }
+    for (const auto& [name, value, size] : syms) {
+        int nr = -1;
+        for (const auto& [n, k] : i386 ? std::span<const std::pair<const char*, int>>(wanted32) : std::span<const std::pair<const char*, int>>(wanted64))
+            if (name == n) nr = k;
+        if (nr < 0) continue;
+        std::vector<uint8_t> stub;
+        if (i386) // push ebx ; mov ebx, [esp+8] ; mov ecx, [esp+12] ; mov eax, nr ; int 0x80 ; pop ebx ; ret
+            stub = {0x53, 0x8B, 0x5C, 0x24, 0x08, 0x8B, 0x4C, 0x24, 0x0C, 0xB8, uint8_t(nr), uint8_t(nr >> 8), 0, 0, 0xCD, 0x80, 0x5B, 0xC3};
+        else // mov eax, nr ; syscall ; ret — arguments déjà dans rdi, rsi (même convention)
+            stub = {0xB8, uint8_t(nr), uint8_t(nr >> 8), 0, 0, 0x0F, 0x05, 0xC3};
+        const uint64_t addr = vdso->base + value;
+        if ((size && size < stub.size()) || !done.insert(addr).second) continue;
+        // Un thread arrêté au début de la fonction exécuterait un mélange des deux codes.
+        bool inside = false;
+        for (auto& [tid, t] : threads) {
+            user_regs_struct r{};
+            if (::ptrace(PTRACE_GETREGS, tid, nullptr, &r) == 0 && r.rip >= addr && r.rip < addr + stub.size()) inside = true;
         }
+        if (inside) continue;
+        std::vector<uint8_t> orig(stub.size());
+        if (proc.readRaw(addr, orig.data(), orig.size()) != orig.size() || !proc.writeRaw(addr, stub.data(), stub.size())) continue;
+        vdsoPatches.emplace_back(addr, std::move(orig));
     }
     if (vdsoPatches.empty()) {
         stealthLog(T("Temps caché : fonctions d'horloge du vDSO introuvables, les horloges ne seront pas corrigées."));

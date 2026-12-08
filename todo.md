@@ -193,7 +193,8 @@ suit. Classé par ordre d'utilité.
 - [x] **Trace** : cadence d'attente courte pendant une trace (elle avançait à 1 ms par instruction hors mode
       furtif ; environ 50 µs maintenant).
 - [ ] **Temps caché, suite** : ~~processus auquel on s'attache~~ (64 bits : fonctions d'horloge du vDSO remplacées
-      par de vrais appels système, remises au détachement ; arrêt de 2 s invisible ; 32 bits pas encore), Wine ;
+      par de vrais appels système, remises au détachement ; arrêt de 2 s invisible ; 32 bits aussi, fonctions `__vdso_*` remplacées par
+      `int 0x80`), ~~activation pendant une session~~, Wine ;
       une paire de `rdtsc` consécutifs coûte encore ~20 000 tops ; l'horloge fait un bond au détachement ;
       (`futex_waitv` : échéance absolue corrigée, attente de 1 s vue 0,00 s → 1,00 s.) (`/proc/uptime` lu par
       read / pread64 : corrigé, 2,01 s → 0,00 s ; dates des fichiers en 64 bits, `stat` / `fstat` / `lstat` /
