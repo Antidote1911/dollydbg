@@ -2198,6 +2198,9 @@ void DebugSession::Impl::fixTimeEntry(pid_t tid, long nr, const std::array<uint6
         break;
     case SYS_mq_timedsend:
     case SYS_mq_timedreceive: at = args[4]; break;
+    case 449: // futex_waitv(waiters, nr, flags, échéance absolue, horloge)
+        if (args[3] && wallClock(args[4])) at = args[3];
+        break;
     default: break;
     }
     if (!at) return;
@@ -2210,7 +2213,6 @@ void DebugSession::Impl::fixTimeEntry(pid_t tid, long nr, const std::array<uint6
     if (proc.writeRaw(at, v, sizeof v)) it->second.timeFixAddr = at;
 }
 
-// Sortie d'un appel système : l'heure lue est ramenée dans le temps du programme.
 // struct stat : timespec (sec, nsec sur 8 octets chacun) ; struct statx : statx_timestamp (sec sur 8, nsec sur 4) ;
 // struct stat64 des programmes 32 bits : sec et nsec sur 4.
 void DebugSession::Impl::fixStatTimes(uint64_t buf, std::initializer_list<uint32_t> offsets, int secBytes, int nsecBytes)
@@ -2242,6 +2244,7 @@ void DebugSession::Impl::fixStatTimes(uint64_t buf, std::initializer_list<uint32
     }
 }
 
+// Sortie d'un appel système : l'heure lue est ramenée dans le temps du programme.
 void DebugSession::Impl::fixTimeExit(pid_t tid)
 {
     if (auto it = threads.find(tid); it != threads.end() && it->second.timeFixAddr)
