@@ -427,6 +427,9 @@ struct DebugSession::Impl {
     std::vector<std::pair<uint64_t, std::array<uint8_t, 8>>> vdsoPatches;
     int64_t clockOffset();    // décalage à retrancher d'une horloge lue maintenant
     void fixTimeEntry(pid_t tid, long nr, const std::array<uint64_t, 6>& args);
+    void fixTimeEntryI386(pid_t tid, long nr, const std::array<uint64_t, 6>& args);
+    void shiftDeadline(pid_t tid, uint64_t at, int word);
+    void restoreDeadline(pid_t tid);
     void fixTimeExit(pid_t tid);
     void fixTimeExitI386(pid_t tid); // clock_gettime, clock_gettime64, gettimeofday, time d'un programme 32 bits
     bool emulateTsc(pid_t tid); // vrai si le SIGSEGV venait de rdtsc / rdtscp : registres mis à jour
@@ -1022,6 +1025,7 @@ struct DebugSession::Impl {
         bool userRun = false;      // reparti en mode utilisateur : jusqu'au prochain arrêt, il ne dort pas
         uint64_t timeFixAddr = 0;  // échéance absolue décalée à l'entrée d'un appel système : à remettre
         uint64_t timeFixOrig[2] = {};
+        uint8_t timeFixWord = 8;   // taille des deux champs de l'échéance (4 : timespec d'un programme 32 bits)
     };
     std::map<pid_t, LThread> threads;
     bool silentWasStopped = false;
@@ -2009,12 +2013,13 @@ bool DebugSession::Impl::onSyscallStop(pid_t tid)
             for (size_t i = 0; i < 6; ++i) args[i] = info.entry.args[i];
             if (timeActive) fixTimeEntry(tid, static_cast<long>(info.entry.nr), args);
             if (catching) catchSyscallEntry(tid, static_cast<long>(info.entry.nr), args);
-        } else if (catching && info.arch == AUDIT_ARCH_I386) {
+        } else if ((catching || timeActive) && info.arch == AUDIT_ARCH_I386) {
             // Programme 32 bits : arguments ebx, ecx, edx, esi, edi, ebp ; numéro traduit par le nom.
             std::array<uint64_t, 6> args{};
             for (size_t i = 0; i < 6; ++i) args[i] = info.entry.args[i] & 0xFFFFFFFFull;
             const long nr32 = static_cast<long>(info.entry.nr);
-            catchSyscallEntry(tid, syscallI386ToX64(nr32), args, nr32);
+            if (timeActive) fixTimeEntryI386(tid, nr32, args);
+            if (catching) catchSyscallEntry(tid, syscallI386ToX64(nr32), args, nr32);
         }
         return false;
     }
@@ -2322,14 +2327,82 @@ void DebugSession::Impl::fixTimeEntry(pid_t tid, long nr, const std::array<uint6
         break;
     default: break;
     }
-    if (!at) return;
+    shiftDeadline(tid, at, 8);
+}
+
+// Programme 32 bits : mêmes appels, numéros i386 ; les anciennes formes ont des timespec de deux mots de 4 octets,
+// les formes « time64 » de 8.
+void DebugSession::Impl::fixTimeEntryI386(pid_t tid, long nr, const std::array<uint64_t, 6>& args)
+{
+    auto it = threads.find(tid);
+    if (it == threads.end()) return;
+    it->second.timeFixAddr = 0;
+    uint64_t at = 0;
+    int word = 4;
+    switch (nr) {
+    case 407: word = 8; [[fallthrough]]; // clock_nanosleep_time64
+    case 267:                            // clock_nanosleep
+        if ((args[1] & TIMER_ABSTIME) && wallClock(args[0])) at = args[2];
+        break;
+    case 422: word = 8; [[fallthrough]]; // futex_time64
+    case 240: {                          // futex
+        const uint64_t op = args[1] & 0x7F;
+        if (op == 9 || op == 6 || op == 11 || op == 13) at = args[3];
+        break;
+    }
+    case 411: case 409: word = 8; [[fallthrough]]; // timerfd_settime64, timer_settime64
+    case 325: case 260:                             // timerfd_settime, timer_settime
+        if ((args[1] & 1) && args[2]) at = args[2] + 2 * uint64_t(word); // it_value, après it_interval
+        break;
+    case 418: case 419: word = 8; [[fallthrough]]; // mq_timedsend_time64, mq_timedreceive_time64
+    case 279: case 280: at = args[4]; break;
+    case 449: // futex_waitv : __kernel_timespec (8 octets) même en 32 bits
+        word = 8;
+        if (args[3] && wallClock(args[4])) at = args[3];
+        break;
+    default: break;
+    }
+    shiftDeadline(tid, at, word);
+}
+
+// Échéance absolue (timespec de deux mots de 'word' octets) avancée du temps caché ; remise à la sortie.
+void DebugSession::Impl::shiftDeadline(pid_t tid, uint64_t at, int word)
+{
+    auto it = threads.find(tid);
+    if (it == threads.end() || !at) return;
     const int64_t off = timeOffset();
     uint64_t v[2] = {};
-    if (!off || proc.readRaw(at, v, sizeof v) != sizeof v || (!v[0] && !v[1])) return;
+    if (word == 8) {
+        if (!off || proc.readRaw(at, v, sizeof v) != sizeof v || (!v[0] && !v[1])) return;
+    } else {
+        int32_t w[2] = {};
+        if (!off || proc.readRaw(at, w, sizeof w) != sizeof w || (!w[0] && !w[1])) return;
+        v[0] = static_cast<uint64_t>(static_cast<int64_t>(w[0]));
+        v[1] = static_cast<uint64_t>(static_cast<int64_t>(w[1]));
+    }
     it->second.timeFixOrig[0] = v[0];
     it->second.timeFixOrig[1] = v[1];
+    it->second.timeFixWord = static_cast<uint8_t>(word);
     shiftTime(v, off, 1);
-    if (proc.writeRaw(at, v, sizeof v)) it->second.timeFixAddr = at;
+    bool ok;
+    if (word == 8) ok = proc.writeRaw(at, v, sizeof v);
+    else {
+        const uint32_t w[2] = {static_cast<uint32_t>(v[0]), static_cast<uint32_t>(v[1])};
+        ok = proc.writeRaw(at, w, sizeof w);
+    }
+    if (ok) it->second.timeFixAddr = at;
+}
+
+void DebugSession::Impl::restoreDeadline(pid_t tid)
+{
+    auto it = threads.find(tid);
+    if (it == threads.end() || !it->second.timeFixAddr) return;
+    const uint64_t at = std::exchange(it->second.timeFixAddr, 0);
+    if (it->second.timeFixWord == 8) proc.writeRaw(at, it->second.timeFixOrig, sizeof it->second.timeFixOrig);
+    else {
+        const uint32_t w[2] = {static_cast<uint32_t>(it->second.timeFixOrig[0]), static_cast<uint32_t>(it->second.timeFixOrig[1])};
+        proc.writeRaw(at, w, sizeof w);
+    }
 }
 
 // struct stat : timespec (sec, nsec sur 8 octets chacun) ; struct statx : statx_timestamp (sec sur 8, nsec sur 4) ;
@@ -2366,8 +2439,7 @@ void DebugSession::Impl::fixStatTimes(uint64_t buf, std::initializer_list<uint32
 // Sortie d'un appel système : l'heure lue est ramenée dans le temps du programme.
 void DebugSession::Impl::fixTimeExit(pid_t tid)
 {
-    if (auto it = threads.find(tid); it != threads.end() && it->second.timeFixAddr)
-        proc.writeRaw(std::exchange(it->second.timeFixAddr, 0), it->second.timeFixOrig, sizeof it->second.timeFixOrig);
+    restoreDeadline(tid);
     user_regs_struct r{};
     if (::ptrace(PTRACE_GETREGS, tid, nullptr, &r) != 0) return;
     const long long nr = static_cast<long long>(r.orig_rax), ret = static_cast<long long>(r.rax);
@@ -2429,6 +2501,7 @@ void DebugSession::Impl::fixTimeExit(pid_t tid)
 // Programme 32 bits : timespec et timeval de deux mots de 4 octets (clock_gettime64 : de 8), time() sur 4.
 void DebugSession::Impl::fixTimeExitI386(pid_t tid)
 {
+    restoreDeadline(tid);
     user_regs_struct r{};
     if (::ptrace(PTRACE_GETREGS, tid, nullptr, &r) != 0) return;
     const long nr = static_cast<long>(r.orig_rax);

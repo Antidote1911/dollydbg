@@ -179,7 +179,9 @@ suit. Classé par ordre d'utilité.
       ignorés : la libc passe par int 0x80), `clock_gettime`, `clock_gettime64`, `gettimeofday`, `time` corrigés,
       rdtsc émulée. Sonde 32 bits arrêtée 2 s : 0 ms vu par le programme.
 - [ ] **Appels système, suite** : filtre du noyau (seccomp) pour ne pas arrêter le programme à chaque appel non
-      surveillé ; échéances absolues (`clock_nanosleep` avec TIMER_ABSTIME…) des programmes 32 bits.
+      surveillé ; ~~échéances absolues des programmes 32 bits~~ (`clock_nanosleep`, `futex`, `timerfd_settime`,
+      `timer_settime`, `mq_timed*`, formes anciennes et time64 : attente de 1 s après un arrêt de 2 s, 0,00 s →
+      1,00 s).
 - [x] **Temps caché** (Débogueur › Cacher le temps passé à l'arrêt, `dbg.hideTime()`, `setHideTime`) : pour un
       programme lancé, le temps passé à l'arrêt, en pas à pas, en trace et dans les arrêts internes du débogueur
       est retranché de ses horloges. vDSO retiré au lancement (`AT_SYSINFO_EHDR`) : `clock_gettime`,
