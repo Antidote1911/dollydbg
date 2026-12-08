@@ -970,6 +970,38 @@ int main(int argc, char** argv)
                 if (le) std::cout << "     arrêt à " << std::hex << le->address - lm->base << std::dec << " : " << le->message << "\n";
                 auto ins = le ? disassembleOne(lp, le->address) : std::nullopt;
                 CHECK(ins && ins->bytes.size() && ins->bytes[0] != 0xCC); // int3 temporaire retiré / masqué
+                // Pas à pas sur une instruction syscall (getpid de la libc : mov eax, 0x27 ; syscall) : le noyau signale
+                // la fin du pas sans le bit BS de DR6 ; le SIGTRAP ne doit pas être transmis au programme (il en mourait).
+                {
+                    std::optional<uint64_t> sys;
+                    const uint8_t pat[] = {0xB8, 0x27, 0x00, 0x00, 0x00, 0x0F, 0x05};
+                    for (const auto& r : lp.regions()) {
+                        if (!r.executable || r.size > (64u << 20) || sys) continue;
+                        std::vector<uint8_t> code(r.size);
+                        code.resize(lp.read(r.base, code.data(), code.size()));
+                        auto it = std::search(code.begin(), code.end(), std::begin(pat), std::end(pat));
+                        if (it != code.end()) sys = r.base + static_cast<uint64_t>(it - code.begin()) + 5;
+                    }
+                    CHECK(sys.has_value());
+                    auto regs = ld.registers(ld.currentThread());
+                    if (sys && regs) {
+                        CpuRegisters moved = *regs;
+                        moved.rip = *sys;
+                        moved.rax = 0x27;
+                        CHECK(ld.setRegisters(ld.currentThread(), moved, &err));
+                        lock.lock();
+                        lev.clear();
+                        lock.unlock();
+                        ld.stepInto();
+                        lock.lock();
+                        cv.wait_for(lock, std::chrono::seconds(4), [&] { return !lev.empty(); });
+                        auto se = lev.empty() ? std::nullopt : std::optional(lev.front());
+                        lock.unlock();
+                        CHECK(se && se->reason == StopReason::Step && se->address == *sys + 2);
+                        auto after = ld.registers(ld.currentThread());
+                        CHECK(after && after->rax == lpid); // getpid() exécuté
+                    }
+                }
                 ld.detach();
                 ::kill(static_cast<pid_t>(lpid), SIGKILL);
                 int st = 0;

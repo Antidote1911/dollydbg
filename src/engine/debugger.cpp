@@ -2816,7 +2816,16 @@ void DebugSession::Impl::handleTrap(pid_t tid)
     user_regs_struct r{};
     ::ptrace(PTRACE_GETREGS, tid, nullptr, &r);
     const uint64_t dr6 = peekDr6(tid);
-    const bool stepDone = (dr6 & 0x4000) && t.stepping;
+    // Fin d'un pas : bit BS de DR6. Après une instruction syscall, le noyau signale le pas au retour de l'appel
+    // (SIGTRAP de code TRAP_BRKPT) sans toucher à DR6 : sans ce cas, le SIGTRAP était transmis au programme, qui
+    // en mourait (pas à pas ou trace sur getpid, write…). int3 donne SI_KERNEL, un registre matériel TRAP_HWBKPT.
+    bool stepTrap = (dr6 & 0x4000) != 0;
+    if (!stepTrap && t.stepping && !(dr6 & 0xF)) {
+        siginfo_t si{};
+        stepTrap = ::ptrace(PTRACE_GETSIGINFO, tid, nullptr, &si) == 0 && si.si_signo == SIGTRAP &&
+                   (si.si_code == TRAP_BRKPT || si.si_code == TRAP_TRACE);
+    }
+    const bool stepDone = stepTrap && t.stepping;
     if (dr6 & 0x400F) clearDr6(tid);
     if (stepDone) {
         t.stepping = false;
