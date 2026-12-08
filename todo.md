@@ -324,8 +324,12 @@ suit. Classé par ordre d'utilité.
 - [x] **Qu'est-ce qui lit ce code ?** (vue CPU) : surveillance matérielle en lecture sur les 8 octets alignés
       de l'instruction, l'exécution ne la déclenche pas ; essayé sur un programme qui cherche `0xCC` dans une
       de ses fonctions (arrêt sur la lecture, à chaque tour).
-- [ ] **Programmes qui vérifient leur code**, suite : signalement automatique, sans trace ni surveillance posée
-      à la main (pages de code lues, par exemple en rendant le code non lisible).
+- [x] **Code relu sous un int3, signalé** (Linux) : les registres de débogage libres surveillent en lecture
+      l'octet de chaque point d'arrêt logiciel ; une lecture par le programme est journalisée une fois, avec
+      l'instruction qui l'a faite et le conseil d'un point d'arrêt matériel. Les points d'arrêt matériels de
+      l'utilisateur passent avant. Sonde qui somme son code : 1271 au lieu de 1208, lecture signalée.
+- [ ] **Programmes qui vérifient leur code**, suite : au-delà de 4 points d'arrêt, ou lectures d'autres octets
+      du code (pages rendues non lisibles…).
 - [ ] **Exécution symbolique ou émulation** (Unicorn, Triton) pour les MBA et prédicats opaques de dollytest06 :
       gros chantier, à évaluer en dernier.
 

@@ -1669,3 +1669,4 @@
 {"Ouvrir avec un modèle dans l'éditeur hexa", "Open with a template in the hex editor"},
 {"Remonter à l'origine, sauts conditionnels compris", "Trace back to the origin, conditional jumps included"},
 {"Ajoute les sauts conditionnels qui ont décidé de son exécution, et ce dont dépend leur condition.", "Adds the conditional jumps that decided whether it ran, and what their condition depends on."},
+{"Le programme lit le code sous le point d'arrêt %s (lecture juste avant %s) : il vérifie peut-être son code, préférez un point d'arrêt matériel.", "The program reads the code under the breakpoint at %s (read just before %s): it may be checking its code, prefer a hardware breakpoint."},

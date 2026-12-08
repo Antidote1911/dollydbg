@@ -330,6 +330,9 @@ struct DebugSession::Impl {
     uint64_t dr[4] = {};
     uint64_t dr7 = 0;
     bool hwChanged = true;
+    std::array<uint64_t, 4> guard{};    // registre libre surveillant l'octet d'un int3 (0 : aucun)
+    bool guardCode = true;              // lectures du code sous les int3 signalées
+    std::set<uint64_t> guardReported;   // lectures déjà signalées (une fois par point d'arrêt)
     uint64_t entryPoint = 0;  // point d'entrée d'un processus lancé (launch)
     // Programme Windows lancé sous Wine : nom du .exe attendu ; dès qu'il est chargé, point d'arrêt
     // temporaire à son point d'entrée PE (celui de Wine n'intéresse pas l'utilisateur).
@@ -556,12 +559,14 @@ struct DebugSession::Impl {
             if (b.slot >= 0 && b.info.kind == WatchKind::Execute && b.info.address == a) return true;
         return false;
     }
-    // Répartit les points d'arrêt matériels actifs sur DR0-DR3.
+    // Répartit les points d'arrêt matériels actifs sur DR0-DR3. Registres restants (Linux) : l'octet d'un int3
+    // est surveillé en lecture, pour signaler un programme qui relit son code (somme de contrôle).
     void assignSlots()
     {
         std::lock_guard lock(mtx);
         int slot = 0;
         dr7 = 0;
+        guard.fill(0);
         for (auto& [id, b] : bps) {
             b.slot = -1;
             if (!b.info.hardware || !b.info.enabled || slot >= 4) continue;
@@ -570,8 +575,36 @@ struct DebugSession::Impl {
             dr7 |= dr7Bits(slot, b.info.kind, b.info.length);
             ++slot;
         }
+#ifndef _WIN32
+        if (guardCode)
+            for (auto& [id, b] : bps) {
+                if (slot >= 4) break;
+                if (b.info.hardware || !b.info.enabled || b.info.kind != WatchKind::Execute || id == unpackBp) continue;
+                if (std::find(guard.begin(), guard.end(), b.info.address) != guard.end()) continue;
+                guard[static_cast<size_t>(slot)] = b.info.address;
+                dr[slot] = b.info.address;
+                dr7 |= dr7Bits(slot, WatchKind::Access, 1);
+                ++slot;
+            }
+#endif
         for (int s = slot; s < 4; ++s) dr[s] = 0;
         hwChanged = true;
+    }
+    // Registre 'slot' surveillant l'octet d'un int3 : lecture du code par le programme, signalée une fois.
+    bool guardHit(int slot, uint64_t rip)
+    {
+        uint64_t a = 0;
+        {
+            std::lock_guard lock(mtx);
+            a = guard[static_cast<size_t>(slot)];
+            if (!a || !guardReported.insert(a).second) return a != 0;
+        }
+        char text[320];
+        std::snprintf(text, sizeof text, T("Le programme lit le code sous le point d'arrêt %s (lecture juste avant %s) : "
+                                           "il vérifie peut-être son code, préférez un point d'arrêt matériel."),
+                      proc.describeAddress(a).c_str(), proc.describeAddress(rip).c_str());
+        stealthLog(text);
+        return true;
     }
     int hardwareInUse(int except) const
     {
@@ -1480,7 +1513,7 @@ int DebugSession::addBreakpoint(uint64_t address, WatchKind kind, int length, bo
             b.onRemoved = std::move(onRemoved);
             d->bps[id] = std::move(b);
         }
-        if (hardware) d->applyHardwareNow();
+        if (hardware || d->guardCode) d->applyHardwareNow();
         return id;
     });
 }
@@ -1496,8 +1529,8 @@ bool DebugSession::removeBreakpoint(int id)
             b = std::move(it->second);
             d->bps.erase(it);
         }
-        if (b.info.hardware) d->applyHardwareNow();
-        else if (b.info.enabled) d->removeSw(b.info.address);
+        if (!b.info.hardware && b.info.enabled) d->removeSw(b.info.address);
+        if (b.info.hardware || d->guardCode) d->applyHardwareNow();
         return true;
     });
 }
@@ -1525,7 +1558,7 @@ bool DebugSession::setBreakpointEnabled(int id, bool enabled, std::string* error
             std::lock_guard lock(d->mtx);
             d->bps[id].info.enabled = enabled;
         }
-        if (info.hardware) d->applyHardwareNow();
+        if (info.hardware || d->guardCode) d->applyHardwareNow();
         return true;
     });
 }
@@ -2843,6 +2876,7 @@ void DebugSession::Impl::onStoppedWhileStopping(pid_t tid, int st)
         for (int slot = 0; slot < 4; ++slot) {
             if (!(dr6 & (1ull << slot))) continue;
             int id = breakpointForSlot(slot);
+            if (!id && guardHit(slot, r.rip)) continue;
             std::function<void(const CpuRegisters&, uint32_t)> onHit;
             bool exec = false;
             {
@@ -3110,7 +3144,10 @@ void DebugSession::Impl::handleTrap(pid_t tid)
         for (int slot = 0; slot < 4; ++slot) {
             if (!(dr6 & (1ull << slot))) continue;
             const int id = breakpointForSlot(slot);
-            if (!id) continue;
+            if (!id) {
+                guardHit(slot, r.rip);
+                continue;
+            }
             {
                 std::lock_guard lock(mtx);
                 auto bit = bps.find(id);
