@@ -288,7 +288,8 @@ suit. Classé par ordre d'utilité.
       accès indexés dont la base est une adresse de données, fixe ou chargée par `lea [rip+X]` plus haut (registre
       d'indice compris, forme `-O0`) ; taille d'élément, nombre estimé (jusqu'à la donnée désignée suivante).
 - [ ] **Tables de données, suite** : tableaux parcourus par un pointeur (`PROG` lu par `[rcx]` puis `rcx += 2`) ;
-      ouverture avec un modèle dans l'éditeur hexa, copie en tableau C.
+      ouverture avec un modèle dans l'éditeur hexa. (Résultats : une adresse de données s'ouvre dans l'éditeur
+      hexa, où « Copier comme › Tableau C » existe déjà.)
 - [x] **Points d'arrêt matériels par défaut** (menu Débogueur, réglage enregistré) : F5 et le clic posent un
       point d'arrêt matériel, le code n'est pas modifié ; au-delà de quatre, int3 avec une ligne au journal.
 - [x] **Lectures du code dans la trace** : filtre `mem:code` de la fenêtre de trace ; `trace_summary` de
