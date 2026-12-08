@@ -56,6 +56,7 @@ SyscallsDialog::SyscallsDialog(const std::vector<SyscallCatch>& catches, QWidget
     lay->addLayout(add);
 
     table_ = new QTableWidget(0, 3);
+    table_->setAccessibleName(tr("Appels système surveillés"));
     table_->setHorizontalHeaderLabels({tr("Appel système"), tr("Numéro"), tr("Action")});
     table_->verticalHeader()->hide();
     table_->verticalHeader()->setDefaultSectionSize(22);

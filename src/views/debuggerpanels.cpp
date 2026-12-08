@@ -729,6 +729,7 @@ TraceDialog::TraceDialog(Process& proc, SymbolTable* symbols, std::vector<TraceE
     auto* lay = new QVBoxLayout(this);
     auto* bar = new QHBoxLayout;
     auto* filter = new QLineEdit;
+    filter->setAccessibleName(tr("Filtre de la trace"));
     filter->setPlaceholderText(tr("Filtrer : texte, ou reg:rax  mem:w  mem:7FFD1000  addr:401000-401200  type:call"));
     filter->setToolTip(tr("Mots séparés par des espaces, tous exigés :\n"
                           "reg:rax — l'instruction modifie ce registre\n"
@@ -748,6 +749,7 @@ TraceDialog::TraceDialog(Process& proc, SymbolTable* symbols, std::vector<TraceE
     auto* split = new QSplitter(Qt::Vertical);
     auto* model = new TraceModel(proc_, symbols, log_, this);
     table_ = new QTableView;
+    table_->setAccessibleName(tr("Instructions tracées"));
     table_->setModel(model);
     table_->verticalHeader()->hide();
     table_->setSelectionBehavior(QAbstractItemView::SelectRows);
@@ -766,6 +768,7 @@ TraceDialog::TraceDialog(Process& proc, SymbolTable* symbols, std::vector<TraceE
     table_->setWordWrap(false);
     split->addWidget(table_);
     regs_ = new QPlainTextEdit;
+    regs_->setAccessibleName(tr("Registres de l'instruction choisie"));
     regs_->setReadOnly(true);
     regs_->setFont(monospaceFont());
     split->addWidget(regs_);

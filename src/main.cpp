@@ -1,3 +1,4 @@
+#include "accessibility.h"
 #include "i18n.hpp"
 #include "luaengine.h"
 #include "mainwindow.h"
@@ -141,6 +142,7 @@ int main(int argc, char** argv)
     cli.process(app);
 
     plugins::setEnabled(!cli.isSet(noPlugins));
+    accessibility::install(app);
 #ifdef DOLLYDBG_UI_TESTS
     if (cli.isSet(selfTest)) return runUiAppearanceTest(app);
 #endif

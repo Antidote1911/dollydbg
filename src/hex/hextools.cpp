@@ -891,6 +891,7 @@ public:
         docLabel_->setObjectName("Dim");
         bar->addWidget(docLabel_);
         tree_ = new QTreeWidget;
+        tree_->setAccessibleName(tr("Signets"));
         tree_->setHeaderLabels({tr("Nom"), tr("Début"), tr("Taille"), tr("Valeur"), tr("Commentaire")});
         tree_->setRootIsDecorated(false);
         tree_->setUniformRowHeights(true);
@@ -1321,6 +1322,7 @@ public:
         infoRow->addWidget(cancelB_);
         lay->addLayout(infoRow);
         results_ = new QTreeWidget;
+        results_->setAccessibleName(tr("Résultats de la recherche"));
         results_->setHeaderLabels({tr("Position"), tr("Octets")});
         results_->setRootIsDecorated(false);
         results_->setUniformRowHeights(true);

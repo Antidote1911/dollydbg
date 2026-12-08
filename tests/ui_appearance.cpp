@@ -33,6 +33,12 @@
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QSettings>
+#include <functional>
+#include <QSet>
+#include <QMenu>
+#include <QMenuBar>
+#include <QFileDialog>
+#include "accessibility.h"
 #include <QToolButton>
 
 #include <cstdio>
@@ -372,6 +378,71 @@ static bool testAssistantMarkdown()
     return true;
 }
 
+// Audit des noms accessibles : chaque entrée de menu « … » (elle ouvre un dialogue) est déclenchée, et le
+// dialogue qui s'ouvre est inspecté puis fermé. Un contrôle visible sans nom (ni texte, ni libellé associé, ni
+// nom trouvé dans son entourage) est signalé.
+static bool testDialogNames(MainWindow& window)
+{
+    QStringList problems;
+    QSet<QString> seen;
+    int audited = 0;
+    auto inspect = [&](QWidget* w, const QString& from) {
+        if (!w || qobject_cast<QFileDialog*>(w) || seen.contains(w->windowTitle() + from)) return;
+        seen.insert(w->windowTitle() + from);
+        ++audited;
+        accessibility::nameControls(w); // comme à l'affichage (le filtre agit après un tour de boucle)
+        for (const QString& c : accessibility::unnamedControls(w)) problems << QStringLiteral("%1 › %2 : %3").arg(from, w->windowTitle(), c);
+    };
+    QList<QAction*> actions;
+    std::function<void(QMenu*)> walk = [&](QMenu* menu) {
+        for (QAction* a : menu->actions()) {
+            if (a->menu()) walk(a->menu());
+            else if (a->isEnabled() && a->text().endsWith(QChar(0x2026))) actions << a;
+        }
+    };
+    for (QAction* a : window.menuBar()->actions())
+        if (a->menu()) walk(a->menu());
+    for (QAction* a : actions) {
+        const QString from = a->text().remove(QLatin1Char('&'));
+        QSet<QWidget*> before;
+        for (QWidget* w : QApplication::topLevelWidgets())
+            if (w->isVisible()) before.insert(w);
+        QTimer poll;
+        int ticks = 0;
+        QObject::connect(&poll, &QTimer::timeout, [&] {
+            if (QWidget* modal = QApplication::activeModalWidget()) {
+                inspect(modal, from);
+                if (auto* d = qobject_cast<QDialog*>(modal)) d->reject();
+                else modal->close();
+            } else if (++ticks > 50)
+                poll.stop();
+        });
+        poll.start(10);
+        a->trigger();
+        poll.stop();
+        QApplication::processEvents();
+        for (QWidget* w : QApplication::topLevelWidgets())
+            if (w->isVisible() && !before.contains(w) && w != &window) {
+                inspect(w, from);
+                w->close();
+            }
+    }
+    if (!problems.isEmpty() || audited < 5) {
+        std::fprintf(stderr, "\nNoms accessibles : %d dialogue(s) inspecté(s), %lld contrôle(s) sans nom\n", audited, static_cast<long long>(problems.size()));
+        for (const QString& p : problems) std::fprintf(stderr, "  %s\n", qPrintable(p));
+        return false;
+    }
+    accessibility::nameControls(&window);
+    const QStringList main = accessibility::unnamedControls(&window);
+    if (!main.isEmpty()) {
+        std::fprintf(stderr, "\nNoms accessibles, fenêtre principale : %lld contrôle(s) sans nom\n", static_cast<long long>(main.size()));
+        for (const QString& c : main) std::fprintf(stderr, "  %s\n", qPrintable(c));
+        return false;
+    }
+    std::printf("Noms accessibles : %d dialogues inspectés.\n", audited);
+    return true;
+}
+
 int runUiAppearanceTest(QApplication& app)
 {
     QTemporaryDir settings;
@@ -384,7 +455,7 @@ int runUiAppearanceTest(QApplication& app)
     MainWindow window;
     window.show();
     QTimer::singleShot(0, &window, [&] {
-        const bool ok = testAppearance(window) && testKeyboardAccess(window) && testTraceDialog() && testAssistantPanel(window) && testAssistantLoop(window) && testAssistantMarkdown();
+        const bool ok = testAppearance(window) && testKeyboardAccess(window) && testTraceDialog() && testAssistantPanel(window) && testAssistantLoop(window) && testAssistantMarkdown() && testDialogNames(window);
         settings.remove();
         // Comme le smoke test ADS, quitter avant la destruction des conteneurs flottants hors écran.
         std::exit(ok ? 0 : 1);

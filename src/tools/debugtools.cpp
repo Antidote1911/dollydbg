@@ -264,6 +264,7 @@ QWidget* createLocalsTool(Workspace& ws)
     info->setWordWrap(true);
     bar->addWidget(info, 1);
     auto* tree = new QTreeWidget;
+    tree->setAccessibleName(QObject::tr("Variables locales"));
     tree->setColumnCount(3);
     tree->setHeaderLabels({QObject::tr("Nom"), QObject::tr("Type"), QObject::tr("Valeur")});
     tree->header()->resizeSection(0, 180);

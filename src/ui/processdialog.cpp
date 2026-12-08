@@ -22,6 +22,7 @@ ProcessDialog::ProcessDialog(QWidget* parent) : QDialog(parent)
     filter_->setClearButtonEnabled(true);
     lay->addWidget(filter_);
     tree_ = new QTreeWidget;
+    tree_->setAccessibleName(tr("Processus"));
     tree_->setHeaderLabels({tr("PID"), tr("Nom"), tr("Chemin")});
     tree_->setRootIsDecorated(false);
     tree_->setSortingEnabled(true);

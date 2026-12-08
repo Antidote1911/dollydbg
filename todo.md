@@ -123,7 +123,13 @@ Ce qui reste de la feuille de route et des manques relevés en construisant la t
       des panneaux visibles et retrouvent le dernier contrôle utilisé quand il est encore disponible.
 - [x] **Contrôles accessibles** : noms des boutons à icône des outils intégrés, des éditeurs CPU, hexa, Lua et
       de modèles. Champs de recherche, de remplacement et de comparaison hexa reliés à leurs libellés.
-- [ ] **Accessibilité** : poursuivre l'audit dans les dialogues et vérifier le parcours avec un lecteur d'écran.
+- [x] **Noms accessibles automatiques** : à l'affichage d'une fenêtre ou d'un panneau, un contrôle sans nom ni
+      libellé associé prend celui de son entourage (libellé voisin, texte indicatif, infobulle courte, groupe,
+      titre du panneau ou du dialogue). `--self-test` ouvre les 14 dialogues des entrées « … » des menus et
+      échoue si un contrôle visible reste sans nom, fenêtre principale comprise. `DOLLYDBG_A11Y_DUMP=1` écrit
+      les noms déduits.
+- [ ] **Accessibilité** : dialogues qui exigent un processus (non couverts par l'audit), parcours avec un
+      lecteur d'écran (Orca) ; boutons d'ADS en anglais.
 - [x] **Greffons** : activation / désactivation individuelle mémorisée pour le prochain lancement ; le
       déchargement à chaud reste volontairement exclu (les panneaux utilisent le code du greffon).
 

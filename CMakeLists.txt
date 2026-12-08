@@ -113,6 +113,7 @@ qt_add_executable(dollydbg WIN32
     src/ui/syscallsdialog.cpp src/ui/syscallsdialog.h
     src/tools/cheattools.cpp src/tools/cheattools.h
     src/ui/theme.cpp src/ui/theme.h
+    src/ui/accessibility.cpp src/ui/accessibility.h
     src/ui/mainwindow.cpp src/ui/mainwindow.h
     src/ui/processdialog.cpp src/ui/processdialog.h
     src/ui/toolregistry.cpp src/ui/toolregistry.h
