@@ -357,7 +357,9 @@ suit. Classé par ordre d'utilité.
       1835, comme sans débogueur ; avec deux int3, première somme encore fausse puis juste. Pas pour Wine.)
       ~~Écritures dans ces pages~~ (l'octet écrit par-dessus un int3 devient son octet d'origine, la protection
       actuelle de la page relue : code modifié par le programme après son `mprotect`, `g=7`, point d'arrêt sur `g`
-      toujours atteint). Restent : les autres threads qui tournent pendant le pas, lectures d'autres octets du code.
+      toujours atteint). Deux threads, l'un qui somme le code 300 fois pendant que l'autre passe 18 fois sur six int3 : toutes
+      les sommes justes. Restent : les autres threads qui tournent pendant le pas (un int3 de la page peut leur
+      échapper à cet instant), lectures d'autres octets du code.
 - [ ] **Exécution symbolique ou émulation** (Unicorn, Triton) pour les MBA et prédicats opaques de dollytest06 :
       gros chantier, à évaluer en dernier.
 
