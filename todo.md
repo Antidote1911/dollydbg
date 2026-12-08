@@ -281,7 +281,11 @@ suit. Classé par ordre d'utilité.
       l'assistant signale un programme qui lit son propre code (recherche de `0xCC`, somme de contrôle).
 - [x] **Dépendances à travers `read`** : la tranche de trace compte les octets que le noyau écrit pour
       `read`, `pread64` et `recvfrom` (64 bits ; taille d'après le résultat, 4 Kio au plus).
-- [ ] **Programmes qui vérifient leur code**, suite : signalement sans trace (pendant l'exécution).
+- [x] **Qu'est-ce qui lit ce code ?** (vue CPU) : surveillance matérielle en lecture sur les 8 octets alignés
+      de l'instruction, l'exécution ne la déclenche pas ; essayé sur un programme qui cherche `0xCC` dans une
+      de ses fonctions (arrêt sur la lecture, à chaque tour).
+- [ ] **Programmes qui vérifient leur code**, suite : signalement automatique, sans trace ni surveillance posée
+      à la main (pages de code lues, par exemple en rendant le code non lisible).
 - [ ] **Exécution symbolique ou émulation** (Unicorn, Triton) pour les MBA et prédicats opaques de dollytest06 :
       gros chantier, à évaluer en dernier.
 

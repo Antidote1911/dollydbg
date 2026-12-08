@@ -957,6 +957,10 @@ void DisasmView::contextMenuEvent(QContextMenuEvent* e)
     m.addSeparator();
     m.addAction(tr("Compter les exécutions de cette instruction"), this,
                 [this, a] { emit watch(a, 1, WatchKind::Execute); });
+    // Lecture du code par le programme (somme de contrôle, recherche d'int3) : surveillance matérielle en lecture
+    // sur les 8 octets alignés qui contiennent l'instruction ; l'exécution elle-même ne la déclenche pas.
+    m.addAction(tr("Qu'est-ce qui lit ce code ?"), this, [this, a] { emit watch(a & ~7ull, 8, WatchKind::Access); })
+        ->setToolTip(tr("Instructions du programme qui lisent ou modifient ces octets de code (vérification d'intégrité)."));
     if (cur && cur->mem.present && !cur->ripTarget()) {
         const Instruction ins = *cur;
         m.addAction(tr("Quelles adresses cette instruction accède-t-elle ?"), this, [this, ins] { emit accessList(ins); });

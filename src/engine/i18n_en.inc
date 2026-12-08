@@ -1642,3 +1642,5 @@
 {"Journaliser le cas pris à chaque passage…", "Log the case taken on every pass…"},
 {"Point d'arrêt journal", "Logging breakpoint"},
 {"Texte ajouté au journal à chaque passage, sans arrêter le programme.\n{rax}, {[rbp-8]} : valeurs en hexadécimal ; :d décimal, :1 octet, :s chaîne ; {hits} : passages.", "Text added to the log on every hit, without stopping the program.\n{rax}, {[rbp-8]}: values in hexadecimal; :d decimal, :1 byte, :s string; {hits}: hit count."},
+{"Qu'est-ce qui lit ce code ?", "What reads this code?"},
+{"Instructions du programme qui lisent ou modifient ces octets de code (vérification d'intégrité).", "Program instructions that read or modify these code bytes (integrity check)."},
