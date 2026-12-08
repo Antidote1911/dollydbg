@@ -362,7 +362,10 @@ QJsonArray Assistant::toolSchemas()
               {"memory", param("string", "Optional: memory address whose accesses to keep.")}}),
         tool("trace_slice",
              "Data-flow slice of the recorded trace from the line 'index': with direction 'backward', the earlier instructions that produced the values it reads (where does this value come from); with 'forward', the later instructions that depend on what it writes (what is this value used for).",
-             {{"index", param("integer", "Line index in the trace.")}, {"direction", param("string", "'backward' (default) or 'forward'.")}}, {"index"}),
+             {{"index", param("integer", "Line index in the trace.")},
+              {"direction", param("string", "'backward' (default) or 'forward'.")},
+              {"control", param("boolean", "Forward only: also the instructions run because a conditional jump depended on the value (body of an if).")}},
+             {"index"}),
         tool("known_constants", "Constants of known algorithms found in the code and data (CRC32, FNV-1a, AES, SHA-256, MD5…), with their address.", {}),
         tool("hash_text",
              "Compute hashes of a text exactly, as a key generator does from a user name: djb2 (h=5381; h=h*33+c), djb2-xor (h=h*33^c), sdbm, FNV-1 and FNV-1a (32 and 64 bits), CRC32. Each value is shown in hex with its high and low 16 bits, ready for a format like %04X-%04X. Apply first the same changes as the program (upper case, trimming). Never compute a hash by hand: use this tool.",
@@ -1003,7 +1006,10 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
             const int index = args.value("index").toInt(0);
             if (index < 1 || index > int(log.size())) return QStringLiteral("error: 'index' must be between 1 and %1").arg(log.size());
             const bool backward = !args.value("direction").toString().startsWith(QLatin1String("for"), Qt::CaseInsensitive);
-            const auto slice = traceSlice(log, static_cast<size_t>(index - 1), is64, backward, 0, 0, !backward);
+            // Booléen, ou « true » / 1 écrit par un petit modèle.
+            const QJsonValue c = args.value("control");
+            const bool control = !backward && (c.toBool() || c.toInt() == 1 || c.toString().compare(QLatin1String("true"), Qt::CaseInsensitive) == 0);
+            const auto slice = traceSlice(log, static_cast<size_t>(index - 1), is64, backward, 0, 0, !backward, control);
             out << QStringLiteral("%1 line(s) %2 #%3:").arg(slice.size()).arg(backward ? "that produced what is read by" : "that depend on what is written by").arg(index);
             // Les plus proches de la ligne demandée d'abord gardées : la fin d'une remontée, le début d'une descente.
             const size_t limit = 120, from = backward && slice.size() > limit ? slice.size() - limit : 0;

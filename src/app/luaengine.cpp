@@ -843,6 +843,7 @@ int l_aiTool(lua_State* L)
                 if (lua_isinteger(L, -1)) args.insert(key, qint64(lua_tointeger(L, -1)));
                 else if (lua_type(L, -1) == LUA_TNUMBER) args.insert(key, lua_tonumber(L, -1));
                 else if (lua_type(L, -1) == LUA_TSTRING) args.insert(key, QString::fromUtf8(lua_tostring(L, -1)));
+                else if (lua_type(L, -1) == LUA_TBOOLEAN) args.insert(key, bool(lua_toboolean(L, -1)));
             }
             lua_pop(L, 1);
         }
