@@ -325,6 +325,8 @@ suit. Classé par ordre d'utilité.
       écrit comme en C et valeur pour les quatre premiers cadres qui ont des informations de débogage
       (entiers, booléens, flottants, pointeurs, chaînes, tableaux de valeurs simples). Base du cadre déduite
       de l'emplacement de l'adresse de retour du cadre appelé. Banc d'essai : 23/24.
+- [x] **Texte ASCII des valeurs immédiates dans le CPU** : `movabs rdx, 0x617365536e65704f` commenté
+      `"OpenSesa"` (`cm::immediateAscii`, partagé avec l'assistant).
 - [ ] **Assistant, suite** :
   - outils sur les types (structures DWARF) ;
   - banc d'essai : défis plus durs (plusieurs threads, tas corrompu, programme sans symboles), jugement
@@ -333,7 +335,7 @@ suit. Classé par ordre d'utilité.
     pointeur nul dans les données au lieu de lire la chaîne en cours que montre `debug_state` ;
   - variables : membres des structures, variables des programmes optimisés (emplacements à plusieurs
     opérations, listes de localisation) et des PDB ; panneau « Variables locales » dans l'interface ;
-  - annotation du même texte ASCII dans le CPU ; relance automatique quand le modèle annonce une action
+  - relance automatique quand le modèle annonce une action
     sans appeler d'outil ;
   - trace : le modèle ne peut pas l'enregistrer lui-même ;
   - outils qui agissent (point d'arrêt, pas, étiquette, commentaire), avec confirmation ;

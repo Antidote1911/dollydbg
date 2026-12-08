@@ -605,17 +605,9 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
             }
             // Valeur immédiate faite de caractères imprimables : morceau de texte comparé ou copié par blocs
             // (« OpenSesa »), donné dans l'ordre de la mémoire.
-            if (ins->imm && comment.isEmpty()) {
-                const uint64_t v = static_cast<uint64_t>(*ins->imm);
-                QString text;
-                int n = 0;
-                for (; n < 8; ++n) {
-                    const uint8_t c = static_cast<uint8_t>(v >> (8 * n));
-                    if (c < 0x20 || c > 0x7E) break;
-                    text += QChar(c);
-                }
-                if (n >= 4 && (n == 8 || (v >> (8 * n)) == 0)) comment = QStringLiteral("ASCII \"%1\" (bytes in memory order)").arg(text);
-            }
+            if (comment.isEmpty())
+                if (auto text = immediateAscii(*ins))
+                    comment = QStringLiteral("ASCII \"%1\" (bytes in memory order)").arg(QString::fromStdString(*text));
             // Blocs de texte comparés ou écrits à des décalages d'un même registre (« cmp [rax], … » puis
             // « cmp [rax+6], … ») : relevés pour être assemblés en fin de liste.
             {

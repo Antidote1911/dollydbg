@@ -278,6 +278,21 @@ std::optional<uint64_t> effectiveAddress(const Instruction& ins, const CpuRegist
     return is64 ? a : (a & 0xFFFFFFFFull);
 }
 
+std::optional<std::string> immediateAscii(const Instruction& ins)
+{
+    if (!ins.imm) return std::nullopt;
+    const uint64_t v = static_cast<uint64_t>(*ins.imm);
+    std::string text;
+    int n = 0;
+    for (; n < 8; ++n) {
+        const auto c = static_cast<uint8_t>(v >> (8 * n));
+        if (c < 0x20 || c > 0x7E) break;
+        text += static_cast<char>(c);
+    }
+    if (n >= 4 && (n == 8 || (v >> (8 * n)) == 0)) return text;
+    return std::nullopt;
+}
+
 std::optional<bool> branchTaken(const Instruction& ins, const CpuRegisters& regs, bool is64)
 {
     if (!ins.conditional) return std::nullopt;

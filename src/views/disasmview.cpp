@@ -290,8 +290,11 @@ QString DisasmView::autoComment(const Instruction& ins) const
                 parts << (v.isEmpty() ? QStringLiteral("[%1]").arg(where) : QStringLiteral("[%1] = %2").arg(where, v));
             }
     }
+    // Constante faite de caractères imprimables : morceau de texte (« OpenSesa »), dans l'ordre de la mémoire.
+    const auto ascii = immediateAscii(ins);
+    if (ascii) parts << QStringLiteral("\"%1\"").arg(QString::fromStdString(*ascii));
     // Constante qui ressemble à un flottant (mov dword ptr [x], 0x40200000 → 2.5).
-    if (ins.imm && (ins.immOperandSize == 4 || ins.immOperandSize == 8) && ins.immSize >= 4)
+    if (!ascii && ins.imm && (ins.immOperandSize == 4 || ins.immOperandSize == 8) && ins.immSize >= 4)
         if (auto f = plausibleFloat(static_cast<uint64_t>(*ins.imm), ins.immOperandSize))
             parts << QStringLiteral("%1 = %2%3").arg(QString::number(static_cast<uint64_t>(*ins.imm) & (ins.immOperandSize == 4 ? 0xFFFFFFFFull : ~0ull), 16).toUpper(),
                                                      QString::fromStdString(*f), ins.immOperandSize == 4 ? QStringLiteral("f") : QString());

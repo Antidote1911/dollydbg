@@ -701,6 +701,10 @@ int main(int argc, char** argv)
             CHECK(branchTaken(one({0xE2, 0x10}), rg, true) == true);   // loop
             CHECK(branchTaken(one({0xE1, 0x10}), rg, true) == false);  // loope (ZF à 0)
             CHECK(!branchTaken(one({0xEB, 0x10}), rg, true));          // jmp : pas de condition
+            // Texte dans une valeur immédiate (« OpenSesa »), pas dans une petite constante.
+            CHECK(immediateAscii(one({0x48, 0xBA, 0x4F, 0x70, 0x65, 0x6E, 0x53, 0x65, 0x73, 0x61})) == "OpenSesa");
+            CHECK(immediateAscii(one({0xB8, 0x6B, 0x65, 0x79, 0x21})) == "key!");          // mov eax, "key!"
+            CHECK(!immediateAscii(one({0xB8, 0x10, 0x00, 0x00, 0x00})));                    // mov eax, 0x10
         }
         // Patchs de saut conditionnel (rel8 et rel32).
         const uint8_t jz8[] = {0x74, 0x10}, jz32[] = {0x0F, 0x84, 0x00, 0x01, 0x00, 0x00};

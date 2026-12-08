@@ -58,6 +58,9 @@ std::optional<uint64_t> effectiveAddress(const Instruction& ins, const CpuRegist
 // Saut conditionnel (jcc, jrcxz, loop…) : vrai s'il sera pris d'après les registres avant son exécution,
 // vide pour une autre instruction.
 std::optional<bool> branchTaken(const Instruction& ins, const CpuRegisters& regs, bool is64);
+// Valeur immédiate faite d'au moins 4 caractères imprimables (morceau de texte comparé ou copié par blocs,
+// « movabs rdx, 0x617365536e65704f » → « OpenSesa »), dans l'ordre de la mémoire ; vide sinon.
+std::optional<std::string> immediateAscii(const Instruction& ins);
 
 // Registres lus et écrits par une instruction, opérandes implicites compris (Capstone). Bits 0-15 : familles
 // rax…r15 ; bit 16 : drapeaux ; bits 32-47 : xmm0…xmm15 (ou ymm / zmm).
