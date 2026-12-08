@@ -1696,3 +1696,4 @@
 {"Temps caché : fonctions d'horloge du vDSO remplacées par des appels système (", "Hidden time: vDSO clock functions replaced by system calls ("},
 {", rdtsc émulée.", ", rdtsc emulated."},
 {" ; rdtsc n'a pas pu être interceptée.", "; rdtsc could not be intercepted."},
+{"Le programme lit le code près du point d'arrêt %s (instruction %s) : il lit les octets d'origine.", "The program reads the code near breakpoint %s (instruction %s): it reads the original bytes."},

@@ -349,8 +349,14 @@ suit. Classé par ordre d'utilité.
       l'octet de chaque point d'arrêt logiciel ; une lecture par le programme est journalisée une fois, avec
       l'instruction qui l'a faite et le conseil d'un point d'arrêt matériel. Les points d'arrêt matériels de
       l'utilisateur passent avant. Sonde qui somme son code : 1271 au lieu de 1208, lecture signalée.
-- [ ] **Programmes qui vérifient leur code**, suite : au-delà de 4 points d'arrêt, ou lectures d'autres octets
-      du code (pages rendues non lisibles…).
+- [ ] **Programmes qui vérifient leur code**, suite : ~~au-delà de 4 points d'arrêt~~ (Linux, processeur avec
+      clés de protection : pages sous les int3 de l'utilisateur rendues illisibles par une clé allouée dans le
+      programme, `pkey_mprotect` ; une lecture fait une faute, la page est rendue lisible et ses int3 retirés le temps
+      d'un pas, le programme lit les octets d'origine. Actif quand des int3 échappent aux registres de surveillance,
+      ou dès qu'un registre a vu le programme lire son code. Sonde qui somme six fonctions sous six int3 : 1961 →
+      1835, comme sans débogueur ; avec deux int3, première somme encore fausse puis juste. Pas pour Wine.)
+      Restent : les autres threads qui tournent pendant le pas, les écritures dans ces pages (un int3 écrasé est
+      remis), lectures d'autres octets du code.
 - [ ] **Exécution symbolique ou émulation** (Unicorn, Triton) pour les MBA et prédicats opaques de dollytest06 :
       gros chantier, à évaluer en dernier.
 

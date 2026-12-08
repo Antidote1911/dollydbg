@@ -361,6 +361,12 @@ struct DebugSession::Impl {
     std::array<uint64_t, 4> guard{};    // registre libre surveillant l'octet d'un int3 (0 : aucun)
     bool guardCode = true;              // lectures du code sous les int3 signalées
     std::set<uint64_t> guardReported;   // lectures déjà signalées (une fois par point d'arrêt)
+    // Pages de code sous un int3 rendues illisibles par une clé de protection (PKU) : une lecture par le programme
+    // fait une faute ; il lit alors les octets d'origine, le temps d'un pas (shieldRead).
+    int shieldKey = -1;                     // clé allouée dans le programme ; -1 : pas encore, -2 : indisponible
+    std::map<uint64_t, int> shieldPages;    // page → protection d'origine (PROT_*)
+    std::set<uint64_t> shieldReported;
+    bool shieldWanted = false;              // le programme a lu son code sous un int3 (registre de surveillance)
     uint64_t entryPoint = 0;  // point d'entrée d'un processus lancé (launch)
     // Programme Windows lancé sous Wine : nom du .exe attendu ; dès qu'il est chargé, point d'arrêt
     // temporaire à son point d'entrée PE (celui de Wine n'intéresse pas l'utilisateur).
@@ -425,6 +431,10 @@ struct DebugSession::Impl {
     // Processus auquel on s'attache (64 bits) : le vDSO est déjà utilisé ; ses fonctions d'horloge sont remplacées
     // par de vrais appels système (corrigés ensuite comme les autres), remises au détachement.
     void startTimeControlAttached();
+    void updateShield();
+    bool shieldRead(pid_t tid);
+    void dropShield();
+    std::optional<uint64_t> remoteCall(pid_t tid, long nr, const std::array<uint64_t, 6>& args);
     std::vector<std::pair<uint64_t, std::vector<uint8_t>>> vdsoPatches;
     int64_t clockOffset();    // décalage à retrancher d'une horloge lue maintenant
     void fixTimeEntry(pid_t tid, long nr, const std::array<uint64_t, 6>& args);
@@ -645,6 +655,7 @@ struct DebugSession::Impl {
             std::lock_guard lock(mtx);
             a = guard[static_cast<size_t>(slot)];
             if (!a || !guardReported.insert(a).second) return a != 0;
+            shieldWanted = true; // désormais, toutes les pages sous un int3 sont gardées par une clé
         }
         char text[320];
         std::snprintf(text, sizeof text, T("Le programme lit le code sous le point d'arrêt %s (lecture juste avant %s) : "
@@ -723,6 +734,10 @@ struct DebugSession::Impl {
             swOrig.clear();
             swRefs.clear();
             regsCache.clear();
+            shieldKey = -1;
+            shieldPages.clear();
+            shieldReported.clear();
+            shieldWanted = false;
             lastStop = e;
             l = listener;
         }
@@ -1212,6 +1227,10 @@ bool DebugSession::Impl::start(const std::function<bool(std::string*)>& platform
         swOrig.clear();
         swRefs.clear();
         regsCache.clear();
+        shieldKey = -1;
+        shieldPages.clear();
+        shieldReported.clear();
+        shieldWanted = false;
         lastStop.reset();
         traceLog.clear();
     }
@@ -2568,6 +2587,143 @@ void DebugSession::Impl::fixTimeExitI386(pid_t tid)
 
 // SIGSEGV sur rdtsc (0F 31) ou rdtscp (0F 01 F9), rendues fautives par startTimeControl() : le compteur est
 // rendu sans le temps caché, et l'instruction franchie.
+std::optional<uint64_t> DebugSession::Impl::remoteCall(pid_t tid, long nr, const std::array<uint64_t, 6>& args)
+{
+    const uint64_t gadget = ptraceutil::findSyscallGadget(static_cast<uint32_t>(pid));
+    if (!gadget) return std::nullopt;
+    long pending = 0;
+    auto res = ptraceutil::syscallOnStoppedThread(tid, gadget, nr, args, &pending);
+    if (pending) {
+        auto it = threads.find(tid);
+        if (it != threads.end() && !it->second.pendingSig) it->second.pendingSig = static_cast<int>(pending);
+    }
+    return res;
+}
+
+// Pages qui portent un int3 : protégées par la clé avant chaque reprise ; celles qui n'en portent plus, rendues.
+void DebugSession::Impl::updateShield()
+{
+#ifndef _WIN32
+    // Pas pour Wine (il lit l'image du .exe) ; seulement si le programme a été pris à lire son code, ou si des int3
+    // échappent aux registres de surveillance : sinon un programme qui lit beaucoup ces pages (amorce d'UPX)
+    // ferait une faute à chaque lecture.
+    if (shieldKey == -2 || !peWatch.empty() || followForks) return;
+    std::set<uint64_t> wanted;
+    if (guardCode) {
+        std::lock_guard lock(mtx);
+        // Points d'arrêt logiciels de l'utilisateur seulement (pas les int3 temporaires d'un « exécuter jusqu'à »).
+        std::set<uint64_t> user;
+        for (auto& [id, b] : bps)
+            if (!b.info.hardware && b.info.enabled && b.info.kind == WatchKind::Execute && id != unpackBp) user.insert(b.info.address);
+        size_t guarded = 0;
+        for (uint64_t g : guard) guarded += g != 0;
+        if (!user.empty() && (shieldWanted || user.size() > guarded))
+            for (uint64_t a : user) wanted.insert(a & ~0xFFFull);
+    }
+    bool same = wanted.size() == shieldPages.size();
+    for (auto it = shieldPages.begin(); same && it != shieldPages.end(); ++it) same = wanted.count(it->first) != 0;
+    if (same) return;
+    pid_t tid = 0;
+    for (auto& [t, th] : threads)
+        if (th.stopped) {
+            tid = t;
+            break;
+        }
+    if (!tid) return;
+    if (shieldKey == -1 && !wanted.empty()) {
+        // pkey_alloc(0, PKEY_DISABLE_ACCESS) : lecture et écriture refusées, l'exécution permise.
+        const auto k = remoteCall(tid, 330, {0, 1, 0, 0, 0, 0});
+        // 0 : appel injecté pendant l'arrêt dans execve, son résultat écrasé par celui d'execve ; réessayé plus tard.
+        if (k && *k == 0) return;
+        if (!k || static_cast<int64_t>(*k) < 0) {
+            shieldKey = -2;
+            return;
+        }
+        shieldKey = static_cast<int>(*k);
+    }
+    for (auto it = shieldPages.begin(); it != shieldPages.end();) {
+        if (wanted.count(it->first)) {
+            ++it;
+            continue;
+        }
+        remoteCall(tid, 329, {it->first, 4096, static_cast<uint64_t>(it->second), 0, 0, 0}); // pkey_mprotect, clé 0
+        it = shieldPages.erase(it);
+    }
+    std::vector<MemoryRegion> regions;
+    for (uint64_t page : wanted) {
+        if (shieldPages.count(page)) continue;
+        if (regions.empty()) regions = proc.regions();
+        int prot = -1;
+        for (const MemoryRegion& m : regions)
+            if (page >= m.base && page < m.end())
+                prot = (m.readable ? PROT_READ : 0) | (m.writable ? PROT_WRITE : 0) | (m.executable ? PROT_EXEC : 0);
+        if (prot < 0 || !(prot & PROT_EXEC)) continue;
+        const auto r = remoteCall(tid, 329, {page, 4096, static_cast<uint64_t>(prot), static_cast<uint64_t>(shieldKey), 0, 0});
+        if (r && *r == 0) shieldPages[page] = prot;
+    }
+#endif
+}
+
+void DebugSession::Impl::dropShield()
+{
+#ifndef _WIN32
+    pid_t tid = 0;
+    for (auto& [t, th] : threads)
+        if (th.stopped) tid = t;
+    if (tid)
+        for (auto& [page, prot] : shieldPages) remoteCall(tid, 329, {page, 4096, static_cast<uint64_t>(prot), 0, 0, 0});
+    shieldPages.clear();
+#endif
+}
+
+// Faute de clé de protection sur une page gardée : le programme lit son code. La page redevient lisible, ses int3
+// sont retirés, l'instruction est exécutée d'un pas (elle lit les octets d'origine), puis tout est remis.
+bool DebugSession::Impl::shieldRead(pid_t tid)
+{
+#ifndef _WIN32
+    if (shieldPages.empty()) return false;
+    siginfo_t si{};
+    if (::ptrace(PTRACE_GETSIGINFO, tid, nullptr, &si) != 0 || si.si_code != 4 /* SEGV_PKUERR */) return false;
+    const uint64_t addr = reinterpret_cast<uint64_t>(si.si_addr);
+    const auto page = shieldPages.find(addr & ~0xFFFull);
+    if (page == shieldPages.end()) return false;
+    user_regs_struct r{};
+    ::ptrace(PTRACE_GETREGS, tid, nullptr, &r);
+    remoteCall(tid, 329, {page->first, 4096, static_cast<uint64_t>(page->second), 0, 0, 0});
+    std::vector<std::pair<uint64_t, uint8_t>> here;
+    {
+        std::lock_guard lock(mtx);
+        for (auto it = swOrig.lower_bound(page->first); it != swOrig.end() && it->first < page->first + 4096; ++it)
+            here.emplace_back(it->first, it->second);
+    }
+    for (auto& [a, b] : here) proc.writeRaw(a, &b, 1);
+    int st = 0;
+    if (::ptrace(PTRACE_SINGLESTEP, tid, nullptr, nullptr) == 0)
+        while (::waitpid(tid, &st, __WALL) == tid && WIFSTOPPED(st)) {
+            const int sg = WSTOPSIG(st);
+            if (sg == SIGTRAP || (st >> 16) != 0) break;
+            if (sg == (SIGTRAP | 0x80)) continue;
+            threads[tid].pendingSig = sg;
+            break;
+        }
+    clearDr6(tid);
+    const uint8_t cc = 0xCC;
+    for (auto& [a, b] : here) proc.writeRaw(a, &cc, 1);
+    remoteCall(tid, 329, {page->first, 4096, static_cast<uint64_t>(page->second), static_cast<uint64_t>(shieldKey), 0, 0});
+    if (!here.empty() && shieldReported.insert(page->first).second) {
+        char text[320];
+        std::snprintf(text, sizeof text, T("Le programme lit le code près du point d'arrêt %s (instruction %s) : il lit les "
+                                           "octets d'origine."),
+                      proc.describeAddress(here.front().first).c_str(), proc.describeAddress(r.rip).c_str());
+        stealthLog(text);
+    }
+    return true;
+#else
+    (void)tid;
+    return false;
+#endif
+}
+
 bool DebugSession::Impl::emulateTsc(pid_t tid)
 {
     user_regs_struct r{};
@@ -3185,6 +3341,7 @@ void DebugSession::Impl::platformDetach()
 {
     stopAll();
     clearTemps();
+    dropShield();
     {
         std::lock_guard lock(mtx);
         for (auto& [a, b] : swOrig) proc.writeRaw(a, &b, 1);
@@ -3257,7 +3414,7 @@ void DebugSession::Impl::onStoppedWhileStopping(pid_t tid, int st)
     }
     if (ev != 0) return; // événement : pas de signal
     if (sig != SIGTRAP) {
-        if (sig == SIGSEGV && tscActive && emulateTsc(tid)) {
+        if (sig == SIGSEGV && (shieldRead(tid) || (tscActive && emulateTsc(tid)))) {
             if (t.stepping) { // le pas portait sur rdtsc : il est fait
                 if (t.reinsertAt) {
                     dropSw(t.reinsertAt);
@@ -3394,6 +3551,7 @@ void DebugSession::Impl::stepOverSoftware(pid_t tid)
         }
         if (ev == 0 && sig == SIGTRAP) break; // pas fait
         if (ev == 0 && sig == SIGSEGV && tscActive && emulateTsc(tid)) break; // rdtsc émulée : pas fait
+        if (ev == 0 && sig == SIGSEGV && shieldRead(tid)) break;               // lecture du code : pas fait
         if (ev == 0 && sig != SIGTRAP) t.pendingSig = sig;
     }
     clearDr6(tid);
@@ -3422,6 +3580,7 @@ void DebugSession::Impl::continueThread(uint32_t utid)
 
 void DebugSession::Impl::resumeAll(uint32_t except)
 {
+    updateShield();
     if (hwChanged) {
         for (auto& [tid, t] : threads) t.drApplied = false;
         hwChanged = false;
@@ -3703,8 +3862,8 @@ bool DebugSession::Impl::pollEvent()
         return true;
     }
     if (sig == SIGSEGV && !armedExec.empty() && firstExec(w)) return true;
-    if (sig == SIGSEGV && tscActive && emulateTsc(w)) {
-        // rdtsc émulée ; si un pas portait dessus, il est fait.
+    if (sig == SIGSEGV && (shieldRead(w) || (tscActive && emulateTsc(w)))) {
+        // rdtsc émulée, ou lecture du code faite d'un pas ; si un pas portait dessus, il est fait.
         if (threads[w].stepping) {
             auto& st2 = threads[w];
             st2.stepping = false;
