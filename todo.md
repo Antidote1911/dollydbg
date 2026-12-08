@@ -195,7 +195,9 @@ suit. Classé par ordre d'utilité.
 - [ ] **Temps caché, suite** : ~~processus auquel on s'attache~~ (64 bits : fonctions d'horloge du vDSO remplacées
       par de vrais appels système, remises au détachement ; arrêt de 2 s invisible ; 32 bits aussi, fonctions `__vdso_*` remplacées par
       `int 0x80`), ~~activation pendant une session~~, Wine ;
-      une paire de `rdtsc` consécutifs coûte encore ~20 000 tops ; l'horloge fait un bond au détachement ;
+      une paire de `rdtsc` consécutifs coûte encore ~20 000 tops (essai de compensation abandonné : coût d'une faute
+      mesuré de 15 000 à 33 000 tops, plus que le travail entre deux lectures, et déjà en partie caché comme arrêt
+      interne ; il faudrait savoir à quel moment la faute a lieu) ; l'horloge fait un bond au détachement ;
       (`futex_waitv` : échéance absolue corrigée, attente de 1 s vue 0,00 s → 1,00 s.) (`/proc/uptime` lu par
       read / pread64 : corrigé, 2,01 s → 0,00 s ; dates des fichiers en 64 bits, `stat` / `fstat` / `lstat` /
       `newfstatat` / `statx`, et en 32 bits `stat64` / `lstat64` / `fstat64` / `fstatat64` / `statx` : écart de deux
