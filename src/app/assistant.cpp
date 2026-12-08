@@ -383,7 +383,8 @@ void Assistant::toolDone(const QString& name, const QJsonObject& args, const QSt
 
 bool Assistant::isAction(const QString& name)
 {
-    return name == QLatin1String("record_trace") || name == QLatin1String("run_to") || name == QLatin1String("step");
+    return name == QLatin1String("record_trace") || name == QLatin1String("run_to") || name == QLatin1String("step") ||
+           name == QLatin1String("continue") || name == QLatin1String("set_breakpoint");
 }
 
 void Assistant::runPendingCalls()
@@ -423,7 +424,9 @@ void Assistant::startAction()
         if (actionArgs_.value("step_over_calls").toBool(false)) what += tr(", sans entrer dans les appels");
         if (actionArgs_.value("module_only").toBool(false)) what += tr(", dans le module courant seulement");
         what += tr(". Le programme avancera d'autant (30 s au plus, puis pause).");
-    } else if (actionName_ == QLatin1String("run_to")) {
+    } else if (actionName_ == QLatin1String("continue")) {
+        what = tr("L'assistant veut relancer le programme jusqu'au prochain arrêt (10 s au plus, puis pause).");
+    } else if (actionName_ == QLatin1String("run_to") || actionName_ == QLatin1String("set_breakpoint")) {
         // Même résolution que les autres outils (expression, nom de l'analyse), puis code exécutable seulement.
         const QString text = actionArgs_.value("address").toString().trimmed();
         std::string err;
@@ -446,7 +449,19 @@ void Assistant::startAction()
             if (auto an = ws_.analysis(*a))
                 if (auto* f = an->functionAt(*a)) name = QString::fromStdString(f->displayName()) + (*a != f->start ? QStringLiteral("+%1").arg(hex(*a - f->start)) : QString());
         if (name.isEmpty()) name = QString::fromStdString(ws_.process().describeAddress(*a));
-        what = tr("L'assistant veut faire tourner le programme jusqu'à %1 (10 s au plus, puis pause).").arg(name);
+        if (actionName_ == QLatin1String("run_to")) {
+            what = tr("L'assistant veut faire tourner le programme jusqu'à %1 (10 s au plus, puis pause).").arg(name);
+        } else {
+            const QString cond = actionArgs_.value("condition").toString().trimmed();
+            if (!cond.isEmpty()) {
+                // Vérifiée maintenant (registres nuls) : une erreur de syntaxe revient au modèle sans rien demander.
+                std::string cerr;
+                if (cond.indexOf(QLatin1Char('[')) < 0 && !DebugSession::evaluateCondition(&ws_.process(), cond.toStdString(), CpuRegisters{}, &cerr))
+                    return finishAction(QStringLiteral("error: invalid condition: ") + QString::fromStdString(cerr));
+            }
+            what = cond.isEmpty() ? tr("L'assistant veut poser un point d'arrêt sur %1.").arg(name)
+                                  : tr("L'assistant veut poser un point d'arrêt sur %1, condition : %2.").arg(name, cond);
+        }
     } else {
         const QString kind = actionArgs_.value("kind").toString(QStringLiteral("over"));
         if (kind != QLatin1String("into") && kind != QLatin1String("over") && kind != QLatin1String("out"))
@@ -474,6 +489,20 @@ void Assistant::answerAction(bool allowed)
 void Assistant::executeAction()
 {
     DebugSession* d = ws_.debugger();
+    if (actionName_ == QLatin1String("set_breakpoint")) {
+        // Immédiat : le programme ne bouge pas.
+        const uint64_t a = actionArgs_.value("resolved").toString().toULongLong(nullptr, 16);
+        int id = d->breakpointAt(a);
+        if (!id && ws_.addBreakpoint(a, WatchKind::Execute, 1, false)) id = d->breakpointAt(a);
+        if (!id) return finishAction(QStringLiteral("error: the breakpoint could not be set at %1").arg(hex(a)));
+        const QString cond = actionArgs_.value("condition").toString().trimmed();
+        std::string err;
+        if (!d->setBreakpointCondition(id, cond.toStdString(), &err))
+            return finishAction(QStringLiteral("error: invalid condition: ") + QString::fromStdString(err));
+        emit ws_.breakpointsChanged();
+        return finishAction(QStringLiteral("breakpoint set at %1%2. Use continue to run until it is hit.")
+                                .arg(hex(a), cond.isEmpty() ? QString() : QStringLiteral(" (stops only if %1)").arg(cond)));
+    }
     awaiting_ = Awaiting::Run;
     auto* timeout = new QTimer(this);
     timeout->setSingleShot(true);
@@ -499,6 +528,8 @@ void Assistant::executeAction()
             if (timedOut)
                 result += actionName_ == QLatin1String("run_to")
                               ? QStringLiteral(": %1 was not reached within 10 s, the program was paused").arg(actionArgs_.value("resolved").toString())
+                              : actionName_ == QLatin1String("continue")
+                              ? QStringLiteral(": nothing stopped the program within 10 s, it was paused")
                               : QStringLiteral(": the step did not end within 10 s (a call that waits or loops), the program was paused");
             result += QStringLiteral(". Call debug_state for the registers and the call stack.");
         }
@@ -527,6 +558,8 @@ void Assistant::executeAction()
         if (actionArgs_.value("module_only").toBool(false))
             if (auto r = d->registers(d->currentThread())) mod = ws_.process().moduleAt(r->rip);
         d->trace(actionArgs_.value("count").toInt(), actionArgs_.value("step_over_calls").toBool(false), mod ? mod->base : 0, mod ? mod->end() : 0);
+    } else if (actionName_ == QLatin1String("continue")) {
+        d->resume();
     } else if (actionName_ == QLatin1String("run_to")) {
         d->runTo(actionArgs_.value("resolved").toString().toULongLong(nullptr, 16));
     } else {
@@ -579,6 +612,13 @@ QJsonArray Assistant::toolSchemas()
         tool("step",
              "Execute one step from where the program is stopped: 'into' one instruction (entering a call), 'over' one instruction (a call runs whole), 'out' until the current function returns. The user is asked to confirm.",
              {{"kind", param("string", "'into', 'over' (default) or 'out'.")}}),
+        tool("set_breakpoint",
+             "Set a breakpoint (the program stops when it executes this address), optionally with a condition: then call continue. The user is asked to confirm.",
+             {{"address", address},
+              {"condition", param("string", "Optional: stop only if true, e.g. rdi == 0 or [rsp+8] > #100 (numbers in hexadecimal, #10 = decimal).")}},
+             {"address"}),
+        tool("continue",
+             "Let the program run until the next stop (breakpoint, crash, end). The user is asked to confirm. At most 10 seconds, then the program is paused.", {}),
         tool("set_label",
              "Name an address (a function or data you have understood), shown everywhere in the debugger instead of sub_XXXX. Only names: it does not change the program. Empty name removes the label.",
              {{"address", address}, {"name", param("string", "Short identifier, e.g. check_password")}}, {"address", "name"}),

@@ -427,5 +427,6 @@ suit. Classé par ordre d'utilité.
     accord de l'utilisateur (dialogue du panneau ; `ai.allowActions(true)` dans un script, refusé sinon) ;
   - ~~étiquette, commentaire~~ : `set_label`, `set_comment` (annotations seulement, relues par `disassemble`
     en « note: ») ; ~~outils qui agissent~~ : `run_to` (adresse ou nom) et `step` (into / over / out), après
-    accord, pause au bout de 10 s (30 s pour `record_trace`) ; restent les points d'arrêt posés par le modèle ;
+    accord, pause au bout de 10 s (30 s pour `record_trace`) ; `set_breakpoint` (condition facultative, vérifiée
+    avant de demander) et `continue` ;
 
