@@ -280,12 +280,47 @@ void Assistant::onDone()
             }
         }
     }
+    // Format propre à qwen3-coder, laissé dans le texte quand le serveur ne l'a pas reconnu :
+    // <tool_call><function=nom><parameter=clé>valeur</parameter>…</function></tool_call>.
+    bool danglingCall = false;
+    if (toolCalls_.isEmpty()) {
+        static const QRegularExpression fn(QStringLiteral("<function=([A-Za-z_]+)>(.*?)(?:</function>|$)"),
+                                           QRegularExpression::DotMatchesEverythingOption);
+        static const QRegularExpression param(QStringLiteral("<parameter=([A-Za-z_]+)>\\s*(.*?)\\s*</parameter>"),
+                                              QRegularExpression::DotMatchesEverythingOption);
+        const QRegularExpressionMatch m = fn.match(answer_);
+        bool known = false;
+        if (m.hasMatch())
+            for (const auto& t : toolSchemas()) known |= t.toObject().value("function").toObject().value("name").toString() == m.captured(1);
+        if (known) {
+            QJsonObject args;
+            for (auto it = param.globalMatch(m.captured(2)); it.hasNext();) {
+                const auto p = it.next();
+                const QString v = p.captured(2);
+                bool isInt = false;
+                const qlonglong n = v.toLongLong(&isInt);
+                if (isInt && !v.startsWith(QLatin1Char('0'))) args.insert(p.captured(1), n);
+                else if (v == QLatin1String("true") || v == QLatin1String("false")) args.insert(p.captured(1), v == QLatin1String("true"));
+                else args.insert(p.captured(1), v);
+            }
+            toolCalls_.append(QJsonObject{{"function", QJsonObject{{"name", m.captured(1)}, {"arguments", args}}}});
+            qsizetype at = m.capturedStart();
+            if (const qsizetype tag = answer_.lastIndexOf(QLatin1String("<tool_call>"), at); tag >= 0) at = tag;
+            answer_ = answer_.left(at).trimmed();
+            shown_ = std::min(shown_, answer_.size());
+        } else if (const qsizetype tag = answer_.indexOf(QLatin1String("<tool_call>")); tag >= 0) {
+            // Appel commencé mais illisible (réponse coupée) : la balise n'est pas montrée, le modèle est relancé.
+            answer_ = answer_.left(tag).trimmed();
+            shown_ = std::min(shown_, answer_.size());
+            danglingCall = true;
+        }
+    }
     if (shown_ < answer_.size()) emit textAdded(answer_.mid(shown_)); // texte retenu à tort
     shown_ = answer_.size();
     QJsonObject message{{"role", "assistant"}, {"content", answer_}};
     if (!toolCalls_.isEmpty()) message.insert("tool_calls", toolCalls_);
     messages_.append(message);
-    if (toolCalls_.isEmpty() && nudges_ < 2 && announcesAction(answer_)) {
+    if (toolCalls_.isEmpty() && nudges_ < 2 && (danglingCall || announcesAction(answer_))) {
         // Action annoncée sans appel d'outil : relance, deux fois au plus par question.
         ++nudges_;
         messages_.append(QJsonObject{
