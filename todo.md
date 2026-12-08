@@ -416,8 +416,9 @@ suit. Classé par ordre d'utilité.
     décalage, taille et type, d'après le DWARF du programme) ;
   - banc d'essai : défis plus durs (plusieurs threads, tas corrompu, programme sans symboles), jugement
     par mots-clés à remplacer par mieux ; défis de débogage seulement ;
-  - programme sans symboles (défi 8) : environ une réussite sur deux, le modèle invente souvent un
-    pointeur nul dans les données au lieu de lire la chaîne en cours que montre `debug_state` ;
+  - ~~programme sans symboles (défi 8)~~ : `debug_state` relit l'emplacement de pile où le code a rangé le
+    résultat du dernier appel (« holds 0 now: the call returned NULL ») ; adresse fautive 0 déduite de
+    l'opérande (strlen(NULL)) ; banc 16/16 sur deux passes ;
   - variables : ~~membres des structures~~ (fait : `{x = 3, y = 4.5, name = 0x… "abc", tab = {1, 2, 3}}`,
     et pour un pointeur vers une structure `0x… → {…}`, un niveau), ~~variables des programmes optimisés~~
     (fait : registre + décalage, constante, petit calcul DWARF terminé par `DW_OP_stack_value`, premier morceau ;

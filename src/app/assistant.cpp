@@ -1348,14 +1348,25 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
             default: why = QStringLiteral("paused by the user while it was running (no crash)"); break;
             }
             out << QStringLiteral("stopped: %1").arg(stop->message.empty() ? why : QString::fromStdString(stop->message));
-            if (stop->faultAddress) {
-                out << QStringLiteral("fault address: %1").arg(hex(stop->faultAddress));
+            // Adresse fautive 0 : inconnue, ou un vrai NULL. Pour SIGSEGV, l'opérande mémoire de l'instruction
+            // fautive le dit (strlen(NULL) : [rdi] avec rdi = 0).
+            uint64_t fault = stop->faultAddress;
+            bool faultKnown = fault != 0;
+            if (!faultKnown && stop->reason == StopReason::Signal && stop->signal == 11)
+                if (auto regs = dbg->registers(tid))
+                    if (auto ins = disassembleOne(proc, regs->rip); ins && ins->mem.present)
+                        if (auto ea = effectiveAddress(*ins, *regs, proc.is64Bit()); ea && *ea < 0x10000) {
+                            fault = *ea;
+                            faultKnown = true;
+                        }
+            if (faultKnown) {
+                out << QStringLiteral("fault address: %1").arg(hex(fault));
                 // Une adresse fautive proche de 0 : un pointeur nul, plus un décalage (champ, index, p + 1).
-                if (stop->faultAddress < 0x10000) {
+                if (fault < 0x10000) {
                     out << QStringLiteral("note: this address is near 0, so a NULL pointer was used (NULL + %1). Find where that pointer comes from: "
                                           "often the result (rax) of a call that returned NULL on failure (strchr, strstr, malloc, getenv, fopen, a lookup function). "
                                           "Then find which input makes that call fail (the texts below are the data being processed).")
-                               .arg(hex(stop->faultAddress));
+                               .arg(hex(fault));
                     // Dernier appel de la fonction avant l'instruction fautive : le pointeur nul en vient souvent.
                     if (auto regs = dbg->registers(tid)) {
                         const auto an = analysisAt(regs->rip);
@@ -1374,6 +1385,30 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
                                 out << QStringLiteral("note: the last call before the faulting instruction in this function is at %1: call %2. "
                                                       "If the faulting pointer comes from its result, that call returned NULL: say why, for the data being processed.")
                                            .arg(hex(*lastCall), lastTarget ? where(*lastTarget) : QStringLiteral("(indirect)"));
+                            // Résultat de cet appel rangé dans la pile juste après (mov [rbp-10], rax, code non optimisé) :
+                            // sa valeur actuelle dit si l'appel a renvoyé NULL, sans laisser le modèle le deviner.
+                            if (lastCall) {
+                                uint64_t at = *lastCall;
+                                if (auto call = disassembleOne(proc, at)) at = call->end();
+                                for (int n = 0; n < 4 && at < regs->rip; ++n) {
+                                    auto ins = disassembleOne(proc, at);
+                                    if (!ins || ins->bytes.empty()) break;
+                                    if (ins->mnemonic == "mov" && ins->mem.write && ins->mem.size == 8 &&
+                                        QString::fromStdString(ins->operands).endsWith(QLatin1String(", rax"))) {
+                                        uint64_t value = 0;
+                                        if (auto slot = effectiveAddress(*ins, *regs, proc.is64Bit()); slot && proc.read(*slot, &value, 8)) {
+                                            const QString operand = QString::fromStdString(ins->operands).section(QLatin1Char(','), 0, 0);
+                                            out << (value == 0 ? QStringLiteral("note: the result (rax) of that call was stored at %1 by %2 (%3), and that slot holds 0 now: "
+                                                                                "the call returned NULL. Say for which input (the data being processed) and why.")
+                                                               : QStringLiteral("note: the result (rax) of that call was stored at %1 by %2 (%3); that slot holds %4 now."))
+                                                       .arg(operand, hex(ins->address), hex(*slot), hex(value));
+                                        }
+                                        break;
+                                    }
+                                    if (ins->isCall || ins->isJump || ins->isRet) break;
+                                    at = ins->end();
+                                }
+                            }
                         }
                     }
                 }
