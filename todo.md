@@ -423,8 +423,9 @@ suit. Classé par ordre d'utilité.
   - variables : ~~membres des structures~~ (fait : `{x = 3, y = 4.5, name = 0x… "abc", tab = {1, 2, 3}}`,
     et pour un pointeur vers une structure `0x… → {…}`, un niveau), ~~variables des programmes optimisés~~
     (fait : registre + décalage, constante, petit calcul DWARF terminé par `DW_OP_stack_value`, premier morceau ;
-    -O2 : `p`, `total`, `scaled = rdx*4+1` lus) ; restent `DW_OP_entry_value`, les registres des cadres
-    appelants (CFI) et les variables des PDB ;
+    -O2 : `p`, `total`, `scaled = rdx*4+1` lus) ; ~~registres des cadres appelants~~ (CFI de .eh_frame :
+    rsp = CFA, registres sauvegardés relus dans la pile, rbx / rbp / r12-r15 inchangés sinon ; -O2 : `acc` de
+    main lu deux cadres plus haut, comme gdb) ; restent `DW_OP_entry_value` et les variables des PDB ;
   - ~~trace~~ : `record_trace` (nombre, sans entrer dans les appels, module seul) fait avancer le programme après
     accord de l'utilisateur (dialogue du panneau ; `ai.allowActions(true)` dans un script, refusé sinon) ;
   - ~~étiquette, commentaire~~ : `set_label`, `set_comment` (annotations seulement, relues par `disassemble`

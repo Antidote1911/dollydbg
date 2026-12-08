@@ -6,6 +6,7 @@
 
 #include "process.hpp"
 
+#include <array>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -82,6 +83,11 @@ public:
     // Disposition d'une structure, classe ou union nommée 'name' dans le DWARF du module qui contient 'address' :
     // type (nom C), size et fields (un niveau). Première définition complète trouvée.
     std::optional<SourceVariable> typeLayout(uint64_t address, const std::string& name);
+    // Registres de l'appelant (numéros DWARF 0-15, 16 = adresse de retour) d'après le CFI (.eh_frame) du module
+    // qui contient 'pc', à partir des registres 'reg' valables à 'pc' : rsp = CFA, registres sauvegardés lus dans
+    // la pile, registres préservés inchangés ; nullopt pour un registre perdu (rax, rdi… après un appel).
+    using RegisterSet = std::array<std::optional<uint64_t>, 17>;
+    std::optional<RegisterSet> callerRegisters(uint64_t pc, const std::function<std::optional<uint64_t>(int)>& reg);
     void clear();
 
     struct ModuleLines;

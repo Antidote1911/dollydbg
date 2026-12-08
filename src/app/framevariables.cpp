@@ -87,33 +87,49 @@ std::vector<FrameVariableValues> readFrameVariables(Process& proc, SourceLines* 
         }
         return QStringLiteral("{%1}").arg(parts.join(QStringLiteral(", ")));
     };
+    // Registres de chaque cadre : ceux de l'arrêt pour le cadre 0, puis déroulés par le CFI (registres préservés
+    // retrouvés dans la pile) ; arrêt du déroulement dès qu'il ne retombe pas sur l'adresse de retour de la pile.
+    SourceLines::RegisterSet current{};
+    for (int r = 0; r < 16; ++r) current[size_t(r)] = regValue(r);
+    bool unwound = true;
     for (size_t k = 0; k < frames.size() && static_cast<int>(out.size()) < maxFrames; ++k) {
         // Cadre appelant : l'instruction de l'appel, pour être dans la bonne portée.
         const uint64_t pc = k ? frames[k].address - 1 : frames[k].address;
+        if (k > 0 && unwound) {
+            const uint64_t calleePc = k > 1 ? frames[k - 1].address - 1 : frames[0].address;
+            auto caller = sources->callerRegisters(calleePc, [&](int r) { return r >= 0 && r < 17 ? current[size_t(r)] : std::nullopt; });
+            if (caller && (*caller)[16] == frames[k].address) current = *caller;
+            else unwound = false;
+        }
+        const bool regsKnown = k == 0 || unwound;
+        auto frameReg = [&](int r) -> std::optional<uint64_t> {
+            if (!regsKnown || r < 0 || r >= 16) return std::nullopt;
+            return current[size_t(r)];
+        };
         const auto fv = sources->variablesAt(pc);
         if (!fv || fv->variables.empty()) continue;
         // Base du cadre (CFA) : déduite du cadre appelé, dont l'adresse de retour est rangée juste sous elle.
         std::optional<uint64_t> base;
         if (fv->frameBaseReg < 0) {
             if (k + 1 < frames.size() && frames[k + 1].stackSlot) base = frames[k + 1].stackSlot + 8;
-        } else if (k == 0) {
-            if (auto r = regValue(fv->frameBaseReg)) base = *r + fv->frameBaseOffset;
+        } else if (regsKnown) {
+            if (auto r = frameReg(fv->frameBaseReg)) base = *r + fv->frameBaseOffset;
         }
         FrameVariableValues frame{k, QString::fromStdString(fv->function), {}};
         for (const SourceVariable& v : fv->variables) {
             VariableValue val{v, VariableValue::State::Unavailable, {}, std::nullopt};
             if (v.where == SourceVariable::Where::FrameBase && base) val.address = *base + v.offset;
             else if (v.where == SourceVariable::Where::Static) val.address = v.address;
-            else if (v.where == SourceVariable::Where::RegisterMemory && k == 0) {
-                if (auto r = regValue(v.reg)) val.address = *r + static_cast<uint64_t>(v.offset);
-            } else if (((v.where == SourceVariable::Where::RegisterValue || v.where == SourceVariable::Where::Computed) && k == 0) ||
+            else if (v.where == SourceVariable::Where::RegisterMemory && regsKnown) {
+                if (auto r = frameReg(v.reg)) val.address = *r + static_cast<uint64_t>(v.offset);
+            } else if (((v.where == SourceVariable::Where::RegisterValue || v.where == SourceVariable::Where::Computed) && regsKnown) ||
                        v.where == SourceVariable::Where::Constant) {
                 // Valeur calculée (registre + décalage, petit calcul) ou constante : rendue comme un registre qui la
                 // contiendrait.
                 std::optional<uint64_t> x;
                 if (v.where == SourceVariable::Where::Constant) x = v.address;
-                else if (v.where == SourceVariable::Where::Computed) x = evaluateExpr(v.expr, regValue);
-                else if (auto r = regValue(v.reg)) x = *r + static_cast<uint64_t>(v.offset);
+                else if (v.where == SourceVariable::Where::Computed) x = evaluateExpr(v.expr, frameReg);
+                else if (auto r = frameReg(v.reg)) x = *r + static_cast<uint64_t>(v.offset);
                 if (x) {
                     const uint64_t r64 = *x;
                     val.state = VariableValue::State::Value;
@@ -126,8 +142,8 @@ std::vector<FrameVariableValues> readFrameVariables(Process& proc, SourceLines* 
                     }
                 }
             }
-            else if (v.where == SourceVariable::Where::Register && k == 0) {
-                if (auto r = regValue(v.reg)) {
+            else if (v.where == SourceVariable::Where::Register && regsKnown) {
+                if (auto r = frameReg(v.reg)) {
                     const uint64_t r64 = *r;
                     val.state = VariableValue::State::Value;
                     if (v.kind == SourceVariable::Kind::Pointer || v.kind == SourceVariable::Kind::CharPointer) {

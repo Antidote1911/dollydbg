@@ -458,6 +458,82 @@ std::optional<SourceVariable> SourceLines::typeLayout(uint64_t address, const st
 #endif
 }
 
+std::optional<SourceLines::RegisterSet> SourceLines::callerRegisters(uint64_t pc, const std::function<std::optional<uint64_t>(int)>& reg)
+{
+#ifdef DD_HAVE_LIBDW
+    auto mod = proc_.moduleAt(pc);
+    if (!mod || mod->path.empty()) return std::nullopt;
+    const int fd = ::open(mod->path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return std::nullopt;
+    elf_version(EV_CURRENT);
+    std::optional<RegisterSet> result;
+    if (Elf* elf = elf_begin(fd, ELF_C_READ_MMAP, nullptr)) {
+        const auto low = lowestLoad(elf);
+        Dwarf_CFI* cfi = low ? dwarf_getcfi_elf(elf) : nullptr;
+        Dwarf_Frame* frame = nullptr;
+        if (cfi && dwarf_cfi_addrframe(cfi, pc - mod->base + *low, &frame) == 0 && frame) {
+            // Expression du CFI vers le petit évaluateur : DW_OP_call_frame_cfa devient une constante.
+            auto run = [&](Dwarf_Op* ops, size_t n, std::optional<uint64_t> cfa, bool* isValue) -> std::optional<uint64_t> {
+                std::vector<std::pair<uint8_t, uint64_t>> expr;
+                *isValue = false;
+                for (size_t i = 0; i < n; ++i) {
+                    if (ops[i].atom == DW_OP_call_frame_cfa) {
+                        if (!cfa) return std::nullopt;
+                        expr.emplace_back(DW_OP_constu, *cfa);
+                    } else if (ops[i].atom == DW_OP_stack_value) {
+                        *isValue = true;
+                    } else if (ops[i].atom == DW_OP_bregx && ops[i].number < 32) {
+                        // Règle « registre + décalage » du CFI : libdw l'écrit avec bregx (registre, décalage).
+                        expr.emplace_back(uint8_t(DW_OP_breg0 + ops[i].number), ops[i].number2);
+                    } else {
+                        expr.emplace_back(ops[i].atom, ops[i].number);
+                    }
+                }
+                return evaluateExpr(expr, reg);
+            };
+            Dwarf_Op* ops = nullptr;
+            size_t nops = 0;
+            bool isValue = false;
+            std::optional<uint64_t> cfa;
+            if (dwarf_frame_cfa(frame, &ops, &nops) == 0) cfa = run(ops, nops, std::nullopt, &isValue);
+            if (cfa) {
+                RegisterSet out{};
+                for (int r = 0; r <= 16; ++r) {
+                    Dwarf_Op mem[3];
+                    Dwarf_Op* rops = nullptr;
+                    size_t rn = 0;
+                    // Registres préservés par l'appelé (ABI x86-64 : rbx, rbp, r12-r15) : sans règle dans le CFI, ils
+                    // gardent leur valeur (libdw ne donne pas toujours les règles par défaut de l'ABI).
+                    const bool calleeSaved = r == 3 || r == 6 || (r >= 12 && r <= 15);
+                    if (dwarf_frame_register(frame, r, mem, &rops, &rn) != 0) {
+                        if (calleeSaved) out[size_t(r)] = reg(r);
+                        continue;
+                    }
+                    if (rn == 0) {
+                        if (rops || calleeSaved) out[size_t(r)] = reg(r); // même valeur que dans l'appelé
+                        continue;                                         // sinon : perdu
+                    }
+                    auto x = run(rops, rn, cfa, &isValue);
+                    if (!x) continue;
+                    if (isValue) out[size_t(r)] = *x;
+                    else if (uint64_t v = 0; proc_.read(*x, &v, 8) == 8) out[size_t(r)] = v;
+                }
+                out[7] = *cfa; // rsp de l'appelant
+                result = out;
+            }
+            free(frame);
+        }
+        elf_end(elf);
+    }
+    ::close(fd);
+    return result;
+#else
+    (void)pc;
+    (void)reg;
+    return std::nullopt;
+#endif
+}
+
 std::optional<FrameVariables> SourceLines::variablesAt(uint64_t address)
 {
 #ifdef DD_HAVE_LIBDW
