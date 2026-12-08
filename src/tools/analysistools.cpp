@@ -315,6 +315,14 @@ ResultsTool::ResultsTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(
         QMenu m(this);
         m.addAction(tr("Afficher dans le CPU"), this, [this, a] { emit ws_.codeRequested(a); });
         m.addAction(tr("Afficher dans l'éditeur hexa"), this, [this, a] { emit ws_.dataRequested(a); });
+        if (auto an = ws_.analysis(a))
+            if (const cm::DataTable* t = an->dataTableAt(a)) {
+                std::string name = "table";
+                if (auto* sy = ws_.symbols())
+                    if (auto v = sy->variableAt(a); v && v->offset == 0) name = v->shortName;
+                const QString text = QString::fromStdString(cm::dataTableTemplate(*t, name));
+                m.addAction(tr("Ouvrir avec un modèle dans l'éditeur hexa"), this, [this, a, text] { emit ws_.templateRequested(a, text); });
+            }
         m.addAction(tr("Point d'arrêt"), this, [this, a] { ws_.toggleBreakpoint(a); });
         m.addAction(tr("Copier les lignes sélectionnées"), this, [this] {
             QStringList lines;

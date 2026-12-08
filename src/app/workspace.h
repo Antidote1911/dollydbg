@@ -166,6 +166,8 @@ signals:
     void breakpointsChanged();
     void codeRequested(uint64_t address);   // montrer cette adresse dans le désassembleur
     void dataRequested(uint64_t address);   // montrer cette adresse dans la vue hexa
+    // Vue hexa sur cette adresse, modèle 'text' appliqué avec elle pour base (outil Modèles).
+    void templateRequested(uint64_t address, const QString& text);
     void registersSeen(uint64_t ip, const cm::CpuRegisters& regs);
     void logMessage(const QString& message);
     void errorOccurred(const QString& message);

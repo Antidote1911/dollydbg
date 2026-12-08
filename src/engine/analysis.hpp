@@ -57,6 +57,10 @@ struct JumpTable {
     std::vector<uint64_t> targets;
 };
 
+struct DataTable;
+// Modèle de l'éditeur hexa pour une table (« u32 K[8] @ 0; »), à appliquer avec la table pour base.
+std::string dataTableTemplate(const DataTable& t, const std::string& name);
+
 // Tableau de données indexé par le code : « movzx eax, byte ptr [rdx + rax] » après « lea rdx, [rip + T] »,
 // « mov eax, [T + rcx*4] ». Bytecode d'une machine virtuelle, table de clés, S-box maison…
 struct DataTable {
@@ -117,6 +121,7 @@ public:
     const KnownConstant* constantAt(uint64_t address) const;
     // Table indexée par l'instruction 'user', s'il y en a une.
     const DataTable* dataTableUsedBy(uint64_t user) const;
+    const DataTable* dataTableAt(uint64_t address) const; // table qui commence à 'address'
 
 private:
     friend std::shared_ptr<ModuleAnalysis> analyzeModule(const Process&, SymbolTable*, const ModuleInfo&,

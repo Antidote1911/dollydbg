@@ -888,9 +888,23 @@ int l_dataTables(lua_State* L)
             lua_rawseti(L, -2, lua_Integer(k + 1));
         }
         lua_setfield(L, -2, "users");
+        std::string name = "table";
+        if (auto* sy = ws(L).symbols())
+            if (auto v = sy->variableAt(t.address); v && v->offset == 0) name = v->shortName;
+        lua_pushstring(L, dataTableTemplate(t, name).c_str());
+        lua_setfield(L, -2, "template");
         lua_rawseti(L, -2, i++);
     }
     return 1;
+}
+
+// hexTemplate(a, texte) : éditeur hexa de la mémoire sur 'a', modèle 'texte' appliqué avec 'a' pour base.
+int l_hexTemplate(lua_State* L)
+{
+    const uint64_t a = checkAddress(L, 1);
+    const char* text = luaL_checkstring(L, 2);
+    emit ws(L).templateRequested(a, QString::fromUtf8(text));
+    return 0;
 }
 
 // ai.tool(nom[, {arguments}]) → texte : exécute un outil de l'assistant (ceux que le modèle peut appeler).
@@ -1041,7 +1055,8 @@ int l_help(lua_State* L)
         "            dbg.onSyscall(function(appel, regs) … return true pour continuer end) ; appel : {name, nr, exit, text, thread}",
         "            dbg.signal(nom | code[, {stop, pass}]) → {name, code, stop, pass} ; dbg.signal() → tous les signaux",
         "Analyse     functions([a]), xrefs(a), fieldUses(décalage[, a]), constants([a]) → {{address, name, data}…}",
-        "            dataTables([a]) → {{address, elementSize, count, users}…} : tableaux indexés par le code",
+        "            dataTables([a]) → {{address, elementSize, count, users, template}…} : tableaux indexés par le code",
+        "            hexTemplate(a, texte) : éditeur hexa sur a, modèle appliqué avec a pour base (« u32 K[8] @ 0; »)",
         "Assistant   ai.ask(question, function(réponse, erreur) … end) : question au modèle local (Ollama)",
         "            ai.tool(nom[, {arguments}]) → texte : outil de l'assistant (disassemble, list_functions, xrefs, debug_state…)",
         "            ai.model([nom]) → modèle utilisé, ai.context([jetons]) → taille du contexte, ai.clear() : nouvelle conversation",
@@ -1303,6 +1318,7 @@ void LuaEngine::open()
         {"readBytes", l_readBytes},
         {"writeBytes", l_writeBytes},
         {"address", l_address},
+        {"hexTemplate", l_hexTemplate},
         {"describe", l_describe},
         {"hex", l_hex},
         {"disassemble", l_disassemble},

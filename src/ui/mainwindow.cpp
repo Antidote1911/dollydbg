@@ -154,6 +154,11 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), ws_(new Workspace
     connect(ws_, &Workspace::debugStateChanged, this, &MainWindow::updateActions);
     connect(ws_, &Workspace::codeRequested, this, [this] { showDock("cpu"); });
     connect(ws_, &Workspace::dataRequested, this, [this] { showDock("hex"); });
+    // Le modèle va sur la page Hexa : le panneau Modèles, puis la mémoire devant les fichiers.
+    connect(ws_, &Workspace::templateRequested, this, [this] {
+        showDock("templates");
+        showDock("hex");
+    });
     connect(ws_, &Workspace::resultsReady, this, [this] { showDock("results"); });
     connect(ws_, &Workspace::historyRequested, this, [this] { showDock("history"); });
     connect(ws_, &Workspace::graphRequested, this, [this] { showDock("graph"); });

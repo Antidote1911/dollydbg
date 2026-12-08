@@ -5,6 +5,7 @@
 #include "types.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <array>
 #include <charconv>
 #include <cmath>
@@ -465,6 +466,21 @@ const DataTable* ModuleAnalysis::dataTableUsedBy(uint64_t user) const
     for (const DataTable& t : dataTables)
         if (std::binary_search(t.users.begin(), t.users.end(), user)) return &t;
     return nullptr;
+}
+
+const DataTable* ModuleAnalysis::dataTableAt(uint64_t address) const
+{
+    auto it = std::lower_bound(dataTables.begin(), dataTables.end(), address, [](const DataTable& t, uint64_t a) { return t.address < a; });
+    return it != dataTables.end() && it->address == address ? &*it : nullptr;
+}
+
+std::string dataTableTemplate(const DataTable& t, const std::string& name)
+{
+    const char* type = t.elementSize == 1 ? "u8" : t.elementSize == 2 ? "u16" : t.elementSize == 4 ? "u32" : "u64";
+    std::string id;
+    for (char c : name) id += std::isalnum(static_cast<unsigned char>(c)) || c == '_' ? c : '_';
+    if (id.empty() || std::isdigit(static_cast<unsigned char>(id[0]))) id = "table" + id;
+    return std::string(type) + " " + id + "[" + std::to_string(t.count) + "] @ 0;\n";
 }
 
 std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* symbols, const ModuleInfo& module,
