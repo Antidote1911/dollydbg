@@ -102,6 +102,24 @@ std::vector<FrameVariableValues> readFrameVariables(Process& proc, SourceLines* 
             else unwound = false;
         }
         const bool regsKnown = k == 0 || unwound;
+        // Registres de l'appelant (cadre k + 1), au besoin : valeurs d'entrée des arguments (DW_OP_entry_value)
+        // retrouvées au site d'appel.
+        std::optional<SourceLines::RegisterSet> callerRegs;
+        bool callerTried = false;
+        auto entryValue = [&](int reg) -> std::optional<uint64_t> {
+            if (!regsKnown || k + 1 >= frames.size()) return std::nullopt;
+            if (!callerTried) {
+                callerTried = true;
+                const uint64_t here = k ? frames[k].address - 1 : frames[0].address;
+                callerRegs = sources->callerRegisters(here, [&](int r) { return r >= 0 && r < 17 ? current[size_t(r)] : std::nullopt; });
+                if (callerRegs && (*callerRegs)[16] != frames[k + 1].address) callerRegs.reset();
+            }
+            if (!callerRegs) return std::nullopt;
+            auto expr = sources->callSiteValue(frames[k + 1].address, reg);
+            if (!expr) return std::nullopt;
+            const auto& cr = *callerRegs;
+            return evaluateExpr(*expr, [&](int r) { return r >= 0 && r < 16 ? cr[size_t(r)] : std::nullopt; });
+        };
         auto frameReg = [&](int r) -> std::optional<uint64_t> {
             if (!regsKnown || r < 0 || r >= 16) return std::nullopt;
             return current[size_t(r)];
@@ -123,11 +141,12 @@ std::vector<FrameVariableValues> readFrameVariables(Process& proc, SourceLines* 
             else if (v.where == SourceVariable::Where::RegisterMemory && regsKnown) {
                 if (auto r = frameReg(v.reg)) val.address = *r + static_cast<uint64_t>(v.offset);
             } else if (((v.where == SourceVariable::Where::RegisterValue || v.where == SourceVariable::Where::Computed) && regsKnown) ||
-                       v.where == SourceVariable::Where::Constant) {
+                       v.where == SourceVariable::Where::Constant || v.where == SourceVariable::Where::EntryValue) {
                 // Valeur calculée (registre + décalage, petit calcul) ou constante : rendue comme un registre qui la
                 // contiendrait.
                 std::optional<uint64_t> x;
                 if (v.where == SourceVariable::Where::Constant) x = v.address;
+                else if (v.where == SourceVariable::Where::EntryValue) x = entryValue(v.reg);
                 else if (v.where == SourceVariable::Where::Computed) x = evaluateExpr(v.expr, frameReg);
                 else if (auto r = frameReg(v.reg)) x = *r + static_cast<uint64_t>(v.offset);
                 if (x) {

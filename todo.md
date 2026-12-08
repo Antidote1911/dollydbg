@@ -434,7 +434,9 @@ suit. Classé par ordre d'utilité.
     (fait : registre + décalage, constante, petit calcul DWARF terminé par `DW_OP_stack_value`, premier morceau ;
     -O2 : `p`, `total`, `scaled = rdx*4+1` lus) ; ~~registres des cadres appelants~~ (CFI de .eh_frame :
     rsp = CFA, registres sauvegardés relus dans la pile, rbx / rbp / r12-r15 inchangés sinon ; -O2 : `acc` de
-    main lu deux cadres plus haut, comme gdb) ; restent `DW_OP_entry_value` et les variables des PDB ;
+    main lu deux cadres plus haut, comme gdb) ; ~~`DW_OP_entry_value`~~ (valeur d'entrée d'un argument mort,
+    retrouvée au site d'appel de l'appelant, `DW_AT_call_value`, avec ses registres déroulés : `n = 21` comme
+    gdb) ; restent les variables des PDB ;
   - ~~trace~~ : `record_trace` (nombre, sans entrer dans les appels, module seul) fait avancer le programme après
     accord de l'utilisateur (dialogue du panneau ; `ai.allowActions(true)` dans un script, refusé sinon) ;
   - ~~étiquette, commentaire~~ : `set_label`, `set_comment` (annotations seulement, relues par `disassemble`

@@ -278,6 +278,18 @@ void locate(Dwarf_Die* die, Dwarf_Addr pc, uint64_t loadBias, SourceVariable& v)
     }
     if (stackValue) {
         const Dwarf_Op& op = ops[0];
+        // entry_value(regN) : le sous-bloc, lu comme une expression par libdw, doit être un seul DW_OP_regN.
+        if (op.atom == DW_OP_entry_value || op.atom == DW_OP_GNU_entry_value) {
+            Dwarf_Attribute sub;
+            Dwarf_Op* subOps = nullptr;
+            size_t subLen = 0;
+            if (dwarf_getlocation_attr(&a, &ops[0], &sub) == 0 && dwarf_getlocation(&sub, &subOps, &subLen) == 0 && subLen == 1 &&
+                subOps[0].atom >= DW_OP_reg0 && subOps[0].atom <= DW_OP_reg15) {
+                v.where = SourceVariable::Where::EntryValue;
+                v.reg = subOps[0].atom - DW_OP_reg0;
+            }
+            return;
+        }
         if (op.atom >= DW_OP_lit0 && op.atom <= DW_OP_lit31) {
             v.where = SourceVariable::Where::Constant;
             v.address = op.atom - DW_OP_lit0;
@@ -454,6 +466,77 @@ std::optional<SourceVariable> SourceLines::typeLayout(uint64_t address, const st
 #else
     (void)address;
     (void)name;
+    return std::nullopt;
+#endif
+}
+
+std::optional<std::vector<std::pair<uint8_t, uint64_t>>> SourceLines::callSiteValue(uint64_t returnAddress, int reg)
+{
+#ifdef DD_HAVE_LIBDW
+    auto mod = proc_.moduleAt(returnAddress);
+    if (!mod || mod->path.empty()) return std::nullopt;
+    std::optional<std::vector<std::pair<uint8_t, uint64_t>>> result;
+    withDwarf(mod->path, [&](Dwarf* dw, uint64_t low) {
+        const Dwarf_Addr pc = returnAddress - mod->base + low;
+        Dwarf_Die cu;
+        if (!dwarf_addrdie(dw, pc - 1, &cu)) return false;
+        Dwarf_Die* scopes = nullptr;
+        const int n = dwarf_getscopes(&cu, pc - 1, &scopes);
+        // Fonction qui contient l'appel : la portée la plus extérieure de type subprogram.
+        Dwarf_Die fn{};
+        bool found = false;
+        for (int i = 0; i < n; ++i)
+            if (dwarf_tag(&scopes[i]) == DW_TAG_subprogram) {
+                fn = scopes[i];
+                found = true;
+            }
+        free(scopes);
+        if (!found) return false;
+        // Parcours en profondeur : site d'appel dont l'adresse de retour est 'pc', paramètre passé dans 'reg'.
+        std::function<bool(Dwarf_Die*)> walk = [&](Dwarf_Die* parent) -> bool {
+            Dwarf_Die child;
+            if (dwarf_child(parent, &child) != 0) return false;
+            do {
+                const int tag = dwarf_tag(&child);
+                if (tag == DW_TAG_call_site || tag == DW_TAG_GNU_call_site) {
+                    Dwarf_Attribute at;
+                    Dwarf_Addr ret = 0;
+                    const bool match = (dwarf_attr(&child, DW_AT_call_return_pc, &at) && dwarf_formaddr(&at, &ret) == 0 && ret == pc) ||
+                                       (dwarf_attr(&child, DW_AT_low_pc, &at) && dwarf_formaddr(&at, &ret) == 0 && ret == pc);
+                    if (!match) continue;
+                    Dwarf_Die param;
+                    if (dwarf_child(&child, &param) != 0) return true;
+                    do {
+                        const int ptag = dwarf_tag(&param);
+                        if (ptag != DW_TAG_call_site_parameter && ptag != DW_TAG_GNU_call_site_parameter) continue;
+                        Dwarf_Attribute la, va;
+                        Dwarf_Op* lops = nullptr;
+                        size_t llen = 0;
+                        if (!dwarf_attr(&param, DW_AT_location, &la) || dwarf_getlocation(&la, &lops, &llen) != 0 || llen != 1 ||
+                            lops[0].atom != DW_OP_reg0 + reg)
+                            continue;
+                        if (!dwarf_attr(&param, DW_AT_call_value, &va) && !dwarf_attr(&param, DW_AT_GNU_call_site_value, &va)) continue;
+                        Dwarf_Op* vops = nullptr;
+                        size_t vlen = 0;
+                        if (dwarf_getlocation(&va, &vops, &vlen) != 0 || vlen == 0) continue;
+                        std::vector<std::pair<uint8_t, uint64_t>> expr;
+                        for (size_t i = 0; i < vlen; ++i) expr.emplace_back(vops[i].atom, vops[i].number);
+                        result = std::move(expr);
+                        return true;
+                    } while (dwarf_siblingof(&param, &param) == 0);
+                    return true;
+                }
+                if (dwarf_haschildren(&child) && walk(&child)) return true;
+            } while (dwarf_siblingof(&child, &child) == 0);
+            return false;
+        };
+        walk(&fn);
+        return true;
+    });
+    return result;
+#else
+    (void)returnAddress;
+    (void)reg;
     return std::nullopt;
 #endif
 }

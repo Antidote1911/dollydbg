@@ -31,7 +31,9 @@ struct SourceVariable {
     // RegisterMemory : en mémoire à registre + offset ; RegisterValue : la valeur vaut registre + offset (variable
     // calculée par l'optimiseur) ; Constant : la valeur vaut 'address' (constante connue du compilateur).
     // Computed : valeur calculée par 'expr' (petit calcul sur des registres et constantes, voir evaluateExpr).
-    enum class Where : uint8_t { FrameBase, Register, Static, Unknown, RegisterMemory, RegisterValue, Constant, Computed };
+    // EntryValue : la valeur qu'avait le registre 'reg' à l'entrée de la fonction (DW_OP_entry_value), retrouvée au
+    // site d'appel de l'appelant (callSiteValue).
+    enum class Where : uint8_t { FrameBase, Register, Static, Unknown, RegisterMemory, RegisterValue, Constant, Computed, EntryValue };
     std::string name, type; // type écrit comme en C (« const char* », « int[3] »)
     bool parameter = false;
     Kind kind = Kind::Other;
@@ -87,6 +89,9 @@ public:
     // qui contient 'pc', à partir des registres 'reg' valables à 'pc' : rsp = CFA, registres sauvegardés lus dans
     // la pile, registres préservés inchangés ; nullopt pour un registre perdu (rax, rdi… après un appel).
     using RegisterSet = std::array<std::optional<uint64_t>, 17>;
+    // Valeur passée dans le registre 'reg' par l'appel dont l'adresse de retour est 'returnAddress' (DWARF de
+    // l'appelant : DW_TAG_call_site_parameter, DW_AT_call_value) : calcul à évaluer avec les registres de l'appelant.
+    std::optional<std::vector<std::pair<uint8_t, uint64_t>>> callSiteValue(uint64_t returnAddress, int reg);
     std::optional<RegisterSet> callerRegisters(uint64_t pc, const std::function<std::optional<uint64_t>(int)>& reg);
     void clear();
 
