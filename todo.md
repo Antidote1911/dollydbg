@@ -168,8 +168,11 @@ suit. Classé par ordre d'utilité.
       programme filait jusqu'au bout) ; appels système surveillés et journalisés (table i386 tirée de
       `asm/unistd_32.h`, équivalent x86-64 d'après le nom pour la surveillance et les arguments ; `mmap2` décodé
       comme `mmap`, les autres appels propres à i386 en arguments bruts ; résultat sur 32 bits).
+- [x] **Mode furtif pour les programmes 32 bits** : `ptrace(PTRACE_TRACEME)`, TracerPid, nom du parent,
+      corrigés sur une vue x86-64 des registres (numéro traduit, arguments ebx… ebp), résultat réécrit dans eax.
+      Sonde 32 bits : TRACEME 0 au lieu de -1, TracerPid 0.
 - [ ] **Appels système, suite** : filtre du noyau (seccomp) pour ne pas arrêter le programme à chaque appel non
-      surveillé ; temps caché et mode furtif pour les programmes 32 bits.
+      surveillé ; temps caché pour les programmes 32 bits.
 - [x] **Temps caché** (Débogueur › Cacher le temps passé à l'arrêt, `dbg.hideTime()`, `setHideTime`) : pour un
       programme lancé, le temps passé à l'arrêt, en pas à pas, en trace et dans les arrêts internes du débogueur
       est retranché de ses horloges. vDSO retiré au lancement (`AT_SYSINFO_EHDR`) : `clock_gettime`,

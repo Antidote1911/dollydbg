@@ -355,7 +355,11 @@ struct DebugSession::Impl {
     bool armUnpackedEntry();            // vrai si l'image existe et que le point d'arrêt est posé
     int idlePolls = 0;                  // tours de boucle sans événement (attente courte tant qu'il est petit)
     bool onSyscallStop(pid_t tid);      // vrai en sortie d'appel système
-    void fixSyscallExit(pid_t tid);     // mode furtif, décompression : corrections en sortie d'appel
+    void fixSyscallExit(pid_t tid, bool i386 = false); // mode furtif, décompression : corrections en sortie d'appel
+    // Programme 32 bits : les corrections travaillent sur une vue x86-64 des registres (numéro traduit, arguments
+    // ebx… ebp rangés dans rdi… r9) ; seul le résultat est réécrit, dans eax.
+    bool fixingI386 = false;
+    void setSyscallResult(pid_t tid, user_regs_struct& r);
     // Appels surveillés : arrêt demandé par le dernier onSyscallStop() (message vide : aucun).
     struct SysStop {
         std::string message;
@@ -1811,7 +1815,10 @@ bool DebugSession::Impl::onSyscallStop(pid_t tid)
     }
     if (info.op != PTRACE_SYSCALL_INFO_EXIT) return false;
     if (it != threads.end()) it->second.inSyscall = false;
-    if (info.arch == AUDIT_ARCH_I386 && catching) catchSyscallExit(tid, true);
+    if (info.arch == AUDIT_ARCH_I386) {
+        if (stealth || unpackWatch) fixSyscallExit(tid, true);
+        if (catching) catchSyscallExit(tid, true);
+    }
     if (info.arch != AUDIT_ARCH_X86_64) return true;
     if (stealth || unpackWatch) fixSyscallExit(tid);
     if (timeActive) fixTimeExit(tid);
@@ -2150,10 +2157,32 @@ bool DebugSession::Impl::emulateTsc(pid_t tid)
     return ::ptrace(PTRACE_SETREGS, tid, nullptr, &r) == 0;
 }
 
-void DebugSession::Impl::fixSyscallExit(pid_t tid)
+void DebugSession::Impl::setSyscallResult(pid_t tid, user_regs_struct& r)
+{
+    if (!fixingI386) {
+        ::ptrace(PTRACE_SETREGS, tid, nullptr, &r);
+        return;
+    }
+    user_regs_struct real{};
+    if (::ptrace(PTRACE_GETREGS, tid, nullptr, &real) != 0) return;
+    real.rax = r.rax & 0xFFFFFFFFull;
+    ::ptrace(PTRACE_SETREGS, tid, nullptr, &real);
+}
+
+void DebugSession::Impl::fixSyscallExit(pid_t tid, bool i386)
 {
     user_regs_struct r{};
     if (::ptrace(PTRACE_GETREGS, tid, nullptr, &r) != 0) return;
+    fixingI386 = i386;
+    if (i386) {
+        const uint64_t m = 0xFFFFFFFFull;
+        const int32_t v = static_cast<int32_t>(r.rax);
+        user_regs_struct x = r;
+        x.orig_rax = static_cast<unsigned long long>(syscallI386ToX64(static_cast<int32_t>(r.orig_rax)));
+        x.rdi = r.rbx & m, x.rsi = r.rcx & m, x.rdx = r.rdx & m, x.r10 = r.rsi & m, x.r8 = r.rdi & m, x.r9 = r.rbp & m;
+        x.rax = v < 0 && v >= -4095 ? static_cast<unsigned long long>(static_cast<int64_t>(v)) : static_cast<uint32_t>(v);
+        r = x;
+    }
     const long long nr = static_cast<long long>(r.orig_rax), ret = static_cast<long long>(r.rax);
     if (unpackWatch) {
         if (nr == SYS_mmap || nr == SYS_mprotect || nr == SYS_munmap) unpackCheck = true;
@@ -2169,7 +2198,7 @@ void DebugSession::Impl::fixSyscallExit(pid_t tid)
         traceMeDone = true;
         if (ret != want) {
             r.rax = static_cast<unsigned long long>(want);
-            ::ptrace(PTRACE_SETREGS, tid, nullptr, &r);
+            setSyscallResult(tid, r);
         }
         stealthLog(std::string(T("Mode furtif : ptrace(PTRACE_TRACEME) intercepté, résultat rendu au programme : ")) +
                    std::to_string(want));
@@ -2195,7 +2224,7 @@ void DebugSession::Impl::hideParentName(pid_t tid, user_regs_struct& r)
         if (data.size() > capacity) data.resize(capacity);
         if (!proc.writeRaw(buffer, data.data(), data.size())) return;
         r.rax = data.size();
-        ::ptrace(PTRACE_SETREGS, tid, nullptr, &r);
+        setSyscallResult(tid, r);
         stealthLog(std::string(T("Mode furtif : nom du débogueur masqué dans ")) + what);
     };
     if (nr == SYS_readlink || nr == SYS_readlinkat) {
@@ -2259,7 +2288,7 @@ void DebugSession::Impl::hideTracerPid(pid_t tid, user_regs_struct& r)
     if (data.size() > r.rdx) data.resize(r.rdx); // jamais plus que le tampon du programme
     if (!proc.writeRaw(r.rsi, data.data(), data.size())) return;
     r.rax = data.size();
-    ::ptrace(PTRACE_SETREGS, tid, nullptr, &r);
+    setSyscallResult(tid, r);
     stealthLog(std::string(T("Mode furtif : TracerPid masqué dans ")) + std::string(target));
 }
 
