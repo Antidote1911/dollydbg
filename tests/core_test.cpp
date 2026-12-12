@@ -12,6 +12,7 @@
 #include "script.hpp"
 #include "symbols.hpp"
 #include "syscalls.hpp"
+#include "patcher.hpp"
 #include "trainer.hpp"
 #include "watcher.hpp"
 
@@ -127,6 +128,96 @@ static void unitTests()
         CHECK(!loadEmbeddedTrainer(path));
         std::remove(path.c_str());
     }
+}
+
+static std::vector<uint8_t> fileBytes(const std::string& path)
+{
+    std::ifstream f(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(f), {}};
+}
+
+static void writeFile(const std::string& path, const std::vector<uint8_t>& data)
+{
+    std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
+}
+
+// Patcher autonome : différences, format, application, restauration et refus.
+static void patcherTests()
+{
+    std::cout << "== Unitaires : patcher autonome\n";
+    const auto input = [](const std::vector<uint8_t>& d) {
+        return PatchInput{d.size(), [&d](uint64_t at, uint8_t* out, size_t n) {
+                              std::memcpy(out, d.data() + at, n);
+                              return n;
+                          }};
+    };
+    const std::string dir = "/tmp/cm_patcher_test_" + std::to_string(getpid());
+    const std::string target = dir + "/prog";
+    mkdir(dir.c_str(), 0755);
+    std::vector<uint8_t> base((1 << 20) + 5000);
+    for (size_t i = 0; i < base.size(); ++i) base[i] = static_cast<uint8_t>(i * 31 + (i >> 8));
+    auto same = base;
+    same[0] ^= 1;                                                          // premier octet
+    for (size_t i = (1 << 20) - 3; i < (1 << 20) + 3; ++i) same[i] ^= 0xFF; // à cheval sur deux blocs de lecture
+    auto longer = same, shorter = same;
+    longer.insert(longer.end(), (1 << 20) + 10, 0xAB);
+    shorter.resize(shorter.size() - 1000);
+    for (const auto& after : {same, longer, shorter, std::vector<uint8_t>{}}) {
+        PatcherConfig cfg;
+        cfg.targetName = "prog";
+        std::string err;
+        CHECK(diffForPatch(input(base), input(after), cfg, &err));
+        CHECK(cfg.chunks.size() == (after.empty() ? 1u : after.size() == base.size() ? 2u : 3u));
+        const auto back = deserializePatcher(serializePatcher(cfg));
+        CHECK(back && back->chunks.size() == cfg.chunks.size() && back->patchedCrc == cfg.patchedCrc);
+        if (!back) continue;
+        writeFile(target, base);
+        chmod(target.c_str(), 0550); // droits gardés, même sans écriture
+        std::string backup;
+        CHECK(applyPatch(*back, target, false, &backup, &err) && fileBytes(target) == after);
+        CHECK(backup == target + ".bak" && fileBytes(backup) == base);
+        struct stat st{};
+        CHECK(stat(target.c_str(), &st) == 0 && (st.st_mode & 0777) == 0550);
+        CHECK(patchState(*back, target) == PatchState::Patched && !applyPatch(*back, target, false, nullptr, &err));
+        CHECK(applyPatch(*back, target, true, nullptr, &err) && fileBytes(target) == base);
+        std::remove(target.c_str());
+        std::remove(backup.c_str());
+    }
+    PatcherConfig cfg;
+    cfg.targetName = "prog";
+    std::string err;
+    CHECK(!diffForPatch(input(base), input(base), cfg, &err)); // rien à modifier
+    CHECK(diffForPatch(input(base), input(same), cfg, &err));
+    {
+        // Autre version du fichier : intacte, et pas de sauvegarde.
+        auto other = base;
+        other[500] ^= 1;
+        writeFile(target, other);
+        CHECK(!applyPatch(cfg, target, false, nullptr, &err) && fileBytes(target) == other && access((target + ".bak").c_str(), F_OK) != 0);
+        // Une sauvegarde étrangère n'est pas écrasée.
+        writeFile(target, base);
+        writeFile(target + ".bak", {1, 2, 3});
+        std::string backup;
+        CHECK(applyPatch(cfg, target, false, &backup, &err) && backup == target + ".bak2" && fileBytes(target + ".bak").size() == 3);
+        for (const char* ext : {"", ".bak", ".bak2"}) std::remove((target + ext).c_str());
+    }
+    for (const char* bad : {"", "..", "a/b", "a\\b", "C:x"}) CHECK(!validTargetName(bad));
+    cfg.chunks.resize(1);
+    const auto good = serializePatcher(cfg);
+    CHECK(deserializePatcher(good).has_value());
+    bool rejected = true;
+    for (size_t n = 0; n < good.size(); ++n)
+        if (deserializePatcher({good.begin(), good.begin() + static_cast<std::ptrdiff_t>(n)})) rejected = false;
+    CHECK(rejected);
+    cfg.chunks[0].offset = base.size() + 1; // hors du fichier
+    CHECK(!deserializePatcher(serializePatcher(cfg)));
+    {
+        // Un stub antérieur au format est refusé au lieu de produire un patcher muet.
+        writeFile(target, std::vector<uint8_t>(64, 0));
+        CHECK(!buildPatcher(target, target + ".out", cfg, &err) && access((target + ".out").c_str(), F_OK) != 0);
+        std::remove(target.c_str());
+    }
+    CHECK(rmdir(dir.c_str()) == 0); // aucun fichier temporaire oublié
 }
 
 // Signe des entiers et raccourcis avec modificateurs.
@@ -299,6 +390,7 @@ int main(int argc, char** argv)
 {
     setenv("DOLLYDBG_TMPDIR", "/var/tmp", 0); // ne pas écrire dans ~/.cache pendant les tests
     unitTests();
+    patcherTests();
     assemblerTests();
     signAndHotkeyTests();
     if (argc < 2) {

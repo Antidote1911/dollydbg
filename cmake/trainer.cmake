@@ -1,4 +1,5 @@
-# Stub de trainer autonome : programme sans dépendance, auquel le générateur ajoute la table de triche.
+# Stub de trainer et de patcher autonomes : programme sans dépendance, auquel le générateur ajoute la table
+# de triche ou les différences entre deux fichiers.
 if(WIN32)
     set(DD_STUB_NAME trainer-stub-windows)
 else()
@@ -6,7 +7,7 @@ else()
 endif()
 set(TRAINER_DIR ${CMAKE_CURRENT_SOURCE_DIR}/src/trainer)
 add_executable(trainer-stub
-    ${TRAINER_DIR}/main.cpp ${TRAINER_DIR}/engine.cpp ${TRAINER_DIR}/hotkeys.cpp ${TRAINER_DIR}/gui.cpp
+    ${TRAINER_DIR}/main.cpp ${TRAINER_DIR}/engine.cpp ${TRAINER_DIR}/patchengine.cpp ${TRAINER_DIR}/hotkeys.cpp ${TRAINER_DIR}/gui.cpp
     ${TRAINER_DIR}/music.cpp ${TRAINER_DIR}/console.cpp ${TRAINER_DIR}/sysuser.cpp ${TRAINER_DIR}/window_x11.cpp
     ${TRAINER_DIR}/window_win.cpp ${TRAINER_DIR}/audio_linux.cpp ${TRAINER_DIR}/audio_win.cpp)
 target_include_directories(trainer-stub PRIVATE ${TRAINER_DIR})
@@ -15,7 +16,7 @@ set_target_properties(trainer-stub PROPERTIES OUTPUT_NAME ${DD_STUB_NAME}
                       RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/stubs WIN32_EXECUTABLE ON)
 if(WIN32)
     target_sources(trainer-stub PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/resources/trainer.rc)
-    target_link_libraries(trainer-stub PRIVATE winmm gdi32 user32)
+    target_link_libraries(trainer-stub PRIVATE winmm gdi32 user32 comdlg32 shell32)
 endif()
 
 # Musique : libxm (modules .xm/.mod/.s3m, WTFPL), en C23 avec extensions GNU.

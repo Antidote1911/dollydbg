@@ -89,7 +89,8 @@ les octets actualisés.
   champs sont colorés dans l'éditeur et modifiables depuis l'arbre ; exemples ELF, PE, PNG, BMP et WAV.
 - Recherche : hexa avec jokers `??`, texte, UTF-16, nombres ; tout trouver, remplacer.
 - Graphe d'entropie, histogramme des octets, type de fichier, sommes CRC32 / MD5 / SHA ; comparaison de deux
-  fichiers côte à côte.
+  fichiers côte à côte, et **patcher autonome** Linux ou Windows créé à partir de leurs différences (vérifie le
+  fichier, garde une copie .bak, sait rétablir l'original ; `--apply` et `--restore` sans fenêtre).
 - Opérations sur la sélection (remplir, XOR / AND / OR, addition, rotation, permutation), copie en C, Python,
   Rust, Java ou Base64.
 

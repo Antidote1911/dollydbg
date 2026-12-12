@@ -1,4 +1,4 @@
-// DollyDbg - stub de trainer autonome.
+// DollyDbg - stub de trainer et de patcher autonomes.
 // Ce programme lit la configuration ajoutée à la fin de son propre exécutable, attend le jeu,
 // puis applique les cheats (raccourcis clavier globaux ou clic dans la fenêtre).
 //
@@ -6,18 +6,24 @@
 // Sous Linux, repli automatique sur la console sans serveur d'affichage.
 //   --console     force l'interface console (Linux)
 //   --mute        démarre sans musique
+// Avec les données d'un patcher, le même programme modifie un fichier (voir patchengine.hpp) :
+//   [fichier]            fichier à modifier (sinon cherché à côté du patcher)
+//   --apply, --restore   sans fenêtre ; code de sortie 0 si le fichier a été modifié
 
 #include "i18n.hpp"
 #include "console.hpp"
 #include "engine.hpp"
 #include "gui.hpp"
+#include "patchengine.hpp"
+#include "payload.hpp"
 #include "trainer.hpp"
 
 #include <atomic>
 #include <csignal>
 #include <cstdio>
-#include <cstring>
+#include <filesystem>
 #include <string>
+#include <vector>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -25,6 +31,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+
+#include <shellapi.h>
 #else
 #include <unistd.h>
 #endif
@@ -60,10 +68,27 @@ std::string selfPath()
     WideCharToMultiByte(CP_UTF8, 0, buf.data(), static_cast<int>(n), s.data(), len, nullptr, nullptr);
     return s;
 }
+// argv est dans la page de codes ANSI : les chemins accentués viennent de la ligne de commande large.
+std::vector<std::string> arguments(int, char**)
+{
+    std::vector<std::string> out;
+    int n = 0;
+    if (wchar_t** w = CommandLineToArgvW(GetCommandLineW(), &n)) {
+        for (int i = 1; i < n; ++i) out.push_back(pathToUtf8(std::filesystem::path(w[i])));
+        LocalFree(w);
+    }
+    return out;
+}
 void fatal(const char* text) { MessageBoxW(nullptr, widen(text).c_str(), L"DollyDbg", MB_OK | MB_ICONINFORMATION); }
 #else
 void sigHandler(int) { g_quit = true; }
-std::string selfPath() { return "/proc/self/exe"; }
+std::string selfPath()
+{
+    std::error_code ec;
+    const auto p = std::filesystem::read_symlink("/proc/self/exe", ec);
+    return ec ? std::string("/proc/self/exe") : p.string();
+}
+std::vector<std::string> arguments(int argc, char** argv) { return {argv + 1, argv + argc}; }
 void fatal(const char* text) { std::printf("%s\n", text); }
 #endif
 
@@ -72,17 +97,37 @@ void fatal(const char* text) { std::printf("%s\n", text); }
 int main(int argc, char** argv)
 {
     setLanguage(systemLanguage()); // français si la locale est française, anglais sinon
-    bool console = false;
+    bool console = false, apply = false, restore = false;
+    std::string target;
     GuiOptions opt;
-    for (int i = 1; i < argc; ++i) {
-        if (!std::strcmp(argv[i], "--console")) console = true;
-        else if (!std::strcmp(argv[i], "--mute")) opt.mute = true;
-        else if (!std::strcmp(argv[i], "--screenshot") && i + 1 < argc) opt.screenshot = argv[++i];
+    const std::vector<std::string> args = arguments(argc, argv);
+    for (size_t i = 0; i < args.size(); ++i) {
+        if (args[i] == "--console") console = true;
+        else if (args[i] == "--mute") opt.mute = true;
+        else if (args[i] == "--apply") apply = true;
+        else if (args[i] == "--restore") restore = true;
+        else if (args[i] == "--screenshot" && i + 1 < args.size()) opt.screenshot = args[++i];
+        else if (args[i].rfind("--", 0) != 0) target = args[i];
     }
 #ifndef _WIN32
     std::signal(SIGINT, sigHandler);
     std::signal(SIGTERM, sigHandler);
 #endif
+    if (auto patch = loadEmbeddedPatcher(selfPath())) {
+        PatchEngine engine(std::move(*patch), target, selfPath());
+        if (apply || restore) {
+            const bool ok = engine.run(restore && !apply);
+            std::printf("%s\n", engine.message().c_str());
+            return ok ? 0 : 1;
+        }
+        if (!console && runGui(engine, g_quit, opt)) return 0;
+#ifdef _WIN32
+        fatal(T("Impossible d'ouvrir la fenêtre du patcher."));
+        return 1;
+#else
+        return runPatchConsole(engine);
+#endif
+    }
     auto cfg = loadEmbeddedTrainer(selfPath());
     if (!cfg) {
         fatal(stubText());

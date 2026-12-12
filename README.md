@@ -82,7 +82,9 @@ Click **Explain instruction** again to use the updated bytes.
   bitfields, arrays, `@` placement, conditions and loops, attributes (`[[color]]`, `[[comment]]`…). Fields are
   colored in the editor and editable from the tree; ELF, PE, PNG, BMP and WAV examples included.
 - Search: hex with `??` wildcards, text, UTF-16, numbers; find all, replace.
-- Entropy graph, byte histogram, file type, CRC32/MD5/SHA hashes; side-by-side comparison of two files.
+- Entropy graph, byte histogram, file type, CRC32/MD5/SHA hashes; side-by-side comparison of two files,
+  and a **standalone patcher** for Linux or Windows built from their differences (checks the file, keeps a .bak
+  copy, can restore the original; `--apply` and `--restore` without a window).
 - Selection operations (fill, XOR/AND/OR, add, rotate, byte swap), copy as C, Python, Rust, Java or Base64.
 
 ![Hex editor: ELF template, data inspector and search](docs/screenshot-hex.webp)

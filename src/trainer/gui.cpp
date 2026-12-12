@@ -273,6 +273,7 @@ private:
     void buildScrollText()
     {
         const auto& cfg = eng_.config();
+        const Engine::Labels labels = eng_.labels();
         std::string s;
         auto add = [&](const std::string& part) {
             if (part.empty()) return;
@@ -282,8 +283,8 @@ private:
         add(cfg.title);
         add(cfg.about);
         if (music_.loaded()) add(T("Musique : ") + (music_.title().empty() ? std::string(T("module sans titre")) : music_.title()));
-        add(T("Cliquez sur un cheat ou utilisez son raccourci en jeu"));
-        add(T("Trainer généré avec DollyDbg"));
+        add(labels.hint);
+        add(labels.credit);
         scrollText_ = s + "   •••   ";
     }
 
@@ -391,6 +392,7 @@ private:
     void draw(double t)
     {
         const auto& cfg = eng_.config();
+        const Engine::Labels labels = eng_.labels();
         const float ft = static_cast<float>(t);
         const uint32_t white = 0xF2F4FF, dim = 0x7C83A8, panel = 0x0B0D1C;
         cv_.noClip();
@@ -438,7 +440,7 @@ private:
             int ty = scale == 2 ? 18 : 26;
             cv_.textCentered(kW / 2 + 2, ty + 2, title, 0x05060C, scale);
             cv_.textCentered(kW / 2, ty, title, white, scale, mix(accent_, white, 0.15f));
-            cv_.textCentered(kW / 2, 58, "· trainer +" + std::to_string(cfg.cheats.size()) + " ·", mix(accent_, dim, 0.5f));
+            cv_.textCentered(kW / 2, 58, labels.subtitle, mix(accent_, dim, 0.5f));
         }
         for (int x = 16; x < kW - 16; ++x) {
             float a = 0.25f + 0.75f * std::pow(std::max(0.f, std::sin(static_cast<float>(x) * 0.012f - ft * 1.5f)), 6.f);
@@ -446,14 +448,13 @@ private:
         }
 
         // État du jeu.
-        const bool on = eng_.connected();
+        const bool on = labels.ready;
         const uint32_t green = 0x4DF08A, amber = 0xFFC247, red = 0xFF5D6C;
         float pulse = 0.55f + 0.45f * std::sin(ft * 5.f);
         cv_.disc(24, sepY_ + 20, 4, on ? green : amber, on ? 1.f : pulse);
-        cv_.text(36, sepY_ + 12, T("Jeu : "), dim);
-        cv_.text(36 + 48, sepY_ + 12, elide(cfg.processName, 220), white);
-        std::string st = on ? T("connecté · PID ") + std::to_string(eng_.pid()) : T("en attente du jeu…");
-        cv_.text(kW - 16 - textWidth(st), sepY_ + 12, st, on ? green : amber);
+        cv_.text(36, sepY_ + 12, labels.target, dim);
+        cv_.text(36 + textWidth(labels.target), sepY_ + 12, elide(labels.targetName, 220), white);
+        cv_.text(kW - 16 - textWidth(labels.status), sepY_ + 12, labels.status, on ? green : amber);
 
         // Liste des cheats.
         cv_.box(12, listTop_ - 4, kW - 24, listH_ + 8, panel, 0.72f, 0.72f);
@@ -471,11 +472,13 @@ private:
             if (fl > 0.f) cv_.fill(14, y, kW - 28, kRowH, accent_, fl * 0.35f);
             if (act) cv_.fill(14, y + 3, 3, kRowH - 6, green);
             // Touche.
-            std::string key = c.key == HotKey::None ? "—" : cm::hotkeyName(c.key);
-            cv_.box(24, y + 3, keyW_, kRowH - 6, accent_, 0.10f, c.key == HotKey::None ? 0.25f : 0.75f);
-            cv_.textCentered(24 + keyW_ / 2, y + 5, key, c.key == HotKey::None ? dim : mix(accent_, white, 0.45f));
+            if (labels.keys) {
+                std::string key = c.key == HotKey::None ? "—" : cm::hotkeyName(c.key);
+                cv_.box(24, y + 3, keyW_, kRowH - 6, accent_, 0.10f, c.key == HotKey::None ? 0.25f : 0.75f);
+                cv_.textCentered(24 + keyW_ / 2, y + 5, key, c.key == HotKey::None ? dim : mix(accent_, white, 0.45f));
+            }
             // Nom.
-            const int nameX = 24 + keyW_ + 12;
+            const int nameX = labels.keys ? 24 + keyW_ + 12 : 24;
             cv_.text(nameX, y + 5, elide(c.name, kW - nameX - 96), act ? white : mix(white, dim, 0.35f));
             // État.
             const int px = kW - 84, pw = 62;
@@ -553,13 +556,7 @@ private:
         // Barre du bas.
         cv_.fill(0, barY_, kW, cv_.h - barY_, 0x05060C, 0.55f);
         cv_.fill(0, barY_, kW, 1, accent_, 0.25f);
-#ifdef _WIN32
-        const char* hint = T("Raccourcis globaux actifs");
-#else
-        const char* hint = eng_.globalHotkeys() ? T("Raccourcis globaux actifs")
-                                                : T("Raccourcis : fenêtre active (sudo = globaux)");
-#endif
-        cv_.text(12, barY_ + 5, hint, dim);
+        cv_.text(12, barY_ + 5, labels.footer, dim);
         if (music_.loaded()) {
             const bool mon = music_.enabled(), hov = overMusic(mouseX_, mouseY_);
             cv_.box(kW - 78, barY_ + 3, 70, 20, accent_, hov ? 0.25f : 0.08f, mon ? 0.8f : 0.3f);

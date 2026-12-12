@@ -109,6 +109,7 @@ Ce qui reste de la feuille de route et des manques relevés en construisant la t
 - [x] **Traceur d'appels** : exporter le journal en CSV / JSON.
 - [x] **Traceur d'appels** : exporter le profil agrégé en CSV / JSON.
 - [x] **Comparaison hexadécimale** : visualisation différentielle par blocs et navigation entre différences.
+- [x] **Patcher autonome** : bouton « Générer un patcher… » de la comparaison hexadécimale, même stub que les trainers.
 - [x] **Favoris de fichiers hexadécimaux** : fichiers récents, signets persistants et recherche conservée.
 - [ ] **Gros fichiers** : projection mémoire ou édition paginée des fichiers volumineux, sans perdre
       l'annulation et l'édition des fichiers compatibles (refonte du modèle d'édition nécessaire).

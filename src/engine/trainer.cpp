@@ -1,61 +1,14 @@
 #include "i18n.hpp"
+#include "payload.hpp"
 #include "trainer.hpp"
 
 #include <cstring>
-#include <filesystem>
-#include <fstream>
 
 namespace cm {
 
 namespace {
 
-constexpr char kMagic[8] = {'C', 'M', 'T', 'R', 'A', 'I', 'N', '1'};
 constexpr uint32_t kVersion = 3;
-
-std::filesystem::path fsPath(const std::string& s)
-{
-    return std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(s.data()), s.size()));
-}
-
-struct Writer {
-    std::vector<uint8_t> out;
-    void u8(uint8_t v) { out.push_back(v); }
-    void u32(uint32_t v)
-    {
-        for (int i = 0; i < 4; ++i) out.push_back(static_cast<uint8_t>(v >> (8 * i)));
-    }
-    void str(const std::string& s)
-    {
-        u32(static_cast<uint32_t>(s.size()));
-        out.insert(out.end(), s.begin(), s.end());
-    }
-};
-
-struct Reader {
-    const std::vector<uint8_t>& d;
-    size_t p = 0;
-    bool ok = true;
-    uint8_t u8()
-    {
-        if (p + 1 > d.size()) return ok = false, 0;
-        return d[p++];
-    }
-    uint32_t u32()
-    {
-        if (p + 4 > d.size()) return ok = false, 0;
-        uint32_t v = 0;
-        for (int i = 0; i < 4; ++i) v |= static_cast<uint32_t>(d[p++]) << (8 * i);
-        return v;
-    }
-    std::string str()
-    {
-        uint32_t n = u32();
-        if (!ok || p + n > d.size()) return ok = false, std::string();
-        std::string s(reinterpret_cast<const char*>(d.data() + p), n);
-        p += n;
-        return s;
-    }
-};
 
 } // namespace
 
@@ -112,7 +65,7 @@ const char* trainerActionLabel(TrainerAction a)
 
 std::vector<uint8_t> serializeTrainer(const TrainerConfig& cfg)
 {
-    Writer w;
+    PayloadWriter w;
     w.u32(kVersion);
     w.str(cfg.title);
     w.str(cfg.processName);
@@ -146,7 +99,7 @@ std::vector<uint8_t> serializeTrainer(const TrainerConfig& cfg)
 
 std::optional<TrainerConfig> deserializeTrainer(const std::vector<uint8_t>& data)
 {
-    Reader r{data};
+    PayloadReader r{data};
     const uint32_t version = r.u32();
     if (version < 1 || version > kVersion) return std::nullopt;
     TrainerConfig cfg;
@@ -207,43 +160,7 @@ std::optional<TrainerConfig> deserializeTrainer(const std::vector<uint8_t>& data
 bool buildTrainer(const std::string& stubPath, const std::string& outPath, const TrainerConfig& cfg,
                   std::string* error)
 {
-    std::ifstream in(fsPath(stubPath), std::ios::binary);
-    if (!in) {
-        if (error) *error = T("Stub de trainer introuvable : ") + stubPath;
-        return false;
-    }
-    std::vector<uint8_t> stub((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    // Si le stub contient déjà une configuration (trainer existant), on la retire.
-    if (stub.size() > 16 && std::memcmp(stub.data() + stub.size() - 8, kMagic, 8) == 0) {
-        uint64_t sz = 0;
-        std::memcpy(&sz, stub.data() + stub.size() - 16, 8);
-        if (sz <= stub.size() - 16) stub.resize(stub.size() - 16 - sz); // sans débordement si sz est énorme
-    }
-    if (!cfg.icons.empty()) patchPeIcons(stub, cfg.icons); // sans effet sur un stub Linux (ELF)
-    auto payload = serializeTrainer(cfg);
-    uint64_t sz = payload.size();
-    std::ofstream out(fsPath(outPath), std::ios::binary | std::ios::trunc);
-    if (!out) {
-        if (error) *error = T("Impossible d'écrire ") + outPath;
-        return false;
-    }
-    out.write(reinterpret_cast<const char*>(stub.data()), static_cast<std::streamsize>(stub.size()));
-    out.write(reinterpret_cast<const char*>(payload.data()), static_cast<std::streamsize>(payload.size()));
-    out.write(reinterpret_cast<const char*>(&sz), 8);
-    out.write(kMagic, 8);
-    out.close();
-    if (!out) {
-        if (error) *error = T("Erreur d'écriture : ") + outPath;
-        return false;
-    }
-#ifndef _WIN32
-    std::error_code ec;
-    std::filesystem::permissions(fsPath(outPath),
-                                 std::filesystem::perms::owner_exec | std::filesystem::perms::group_exec |
-                                     std::filesystem::perms::others_exec,
-                                 std::filesystem::perm_options::add, ec);
-#endif
-    return true;
+    return writeWithPayload(stubPath, outPath, serializeTrainer(cfg), kTrainerMagic, cfg.icons, error);
 }
 
 int patchPeIcons(std::vector<uint8_t>& exe, const std::vector<TrainerIcon>& icons)
@@ -319,21 +236,8 @@ int patchPeIcons(std::vector<uint8_t>& exe, const std::vector<TrainerIcon>& icon
 
 std::optional<TrainerConfig> loadEmbeddedTrainer(const std::string& exePath)
 {
-    std::ifstream in(fsPath(exePath), std::ios::binary | std::ios::ate);
-    if (!in) return std::nullopt;
-    auto total = static_cast<uint64_t>(in.tellg());
-    if (total < 16) return std::nullopt;
-    char tail[16];
-    in.seekg(static_cast<std::streamoff>(total - 16));
-    in.read(tail, 16);
-    if (std::memcmp(tail + 8, kMagic, 8) != 0) return std::nullopt;
-    uint64_t sz = 0;
-    std::memcpy(&sz, tail, 8);
-    if (sz > total - 16) return std::nullopt; // « sz + 16 » déborderait pour une taille forgée
-    std::vector<uint8_t> payload(sz);
-    in.seekg(static_cast<std::streamoff>(total - 16 - sz));
-    in.read(reinterpret_cast<char*>(payload.data()), static_cast<std::streamsize>(sz));
-    return deserializeTrainer(payload);
+    const auto payload = readPayload(exePath, kTrainerMagic);
+    return payload ? deserializeTrainer(*payload) : std::nullopt;
 }
 
 } // namespace cm

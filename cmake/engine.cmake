@@ -18,6 +18,8 @@ add_library(cmcore STATIC
     ${ENGINE_DIR}/script.cpp
     ${ENGINE_DIR}/speedhack.cpp
     ${ENGINE_DIR}/trainer.cpp
+    ${ENGINE_DIR}/payload.cpp
+    ${ENGINE_DIR}/patcher.cpp
     ${ENGINE_DIR}/watcher.cpp
     ${ENGINE_DIR}/pdb.cpp
     ${ENGINE_DIR}/syscalls.cpp

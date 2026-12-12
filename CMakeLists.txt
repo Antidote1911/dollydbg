@@ -51,6 +51,10 @@ if(NOT DOLLYDBG_BUILD_GUI AND DOLLYDBG_ENGINE_TESTS_ONLY AND DOLLYDBG_BUILD_TEST
     endif()
     return()
 endif()
+# Stub Windows construit depuis Linux (cmake/trainer.cmake) : ni interface ni tests, donc sans Qt.
+if(NOT DOLLYDBG_BUILD_GUI AND NOT DOLLYDBG_BUILD_TESTS)
+    return()
+endif()
 
 find_package(Qt6 REQUIRED COMPONENTS Widgets Svg Concurrent Network)
 qt_standard_project_setup()
@@ -126,7 +130,9 @@ qt_add_executable(dollydbg WIN32
     src/views/cheattable.cpp src/views/cheattable.h
     src/views/scanresultsmodel.cpp src/views/scanresultsmodel.h
     src/views/pointerscandialog.cpp src/views/pointerscandialog.h
+    src/views/stubform.cpp src/views/stubform.h
     src/views/trainerdialog.cpp src/views/trainerdialog.h
+    src/views/patcherdialog.cpp src/views/patcherdialog.h
     src/views/scripteditor.cpp src/views/scripteditor.h
     src/views/watchdialog.cpp src/views/watchdialog.h
     src/views/datatools.cpp src/views/datatools.h

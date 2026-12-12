@@ -4,6 +4,7 @@
 #include "hexcore.hpp"
 #include "hexeditor.h"
 #include "icons.h"
+#include "patcherdialog.h"
 #include "process.hpp"
 #include "style.h"
 #include "symbols.hpp"
@@ -1618,8 +1619,12 @@ public:
         bar->addWidget(b_, 1);
         prev->setObjectName("comparePrevious");
         next->setObjectName("compareNext");
+        patcher_ = new QPushButton(tr("Générer un patcher…"));
+        patcher_->setToolTip(tr("Petit exécutable autonome qui transforme l'un des deux fichiers en l'autre"));
+        patcher_->setEnabled(false);
         bar->addWidget(prev);
         bar->addWidget(next);
+        bar->addWidget(patcher_);
         summary_ = new QLabel;
         summary_->setContentsMargins(8, 3, 8, 3);
         summary_->setObjectName("Dim");
@@ -1636,6 +1641,9 @@ public:
         connect(b_, &QComboBox::currentIndexChanged, this, &CompareTool::rebuild);
         connect(next, &QPushButton::clicked, this, [this] { jump(false); });
         connect(prev, &QPushButton::clicked, this, [this] { jump(true); });
+        connect(patcher_, &QPushButton::clicked, this, [this] {
+            if (docA() && docB() && docA() != docB()) PatcherDialog(docA(), docB(), this).exec();
+        });
         fillCombos();
     }
 
@@ -1675,6 +1683,7 @@ private:
         delete paneA_;
         delete paneB_;
         if (!ok) {
+            patcher_->setEnabled(false);
             summary_->clear();
             return;
         }
@@ -1700,6 +1709,7 @@ private:
     void computeDiffs()
     {
         diffs_.clear();
+        patcher_->setEnabled(false);
         HexDocument* a = docA();
         HexDocument* b = docB();
         if (!a || !b || a == b) return;
@@ -1720,6 +1730,7 @@ private:
                 }
         }
         if (na != nb) diffs_.push_back({common, std::max(na, nb)});
+        patcher_->setEnabled(!diffs_.empty());
         summary_->setText(diffs_.empty() ? tr("Contenus identiques (%1 octets).").arg(na)
                                          : tr("%1 plage(s) différente(s), %2 octet(s) différent(s)%3.")
                                                .arg(diffs_.size())
@@ -1758,6 +1769,7 @@ private:
     HexHub* hub_;
     QComboBox *a_, *b_;
     QLabel *summary_, *hint_;
+    QPushButton* patcher_;
     QSplitter* split_;
     QPointer<EditorPane> paneA_, paneB_;
     std::vector<std::pair<uint64_t, uint64_t>> diffs_;
