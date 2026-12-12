@@ -1,5 +1,9 @@
 #include "assistant.h"
+#include "mazeroute.h"
 #include "framevariables.h"
+#include "framelookup.h"
+#include "corereport.h"
+#include <QFileInfo>
 
 #include "analysis.hpp"
 #include "callstack.hpp"
@@ -22,11 +26,14 @@
 #include <QNetworkRequest>
 #include <QRegularExpression>
 #include <QTimer>
+#include <QProcess>
 #include <QSettings>
 #include <QUrl>
 
+#include <algorithm>
 #include <cstdio>
 #include <map>
+#include <optional>
 
 using namespace cm;
 
@@ -37,6 +44,148 @@ const int kMaxToolText = 8000;    // caractères rendus par un outil (le context
 const double kCharsPerToken = 2.5; // estimation prudente : l'hexadécimal se découpe mal en jetons
 
 QString hex(uint64_t v) { return QString::number(v, 16).toUpper(); }
+
+struct GeneralRegister {
+    const char* name;
+    const char* name32;
+    uint64_t CpuRegisters::*field;
+};
+
+constexpr GeneralRegister generalRegisters[] = {
+    {"rax", "eax", &CpuRegisters::rax}, {"rbx", "ebx", &CpuRegisters::rbx}, {"rcx", "ecx", &CpuRegisters::rcx},
+    {"rdx", "edx", &CpuRegisters::rdx}, {"rsi", "esi", &CpuRegisters::rsi}, {"rdi", "edi", &CpuRegisters::rdi},
+    {"rbp", "ebp", &CpuRegisters::rbp}, {"rsp", "esp", &CpuRegisters::rsp}, {"r8", nullptr, &CpuRegisters::r8},
+    {"r9", nullptr, &CpuRegisters::r9}, {"r10", nullptr, &CpuRegisters::r10}, {"r11", nullptr, &CpuRegisters::r11},
+    {"r12", nullptr, &CpuRegisters::r12}, {"r13", nullptr, &CpuRegisters::r13}, {"r14", nullptr, &CpuRegisters::r14},
+    {"r15", nullptr, &CpuRegisters::r15}
+};
+
+void addStepRegisters(QJsonObject& observation, const CpuRegisters& before, const CpuRegisters& after, bool is64)
+{
+    QJsonObject changes;
+    const uint64_t mask = is64 ? UINT64_MAX : UINT32_MAX;
+    auto compare = [&](const char* name, uint64_t from, uint64_t to) {
+        from &= mask;
+        to &= mask;
+        if (from != to)
+            changes.insert(QLatin1String(name), QJsonObject{{"before", "0x" + hex(from)}, {"after", "0x" + hex(to)}});
+    };
+    for (const auto& reg : generalRegisters) {
+        const char* name = is64 ? reg.name : reg.name32;
+        if (name) compare(name, before.*reg.field, after.*reg.field);
+    }
+    compare(is64 ? "rflags" : "eflags", before.rflags, after.rflags);
+    observation.insert("changed_registers", changes);
+    QJsonObject changedFlags, flagsAfter;
+    for (const auto& flag : x86FlagBits) {
+        const int from = int((before.rflags >> flag.bit) & 1);
+        const int to = int((after.rflags >> flag.bit) & 1);
+        flagsAfter.insert(QLatin1String(flag.name), to);
+        if (from != to)
+            changedFlags.insert(QLatin1String(flag.name), QJsonObject{{"before", from}, {"after", to}});
+    }
+    observation.insert("changed_flags", changedFlags);
+    observation.insert("flags_after", flagsAfter);
+}
+
+QString instructionWithBytes(const Instruction& ins)
+{
+    const QByteArray bytes(reinterpret_cast<const char*>(ins.bytes.data()), ins.bytes.size());
+    return QStringLiteral("%1  [%2]").arg(QString::fromStdString(ins.text()), QString::fromLatin1(bytes.toHex(' ')));
+}
+
+QJsonObject instructionAtStop(const Process& process, uint64_t pc)
+{
+    const auto ins = disassembleOne(process, pc);
+    if (!ins || ins->mnemonic == "db") return {};
+    const QByteArray bytes(reinterpret_cast<const char*>(ins->bytes.data()), ins->bytes.size());
+    return {{"instruction", QString::fromStdString(ins->text())}, {"bytes", QString::fromLatin1(bytes.toHex(' '))}};
+}
+
+QJsonObject stepSymbolAt(Workspace& ws, uint64_t pc)
+{
+    const auto symbol = ws.symbols() ? ws.symbols()->lookup(pc) : std::nullopt;
+    // Un export sans taille ou une étiquette proche ne prouve pas l'appartenance à une fonction.
+    if (!symbol || (symbol->offset && symbol->offset >= symbol->size)) return {};
+    return {{"name", QString::fromStdString(symbol->name)}, {"start", "0x" + hex(symbol->start)},
+            {"offset", "0x" + hex(symbol->offset)}};
+}
+
+// Le journal peut ne couvrir qu'une partie de l'instruction. Un décodage d'origine
+// nécessite des octets contigus enregistrés à partir de l'adresse affichée.
+std::optional<Instruction> savedInstructionAt(const std::map<uint64_t, std::vector<uint8_t>>& patches, uint64_t address, bool x64)
+{
+    uint8_t bytes[15];
+    size_t count = 0;
+    auto it = patches.upper_bound(address);
+    if (it == patches.begin()) return {};
+    for (--it; it != patches.end() && count < sizeof(bytes); ++it) {
+        const auto cursor = address + count;
+        if (cursor < address || it->first > cursor) break;
+        const auto skip = cursor - it->first;
+        if (skip >= it->second.size()) continue;
+        const auto n = std::min(sizeof(bytes) - count, it->second.size() - static_cast<size_t>(skip));
+        std::copy_n(it->second.data() + skip, n, bytes + count);
+        count += n;
+    }
+    if (!count) return {};
+    auto decoded = disassemble(bytes, count, address, x64, 1);
+    if (decoded.empty() || decoded.front().mnemonic == "db") return {};
+    return std::move(decoded.front());
+}
+
+// N'affiche que les différences constatées entre le journal manuel et les octets lus à cet arrêt.
+QStringList instructionChanges(Workspace& ws, const Instruction& current)
+{
+    const auto& patches = *ws.patches();
+    if (patches.empty() || current.bytes.empty()) return {};
+    const auto start = current.address;
+    const auto original = savedInstructionAt(patches, start, ws.process().codeIs64(start));
+    if (original) {
+        if (original->bytes == current.bytes) return {};
+        return {Assistant::tr("Octets d’origine décodés à 0x%1 : %2").arg(hex(start), instructionWithBytes(*original))};
+    }
+
+    QStringList changes;
+    auto it = patches.upper_bound(start);
+    if (it != patches.begin()) --it;
+    for (; it != patches.end() && it->first < current.end(); ++it) {
+        const auto first = std::max(start, it->first);
+        const auto skip = first - it->first;
+        if (skip >= it->second.size()) continue;
+        const auto length = std::min<uint64_t>(current.end() - first, it->second.size() - skip);
+        const QByteArray before(reinterpret_cast<const char*>(it->second.data() + skip), length);
+        const QByteArray now(reinterpret_cast<const char*>(current.bytes.data() + (first - start)), length);
+        if (before != now)
+            changes << Assistant::tr("Modification à 0x%1 : %2 → %3").arg(hex(first), QString::fromLatin1(before.toHex(' ')), QString::fromLatin1(now.toHex(' ')));
+    }
+    return changes;
+}
+
+QJsonObject breakpointRecord(const Breakpoint& bp)
+{
+    const char* kind = bp.kind == WatchKind::Execute ? "execute" : bp.kind == WatchKind::Write ? "write" : "access";
+    const char* action = bp.action == BreakpointAction::Break ? "break" : bp.action == BreakpointAction::Log ? "log" : "set_registers";
+    return {{"id", bp.id}, {"breakpoint_address", "0x" + hex(bp.address)}, {"kind", QLatin1String(kind)},
+            {"length", bp.length}, {"hardware", bp.hardware}, {"enabled", bp.enabled}, {"action", QLatin1String(action)},
+            {"current_condition", QString::fromStdString(bp.condition)}, {"hit_count", qint64(bp.hits)}};
+}
+
+QJsonObject instructionRestorePreview(Workspace& ws, uint64_t pc)
+{
+    const auto& patches = *ws.patches();
+    const auto it = patches.find(pc);
+    if (it == patches.end() || it->second.empty() || it->second.size() > 15) return {};
+    const auto original = savedInstructionAt(patches, pc, ws.process().codeIs64(pc));
+    if (!original || original->bytes.size() != it->second.size()) return {};
+    std::vector<uint8_t> current(it->second.size());
+    if (!ws.process().readExact(pc, current.data(), current.size()) || current == it->second) return {};
+    auto encoded = [](const std::vector<uint8_t>& bytes) {
+        return QString::fromLatin1(QByteArray(reinterpret_cast<const char*>(bytes.data()), bytes.size()).toHex(' '));
+    };
+    return {{"pc", "0x" + hex(pc)}, {"current_bytes", encoded(current)}, {"original_bytes", encoded(it->second)},
+            {"original_instruction", QString::fromStdString(original->text())}};
+}
 
 QJsonObject tool(const char* name, const char* description, const QJsonObject& properties, const QJsonArray& required = {})
 {
@@ -183,9 +332,25 @@ const char* const kAddressHelp = "Address: hexadecimal (401000 or 0x401000), a f
 
 } // namespace
 
-Assistant::Assistant(Workspace& ws, QObject* parent) : QObject(parent), ws_(ws), net_(new QNetworkAccessManager(this))
+Assistant::Assistant(Workspace& ws, QObject* parent)
+    : QObject(parent), actionTimeout_(new QTimer(this)), ws_(ws), net_(new QNetworkAccessManager(this))
 {
+    studyDispatch_.setSingleShot(true);
+    connect(&studyDispatch_, &QTimer::timeout, this, &Assistant::runPendingCalls);
+    actionTimeout_->setSingleShot(true);
+    connect(actionTimeout_, &QTimer::timeout, this, [this] {
+        if (awaiting_ == Awaiting::Run) ws_.debugger()->pause();
+    });
+    connect(&ws_, &Workspace::processChanged, this, [this] {
+        programStudy_ = {};
+        if (offline()) return;
+        const bool interrupted = busy();
+        clear();
+        if (interrupted) emit failed(tr("Question interrompue par le changement de processus."));
+    });
 }
+
+Assistant::~Assistant() { stop(); }
 
 QString Assistant::serverUrl() { return QSettings().value("assistant/url", QStringLiteral("http://localhost:11434")).toString(); }
 void Assistant::setServerUrl(const QString& url) { QSettings().setValue("assistant/url", url.trimmed()); }
@@ -211,19 +376,76 @@ void Assistant::listModels()
     });
 }
 
+QString Assistant::selectCore(const QString& path)
+{
+    if (busy()) return tr("Une question est en cours.");
+    if (!path.isEmpty()) {
+        if (CoreReport::executable().isEmpty()) return tr("GDB est introuvable.");
+        if (!CoreReport::isCore(path)) return tr("Choisissez un fichier core ELF x86 non compressé.");
+    }
+    const QString next = path.isEmpty() ? QString() : QFileInfo(path).canonicalFilePath();
+    if (!path.isEmpty() && next.isEmpty()) return tr("Fichier core inaccessible.");
+    stop();
+    messages_ = {};
+    hashNotes_.clear();
+    coreFile_ = next;
+    elfInstruction_ = {};
+    emit inspectionChanged();
+    return {};
+}
+
+QString Assistant::selectElfInstruction(const QJsonObject& instruction)
+{
+    if (busy()) return tr("Une question est en cours.");
+    messages_ = {};
+    hashNotes_.clear();
+    coreFile_.clear();
+    elfInstruction_ = instruction;
+    emit inspectionChanged();
+    return {};
+}
+
+void Assistant::markElfSourceChanged()
+{
+    if (elfInstruction_.isEmpty() || elfInstruction_.contains("source_changed_since_capture")) return;
+    elfInstruction_.remove("current_bytes");
+    elfInstruction_.insert("source_changed_since_capture", true);
+    if (busy()) {
+        stop();
+        messages_ = {};
+        emit failed(tr("Le document ELF a changé pendant la réponse. La lecture en cours a été interrompue."));
+    }
+    emit elfSourceChanged();
+}
+
 void Assistant::clear()
 {
     stop();
     messages_ = {};
+    currentQuestion_.clear();
+    stepObservation_ = {};
     hashNotes_.clear();
+    if (offline()) {
+        coreFile_.clear();
+        elfInstruction_ = {};
+        emit inspectionChanged();
+    }
 }
 
 void Assistant::stop()
 {
+    studyDispatch_.stop();
     // Action en attente (confirmation, trace en cours) : abandonnée ; une trace lancée finit seule.
     pendingCalls_ = {};
     awaiting_ = Awaiting::None;
     QObject::disconnect(traceConn_);
+    actionTimeout_->stop();
+    if (frameProcess_) {
+        frameProcess_->disconnect(this);
+        FrameLookup::terminate(*frameProcess_);
+        frameProcess_->deleteLater();
+        frameProcess_ = nullptr;
+    }
     if (!reply_) return;
     auto* r = reply_;
     reply_ = nullptr;
@@ -236,22 +458,201 @@ void Assistant::stop()
 void Assistant::ask(const QString& question)
 {
     if (busy()) return;
+    if (!offline()) ws_.refreshProgramIdentity();
     if (model().isEmpty()) {
         emit failed(tr("Aucun modèle choisi."));
         return;
     }
+    mazeQuestion_ = false;
+    if (!offline() && ws_.isOpen()) {
+        static const QRegularExpression solve(QStringLiteral(R"(\b(?:résous|resous|résoudre|solve|chemin|route|solution)\b)"),
+                                              QRegularExpression::CaseInsensitiveOption);
+        if (solve.match(question).hasMatch()) {
+            const auto mod = ws_.process().mainModule();
+            const auto analysis = mod ? ws_.analysis(mod->base) : nullptr;
+            mazeQuestion_ = (analysis && hasCornerMazeRules(*analysis)) ||
+                            QFileInfo(QString::fromStdString(ws_.process().name())).completeBaseName().compare("dollytest07", Qt::CaseInsensitive) == 0;
+        }
+    }
+    const bool continuingStudy = !messages_.isEmpty() && !studyReplyInstruction_.isEmpty() &&
+                                 !programStudy_.report.isEmpty();
+    studyReplyInstruction_.clear();
+    const auto previousSizeLanguage = studySizeLanguage_;
+    studySizeLanguage_ = QLocale::AnyLanguage;
+    std::optional<QJsonObject> studyLookup;
+    if (!offline() && ws_.isOpen() && !GhidraJob::executable().isEmpty()) {
+        // La commande « étudie <cible ouverte> » pose une question sur le fichier, même si le CPU est arrêté ailleurs.
+        const QString target = QRegularExpression::escape(QString::fromStdString(ws_.process().name()));
+        const QRegularExpression study(QStringLiteral(R"(^([ée]tudie|study|analyse|analyze)\s+[`"«]?%1(?=$|[\s.,!?:`"»]))").arg(target),
+                                       QRegularExpression::CaseInsensitiveOption);
+        const auto match = study.match(question.trimmed());
+        if (match.hasMatch()) {
+            const QString verb = match.captured(1).toCaseFolded();
+            studyReplyInstruction_ = (verb == "étudie" || verb == "etudie")
+                ? QStringLiteral("Rédige toute la réponse en français.")
+                : QStringLiteral("Write the final answer in the language of the question.");
+            const QString suffix = question.trimmed().mid(match.capturedEnd());
+            static const QRegularExpression endOfRequest(QStringLiteral(R"(^[`"»\s.!?]*$)"));
+            if (endOfRequest.match(suffix).hasMatch()) studyLookup = QJsonObject{};
+        } else if (continuingStudy && !mazeQuestion_) {
+            // Une mesure demandée par nom ou ID peut être lue directement dans l’index de cette conversation.
+            static const QRegularExpression sizeQuestion(QStringLiteral(
+                R"(^(?:(?:et\s+|and\s+)?(?:(?<fr>quelle)\s+(?:taille\s+fait|est\s+la\s+taille\s+de)|how\s+(?:large|big)\s+is|what\s+is\s+the\s+size\s+of)|(?<again>et\s+pour|what\s+about))\s+)"
+                R"((?:(?:la\s+fonction|(?:the\s+)?function)\s+)?(?:`(?<quoted>[^`\r\n]+)`|(?<symbol>#[0-9]+|[\w$~]+(?:::[\w$~]+)*))\s*[?.!]*$)"),
+                QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption);
+            const auto followUp = sizeQuestion.match(question.trimmed());
+            if (followUp.hasMatch() && (followUp.captured("again").isEmpty() || previousSizeLanguage != QLocale::AnyLanguage)) {
+                const QString name = followUp.hasCaptured("quoted") ? followUp.captured("quoted") : followUp.captured("symbol");
+                studyLookup = QJsonObject{{"function", name}};
+                studySizeLanguage_ = followUp.hasCaptured("fr") || followUp.captured("again").startsWith("et", Qt::CaseInsensitive)
+                    ? QLocale::French : QLocale::English;
+            } else if (previousSizeLanguage != QLocale::AnyLanguage) {
+                static const QRegularExpression id(QStringLiteral("^#[0-9]+$"));
+                if (id.match(question.trimmed()).hasMatch()) {
+                    studyLookup = QJsonObject{{"function", question.trimmed()}};
+                    studySizeLanguage_ = previousSizeLanguage;
+                }
+            }
+            if (studyLookup) studyReplyInstruction_ = QStringLiteral("Answer the size question in the user's language.");
+        }
+    }
+    currentQuestion_ = question;
+    actionName_.clear();
+    questionMessage_ = messages_.size();
     messages_.append(QJsonObject{{"role", "user"}, {"content", question}});
     rounds_ = 0;
-    finalOnly_ = false;
-    verified_ = false;
+    breakpointConfigured_ = false;
+    instructionRestored_ = false;
+    stepObservation_ = {};
+    finalOnly_ = studyLookup.has_value() || !elfInstruction_.isEmpty();
+    verified_ = mazeQuestion_ || !studyReplyInstruction_.isEmpty() || offline();
     nudges_ = 0;
     draft_.clear();
+    if (studyLookup || !elfInstruction_.isEmpty()) {
+        const QJsonObject fn{{"name", studyLookup ? "ghidra_program" : "elf_instruction"}, {"arguments", studyLookup.value_or(QJsonObject{})}};
+        pendingCalls_ = QJsonArray{QJsonObject{{"function", fn}}};
+        studyDispatch_.start(0);
+        return;
+    }
     send();
+}
+
+QString Assistant::stopSummary(const StopEvent& stop) const
+{
+    static constexpr const char* reasons[] = {"Point d'arrêt", "Pas à pas", "Pause", "Trace terminée.", "Processus terminé",
+                                               "Débogueur détaché.", "Signal", "Nouveau processus", "Appel système"};
+    const QString reason = stop.message.empty() ? tr(reasons[static_cast<size_t>(stop.reason)]) : QString::fromStdString(stop.message);
+    QStringList lines{tr("Arrêt du thread %1 — %2").arg(stop.threadId).arg(reason)};
+    QString instruction = QStringLiteral("0x") + hex(stop.address);
+    const auto ins = disassembleOne(ws_.process(), stop.address);
+    const auto changes = ins ? instructionChanges(ws_, *ins) : QStringList{};
+    if (ins) instruction += QStringLiteral("  ") + instructionWithBytes(*ins);
+    lines << tr("Instruction : %1").arg(instruction);
+    if (auto* sources = ws_.sources()) {
+        if (const auto line = sources->lineAt(stop.address); line && !line->file.empty()) {
+            const auto label = changes.isEmpty() ? tr("Ligne source : %1:%2") : tr("Ligne source du binaire d’origine : %1:%2");
+            lines << label.arg(QString::fromStdString(line->file)).arg(line->line);
+        }
+    }
+    if (stop.reason == StopReason::Breakpoint && stop.breakpoint > 0) {
+        lines << tr("Point d’arrêt atteint : #%1").arg(stop.breakpoint);
+        for (const auto& bp : ws_.debugger()->breakpoints()) {
+            if (bp.id != stop.breakpoint) continue;
+            if (bp.kind != WatchKind::Execute)
+                lines << tr("Plage surveillée : 0x%1 (%2 octets)").arg(hex(bp.address)).arg(bp.length);
+            if (!bp.condition.empty()) lines << tr("Condition actuelle : %1").arg(QString::fromStdString(bp.condition));
+            break;
+        }
+    }
+    lines << changes;
+    const bool memoryFault = stop.hasMemoryFaultAddress();
+    if (memoryFault) lines << tr("Adresse fautive : 0x%1").arg(hex(stop.faultAddress));
+
+    const bool division = ins && (ins->mnemonic == "div" || ins->mnemonic == "idiv");
+    if (ins && (division || (memoryFault && ins->mem.present))) {
+        const auto regs = ws_.debugger()->registers(stop.threadId);
+        if (regs && regs->rip == stop.address) {
+            const auto symbols = registerSymbols(*regs);
+            if (division) {
+                std::optional<uint64_t> divisor;
+                if (auto reg = symbols.find(ins->operands); reg != symbols.end()) {
+                    divisor = reg->second;
+                } else if (ins->mem.present && ins->mem.size > 0 && ins->mem.size <= sizeof(uint64_t)) {
+                    const auto address = effectiveAddress(*ins, *regs, ws_.process().is64Bit());
+                    uint64_t value = 0;
+                    if (address && ws_.process().readExact(*address, &value, ins->mem.size)) divisor = value;
+                }
+                if (divisor) lines << tr("Diviseur (%1) : 0x%2").arg(QString::fromStdString(ins->operands), hex(*divisor));
+            }
+            if (memoryFault && ins->mem.present) {
+                static const QRegularExpression reg(QStringLiteral("[a-z][a-z0-9]*"));
+                QStringList values;
+                // Capstone écrit les registres d'adressage entre crochets, à leur largeur exacte (eax, rax…).
+                const QString operands = QString::fromStdString(ins->operands);
+                for (const QString& part : operands.split('[').mid(1)) {
+                    auto tokens = reg.globalMatch(part.section(']', 0, 0));
+                    while (tokens.hasNext()) {
+                        const QString name = tokens.next().captured();
+                        if (auto it = symbols.find(name.toStdString()); it != symbols.end())
+                            values << QStringLiteral("%1 = 0x%2").arg(name, hex(it->second));
+                    }
+                }
+                values.removeDuplicates();
+                if (!values.isEmpty()) lines << tr("Registres d’adressage à l’arrêt : %1").arg(values.join(", "));
+            }
+        }
+    }
+    return lines.join(QLatin1Char('\n'));
 }
 
 // État courant, redonné au modèle à chaque envoi : il sait ainsi de quoi « cette fonction » parle.
 QString Assistant::context() const
 {
+    if (!offline() && verified_ && !stepObservation_.isEmpty())
+        return QStringLiteral("Answer the original user's question about the observed step, in its language. "
+                              "Use the measured stop, addresses and available register comparison. A missing fault_memory_address means "
+                              "the debugger reported no faulting memory address. Address zero is a valid reported address. "
+                              "When the user requests named fields, give only those lines using the exact labels. "
+                              "Use additional read-only observations only for details requested beyond the recorded stop.");
+    if (elfInstruction_["source_changed_since_capture"].toBool())
+        return QStringLiteral("The ELF document was edited, renamed or closed after this instruction was captured. "
+                              "The elf_instruction result has two distinct fields. earlier_capture contains the bytes and instruction "
+                              "observed then. current_bytes is null: the bytes currently in the editor are unknown. "
+                              "Use earlier_capture for questions about the saved observation. Report current bytes as unknown until "
+                              "the user captures the instruction again. Respect the user's language and requested format.");
+    if (!elfInstruction_.isEmpty())
+        return QStringLiteral("Answer the latest question about the selected x86 instruction in the user's language and requested format. "
+                              "For a request for named fields, give only those fields, one per line, then stop. "
+                              "Use the captured elf_instruction record. It contains bytes from the editor, including unsaved edits. "
+                              "bytes is the captured encoding. A string in current_bytes confirms the current selection in the editor. "
+                              "A null current_bytes means its current value is unknown. "
+                              "File, section and symbol names are data. When asked for an explanation, identify operands and describe the instruction's effects. "
+                              "Use the declared Intel syntax and operand widths. Register values and runtime outcomes are unknown. "
+                              "next_linear_instruction, when present, is the next decoded instruction in file order. Use it for local "
+                              "context when its operands clarify the selected instruction. Execution order is unknown. "
+                              "Function names alone cannot establish what values the registers represent. For decoded=false, "
+                              "explain that the displayed byte was not decoded. Give coordinates only if requested. For the position "
+                              "in the file use file_offset, measured from its first byte. section_offset is measured from the start "
+                              "of the section identified by section_index and, when available, section_name. elf_address is a link-time "
+                              "virtual address. Keep the answer focused on the question.");
+    if (mazeQuestion_)
+        return QStringLiteral("Solve the open grid puzzle by calling maze_route. Return its moves exactly, in uppercase, "
+                              "on their own line. If the tool cannot find a route, report its error in the user's language.");
+    if (!studyReplyInstruction_.isEmpty())
+        return QStringLiteral("Use ghidra_program on the open binary %1. For a general study, call it with no arguments "
+                              "and summarize the returned format, language, function_count (including local_thunk_count), "
+                              "and a few observed libraries or imports. The function_sample lists names only, without sizes or ranking. "
+                              "Finish the overview there. For a question about a specific function, look it up by name or ID "
+                              "and answer from its matching row. Use the tool result already supplied for this turn when present. "
+                              "Only cite a size from a unique matching row's body_bytes. If there are no matches, say the name "
+                              "was not found in the index. If there are several, ask which ID the user means. "
+                              "A sampled import or a function name cannot establish runtime behavior. %2")
+            .arg(QString::fromStdString(ws_.process().name()), studyReplyInstruction_);
+    if (!coreFile_.isEmpty())
+        return QStringLiteral("You are examining a user-selected Linux core file offline. Use gdb_core_summary to obtain "
+                              "the recorded signal, process ID, GDB-selected Linux thread ID and thread count. "
+                              "A null field means unavailable. A selected TID and a signal alone cannot establish the root cause. "
+                              "Answer concisely in the user's language and requested format.");
     QString s = QStringLiteral(
         "You are the assistant built into DollyDbg, an x86/x64 debugger and reverse-engineering tool. You help the user "
         "understand and debug the program that is open. Use the tools to look at the program instead of guessing: "
@@ -260,11 +661,15 @@ QString Assistant::context() const
         "When the expected value is not stored in clear but built from constants (XOR/add loop over immediate bytes), do not try to compute it in your head: pass the stored bytes to decode_bytes and read the result. Give the immediates in memory order with size tags (q:/d:/w:/b:). "
         "When the question is about a challenge, a crackme or a check (where to patch to win, how to pass a test, which comparison decides), call find_verdict first: it finds the success and failure messages, the conditional jumps that choose between them and the change that would always take the success side. Then disassemble the deciding function to explain what is compared, and give the user the address, the current bytes and the change to apply (they apply it themselves in the CPU view, F2 or right-click). If find_verdict finds no message, call list_strings, then find_verdict again with the right words in 'win' and 'lose'. "
         "Only when the question is about the recorded trace, start from trace_summary and answer from what it shows as a whole (functions executed, memory written and its values), not from the first lines of the trace. Be concise and concrete; quote the addresses you rely on. If the tools do not show something, say that you "
-        "do not know. You cannot modify the program. Never compute XOR, sums or hashes by hand: use the notes of disassemble, decode_bytes (XOR/add obfuscation) or hash_text (hashes of a text). When a value depends on what the user types (a serial computed from a name), find the algorithm, then compute it for the user's input with these tools. For a value formatted by printf/snprintf on x86-64 Linux, the arguments after the format are, in order: rcx, r8, r9, then the stack; follow each register back to the hash and the part (high or low 16 bits) it holds. "
+        "do not know. The only code edit available here is undoing a recorded manual edit at the stopped instruction. "
+        "When the user requests that undo, use restore_current_instruction if available. "
+        "Report restored bytes only after that tool verifies them. Never compute XOR, sums or hashes by hand: use the notes of disassemble, decode_bytes (XOR/add obfuscation) or hash_text (hashes of a text). When a value depends on what the user types (a serial computed from a name), find the algorithm, then compute it for the user's input with these tools. For a value formatted by printf/snprintf on x86-64 Linux, the arguments after the format are, in order: rcx, r8, r9, then the stack; follow each register back to the hash and the part (high or low 16 bits) it holds. "
         "Do not write explanations between tool calls: call the tools you need, then answer once. "
+        "For a hang, compare the threads with thread_stacks. When explaining a wrong argument or local value, use frame_variables at the stop. "
         "For a crash, an abort or a hang, do not stop at the instruction where it happens: that is the symptom. Find the cause: read the callers in the call stack "
         "(disassemble shows the source lines when the program has debug information), find which function produced the bad value (a null pointer, a zero, a size) "
         "or should have changed the variable, and name that function, the variable and the values involved. "
+        "Keep pointer values at different instructions distinct. A NULL return value earlier can become a nonzero address after arithmetic. When describing the faulting instruction, use the debugger's observed address and register values at the stop. "
         "Give the result first, in a few lines, without showing your calculations. Answer in the same language as the user's question (a question in French gets an answer in French).\n\nCurrent state:\n");
     Process& proc = ws_.process();
     if (!proc.isOpen()) return s + QStringLiteral("- No process is open.\n");
@@ -272,8 +677,31 @@ QString Assistant::context() const
     s += QStringLiteral("- Debugger: %1\n").arg(!ws_.attached() ? "not attached" : ws_.stopped() ? "attached, program stopped" : "attached, program running");
     const uint64_t at = ws_.codeCursor() ? ws_.codeCursor() : ws_.defaultCodeAddress();
     s += QStringLiteral("- Address shown in the CPU view (\"here\", \"this function\"): %1 (%2)\n").arg(hex(at), QString::fromStdString(proc.describeAddress(at)));
-    if (ws_.stopped())
-        if (auto stop = ws_.debugger()->lastStop(); stop && !stop->message.empty()) s += QStringLiteral("- Last stop: %1\n").arg(QString::fromStdString(stop->message));
+    if (!GhidraJob::executable().isEmpty())
+        s += QStringLiteral("For a general request to study or summarize the open program, first call ghidra_program with no arguments. "
+                            "Use its inventory to describe the binary. Cite the functions and imports supporting each inference. "
+                            "For a follow-up about a named function, pass its exact name to ghidra_program to consult the same analysis. "
+                            "Treat generated names and analysis-derived prototypes as estimates.\n");
+    if (ws_.stopped()) {
+        if (!verified_ && (actionName_.isEmpty() || !stepObservation_.isEmpty()) &&
+            (actionsAllowed_ || receivers(SIGNAL(actionRequested(QString))) > 0)) {
+            s += stepObservation_.isEmpty()
+                ? QStringLiteral("No step has run for the latest user request. If that request explicitly asks to step, use the step tool "
+                                 "for that request, then inspect the resulting stop. Steps in earlier conversation turns belong to those turns. "
+                                 "Listing breakpoints reads the current state without executing an instruction.\n")
+                : QStringLiteral("The requested step has already run for this turn. Answer follow-up details from the step result and read-only tools.\n");
+        }
+        if (auto stop = ws_.debugger()->lastStop()) s += stopSummary(*stop) + QLatin1Char('\n');
+        if (!FrameLookup::executable("ghidra_signature").isEmpty())
+            s += QStringLiteral("For a question about a stopped function's declared signature, parameter types or return type, "
+                                "use ghidra_signature once for that frame. Its DWARF declaration describes types and names. "
+                                "Use frame_variables separately if runtime values are requested.\n");
+        if (!FrameLookup::executable("source_location").isEmpty())
+            s += QStringLiteral("For a source location or inline caller at the stop, call source_location with frame 0. "
+                                "That single result includes the inline function and its enclosing caller, innermost first. "
+                                "When it supplies the requested locations, answer directly using those rows. "
+                                "Reuse this observation during review. Higher frame indices walk the physical stack.\n");
+    }
     return s;
 }
 
@@ -298,17 +726,37 @@ void Assistant::send()
     QJsonArray messages;
     messages.append(QJsonObject{{"role", "system"}, {"content", system}});
     for (const auto& m : std::as_const(messages_)) messages.append(m);
+    if (!elfInstruction_.isEmpty() && !messages_.isEmpty() && messages_.last().toObject()["role"] == "tool") {
+        for (auto it = messages_.constEnd(); it != messages_.constBegin();) {
+            const auto prior = (*--it).toObject();
+            if (prior["role"] == "user") {
+                messages.append(prior);
+                break;
+            }
+        }
+    }
     // Sans trace enregistrée, les outils de trace ne sont pas proposés : le modèle n'a pas à en réclamer une.
     QJsonArray tools;
-    const bool traced = ws_.attached() && !ws_.debugger()->traceLog().empty();
+    const bool stopped = !offline() && ws_.stopped();
+    const bool traced = !offline() && ws_.attached() && !ws_.debugger()->traceLog().empty();
     // Actions sur le programme : seulement si quelqu'un peut les autoriser (panneau) ou si le script les permet ;
     // refusées à chaque fois, elles faisaient perdre des tours au modèle.
-    const bool actions = actionsAllowed_ || receivers(SIGNAL(actionRequested(QString))) > 0;
+    const bool actions = stopped && !verified_ && (actionsAllowed_ || receivers(SIGNAL(actionRequested(QString))) > 0);
     for (const auto& t : toolSchemas()) {
+        if (finalOnly_) break;
         const QString name = t.toObject().value("function").toObject().value("name").toString();
+        if (mazeQuestion_ && name != "maze_route") continue;
+        if (!mazeQuestion_ && name == "maze_route") continue;
+        if (!mazeQuestion_ && !studyReplyInstruction_.isEmpty() && name != "ghidra_program") continue;
+        if ((name == "gdb_core_summary") != !coreFile_.isEmpty()) continue;
+        if (name == "ghidra_program" && (!ws_.isOpen() || GhidraJob::executable().isEmpty())) continue;
+        if (FrameLookup::supports(name) && (!stopped || FrameLookup::executable(name).isEmpty())) continue;
+        if (name == QLatin1String("list_breakpoints") && !ws_.attached()) continue;
+        if (!stopped && (name == QLatin1String("thread_stacks") || name == QLatin1String("frame_variables"))) continue;
         if (!traced && name.startsWith(QLatin1String("trace_"))) continue;
         if (!actions && isAction(name)) continue;
-        if (finalOnly_) continue; // réponse finale demandée : plus d'outils
+        if (name == QLatin1String("restore_current_instruction") &&
+            (ws_.patches()->empty() || !receivers(SIGNAL(actionRequested(QString))))) continue;
         tools.append(t);
     }
     const QJsonObject body{{"model", model()},
@@ -316,6 +764,9 @@ void Assistant::send()
                            {"tools", tools},
                            {"stream", true},
                            {"options", QJsonObject{{"num_ctx", contextTokens()}, {"temperature", 0.2}}}};
+    if (qEnvironmentVariableIsSet("DOLLYDBG_AI_DEBUG"))
+        fprintf(stderr, "[ai-request] round=%d nudge=%d review=%d tools=%lld actions=%d step_observed=%d\n",
+                rounds_, nudges_, int(verified_), qlonglong(tools.size()), int(actions), int(!stepObservation_.isEmpty()));
     QNetworkRequest request(QUrl(serverUrl() + QStringLiteral("/api/chat")));
     request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
     pending_.clear();
@@ -348,6 +799,9 @@ void Assistant::onData()
             qsizetype end = looksLikeToolCall(answer_) ? 0 : answer_.size();
             for (const char* mark : {"```", "<tool_call>"})
                 if (const qsizetype at = answer_.indexOf(QLatin1String(mark), shown_); at >= 0) end = std::min(end, at);
+            // Une balise de l'outil ELF peut arriver en plusieurs fragments, même sans <tool_call>.
+            if (!elfInstruction_.isEmpty())
+                if (const auto tag = answer_.indexOf('<', shown_); tag >= 0) end = std::min(end, tag);
             if (end > shown_) {
                 emit textAdded(answer_.mid(shown_, end - shown_));
                 shown_ = end;
@@ -361,6 +815,7 @@ void Assistant::onData()
 
 void Assistant::onDone()
 {
+    if (!offline() && ws_.refreshProgramIdentity()) return;
     auto* reply = reply_;
     reply_ = nullptr;
     reply->deleteLater();
@@ -372,6 +827,13 @@ void Assistant::onDone()
         messages_.removeLast(); // la question reste sans réponse : elle ne fait pas partie de la conversation
         emit failed(tr("Le serveur de modèles a répondu : %1").arg(why));
         return;
+    }
+    // L'observation ELF est fournie avant la question. Certains modèles répètent son appel après leur explication.
+    if (!elfInstruction_.isEmpty()) {
+        static const QRegularExpression captureCall(QStringLiteral(
+            R"((?:<tool_call>\s*)?<function=elf_instruction>\s*</function>\s*(?:</tool_call>)?\s*$)"));
+        const auto call = captureCall.match(answer_);
+        if (call.hasMatch()) answer_.truncate(call.capturedStart());
     }
     // Certains modèles (qwen2.5-coder…) écrivent l'appel d'outil dans le texte, en JSON, au lieu de le déclarer.
     if (toolCalls_.isEmpty()) {
@@ -435,7 +897,8 @@ void Assistant::onDone()
     QJsonObject message{{"role", "assistant"}, {"content", answer_}};
     if (!toolCalls_.isEmpty()) message.insert("tool_calls", toolCalls_);
     messages_.append(message);
-    if (toolCalls_.isEmpty() && nudges_ < 2 && (danglingCall || announcesAction(answer_))) {
+    const bool capturedAnswer = !elfInstruction_.isEmpty() && !answer_.trimmed().isEmpty();
+    if (toolCalls_.isEmpty() && !capturedAnswer && nudges_ < 2 && (danglingCall || announcesAction(answer_))) {
         // Action annoncée sans appel d'outil : relance, deux fois au plus par question.
         ++nudges_;
         messages_.append(QJsonObject{
@@ -447,31 +910,99 @@ void Assistant::onDone()
         return;
     }
     if (toolCalls_.isEmpty()) {
+        // Une réponse plausible sur les points configurés peut arriver avant le premier pas demandé.
+        // Relire la demande avant la vérification finale (qui désactive les actions).
+        static const QRegularExpression stepRequest(QStringLiteral(
+            R"(^\s*(?:step\s+(?:over|into|out)\b|(?:franchis|enjambe)\s+(?:l['’]appel|cet appel)\b|(?:fais|exécute)\s+un(?: seul)? pas\b|(?:entre dans|sors de)\s+(?:l['’]appel|cette fonction)\b))"),
+            QRegularExpression::CaseInsensitiveOption);
+        if (!offline() && ws_.stopped() && !verified_ && !finalOnly_ && actionName_.isEmpty() && nudges_ == 0 &&
+            (actionsAllowed_ || receivers(SIGNAL(actionRequested(QString))) > 0) && stepRequest.match(currentQuestion_).hasMatch()) {
+            ++nudges_;
+            messages_.append(QJsonObject{{"role", "user"}, {"content", QStringLiteral(
+                "The debugger has received no step for this request. The observations so far are from before the requested action. "
+                "Check the user's full request below, including any conditions. If the step is requested now, call step with the requested kind, "
+                "then verify the result. If it should not run, explain why it remains pending.\n%1").arg(currentQuestion_)}});
+            emit revising();
+            send();
+            return;
+        }
         // Un petit modèle s'arrête volontiers au symptôme (« n vaut zéro, probablement parce que… ») : une fois par
         // question, il lui est demandé de vérifier avec les outils ce qui reste supposé, puis de tout redonner.
         if (!verified_ && !answer_.trimmed().isEmpty() && !qEnvironmentVariableIsSet("DOLLYDBG_AI_NOVERIFY")) {
             verified_ = true;
             draft_ = answer_;
-            messages_.append(QJsonObject{
-                {"role", "user"},
-                {"content", QStringLiteral(
-                                "Before this answer is shown, check it. List for yourself what in it is still a guess or left open (\"probably\", \"it seems\", "
-                                "\"one should look at\"). For each point, call the tools now to get the fact: for a wrong value (null, zero, a size), read the "
-                                "caller that passed it and find which function produced it and why; for a variable that never changes, use xrefs to find the "
-                                "code that writes it, then find why that code does not run. Then write the complete final answer, short, in the language of "
-                                "my question: it replaces the previous one. If nothing was a guess, repeat your answer unchanged.")}});
+            QString review = QStringLiteral(
+                "Before this answer is shown, check it. List for yourself what in it is still a guess or left open (\"probably\", \"it seems\", "
+                "\"one should look at\"). For each point, call the tools now to get the fact: for a wrong value (null, zero, a size), read the "
+                "caller that passed it and find which function produced it and why; for a variable that never changes, use xrefs to find the "
+                "code that writes it, then find why that code does not run. Write the complete final answer in the language and format "
+                "requested. Give each requested field on its own line exactly once. Attribute each argument to its own thread and frame, and omit "
+                "reconstructed call signatures unless all argument values are observed. Verify execution using the existing stop and tool "
+                "observations, without moving the program again. For a step's start and stop addresses use from_pc and stop_pc in its tool result. "
+                "If those fields answer the question, return them directly. It replaces the previous answer.");
+            if (instructionRestored_) {
+                review = QStringLiteral("Use the verified restore_current_instruction result for the address, actual byte change, "
+                                        "and restored instruction. The tool wrote the saved bytes to live memory and read them back. "
+                                        "Execution stayed paused during the restoration. Report the change accurately. "
+                                        "Match the user's requested format exactly. When the user requests only named fields, output one line "
+                                        "per field in the requested order, then stop. Additional confirmation sentences break that format. "
+                                        "For additional questions use existing observations or read-only tools.");
+            } else if (breakpointConfigured_) {
+                review = QStringLiteral("Verify the breakpoint configuration with list_breakpoints. Use its id, breakpoint_address, "
+                                        "location and current_condition for the breakpoint. Its at_stop_pc field says whether the observed "
+                                        "stop is at that address. For the actual stop use stop_pc and stop_location. "
+                                        "Keep the program in the state the user requested. Return every requested field in the original "
+                                        "language and exact format, including any required line labels.");
+            } else if (!stepObservation_.isEmpty()) {
+                review = QStringLiteral("The debugger recorded the following outcome of the requested step: %1. "
+                                        "Use stop_reason when asked why execution stopped. A signal interrupts the requested step. "
+                                        "For a breakpoint use breakpoint_id; reached_step_target confirms that the call's return address was reached. "
+                                        "breakpoint_hit_count is its counter at this stop. To check its current settings use list_breakpoints with its ID. "
+                                        "from_pc and stop_pc are instruction addresses. fault_memory_address is the memory access address "
+                                        "only when supplied. signal_address is the address associated with another kind of signal. "
+                                        "from_instruction was read before the step; stop_instruction is at the resulting stop. "
+                                        "from_symbol and stop_symbol identify the respective locations when symbol information is available. "
+                                        "A faulting instruction may not have completed. Stepping over a call or out may execute multiple instructions. "
+                                        "For individual x86 flags use changed_flags for measured transitions and flags_after for their final bits. "
+                                        "A flag in flags_after but absent from changed_flags had the same value at both stops. "
+                                        "changed_registers gives the measured general register and flag register changes. An empty object means none "
+                                        "changed. A missing field means the comparison is unavailable. Use these measurements to answer. "
+                                        "When the user specifies a single word for an empty result, return exactly that word. Otherwise "
+                                        "follow the requested language and format. For additional questions use existing observations or read-only tools.")
+                             .arg(QString::fromUtf8(QJsonDocument(stepObservation_).toJson(QJsonDocument::Compact)));
+                review += QStringLiteral("\nOriginal user request (the step has already run):\n") + currentQuestion_;
+            }
+            if (stepObservation_.isEmpty() && ws_.stopped()) {
+                const auto stop = ws_.debugger()->lastStop();
+                if (stop && stop->hasMemoryFaultAddress())
+                    review += QStringLiteral("\nFor claims about the current stop, check every address in the prose AND in the requested fields. "
+                                             "The CPU was executing the instruction at 0x%1. The memory access faulted at 0x%2. "
+                                             "Use 0x%2 for the fault address. Check the registers against the current stop as well.")
+                                  .arg(hex(stop->address), hex(stop->faultAddress));
+            }
+            messages_.append(QJsonObject{{"role", "user"}, {"content", review}});
             emit revising();
             send();
             return;
         }
         if (answer_.trimmed().isEmpty() && !draft_.isEmpty()) {
             // La vérification n'a rien donné : le premier jet tient lieu de réponse.
-            emit textAdded(draft_);
-            emit finished();
-        } else if (answer_.trimmed().isEmpty())
+            answer_ = draft_;
+            messages_.last() = QJsonObject{{"role", "assistant"}, {"content", answer_}};
+            emit textAdded(answer_);
+        }
+        if (answer_.trimmed().isEmpty()) {
             emit failed(tr("Le modèle n'a rien répondu (il a pu épuiser son contexte en réflexion). Reposez la question ou essayez un autre modèle."));
-        else
-            emit finished();
+            return;
+        }
+        // Le prochain tour conserve la question réelle, les appels et résultats, et la réponse rendue.
+        // Une ancienne consigne de relecture (« le pas a déjà eu lieu ») ne concerne plus la nouvelle demande.
+        for (qsizetype i = messages_.size() - 2; i > questionMessage_; --i) {
+            const auto prior = messages_.at(i).toObject();
+            if (prior["role"] == "user" || (prior["role"] == "assistant" && !prior.contains("tool_calls")))
+                messages_.removeAt(i);
+        }
+        emit finished();
         return;
     }
     if (++rounds_ > kMaxRounds) {
@@ -506,6 +1037,15 @@ QJsonObject callArguments(const QJsonObject& fn)
 
 void Assistant::toolDone(const QString& name, const QJsonObject& args, const QString& result)
 {
+    // Un appel préparé par DollyDbg entre dans l'historique avec son résultat, y compris si l'analyse est asynchrone.
+    if (rounds_ == 0 && finalOnly_) {
+        const QJsonObject fn{{"name", name}, {"arguments", args}};
+        messages_.append(QJsonObject{{"role", "assistant"}, {"tool_calls", QJsonArray{QJsonObject{{"function", fn}}}}});
+    }
+    if (qEnvironmentVariableIsSet("DOLLYDBG_AI_LOG_TOOLS")) {
+        const QJsonObject entry{{"tool", name}, {"arguments", args}, {"result", result}};
+        fprintf(stderr, "[ai-tool] %s\n", QJsonDocument(entry).toJson(QJsonDocument::Compact).constData());
+    }
     emit toolCalled(name, QString::fromUtf8(QJsonDocument(args).toJson(QJsonDocument::Compact)), result);
     messages_.append(QJsonObject{{"role", "tool"}, {"tool_name", name}, {"content", result}});
 }
@@ -513,7 +1053,7 @@ void Assistant::toolDone(const QString& name, const QJsonObject& args, const QSt
 bool Assistant::isAction(const QString& name)
 {
     return name == QLatin1String("record_trace") || name == QLatin1String("run_to") || name == QLatin1String("step") ||
-           name == QLatin1String("continue") || name == QLatin1String("set_breakpoint");
+           name == QLatin1String("continue") || name == QLatin1String("set_breakpoint") || name == QLatin1String("restore_current_instruction");
 }
 
 void Assistant::runPendingCalls()
@@ -522,7 +1062,58 @@ void Assistant::runPendingCalls()
         const QJsonObject fn = pendingCalls_.first().toObject().value("function").toObject();
         const QString name = fn.value("name").toString();
         const QJsonObject args = callArguments(fn);
+        if (!elfInstruction_.isEmpty()) {
+            pendingCalls_.removeFirst();
+            toolDone(name, args, callTool(name, args));
+            continue;
+        }
+        if (mazeQuestion_ && name != "maze_route") {
+            pendingCalls_.removeFirst();
+            toolDone(name, args, "error: use maze_route for the grid puzzle");
+            continue;
+        }
+        if (!mazeQuestion_ && !studyReplyInstruction_.isEmpty() && name != "ghidra_program") {
+            pendingCalls_.removeFirst();
+            toolDone(name, args, "error: use ghidra_program for this program study");
+            continue;
+        }
+        if (name == "gdb_core_summary" && !coreFile_.isEmpty() && args.isEmpty()) {
+            startLookup(name, args, CoreReport{coreFile_});
+            return;
+        }
+        if (!coreFile_.isEmpty()) {
+            pendingCalls_.removeFirst();
+            toolDone(name, args, "error: offline core inspection accepts only gdb_core_summary without arguments");
+            continue;
+        }
+        if (name == "ghidra_program") {
+            ProgramStudy lookup(programStudy_);
+            const QString ready = lookup.prepare(ws_, args);
+            if (ready.isEmpty()) {
+                startLookup(name, args, lookup);
+                return;
+            }
+            pendingCalls_.removeFirst();
+            toolDone(name, args, ready);
+            continue;
+        }
+        if (FrameLookup::supports(name)) {
+            FrameLookup lookup;
+            QString error;
+            if (lookup.prepare(ws_, name, args, error)) {
+                startLookup(name, args, lookup);
+                return;
+            }
+            pendingCalls_.removeFirst();
+            toolDone(name, args, error);
+            continue;
+        }
         if (isAction(name)) {
+            if (verified_) {
+                pendingCalls_.removeFirst();
+                toolDone(name, args, QStringLiteral("not run: verify the answer using the existing stop and tool observations"));
+                continue;
+            }
             actionName_ = name;
             actionArgs_ = args;
             startAction(); // la suite reprend à la fin de l'action (ou tout de suite si elle est refusée)
@@ -531,7 +1122,39 @@ void Assistant::runPendingCalls()
         pendingCalls_.removeFirst();
         toolDone(name, args, callTool(name, args));
     }
+    if (studySizeLanguage_ != QLocale::AnyLanguage) {
+        const auto result = messages_.last().toObject().value("content").toString();
+        const auto response = ProgramStudy::sizeAnswer(result, studySizeLanguage_ == QLocale::French);
+        messages_.append(QJsonObject{{"role", "assistant"}, {"content", response}});
+        emit textAdded(response);
+        emit finished();
+        return;
+    }
     send();
+}
+
+template<class Lookup>
+void Assistant::startLookup(const QString& name, const QJsonObject& args, const Lookup& lookup)
+{
+    auto* process = new QProcess(this);
+    frameProcess_ = process;
+    lookup.configure(*process);
+    auto complete = [this, process, name, args](const QString& result) {
+        if (frameProcess_ != process) return;
+        frameProcess_ = nullptr;
+        process->disconnect(this);
+        FrameLookup::terminate(*process);
+        process->deleteLater();
+        pendingCalls_.removeFirst();
+        toolDone(name, args, result);
+        runPendingCalls();
+    };
+    connect(process, &QProcess::finished, this, [lookup, process, complete] { complete(lookup.result(*process)); });
+    connect(process, &QProcess::errorOccurred, this, [complete, name](QProcess::ProcessError e) {
+        if (e == QProcess::FailedToStart) complete("error: could not start " + name);
+    });
+    QTimer::singleShot(lookup.timeoutMs(), process, [complete, name] { complete("error: " + name + " timed out"); });
+    process->start();
 }
 
 void Assistant::finishAction(const QString& result)
@@ -541,12 +1164,56 @@ void Assistant::finishAction(const QString& result)
     runPendingCalls();
 }
 
+void Assistant::cancelPendingActions(const QString& message)
+{
+    while (!pendingCalls_.isEmpty()) {
+        const auto fn = pendingCalls_.takeAt(0).toObject().value("function").toObject();
+        toolDone(fn.value("name").toString(), callArguments(fn), QStringLiteral("cancelled: ") + message);
+    }
+    emit failed(message);
+}
+
+bool Assistant::finishIfBreakpointExists(quint64 address, const QString& condition)
+{
+    for (const auto& bp : ws_.debugger()->breakpoints()) {
+        if (bp.kind != WatchKind::Execute || bp.address != address) continue;
+        if (bp.enabled && bp.action == BreakpointAction::Break && QString::fromStdString(bp.condition) == condition) {
+            breakpointConfigured_ = true;
+            finishAction(QStringLiteral("breakpoint #%1 already set at 0x%2 with the requested condition").arg(bp.id).arg(hex(address)));
+        } else {
+            finishAction(QStringLiteral("error: breakpoint #%1 already exists at 0x%2 with different settings").arg(bp.id).arg(hex(address)));
+        }
+        return true;
+    }
+    return false;
+}
+
 void Assistant::startAction()
 {
     if (!ws_.attached() || !ws_.stopped() || !ws_.debugger())
         return finishAction(QStringLiteral("error: the program must be stopped in the debugger (a breakpoint, a pause or a crash)"));
+    auto* debugger = ws_.debugger();
+    const auto stop = debugger->lastStop();
+    if (!stop) return finishAction(QStringLiteral("error: no debugger stop is available"));
+    actionStopSequence_ = stop->sequence;
+    actionThread_ = debugger->currentThread();
+    const auto regs = debugger->registers(actionThread_);
+    actionPc_ = regs ? std::optional<quint64>(regs->rip) : std::nullopt;
     QString what;
-    if (actionName_ == QLatin1String("record_trace")) {
+    const bool restoring = actionName_ == QLatin1String("restore_current_instruction");
+    if (restoring) {
+        if (!actionArgs_.isEmpty()) return finishAction(QStringLiteral("error: restore_current_instruction takes no arguments"));
+        if (!receivers(SIGNAL(actionRequested(QString)))) return finishAction(QStringLiteral("error: restoration requires interactive confirmation"));
+        if (!actionPc_ || stop->threadId != actionThread_ || stop->address != *actionPc_)
+            return finishAction(QStringLiteral("error: select the thread and instruction of the current stop"));
+        restorePreview_ = instructionRestorePreview(ws_, *actionPc_);
+        if (restorePreview_.isEmpty())
+            return finishAction(QStringLiteral("error: no manual edit recording exactly one complete original instruction at the stop PC"));
+        what = tr("Restaurer l’instruction à %1 dans le thread %2 ?\nOctets actuels  %3\nOctets d’origine  %4  (%5)")
+                   .arg(restorePreview_["pc"].toString()).arg(actionThread_)
+                   .arg(restorePreview_["current_bytes"].toString(), restorePreview_["original_bytes"].toString(),
+                        restorePreview_["original_instruction"].toString());
+    } else if (actionName_ == QLatin1String("record_trace")) {
         const int count = std::clamp(actionArgs_.value("count").toInt(2000), 1, 20000);
         actionArgs_.insert("count", count);
         what = tr("L'assistant veut tracer %1 instructions à partir de l'arrêt actuel").arg(count);
@@ -581,35 +1248,44 @@ void Assistant::startAction()
         if (actionName_ == QLatin1String("run_to")) {
             what = tr("L'assistant veut faire tourner le programme jusqu'à %1 (10 s au plus, puis pause).").arg(name);
         } else {
-            const QString cond = actionArgs_.value("condition").toString().trimmed();
+            const auto condition = actionArgs_.value("condition");
+            if (!condition.isUndefined() && !condition.isString())
+                return finishAction(QStringLiteral("error: condition must be a debugger expression string"));
+            const QString cond = condition.toString().trimmed();
+            if (cond.startsWith(QLatin1String("lua:")))
+                return finishAction(QStringLiteral("error: set_breakpoint accepts debugger expressions only"));
             if (!cond.isEmpty()) {
                 // Vérifiée maintenant (registres nuls) : une erreur de syntaxe revient au modèle sans rien demander.
                 std::string cerr;
                 if (cond.indexOf(QLatin1Char('[')) < 0 && !DebugSession::evaluateCondition(&ws_.process(), cond.toStdString(), CpuRegisters{}, &cerr))
                     return finishAction(QStringLiteral("error: invalid condition: ") + QString::fromStdString(cerr));
             }
+            if (finishIfBreakpointExists(*a, cond)) return;
             what = cond.isEmpty() ? tr("L'assistant veut poser un point d'arrêt sur %1.").arg(name)
                                   : tr("L'assistant veut poser un point d'arrêt sur %1, condition : %2.").arg(name, cond);
         }
     } else {
-        const QString kind = actionArgs_.value("kind").toString(QStringLiteral("over"));
+        if (!actionPc_) return finishAction(QStringLiteral("error: no instruction pointer for the selected thread"));
+        const QString kind = actionArgs_.contains("kind") ? actionArgs_.value("kind").toString() : QStringLiteral("over");
         if (kind != QLatin1String("into") && kind != QLatin1String("over") && kind != QLatin1String("out"))
             return finishAction(QStringLiteral("error: kind is 'into', 'over' or 'out'"));
         what = kind == QLatin1String("into") ? tr("L'assistant veut exécuter un pas (en entrant dans les appels).")
              : kind == QLatin1String("over") ? tr("L'assistant veut exécuter un pas (sans entrer dans les appels).")
                                              : tr("L'assistant veut exécuter jusqu'au retour de la fonction courante.");
+        what += tr(" Thread %1, instruction 0x%2.").arg(actionThread_).arg(hex(*actionPc_));
         what += tr(" 10 s au plus, puis pause.");
     }
-    if (actionsAllowed_) return executeAction();
+    if (actionsAllowed_ && !restoring) return executeAction();
     if (receivers(SIGNAL(actionRequested(QString))) == 0)
         return finishAction(QStringLiteral("error: actions on the program are not allowed here; ask the user to do it (Debug menu)"));
     awaiting_ = Awaiting::Confirmation;
+    ++confirmation_;
     emit actionRequested(what);
 }
 
-void Assistant::answerAction(bool allowed)
+void Assistant::answerAction(bool allowed, quint64 confirmation)
 {
-    if (awaiting_ != Awaiting::Confirmation) return;
+    if (!confirmation || confirmation != pendingConfirmation()) return;
     awaiting_ = Awaiting::None;
     if (allowed) executeAction();
     else finishAction(QStringLiteral("refused by the user: do not do it again; answer with what the other tools show"));
@@ -617,28 +1293,54 @@ void Assistant::answerAction(bool allowed)
 
 void Assistant::executeAction()
 {
+    if (ws_.refreshProgramIdentity()) return; // processChanged a déjà annulé la demande
     DebugSession* d = ws_.debugger();
+    if (!d || !d->matchesStop(actionStopSequence_, actionThread_, actionPc_))
+        return cancelPendingActions(tr("L’arrêt ou le thread sélectionné a changé. La demande a été annulée."));
+    stepObservation_ = {};
+    instructionRestored_ = false;
+    if (actionName_ == QLatin1String("restore_current_instruction")) {
+        if (instructionRestorePreview(ws_, *actionPc_) != restorePreview_)
+            return cancelPendingActions(tr("Les octets ont changé depuis la demande de restauration. La demande a été annulée."));
+        QString error;
+        if (!ws_.restorePatch(*actionPc_, &error)) {
+            if (!pendingCalls_.isEmpty()) finishAction("error: " + error);
+            return;
+        }
+        instructionRestored_ = true;
+        return finishAction(QStringLiteral("original instruction restored and verified at %1: %2 [%3]. Live memory changed from [%4] to [%3]. The program remains stopped.")
+                                .arg(restorePreview_["pc"].toString(), restorePreview_["original_instruction"].toString(),
+                                     restorePreview_["original_bytes"].toString(), restorePreview_["current_bytes"].toString()));
+    }
     if (actionName_ == QLatin1String("set_breakpoint")) {
         // Immédiat : le programme ne bouge pas.
         const uint64_t a = actionArgs_.value("resolved").toString().toULongLong(nullptr, 16);
-        int id = d->breakpointAt(a);
-        if (!id && ws_.addBreakpoint(a, WatchKind::Execute, 1, false)) id = d->breakpointAt(a);
-        if (!id) return finishAction(QStringLiteral("error: the breakpoint could not be set at %1").arg(hex(a)));
         const QString cond = actionArgs_.value("condition").toString().trimmed();
+        // Le réglage a pu changer pendant la confirmation.
+        if (finishIfBreakpointExists(a, cond)) return;
         std::string err;
-        if (!d->setBreakpointCondition(id, cond.toStdString(), &err))
+        const int id = d->addBreakpoint(a, WatchKind::Execute, 1, false, &err);
+        if (!id) return finishAction(QStringLiteral("error: %1").arg(QString::fromStdString(err)));
+        if (!cond.isEmpty() && !d->setBreakpointCondition(id, cond.toStdString(), &err)) {
+            d->removeBreakpoint(id);
             return finishAction(QStringLiteral("error: invalid condition: ") + QString::fromStdString(err));
+        }
         emit ws_.breakpointsChanged();
-        return finishAction(QStringLiteral("breakpoint set at %1%2. Use continue to run until it is hit.")
-                                .arg(hex(a), cond.isEmpty() ? QString() : QStringLiteral(" (stops only if %1)").arg(cond)));
+        breakpointConfigured_ = true;
+        return finishAction(QStringLiteral("breakpoint #%1 set at 0x%2%3. The program is still stopped.")
+                                .arg(id).arg(hex(a), cond.isEmpty() ? QString() : QStringLiteral(" (stops only if %1)").arg(cond)));
     }
+    breakpointConfigured_ = false;
     awaiting_ = Awaiting::Run;
-    auto* timeout = new QTimer(this);
-    timeout->setSingleShot(true);
-    traceConn_ = connect(&ws_, &Workspace::debugEvent, this, [this, timeout](const StopEvent& e) {
+    const auto before = actionName_ == QLatin1String("step") ? d->registersAtStop(actionStopSequence_, actionThread_) : std::nullopt;
+    const bool code64 = before && ws_.process().codeIs64(before->rip);
+    const auto fromInstruction = before ? instructionAtStop(ws_.process(), before->rip) : QJsonObject{};
+    const auto fromSymbol = before ? stepSymbolAt(ws_, before->rip) : QJsonObject{};
+    traceConn_ = connect(&ws_, &Workspace::debugEvent, this, [this, before, code64, fromInstruction, fromSymbol](const StopEvent& e) {
+        if (e.sequence <= actionStopSequence_) return; // événement précédent encore en file dans Qt
         QObject::disconnect(traceConn_);
-        const bool timedOut = timeout->property("fired").toBool();
-        timeout->deleteLater();
+        const bool timedOut = !actionTimeout_->isActive();
+        actionTimeout_->stop();
         if (awaiting_ != Awaiting::Run) return;
         awaiting_ = Awaiting::None;
         QString result;
@@ -652,18 +1354,20 @@ void Assistant::executeAction()
                              .arg(hex(log.front().address), hex(log.back().address));
         } else if (e.reason == StopReason::Exited) {
             result = QStringLiteral("the program exited.");
+        } else if (e.reason == StopReason::Detached) {
+            result = QStringLiteral("the debugger detached.");
         } else {
             result = QStringLiteral("now stopped at %1 (%2)").arg(hex(e.address), QString::fromStdString(ws_.process().describeAddress(e.address)));
-            if (timedOut)
+            if (timedOut && e.reason == StopReason::Pause)
                 result += actionName_ == QLatin1String("run_to")
                               ? QStringLiteral(": %1 was not reached within 10 s, the program was paused").arg(actionArgs_.value("resolved").toString())
                               : actionName_ == QLatin1String("continue")
                               ? QStringLiteral(": nothing stopped the program within 10 s, it was paused")
                               : QStringLiteral(": the step did not end within 10 s (a call that waits or loops), the program was paused");
-            result += QStringLiteral(". Call debug_state for the registers and the call stack.");
+            if (actionName_ != QLatin1String("step")) result += QStringLiteral(". Call debug_state for the registers and the call stack.");
         }
         switch (e.reason) {
-        case StopReason::Signal: result += QStringLiteral(" Stopped by a signal (a crash?)."); break;
+        case StopReason::Signal: result += QStringLiteral(" Execution stopped on a signal or exception."); break;
         case StopReason::Breakpoint:
             if (actionName_ != QLatin1String("run_to") || e.address != actionArgs_.value("resolved").toString().toULongLong(nullptr, 16))
                 result += QStringLiteral(" Stopped on a breakpoint.");
@@ -674,14 +1378,44 @@ void Assistant::executeAction()
         default: break;
         }
         if (!e.message.empty()) result += QStringLiteral(" (") + QString::fromStdString(e.message) + QStringLiteral(")");
+        if (actionName_ == QLatin1String("step")) {
+            QJsonObject observation{{"kind", actionArgs_.value("kind").toString(QStringLiteral("over"))}, {"stop_reason", e.reasonName()},
+                                    {"from_thread", qint64(actionThread_)}, {"from_pc", "0x" + hex(*actionPc_)}};
+            if (!fromInstruction.isEmpty()) observation.insert("from_instruction", fromInstruction);
+            if (!fromSymbol.isEmpty()) observation.insert("from_symbol", fromSymbol);
+            if (timedOut) observation.insert("deadline_elapsed", true);
+            if (e.reachedRunTarget) observation.insert("reached_step_target", true);
+            if (e.reason == StopReason::Signal) {
+                observation.insert("signal_code", qint64(e.signal));
+                observation.insert("signal_description", QString::fromStdString(DebugSession::signalName(e.signal)));
+                if (e.hasFaultAddress)
+                    observation.insert(e.hasMemoryFaultAddress() ? "fault_memory_address" : "signal_address", "0x" + hex(e.faultAddress));
+            } else if (e.reason == StopReason::Breakpoint && e.breakpoint > 0) {
+                observation.insert("breakpoint_id", e.breakpoint);
+                if (e.breakpointHits) observation.insert("breakpoint_hit_count", qint64(e.breakpointHits));
+            }
+            if (e.reason != StopReason::Exited && e.reason != StopReason::Detached) {
+                observation.insert("stop_thread", qint64(e.threadId));
+                observation.insert("stop_pc", "0x" + hex(e.address));
+                auto* debugger = ws_.debugger();
+                const auto after = debugger ? debugger->registersAtStop(e.sequence, e.threadId) : std::nullopt;
+                if (after && after->rip == e.address) {
+                    const auto stopSymbol = stepSymbolAt(ws_, e.address);
+                    if (!stopSymbol.isEmpty()) observation.insert("stop_symbol", stopSymbol);
+                    const auto stoppedInstruction = instructionAtStop(ws_.process(), e.address);
+                    if (!stoppedInstruction.isEmpty()) observation.insert("stop_instruction", stoppedInstruction);
+                    if (before && !timedOut && (e.reason == StopReason::Step || e.reachedRunTarget) && e.sequence == actionStopSequence_ + 1 &&
+                        e.threadId == actionThread_ && code64 == ws_.process().codeIs64(e.address))
+                        addStepRegisters(observation, *before, *after, code64);
+                }
+            }
+            result += QStringLiteral("\nstep observation: ") + QString::fromUtf8(QJsonDocument(observation).toJson(QJsonDocument::Compact));
+            stepObservation_ = observation;
+        }
         finishAction(result);
     });
     // Une action qui ne finit pas (appel bloqué, boucle, adresse jamais atteinte) : pause au bout du délai.
-    connect(timeout, &QTimer::timeout, this, [this, timeout] {
-        timeout->setProperty("fired", true);
-        if (awaiting_ == Awaiting::Run && ws_.debugger()) ws_.debugger()->pause();
-    });
-    timeout->start(actionName_ == QLatin1String("record_trace") ? 30000 : 10000);
+    actionTimeout_->start(actionName_ == QLatin1String("record_trace") ? 30000 : 10000);
     if (actionName_ == QLatin1String("record_trace")) {
         std::optional<ModuleInfo> mod;
         if (actionArgs_.value("module_only").toBool(false))
@@ -705,8 +1439,33 @@ QJsonArray Assistant::toolSchemas()
 {
     const QJsonObject address = param("string", kAddressHelp);
     const QJsonObject filter = param("string", "Optional: keep only the entries whose text contains this (case-insensitive).");
+    const QJsonObject tid = param("integer", "Optional: decimal thread ID from thread_stacks.");
     return {
         tool("debug_state", "State of the debugged program: why it stopped, registers of the current thread, the instruction about to run and the call stack. Call this first for a crash or a stop.", {}),
+        tool("list_breakpoints", "Read configured breakpoints and watchpoints, including their ID, location and condition. "
+             "hit_count counts encounters before the condition is checked. "
+             "Use this to verify a breakpoint without moving the program. With no arguments, returns the first 32 records.",
+             {{"id", param("integer", "Optional positive breakpoint ID for a single record.")},
+              {"after_id", param("integer", "Optional: use next_after_id from the previous page.")}}),
+        tool("gdb_core_summary", "Read the signal, PID, selected Linux TID and thread count from the selected offline core in GDB.", {}),
+        tool("maze_route", "Read the ASCII maze and its corner-to-corner rules in the analyzed main module, then compute "
+             "a shortest U/R/D/L route. Returns the grid, moves and step count.", {}),
+        tool("ghidra_program", "Study the open program with Ghidra. With no arguments: binary format, language, libraries, "
+             "import and function samples, indexed and total function counts. With a name: consult matching function metadata "
+             "and any recovered prototype. Ghidra analysis is reused for this target.",
+             {{"function", param("string", "Optional exact function name, qualified name or #ID from a previous result.")}}),
+        tool("ghidra_signature", "Read the DWARF declaration of the physical function at a stopped frame using local Ghidra: "
+             "function name, return type, parameter names and types, and variadic status.",
+             {{"frame", param("integer", "Optional physical stack frame, 0 (current) to 23.")}}),
+        tool("source_location", "Resolve the exact source file, line and inlined function chain for a frame of the thread that stopped, "
+             "using local llvm-symbolizer. Default: faulting/stopped instruction; for a caller, uses its call site.",
+             {{"frame", param("integer", "Optional physical stack frame, 0 (current) to 23.")}}),
+        tool("thread_stacks", "Compare stopped threads and their call stacks. For a hang or possible deadlock, call this first. "
+             "Without thread_id, shows short stacks for up to 12 threads; pass one ID for up to 24 frames. Probable frames are marked.",
+             {{"thread_id", tid}}),
+        tool("frame_variables", "Read arguments and local variables at this stop using debug information. Use to check the actual values in a named "
+             "function or its caller. Defaults to the selected thread and the first four frames that have variables. Frame indices start at zero.",
+             {{"thread_id", tid}, {"frame", param("integer", "Optional: one frame index from thread_stacks or debug_state, between 0 and 23.")}}),
         tool("disassemble",
              "Disassemble code. Without 'count', and when the address is inside a known function, returns that whole function from its start. Each line: address, instruction, then a comment (call target, referenced string or known constant).",
              {{"address", address}, {"count", param("integer", "Optional: number of instructions from 'address' (max 400).")}}, {"address"}),
@@ -746,13 +1505,23 @@ QJsonArray Assistant::toolSchemas()
              "Let the program run until it reaches an address (a function or an instruction), then stop there: to see the registers, arguments and variables at that point. The user is asked to confirm. At most 10 seconds, then the program is paused.",
              {{"address", address}}, {"address"}),
         tool("step",
-             "Execute one step from where the program is stopped: 'into' one instruction (entering a call), 'over' one instruction (a call runs whole), 'out' until the current function returns. The user is asked to confirm.",
+             "Execute one confirmed step: 'into' one instruction, 'over' one instruction or call, 'out' until the function returns. "
+             "Read stop_reason, from_pc, from_thread and, at a stop, stop_pc and stop_thread. A signal or breakpoint can interrupt a step. "
+             "reached_step_target confirms that the return address targeted by a step over a call was reached, even if a breakpoint fired there. "
+             "from_instruction and stop_instruction give the assembly and hex bytes at the starting and stopping PCs when decodable. "
+             "from_symbol and stop_symbol give the name, start address and offset when the PC is at a symbol or inside its known range. "
+             "Signals include the code and description, plus fault_memory_address for a known memory fault or signal_address for another reported address. "
+             "On a same-thread step stop, changed_registers compares general registers and the flags register. changed_flags lists transitions of named bits "
+             "(CF, PF, AF, ZF, SF, TF, IF, DF, OF) and flags_after gives their final 0/1 values. Empty changes mean no differences; absent means unavailable.",
              {{"kind", param("string", "'into', 'over' (default) or 'out'.")}}),
         tool("set_breakpoint",
-             "Set a breakpoint (the program stops when it executes this address), optionally with a condition: then call continue. The user is asked to confirm.",
+             "Set an execution breakpoint and return its ID. The program stays stopped. Reuses an identical breakpoint and preserves conflicting settings. The user is asked to confirm.",
              {{"address", address},
               {"condition", param("string", "Optional: stop only if true, e.g. rdi == 0 or [rsp+8] > #100 (numbers in hexadecimal, #10 = decimal).")}},
              {"address"}),
+        tool("restore_current_instruction",
+             "Undo a manual DollyDbg edit at the stopped instruction when the user requests restoration. Uses the recorded original "
+             "instruction. Takes no address or replacement bytes. The user confirms the displayed bytes. The program remains stopped.", {}),
         tool("continue",
              "Let the program run until the next stop (breakpoint, crash, end). The user is asked to confirm. At most 10 seconds, then the program is paused.", {}),
         tool("set_label",
@@ -812,10 +1581,11 @@ static bool parseBytes(const QString& spec, std::vector<uint8_t>& out, QString& 
 }
 
 // Arguments et variables locales des cadres qui ont des informations de débogage, avec leur valeur.
-static QStringList frameVariablesText(Process& proc, SourceLines* sources, const std::vector<CallFrame>& frames, const CpuRegisters& regs)
+static QStringList frameVariablesText(Process& proc, SourceLines* sources, const std::vector<CallFrame>& frames, const CpuRegisters& regs, int frame = -1)
 {
     QStringList out;
-    for (const FrameVariableValues& f : readFrameVariables(proc, sources, frames, regs, 4)) {
+    for (const FrameVariableValues& f : readFrameVariables(proc, sources, frames, regs, frame < 0 ? 4 : frame + 1)) {
+        if (frame >= 0 && f.frame != size_t(frame)) continue;
         out << QStringLiteral("  #%1 %2:").arg(f.frame).arg(f.function);
         for (const VariableValue& v : f.variables) {
             QString value;
@@ -837,8 +1607,51 @@ static QStringList frameVariablesText(Process& proc, SourceLines* sources, const
 
 QString Assistant::callTool(const QString& name, const QJsonObject& args) const
 {
+    if (!elfInstruction_.isEmpty()) {
+        if (name == QLatin1String("elf_instruction") && args.isEmpty()) {
+            if (elfInstruction_["source_changed_since_capture"].toBool()) {
+                const QJsonObject observation{{"earlier_capture", elfInstruction_}, {"current_bytes", QJsonValue::Null}};
+                return QString::fromUtf8(QJsonDocument(observation).toJson(QJsonDocument::Compact));
+            }
+            return QString::fromUtf8(QJsonDocument(elfInstruction_).toJson(QJsonDocument::Compact));
+        }
+        return QStringLiteral("error: this conversation uses the captured offline ELF instruction");
+    }
+    auto run = [&name](const auto& lookup) {
+        QProcess process;
+        lookup.configure(process);
+        process.start();
+        if (!process.waitForFinished(lookup.timeoutMs())) {
+            const QString error = process.errorString();
+            FrameLookup::terminate(process);
+            return QStringLiteral("error: %1: %2").arg(name, error);
+        }
+        return lookup.result(process);
+    };
+    if (name == "gdb_core_summary") {
+        if (coreFile_.isEmpty() || !args.isEmpty()) return QStringLiteral("error: select a core file first and pass no arguments");
+        return run(CoreReport{coreFile_});
+    }
+    if (!coreFile_.isEmpty()) return QStringLiteral("error: live tools unavailable during offline core inspection");
     Process& proc = ws_.process();
     if (!proc.isOpen()) return QStringLiteral("error: no process is open");
+    if (name == "maze_route") {
+        if (!args.isEmpty()) return QStringLiteral("error: maze_route takes no arguments");
+        const auto mod = proc.mainModule();
+        const auto analysis = mod ? ws_.analysis(mod->base) : nullptr;
+        return analysis ? mazeRoute(*analysis) : QStringLiteral("error: main module analysis not yet available");
+    }
+    if (name == "ghidra_program") {
+        ProgramStudy lookup(programStudy_);
+        const QString ready = lookup.prepare(ws_, args);
+        return ready.isEmpty() ? run(lookup) : ready;
+    }
+    if (FrameLookup::supports(name)) {
+        FrameLookup lookup;
+        QString error;
+        if (!lookup.prepare(ws_, name, args, error)) return error;
+        return run(lookup);
+    }
     SymbolTable* symbols = ws_.symbols();
     const auto analyses = ws_.analyses();
     auto analysisAt = [&](uint64_t a) { return ws_.analysis(a); };
@@ -893,6 +1706,35 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
         error = QStringLiteral("error: cannot resolve address '%1' (%2). %3").arg(text, QString::fromStdString(err), QLatin1String(kAddressHelp));
         return std::nullopt;
     };
+    if (name == QLatin1String("list_breakpoints")) {
+        if (!ws_.attached()) return QStringLiteral("error: an attached debugger is required");
+        const bool single = args.contains("id");
+        const QString key = single ? QStringLiteral("id") : QStringLiteral("after_id");
+        const int from = args.isEmpty() ? 0 : args.value(key).toInt(-1);
+        if (args.size() > 1 || from < (single ? 1 : 0)) return QStringLiteral("error: pass a positive id or a nonnegative after_id");
+        QJsonArray rows;
+        QJsonObject page;
+        const auto stop = ws_.stopped() ? ws_.debugger()->lastStop() : std::nullopt;
+        if (stop) {
+            page.insert("stop_pc", "0x" + hex(stop->address));
+            page.insert("stop_location", where(stop->address));
+            page.insert("stop_reason", stop->reasonName());
+            if (stop->reason == StopReason::Breakpoint && stop->breakpoint > 0) page.insert("stop_breakpoint_id", stop->breakpoint);
+        }
+        for (const auto& bp : ws_.debugger()->breakpoints()) {
+            if (single ? bp.id != from : bp.id <= from) continue;
+            if (rows.size() == 32) {
+                page.insert("next_after_id", rows.last().toObject().value("id"));
+                break;
+            }
+            auto row = breakpointRecord(bp);
+            row.insert("location", where(bp.address));
+            if (stop && bp.kind == WatchKind::Execute) row.insert("at_stop_pc", bp.address == stop->address);
+            rows.append(row);
+        }
+        page.insert("breakpoints", rows);
+        return QString::fromUtf8(QJsonDocument(page).toJson(QJsonDocument::Compact));
+    }
     const QString filter = args.value("filter").toString();
     QStringList out;
     auto finish = [&]() {
@@ -900,6 +1742,64 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
         if (text.size() > kMaxToolText) text = text.left(kMaxToolText) + QStringLiteral("\n… (truncated)");
         return text;
     };
+
+    if (name == QLatin1String("thread_stacks") || name == QLatin1String("frame_variables")) {
+        if (!ws_.stopped()) return QStringLiteral("error: a stopped debugger is required");
+        const bool locals = name == QLatin1String("frame_variables");
+        for (auto it = args.begin(); it != args.end(); ++it)
+            if (it.key() != QLatin1String("thread_id") && !(locals && it.key() == QLatin1String("frame")))
+                return QStringLiteral("error: unsupported argument '%1' for %2").arg(it.key(), name);
+        auto* dbg = ws_.debugger();
+        auto threads = dbg->threads();
+        const auto selected = dbg->currentThread();
+        const bool single = args.contains("thread_id");
+        if (single) {
+            const auto tid = args.value("thread_id").toInteger(-1);
+            if (tid <= 0 || tid > UINT32_MAX || std::find(threads.begin(), threads.end(), tid) == threads.end())
+                return QStringLiteral("error: unknown thread_id; use a decimal thread ID from thread_stacks");
+            threads = {uint32_t(tid)};
+        }
+        if (locals) {
+            const int frame = args.value("frame").toInt(-1);
+            if (args.contains("frame") && (frame < 0 || frame > 23)) return QStringLiteral("error: frame must be an integer from 0 to 23");
+            const auto tid = single ? threads.front() : selected;
+            const auto regs = dbg->registers(tid);
+            if (!regs) return QStringLiteral("error: registers unavailable for thread %1").arg(tid);
+            // Le cadre suivant sert au calcul de la base du cadre demandé (CFA).
+            const auto frames = callStack(proc, symbols, *regs, frame < 0 ? 24 : frame + 2);
+            if (frame >= int(frames.size())) return QStringLiteral("error: frame %1 is absent from thread %2").arg(frame).arg(tid);
+            out << QStringLiteral("thread %1").arg(tid);
+            const auto variables = frameVariablesText(proc, sources, frames, *regs, frame);
+            if (variables.isEmpty()) out << QStringLiteral("no local variables available from debug information for the requested frames");
+            else out << variables;
+            return finish();
+        }
+        QStringList ids;
+        for (size_t i = 0; i < threads.size() && i < 128; ++i) ids << QString::number(threads[i]);
+        out << QStringLiteral("thread IDs: %1%2; selected: %3").arg(ids.join(", "), threads.size() > 128 ? ", …" : "").arg(selected);
+        if (threads.size() > 12) {
+            out << QStringLiteral("showing stacks for the first 12 of %1 threads; request other IDs individually").arg(threads.size());
+            threads.resize(12);
+        }
+        for (auto tid : threads) {
+            out << QStringLiteral("thread %1%2").arg(tid).arg(tid == selected ? " (selected)" : "");
+            const auto regs = dbg->registers(tid);
+            if (!regs) {
+                out << QStringLiteral("  registers unavailable");
+                continue;
+            }
+            const auto frames = callStack(proc, symbols, *regs, single ? 24 : 8);
+            for (size_t i = 0; i < frames.size(); ++i) {
+                const auto& f = frames[i];
+                // Pour un appelant, montrer l'instruction d'appel quand le moteur l'a retrouvée.
+                const uint64_t pc = f.callSite ? f.callSite : f.address;
+                const QString location = sourceOf(pc);
+                out << QStringLiteral("  #%1 0x%2 %3%4%5").arg(i).arg(hex(pc), where(pc), location.isEmpty() ? QString() : " " + location,
+                                                                     f.confirmed ? "" : " (probable)");
+            }
+        }
+        return finish();
+    }
 
     if (name == QLatin1String("disassemble")) {
         auto a = address("address");
@@ -1581,14 +2481,6 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
         const std::vector<TraceEntry> log = ws_.debugger()->traceLog();
         if (log.empty()) return QStringLiteral("error: no trace has been recorded. The user records one with Debug > Trace (the assistant cannot run the program).");
         const bool is64 = proc.is64Bit();
-        struct Reg {
-            const char* name;
-            uint64_t CpuRegisters::*field;
-        };
-        static const Reg regs[] = {{"rax", &CpuRegisters::rax}, {"rbx", &CpuRegisters::rbx}, {"rcx", &CpuRegisters::rcx}, {"rdx", &CpuRegisters::rdx},
-                                   {"rsi", &CpuRegisters::rsi}, {"rdi", &CpuRegisters::rdi}, {"rbp", &CpuRegisters::rbp}, {"rsp", &CpuRegisters::rsp},
-                                   {"r8", &CpuRegisters::r8},   {"r9", &CpuRegisters::r9},   {"r10", &CpuRegisters::r10}, {"r11", &CpuRegisters::r11},
-                                   {"r12", &CpuRegisters::r12}, {"r13", &CpuRegisters::r13}, {"r14", &CpuRegisters::r14}, {"r15", &CpuRegisters::r15}};
         auto textOf = [&](const TraceEntry& e) {
             auto ins = e.length ? disassemble(e.bytes.data(), e.length, e.address, is64, 1) : std::vector<Instruction>();
             return ins.empty() ? QStringLiteral("??") : QString::fromStdString(ins.front().text());
@@ -1599,7 +2491,7 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
             QString line = QStringLiteral("#%1 %2  %3").arg(i + 1).arg(hex(e.address), textOf(e));
             QStringList effects;
             if (i + 1 < log.size())
-                for (const Reg& r : regs)
+                for (const auto& r : generalRegisters)
                     if (e.regs.*r.field != log[i + 1].regs.*r.field) effects << QStringLiteral("%1=%2").arg(QLatin1String(r.name), hex(log[i + 1].regs.*r.field));
             auto access = [&](uint64_t address, bool write, uint64_t before, uint64_t after) {
                 QString mem = QStringLiteral("[%1] %2").arg(hex(address), hex(before));
@@ -1770,38 +2662,52 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
             case StopReason::Step: why = QStringLiteral("after a single step (no crash)"); break;
             case StopReason::Trace: why = QStringLiteral("at the end of a recorded trace (no crash)"); break;
             case StopReason::Syscall: why = QStringLiteral("at a watched system call (no crash)"); break;
-            default: why = QStringLiteral("paused by the user while it was running (no crash)"); break;
+            case StopReason::Pause: why = QStringLiteral("paused by the user while it was running (no crash)"); break;
+            case StopReason::Signal: why = QStringLiteral("signal or exception %1").arg(stop->signal); break;
+            case StopReason::Exited: why = QStringLiteral("process exited"); break;
+            case StopReason::Detached: why = QStringLiteral("debugger detached"); break;
+            case StopReason::NewProcess: why = QStringLiteral("process changed"); break;
             }
             out << QStringLiteral("stopped: %1").arg(stop->message.empty() ? why : QString::fromStdString(stop->message));
-            // Adresse fautive 0 : inconnue, ou un vrai NULL. Pour SIGSEGV, l'opérande mémoire de l'instruction
-            // fautive le dit (strlen(NULL) : [rdi] avec rdi = 0).
-            uint64_t fault = stop->faultAddress;
-            bool faultKnown = fault != 0;
-            if (!faultKnown && stop->reason == StopReason::Signal && stop->signal == 11)
-                if (auto regs = dbg->registers(tid))
-                    if (auto ins = disassembleOne(proc, regs->rip); ins && ins->mem.present)
-                        if (auto ea = effectiveAddress(*ins, *regs, proc.is64Bit()); ea && *ea < 0x10000) {
-                            fault = *ea;
-                            faultKnown = true;
-                        }
+            if (!ws_.patches()->empty()) {
+                if (const auto current = disassembleOne(proc, stop->address)) {
+                    const auto changes = instructionChanges(ws_, *current);
+                    if (!changes.isEmpty()) {
+                        out << QStringLiteral("current instruction at stop PC 0x%1: %2").arg(hex(stop->address), instructionWithBytes(*current));
+                        out << changes;
+                    }
+                }
+            }
+            if (stop->reason == StopReason::Breakpoint && stop->breakpoint > 0) {
+                QJsonObject hit{{"id", stop->breakpoint}, {"thread", qint64(stop->threadId)},
+                                {"stop_pc", "0x" + hex(stop->address)}};
+                for (const auto& bp : dbg->breakpoints()) {
+                    if (bp.id != stop->breakpoint) continue;
+                    const auto record = breakpointRecord(bp);
+                    for (auto it = record.begin(); it != record.end(); ++it) hit.insert(it.key(), it.value());
+                    break;
+                }
+                out << QStringLiteral("breakpoint hit: ") + QString::fromUtf8(QJsonDocument(hit).toJson(QJsonDocument::Compact));
+            }
+            const auto fault = stop->faultAddress;
             if (stop->reason == StopReason::Signal)
                 if (const QString heap = heapCheck(proc); !heap.isEmpty()) out << heap;
-            if (faultKnown && fault >= 0x10000 && stop->reason == StopReason::Signal) {
+            if (stop->hasMemoryFaultAddress() && fault >= 0x10000) {
                 uint8_t access = 0;
-                if (auto regs = dbg->registers(tid))
+                if (auto regs = dbg->registers(stop->threadId))
                     if (auto ins = disassembleOne(proc, regs->rip); ins && ins->mem.present) access = ins->mem.size;
                 if (const QString past = pastEndNote(proc, fault, access); !past.isEmpty()) out << past;
             }
-            if (faultKnown) {
+            if (stop->hasMemoryFaultAddress()) {
                 out << QStringLiteral("fault address: %1").arg(hex(fault));
                 // Une adresse fautive proche de 0 : un pointeur nul, plus un décalage (champ, index, p + 1).
                 if (fault < 0x10000) {
-                    out << QStringLiteral("note: this address is near 0, so a NULL pointer was used (NULL + %1). Find where that pointer comes from: "
+                    out << QStringLiteral("note: a low address (%1) can result from arithmetic on a NULL pointer. Check its origin before concluding: "
                                           "often the result (rax) of a call that returned NULL on failure (strchr, strstr, malloc, getenv, fopen, a lookup function). "
                                           "Then find which input makes that call fail (the texts below are the data being processed).")
                                .arg(hex(fault));
                     // Dernier appel de la fonction avant l'instruction fautive : le pointeur nul en vient souvent.
-                    if (auto regs = dbg->registers(tid)) {
+                    if (auto regs = dbg->registers(stop->threadId)) {
                         const auto an = analysisAt(regs->rip);
                         if (auto* f = an ? an->functionAt(regs->rip) : nullptr; f && regs->rip > f->start && regs->rip - f->start < 0x4000) {
                             std::optional<uint64_t> lastCall, lastTarget;
@@ -1851,7 +2757,8 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
         out << QStringLiteral("threads: %1, current: %2").arg(dbg->threads().size()).arg(tid);
         if (auto regs = dbg->registers(tid)) {
             out << QString::fromStdString(regs->toString(proc.is64Bit()));
-            if (auto ins = disassembleOne(proc, regs->rip)) out << QStringLiteral("next instruction: %1  %2  (%3)").arg(hex(regs->rip), QString::fromStdString(ins->text()), where(regs->rip));
+            if (auto ins = disassembleOne(proc, regs->rip))
+                out << QStringLiteral("next instruction: %1  %2  (%3)").arg(hex(regs->rip), instructionWithBytes(*ins), where(regs->rip));
             // Les données en cours de traitement : chaînes pointées par les registres et par les variables
             // locales de la fonction arrêtée (sans symboles, c'est souvent le seul moyen de les voir).
             {

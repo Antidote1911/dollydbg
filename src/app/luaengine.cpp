@@ -568,19 +568,19 @@ int l_dbgStopped(lua_State* L)
 // dbg.breakpoint(a[, matériel[, condition]]) : condition, fonction(regs) appelée à chaque passage ; faux ou
 // nil en retour, le programme repart sans arrêt visible (rien n'est rafraîchi ni journalisé).
 constexpr const char* ConditionsKey = "dollydbg.bpConditions";
-void setCondition(lua_State* L, uint64_t a, int fn) // fn : index de la fonction, 0 pour retirer
+void setCondition(lua_State* L, int breakpoint, int fn) // fn : index de la fonction, 0 pour retirer
 {
     lua_getfield(L, LUA_REGISTRYINDEX, ConditionsKey);
     if (!lua_istable(L, -1)) {
         lua_pop(L, 1);
+        if (!fn) return;
         lua_newtable(L);
         lua_pushvalue(L, -1);
         lua_setfield(L, LUA_REGISTRYINDEX, ConditionsKey);
     }
-    lua_pushinteger(L, static_cast<lua_Integer>(a));
     if (fn) lua_pushvalue(L, fn);
     else lua_pushnil(L);
-    lua_settable(L, -3);
+    lua_rawseti(L, -2, breakpoint);
     lua_pop(L, 1);
 }
 int l_dbgBreakpoint(lua_State* L)
@@ -588,9 +588,10 @@ int l_dbgBreakpoint(lua_State* L)
     const uint64_t a = checkAddress(L, 1);
     DebugSession& d = attachedDebugger(L);
     if (!lua_isnoneornil(L, 3)) luaL_checktype(L, 3, LUA_TFUNCTION);
-    const bool ok = d.breakpointAt(a) || ws(L).addBreakpoint(a, WatchKind::Execute, 1, lua_toboolean(L, 2));
-    if (ok) setCondition(L, a, lua_isfunction(L, 3) ? 3 : 0);
-    lua_pushboolean(L, ok);
+    int id = d.breakpointAt(a);
+    if (!id && ws(L).addBreakpoint(a, WatchKind::Execute, 1, lua_toboolean(L, 2))) id = d.breakpointAt(a);
+    if (id) setCondition(L, id, lua_isfunction(L, 3) ? 3 : 0);
+    lua_pushboolean(L, id != 0);
     return 1;
 }
 // dbg.logpoint(a, texte) → vrai : point d'arrêt journal, le programme n'est pas arrêté. Le texte accepte
@@ -664,8 +665,9 @@ int l_dbgRemoveBreakpoint(lua_State* L)
     const uint64_t a = checkAddress(L, 1);
     DebugSession& d = attachedDebugger(L);
     const int id = d.breakpointAt(a);
-    setCondition(L, a, 0);
-    lua_pushboolean(L, id && d.removeBreakpoint(id));
+    const bool removed = id && d.removeBreakpoint(id);
+    if (removed) setCondition(L, id, 0);
+    lua_pushboolean(L, removed);
     if (id) emit ws(L).breakpointsChanged();
     return 1;
 }
@@ -959,6 +961,15 @@ int l_aiAsk(lua_State* L)
     return 0;
 }
 
+// ai.core(chemin) : choisit le core pour cette conversation ; nil revient au débogueur.
+int l_aiCore(lua_State* L)
+{
+    const QString path = QString::fromUtf8(luaL_optstring(L, 1, ""));
+    const QString error = engine(L).assistant().selectCore(path);
+    if (!error.isEmpty()) return luaL_error(L, "%s", error.toUtf8().constData());
+    return 0;
+}
+
 // ai.model([nom]) → nom du modèle utilisé ; avec un argument, le choisit.
 int l_aiModel(lua_State* L)
 {
@@ -1211,10 +1222,35 @@ QString display(lua_State* L, int i, int depth = 0)
 LuaEngine::LuaEngine(Workspace& ws, QObject* parent) : QObject(parent), ws_(ws)
 {
     open();
+    // Une fonction Lua peut retenir des objets du script. La libérer quand son point disparaît,
+    // y compris si l'utilisateur l'a retiré depuis la vue des points d'arrêt.
+    auto pruneConditions = [this] {
+        if (!L_) return;
+        lua_getfield(L_, LUA_REGISTRYINDEX, ConditionsKey);
+        if (lua_istable(L_, -1)) {
+            std::set<int> live;
+            if (ws_.attached())
+                for (const auto& bp : ws_.debugger()->breakpoints()) live.insert(bp.id);
+            lua_pushnil(L_);
+            while (lua_next(L_, -2)) {
+                lua_pop(L_, 1);
+                const auto id = lua_tointeger(L_, -1);
+                if (!live.count(int(id))) {
+                    lua_pushnil(L_);
+                    lua_rawseti(L_, -3, id);
+                }
+            }
+        }
+        lua_pop(L_, 1);
+    };
+    connect(&ws_, &Workspace::breakpointsChanged, this, pruneConditions);
+    connect(&ws_, &Workspace::processChanged, this, pruneConditions);
     // Arrêt sur point d'arrêt : appelle dbg.onBreak(regs) ; vrai en retour = reprendre aussitôt.
     // Arrêt sur appel système : dbg.onSyscall(appel, regs), même convention.
     ws_.setBreakHandler(this, [this](const StopEvent& ev) {
         if (!L_) return false;
+        const auto session = ws_.debugger()->sessionId();
+        auto sameSession = [&] { return ws_.attached() && ws_.debugger()->sessionId() == session; };
         const bool sys = ev.reason == StopReason::Syscall;
         // Condition « lua: expression » saisie dans le dialogue Condition… : regs = registres de l'arrêt ; fausse,
         // on repart. Une instruction return peut aussi être écrite (« lua: local x = regs.rdi return x > 3 »).
@@ -1239,6 +1275,7 @@ LuaEngine::LuaEngine(Workspace& ws, QObject* parent) : QObject(parent), ws_(ws)
                         lua_pop(L_, 1);
                     }
                 }
+                if (!sameSession()) return false;
                 if (!stop) return true;
             }
         }
@@ -1246,8 +1283,7 @@ LuaEngine::LuaEngine(Workspace& ws, QObject* parent) : QObject(parent), ws_(ws)
         if (!sys) {
             lua_getfield(L_, LUA_REGISTRYINDEX, ConditionsKey);
             if (lua_istable(L_, -1)) {
-                lua_pushinteger(L_, static_cast<lua_Integer>(ev.address));
-                lua_gettable(L_, -2);
+                lua_rawgeti(L_, -1, ev.breakpoint);
                 lua_remove(L_, -2);
                 if (lua_isfunction(L_, -1)) {
                     auto r = ws_.debugger() ? ws_.debugger()->registers(ev.threadId) : std::nullopt;
@@ -1258,6 +1294,7 @@ LuaEngine::LuaEngine(Workspace& ws, QObject* parent) : QObject(parent), ws_(ws)
                         stop = lua_toboolean(L_, -1);
                         lua_pop(L_, 1);
                     }
+                    if (!sameSession()) return false;
                     if (!stop) return true;
                 } else {
                     lua_pop(L_, 1);
@@ -1302,9 +1339,16 @@ LuaEngine::LuaEngine(Workspace& ws, QObject* parent) : QObject(parent), ws_(ws)
             lua_pop(L_, 1);
             return;
         }
-        static constexpr const char* reasons[] = {"breakpoint", "step", "pause", "trace", "exited", "detached", "signal", "newprocess", "syscall"};
-        lua_createtable(L_, 0, 6);
-        lua_pushstring(L_, reasons[static_cast<size_t>(ev.reason)]);
+        lua_createtable(L_, 0, 8);
+        if (ev.reachedRunTarget) {
+            lua_pushboolean(L_, true);
+            lua_setfield(L_, -2, "reachedRunTarget");
+        }
+        if (ev.hasFaultAddress) {
+            lua_pushinteger(L_, lua_Integer(ev.faultAddress));
+            lua_setfield(L_, -2, "faultAddress");
+        }
+        lua_pushstring(L_, ev.reasonName());
         lua_setfield(L_, -2, "reason");
         lua_pushinteger(L_, lua_Integer(ev.address));
         lua_setfield(L_, -2, "address");
@@ -1432,7 +1476,7 @@ void LuaEngine::open()
     luaL_newlib(L_, dbg);
     lua_setglobal(L_, "dbg");
     static const luaL_Reg ai[] = {
-        {"tool", l_aiTool}, {"ask", l_aiAsk}, {"model", l_aiModel}, {"context", l_aiContext}, {"clear", l_aiClear}, {"allowActions", l_aiAllowActions}, {nullptr, nullptr},
+        {"tool", l_aiTool}, {"core", l_aiCore}, {"ask", l_aiAsk}, {"model", l_aiModel}, {"context", l_aiContext}, {"clear", l_aiClear}, {"allowActions", l_aiAllowActions}, {nullptr, nullptr},
     };
     luaL_newlib(L_, ai);
     lua_setglobal(L_, "ai");
@@ -1462,6 +1506,7 @@ Assistant& LuaEngine::assistant()
         aiAnswer_.clear();
         protectedCall(L_, *this, 2, 0);
     };
+    connect(&ws_, &Workspace::processChanged, this, [this] { aiAnswer_.clear(); });
     connect(assistant_, &Assistant::textAdded, this, [this](const QString& chunk) { aiAnswer_ += chunk; });
     connect(assistant_, &Assistant::toolCalled, this, [this](const QString&, const QString&, const QString&) { aiAnswer_.clear(); });
     connect(assistant_, &Assistant::revising, this, [this] { aiAnswer_.clear(); });

@@ -234,6 +234,12 @@ void MainWindow::createActions()
     launchAct_->setToolTip(tr("Démarre un programme sous le débogueur, arrêté à son point d'entrée."));
     closeAct_ = fileMenu->addAction(theme::icon("close"), tr("Fermer le processus"), this, [this] { ws_->closeProcess(); });
     fileMenu->addSeparator();
+    fileMenu->addAction(theme::icon("file"), tr("Explorer un ELF hors ligne…"), this, [this] {
+        const auto path = QFileDialog::getOpenFileName(this, tr("Explorer un ELF hors ligne"), QSettings().value("hex/lastDir").toString());
+        if (path.isEmpty()) return;
+        QSettings().setValue("hex/lastDir", QFileInfo(path).absolutePath());
+        openHexFile(path, true);
+    });
     fileMenu->addAction(theme::icon("file"), tr("Ouvrir dans l'éditeur hexa…"), QKeySequence(tr("Ctrl+Shift+H")), this, [this] {
         const QStringList paths = QFileDialog::getOpenFileNames(this, tr("Ouvrir dans l'éditeur hexa"), QSettings().value("hex/lastDir").toString());
         for (const QString& p : paths) openHexFile(p);
@@ -1202,10 +1208,13 @@ void MainWindow::closeEvent(QCloseEvent* e)
 
 // ------------------------------------------------------------------ triche
 
-void MainWindow::openHexFile(const QString& path)
+void MainWindow::openHexFile(const QString& path, bool exploreElf)
 {
     QString err;
-    if (!HexHub::of(*ws_)->openFile(path, &err)) QMessageBox::warning(this, tr("Ouvrir dans l'éditeur hexa"), QStringLiteral("%1\n\n%2").arg(path, err));
+    auto* hub = HexHub::of(*ws_);
+    if (auto* doc = hub->openFile(path, &err)) {
+        if (exploreElf) emit hub->exploreElfRequested(doc);
+    } else QMessageBox::warning(this, tr("Ouvrir dans l'éditeur hexa"), QStringLiteral("%1\n\n%2").arg(path, err));
 }
 
 bool MainWindow::requireProcess()

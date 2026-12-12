@@ -76,6 +76,8 @@ public:
 
     // Vrai si DollyDbg a été compilé avec la lecture DWARF (les PDB sont toujours lus).
     static bool available();
+    // Adresse virtuelle de l’objet ELF pour un octet du segment exécutable.
+    static std::optional<uint64_t> elfCodeAddress(const std::string& path, uint64_t fileOffset);
     // Ligne qui contient 'address' (chargement paresseux du module).
     std::optional<SourceLine> lineAt(uint64_t address);
     // Texte de la ligne dans le fichier source, s'il est lisible sur cette machine.

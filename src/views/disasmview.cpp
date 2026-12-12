@@ -780,7 +780,9 @@ void DisasmView::nopSelected()
 
 void DisasmView::restoreSelected()
 {
-    if (restoreCodePatch(proc_, *patched_, sel_)) emit patchesChanged();
+    QString error;
+    if (restoreCodePatch(proc_, *patched_, sel_, &error)) emit patchesChanged();
+    else if (!error.isEmpty()) QMessageBox::warning(this, tr("Restaurer le code d'origine"), error);
     viewport()->update();
 }
 

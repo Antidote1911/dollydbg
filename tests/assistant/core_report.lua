@@ -1,0 +1,17 @@
+local core = os.getenv("CORE")
+assert(ai.tool("gdb_core_summary"):find("^error:"))
+ai.core(core)
+assert(not pcall(ai.core, os.getenv("WORKER"))) -- un ELF exécutable doit être refusé
+assert(ai.tool("debug_state"):find("offline"))
+assert(ai.tool("gdb_core_summary", {path = core}):find("^error:"))
+local report = ai.tool("gdb_core_summary")
+print("REPORT " .. report)
+ai.clear()
+assert(ai.tool("gdb_core_summary"):find("^error:"))
+if not os.getenv("CORE_MODEL") then quit(0); return end
+ai.core(core)
+ai.model(os.getenv("CORE_MODEL"))
+ai.ask("Lis le signal enregistré, le TID sélectionné et le nombre de threads dans ce core. Réponds sur trois lignes de la forme « Signal = nom », « TID = nombre », « Threads = nombre ».", function(answer, err)
+  print("ANSWER\n" .. (answer or tostring(err)))
+  quit(answer and 0 or 1)
+end)

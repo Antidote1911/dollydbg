@@ -43,10 +43,10 @@ QWidget* strip(QLineEdit*& edit, const QString& placeholder, QHBoxLayout** layou
     return w;
 }
 
-std::optional<uint64_t> evaluate(QWidget* parent, Workspace& ws, const QString& text)
+std::optional<uint64_t> evaluate(QWidget* parent, Workspace& ws, const QString& text, uint64_t near)
 {
     std::string err;
-    auto a = evaluateAddress(&ws.process(), text.trimmed().toStdString(), &err);
+    auto a = evaluateAddressNear(ws.process(), text.toStdString(), near, &err);
     if (!a) QMessageBox::warning(parent, QObject::tr("Adresse"), QString::fromStdString(err));
     return a;
 }
@@ -60,7 +60,7 @@ CpuTool::CpuTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws)
     lay->setContentsMargins(0, 0, 0, 0);
     lay->setSpacing(0);
     QHBoxLayout* bar = nullptr;
-    lay->addWidget(strip(goto_, tr("Aller à : adresse, module+décalage, symbole, [[base]+10]…"), &bar));
+    lay->addWidget(strip(goto_, tr("Aller à : adresse, +décalage, module+décalage, symbole, [[base]+10]…"), &bar));
     auto* backBtn = new QToolButton;
     backBtn->setText(QStringLiteral("←"));
     backBtn->setToolTip(tr("Revenir (Retour arrière)"));
@@ -257,7 +257,7 @@ void CpuTool::needAnalysis(uint64_t address)
 
 void CpuTool::gotoExpression()
 {
-    if (auto a = evaluate(this, ws_, goto_->text())) view_->setAddress(*a);
+    if (auto a = evaluate(this, ws_, goto_->text(), view_->selection())) view_->setAddress(*a);
 }
 
 void CpuTool::onDebugEvent()

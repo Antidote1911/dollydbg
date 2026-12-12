@@ -695,6 +695,35 @@ std::optional<FrameVariables> SourceLines::variablesAt(uint64_t address)
 SourceLines::SourceLines(const Process& proc) : proc_(proc) {}
 SourceLines::~SourceLines() = default;
 
+std::optional<uint64_t> SourceLines::elfCodeAddress(const std::string& path, uint64_t fileOffset)
+{
+#ifdef DD_HAVE_LIBDW
+    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return {};
+    elf_version(EV_CURRENT);
+    std::optional<uint64_t> address;
+    if (Elf* elf = elf_begin(fd, ELF_C_READ, nullptr)) {
+        size_t count = 0;
+        if (elf_getphdrnum(elf, &count) == 0) {
+            for (size_t i = 0; i < count; ++i) {
+                GElf_Phdr ph;
+                if (!gelf_getphdr(elf, int(i), &ph) || ph.p_type != PT_LOAD || !(ph.p_flags & PF_X) || fileOffset < ph.p_offset) continue;
+                const uint64_t delta = fileOffset - ph.p_offset;
+                if (delta < ph.p_filesz && delta <= UINT64_MAX - ph.p_vaddr) {
+                    address = ph.p_vaddr + delta;
+                    break;
+                }
+            }
+        }
+        elf_end(elf);
+    }
+    ::close(fd);
+    return address;
+#else
+    return {};
+#endif
+}
+
 bool SourceLines::available()
 {
 #ifdef DD_HAVE_LIBDW

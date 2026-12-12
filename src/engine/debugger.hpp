@@ -30,6 +30,15 @@ namespace cm {
 
 class Process;
 
+struct X86FlagBit {
+    uint8_t bit;
+    const char* name;
+};
+
+inline constexpr X86FlagBit x86FlagBits[] = {
+    {0, "CF"}, {2, "PF"}, {4, "AF"}, {6, "ZF"}, {7, "SF"}, {8, "TF"}, {9, "IF"}, {10, "DF"}, {11, "OF"}
+};
+
 // Registres (rax…r15, eax…, ax…, al…, rip, rflags) en symboles d'expression, noms en minuscules.
 SymbolMap registerSymbols(const CpuRegisters& r);
 
@@ -65,10 +74,17 @@ struct StopEvent {
     uint64_t address = 0; // rip au moment de l'arrêt
     int breakpoint = 0;   // identifiant du point d'arrêt atteint
     uint32_t signal = 0;  // Signal : numéro du signal (Linux) ou code d'exception (Windows)
-    uint64_t faultAddress = 0; // Signal : adresse fautive (accès mémoire), si connue
+    uint64_t faultAddress = 0; // adresse signalée par le système (mémoire ou instruction selon le signal)
     int64_t syscall = -1;      // Syscall : numéro de l'appel
     bool syscallExit = false;  // Syscall : arrêt à la sortie de l'appel (sinon à l'entrée)
+    bool hasFaultAddress = false; // vrai aussi pour une adresse fautive nulle
     std::string message;
+    uint64_t sequence = 0; // identifie cet arrêt, même si le thread revient à la même adresse
+    bool reachedRunTarget = false; // l'adresse demandée (pas par-dessus ou exécution jusqu'à) a aussi été atteinte
+    uint64_t breakpointHits = 0; // compteur au moment de cet arrêt sur point d'arrêt
+
+    const char* reasonName() const;
+    bool hasMemoryFaultAddress() const;
 };
 
 // Signaux (Linux) et exceptions (Windows) reçus par le programme : s'arrêter dessus ou non, et les
@@ -177,6 +193,8 @@ public:
     // Retire les points d'arrêt, efface les registres de débogage et relâche le processus.
     void detach();
     bool attached() const;
+    // Identifie le dernier lancement ou attachement, y compris pendant la livraison de sa notification de fin.
+    uint64_t sessionId() const;
     // Vrai quand le jeu est arrêté et attend une commande.
     bool stopped() const;
 
@@ -184,6 +202,9 @@ public:
     void setListener(std::function<void(const StopEvent&)> listener);
     void setLogListener(std::function<void(const std::string&)> listener);
     std::optional<StopEvent> lastStop() const;
+    std::optional<StopEvent> dismissBreakpointAtRunTarget(uint64_t sequence);
+    // Vérifie l'arrêt après les commandes de reprise ou de pas déjà envoyées au moteur.
+    bool matchesStop(uint64_t sequence, uint32_t thread, std::optional<uint64_t> pc) const;
 
     // Contrôle de l'exécution (asynchrone : l'arrêt suivant est signalé au listener).
     void pause();
@@ -245,6 +266,7 @@ public:
     uint32_t currentThread() const;
     void setCurrentThread(uint32_t tid);
     std::optional<CpuRegisters> registers(uint32_t tid) const;
+    std::optional<CpuRegisters> registersAtStop(uint64_t sequence, uint32_t tid) const;
     XmmRegisters xmm(uint32_t tid) const;
     bool setRegisters(uint32_t tid, const CpuRegisters& regs, std::string* error);
 

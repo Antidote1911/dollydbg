@@ -51,6 +51,17 @@ static void sleepMs(int ms) { std::this_thread::sleep_for(std::chrono::milliseco
 static void unitTests()
 {
     std::cout << "== Unitaires : motifs, valeurs, expressions, trainer\n";
+    StopEvent event;
+    event.reason = StopReason::Signal;
+    event.signal = SIGSEGV;
+    CHECK(!event.hasMemoryFaultAddress());
+    event.hasFaultAddress = true; // accès à l’adresse zéro
+    CHECK(event.hasMemoryFaultAddress());
+    event.signal = SIGFPE;
+    CHECK(!event.hasMemoryFaultAddress());
+    event.signal = SIGILL;
+    CHECK(!event.hasMemoryFaultAddress());
+
     auto pat = parsePattern("48 8B ?? 05 4?");
     CHECK(pat && pat->size() == 5 && pat->bytes[0] == 0x48 && pat->mask[2] == 0x00 && pat->mask[4] == 0xF0);
     CHECK(parsePattern("488B??05") && parsePattern("488B??05")->size() == 4);
@@ -768,6 +779,21 @@ int main(int argc, char** argv)
                     auto a = evaluateAddress(&proc, "tally+2");
                     CHECK(a && *a == tally->start + 2);
                     setNameResolver({});
+                    // « +décalage » : module de la position affichée, sinon module principal.
+                    const auto mainMod = proc.mainModule();
+                    CHECK(mainMod && evaluateAddressNear(proc, " +1F0", tally->start) == mainMod->base + 0x1F0);
+                    CHECK(mainMod && evaluateAddressNear(proc, "+1F0+#16", 0) == mainMod->base + 0x200);
+                    for (const auto& m : proc.modules())
+                        if (mainMod && m.base != mainMod->base) {
+                            CHECK(evaluateAddressNear(proc, "+10", m.base) == m.base + 0x10);
+                            break;
+                        }
+                    CHECK(evaluateAddressNear(proc, "1F00", tally->start) == 0x1F00);
+                    CHECK(!evaluateAddressNear(proc, "+", tally->start));
+                    // Nom automatique de Ghidra : testgame est PIE, Ghidra le place à 0x100000.
+                    CHECK(mainMod && evaluateAddress(&proc, "FUN_00101000") == mainMod->base + 0x1000);
+                    CHECK(mainMod && evaluateAddressNear(proc, "DAT_00101000+4", 0) == mainMod->base + 0x1004);
+                    CHECK(!evaluateAddress(&proc, "DAT_7f0000000000") && !evaluateAddress(nullptr, "DAT_00101000"));
                 }
                 if (SourceLines::available()) {
                     SourceLines src(proc);

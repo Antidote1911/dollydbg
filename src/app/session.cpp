@@ -5,6 +5,7 @@
 #include "cheattable.h"
 #include "debugger.hpp"
 #include "expression.hpp"
+#include "patchdialog.h"
 #include "symbols.hpp"
 #include "types.hpp"
 
@@ -92,6 +93,10 @@ void Workspace::applyLabels()
 
 bool Workspace::applySavedPatch(int index, QString* error)
 {
+    if (refreshProgramIdentity()) {
+        if (error) *error = tr("Le programme a changé. Sélectionnez une modification de la session actuelle.");
+        return false;
+    }
     if (index < 0 || index >= savedPatches_.size()) return false;
     const SavedPatch p = savedPatches_[index];
     const auto a = resolve(p.address);
@@ -128,13 +133,11 @@ void Workspace::forgetSavedPatch(int index)
 
 bool Workspace::restorePatch(uint64_t address, QString* error)
 {
-    auto it = patches_.find(address);
-    if (it == patches_.end()) return false;
-    if (proc_->isOpen() && proc_->isAlive() && !proc_->write(it->first, it->second)) {
-        if (error) *error = tr("Écriture impossible : %1").arg(QString::fromStdString(proc_->lastError()));
+    if (refreshProgramIdentity()) {
+        if (error) *error = tr("Le programme a changé. Sélectionnez une modification de la session actuelle.");
         return false;
     }
-    patches_.erase(it);
+    if (!patches_.count(address) || !restoreCodePatch(*proc_, patches_, address, error)) return false;
     emit patchesChanged();
     return true;
 }
@@ -230,6 +233,8 @@ void Workspace::loadSession()
     const QJsonObject root = QJsonDocument::fromJson(f.readAll()).object();
     if (root.value("format").toString() != QLatin1String("dollydbg-session")) {
         log(tr("Session illisible : %1").arg(sessionPath_));
+        applyLabels();
+        emit patchesChanged();
         return;
     }
     {
@@ -287,6 +292,7 @@ void Workspace::loadSession()
 
 bool Workspace::saveSession(QString* error)
 {
+    refreshProgramIdentity();
     if (sessionPath_.isEmpty()) return true;
     snapshotModules();
     snapshotBreakpoints();

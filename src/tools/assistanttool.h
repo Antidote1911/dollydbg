@@ -2,6 +2,7 @@
 // lecture seule. Entrée envoie, Maj+Entrée ajoute une ligne.
 #pragma once
 
+#include <QSet>
 #include <QWidget>
 
 class Assistant;
@@ -9,6 +10,7 @@ class QColor;
 class QComboBox;
 class QLabel;
 class QPlainTextEdit;
+class QTextBrowser;
 class QTextCursor;
 class QToolButton;
 class Workspace;
@@ -21,16 +23,32 @@ protected:
     bool eventFilter(QObject* obj, QEvent* e) override;
 
 private:
-    void send(const QString& question);
-    void append(const QString& text, const QColor& color, bool newBlock = true);
+    void send(const QString& question, bool explainStop = false);
+    void activateLink(const QUrl& link);
+    void linkInstructions(int from);
+    void append(const QString& text, const QColor& color, bool newBlock = true, const QString& link = {});
     void setBusy(bool busy);
 
     Workspace& ws_;
     Assistant* assistant_;
+    QMetaObject::Connection elfEdit_, elfClose_;
     QComboBox* models_;
-    QPlainTextEdit* output_;
+    QTextBrowser* output_;
+    QTextBrowser* detail_;
+    struct ToolResult {
+        QString text;
+        bool disassembly;
+        int session;
+    };
+    QList<ToolResult> results_;
+    int visibleResult_ = -1;
+    int session_ = 0;
+    bool showSessionLabel_ = true;
+    QSet<quint64> instructions_; // instructions observées pour la question en cours
     QPlainTextEdit* input_;
     QLabel* status_;
+    QToolButton* coreBtn_;
+    QToolButton* whyBtn_;
     QToolButton* sendBtn_;
     QToolButton* stopBtn_;
     bool answering_ = false; // la réponse en cours a déjà son bloc de texte

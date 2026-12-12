@@ -119,6 +119,23 @@ std::vector<std::string> splitTop(const std::string& s, std::string_view sep)
 
 } // namespace
 
+const char* StopEvent::reasonName() const
+{
+    static constexpr const char* names[] = {"breakpoint", "step", "pause", "trace", "exited", "detached", "signal", "newprocess", "syscall"};
+    static_assert(std::size(names) == static_cast<size_t>(StopReason::Syscall) + 1);
+    return names[static_cast<size_t>(reason)];
+}
+
+bool StopEvent::hasMemoryFaultAddress() const
+{
+    if (!hasFaultAddress || reason != StopReason::Signal) return false;
+#ifdef _WIN32
+    return signal == EXCEPTION_ACCESS_VIOLATION;
+#else
+    return signal == SIGSEGV || signal == SIGBUS;
+#endif
+}
+
 SymbolMap registerSymbols(const CpuRegisters& r)
 {
     SymbolMap m;
@@ -277,6 +294,8 @@ struct DebugSession::Impl {
     std::deque<std::function<void()>> queue;
     bool workerAlive = false; // sous qMtx
     std::atomic<bool> isAttached{false}, isStopped{false};
+    uint64_t nextSessionId = 0;
+    std::atomic<uint64_t> sessionId{0};
     std::atomic<bool> stealth{false}; // mode furtif (setStealth)
     std::atomic<bool> catching{false}; // des appels système sont surveillés (setSyscallCatches)
     std::vector<SyscallCatch> catches; // sous mtx
@@ -339,6 +358,7 @@ struct DebugSession::Impl {
     std::map<uint64_t, uint8_t> swOrig; // octet d'origine sous chaque int3 posé
     std::map<uint64_t, int> swRefs;     // nombre de points d'arrêt (utilisateur + temporaires) par adresse
     std::optional<StopEvent> lastStop;
+    uint64_t stopSequence = 0;
     std::function<void(const StopEvent&)> listener;
     std::function<void(const std::string&)> logListener;
     std::map<uint32_t, CpuRegisters> regsCache; // registres de chaque thread au dernier arrêt
@@ -522,10 +542,20 @@ struct DebugSession::Impl {
 
     void workerLoop()
     {
+#ifndef _WIN32
+        auto nextExitCheck = std::chrono::steady_clock::now();
+#endif
         while (isAttached) {
             runCommands();
             if (!isAttached) break;
             if (isStopped) {
+#ifndef _WIN32
+                const auto now = std::chrono::steady_clock::now();
+                if (now >= nextExitCheck) {
+                    pollStoppedExits();
+                    nextExitCheck = now + std::chrono::milliseconds(100);
+                }
+#endif
                 waitForCommand(50);
             } else {
                 const bool busy = pollEvent();
@@ -647,6 +677,7 @@ struct DebugSession::Impl {
         for (int s = slot; s < 4; ++s) dr[s] = 0;
         hwChanged = true;
     }
+#ifndef _WIN32
     // Registre 'slot' surveillant l'octet d'un int3 : lecture du code par le programme, signalée une fois.
     bool guardHit(int slot, uint64_t rip)
     {
@@ -664,6 +695,7 @@ struct DebugSession::Impl {
         stealthLog(text);
         return true;
     }
+#endif
     int hardwareInUse(int except) const
     {
         std::lock_guard lock(mtx);
@@ -682,12 +714,11 @@ struct DebugSession::Impl {
 
     // ---------------------------------------------------------------- arrêts
 
-    void report(StopReason reason, uint32_t tid, int bp, std::string message = {}, uint32_t signal = 0, uint64_t fault = 0,
+    void report(StopReason reason, uint32_t tid, int bp, std::string message = {}, uint32_t signal = 0, std::optional<uint64_t> fault = {},
                 int64_t sysNr = -1, bool sysExit = false)
     {
-        clearTemps();
+        const bool targeting = mode == Mode::StepOver || mode == Mode::RunTo;
         mode = Mode::None;
-        isStopped = true;
         hideBegin(); // le temps d'arrêt, puis celui des pas et des traces, n'existe pas pour le programme
         std::map<uint32_t, CpuRegisters> regs = readAllRegisters();
         StopEvent e;
@@ -695,9 +726,14 @@ struct DebugSession::Impl {
         if (!regs.count(tid) && !regs.empty()) tid = regs.begin()->first;
         e.threadId = tid;
         e.address = regs.count(tid) ? regs[tid].rip : 0;
+        e.reachedRunTarget = targeting && (reason == StopReason::Breakpoint || reason == StopReason::Step) && isTemp(e.address, tid);
+        if (e.reachedRunTarget && message.empty()) message = tempMessage;
+        clearTemps();
+        tempMessage.clear();
         e.breakpoint = bp;
         e.signal = signal;
-        e.faultAddress = fault;
+        e.faultAddress = fault.value_or(0);
+        e.hasFaultAddress = fault.has_value();
         e.syscall = sysNr;
         e.syscallExit = sysExit;
         e.message = std::move(message);
@@ -706,7 +742,11 @@ struct DebugSession::Impl {
             std::lock_guard lock(mtx);
             regsCache = std::move(regs);
             current = tid;
+            if (bp)
+                if (auto it = bps.find(bp); it != bps.end()) e.breakpointHits = it->second.info.hits;
+            e.sequence = ++stopSequence;
             lastStop = e;
+            isStopped = true; // l'arrêt et ses registres sont maintenant consultables
             l = listener;
         }
         if (l) l(e);
@@ -738,10 +778,12 @@ struct DebugSession::Impl {
             shieldPages.clear();
             shieldReported.clear();
             shieldWanted = false;
+            e.sequence = ++stopSequence;
             lastStop = e;
             l = listener;
         }
         temps.clear();
+        tempMessage.clear();
         for (auto& f : removed) f();
         if (l) l(e);
     }
@@ -790,7 +832,6 @@ struct DebugSession::Impl {
             if (applyAssignments(&proc, info.assignments, nr, nullptr)) writeRegisters(tid, nr, nullptr);
             return false;
         }
-        mode = Mode::None;
         stopAll();
         report(StopReason::Breakpoint, tid, id);
         return true;
@@ -801,6 +842,22 @@ struct DebugSession::Impl {
         for (auto& [id, b] : bps)
             if (!b.info.hardware && b.info.enabled && b.info.address == a && b.info.kind == WatchKind::Execute) return id;
         return 0;
+    }
+    // Un retour d'appel peut partager son int3 temporaire avec un point d'arrêt de l'utilisateur.
+    bool handleSoftwareStop(uint32_t tid, const CpuRegisters& regs)
+    {
+        const bool temporary = isTemp(regs.rip, tid);
+        if (temporary && (mode == Mode::StepOut || mode == Mode::Trace)) {
+            clearTemps();
+            lastWasRet = false;
+            stepped(tid, regs);
+            return true;
+        }
+        if (const int id = softwareBreakpointAt(regs.rip); id && breakpointHit(id, tid, regs)) return true;
+        if (!temporary) return false;
+        stopAll();
+        report(StopReason::Step, tid, 0, std::exchange(tempMessage, {}));
+        return true;
     }
     int breakpointForSlot(int slot) const
     {
@@ -1056,7 +1113,9 @@ struct DebugSession::Impl {
     void switchToForeign(pid_t tgid);
 
     void applyDr(pid_t tid);
+    void pollStoppedExits();
     pid_t waitThread(int* status, bool block);
+    void discardReplacedImage(pid_t tid);
     void onStoppedWhileStopping(pid_t tid, int status);
     void handleTrap(pid_t tid);
     void stepOverSoftware(pid_t tid);
@@ -1221,6 +1280,7 @@ void DebugSession::runToEntry()
 
 bool DebugSession::Impl::start(const std::function<bool(std::string*)>& platform, std::string* error)
 {
+    sessionId = ++nextSessionId;
     {
         std::lock_guard lock(mtx);
         bps.clear();
@@ -1249,6 +1309,7 @@ bool DebugSession::Impl::start(const std::function<bool(std::string*)>& platform
         std::string err;
         const bool ok = platform(&err);
         if (!ok) {
+            sessionId = 0;
             isAttached = false;
             isStopped = false;
             {
@@ -1285,6 +1346,7 @@ void DebugSession::detach()
 }
 
 bool DebugSession::attached() const { return d->isAttached; }
+uint64_t DebugSession::sessionId() const { return d->sessionId; }
 bool DebugSession::stopped() const { return d->isAttached && d->isStopped; }
 
 void DebugSession::setListener(std::function<void(const StopEvent&)> listener)
@@ -1303,6 +1365,30 @@ std::optional<StopEvent> DebugSession::lastStop() const
 {
     std::lock_guard lock(d->mtx);
     return d->lastStop;
+}
+
+std::optional<StopEvent> DebugSession::dismissBreakpointAtRunTarget(uint64_t sequence)
+{
+    return d->call([&]() -> std::optional<StopEvent> {
+        std::lock_guard lock(d->mtx);
+        auto& e = d->lastStop;
+        if (!d->isStopped || !e || e->sequence != sequence || !e->reachedRunTarget || e->reason != StopReason::Breakpoint) return {};
+        e->reason = StopReason::Step;
+        e->breakpoint = 0;
+        e->breakpointHits = 0;
+        return e;
+    });
+}
+
+bool DebugSession::matchesStop(uint64_t sequence, uint32_t thread, std::optional<uint64_t> pc) const
+{
+    return d->call([&] {
+        std::lock_guard lock(d->mtx);
+        if (!d->isAttached || !d->isStopped || !d->lastStop || d->lastStop->sequence != sequence || d->current != thread)
+            return false;
+        const auto regs = d->regsCache.find(thread);
+        return !pc || (regs != d->regsCache.end() && regs->second.rip == *pc);
+    });
 }
 
 void DebugSession::pause() { d->post([this] { d->pauseCmd(); }); }
@@ -1539,6 +1625,14 @@ XmmRegisters DebugSession::xmm(uint32_t tid) const
     return d->call([this, tid] { return d->isStopped ? d->readXmm(tid) : XmmRegisters{}; });
 }
 
+std::optional<CpuRegisters> DebugSession::registersAtStop(uint64_t sequence, uint32_t tid) const
+{
+    std::lock_guard lock(d->mtx);
+    if (!d->isStopped || !d->lastStop || d->lastStop->sequence != sequence) return std::nullopt;
+    auto it = d->regsCache.find(tid);
+    return it == d->regsCache.end() ? std::nullopt : std::optional<CpuRegisters>(it->second);
+}
+
 bool DebugSession::setRegisters(uint32_t tid, const CpuRegisters& regs, std::string* error)
 {
     return d->call([&]() -> bool {
@@ -1723,11 +1817,14 @@ bool DebugSession::writeThrough(uint64_t address, const void* buffer, size_t siz
 {
     std::vector<uint8_t> data(static_cast<const uint8_t*>(buffer), static_cast<const uint8_t*>(buffer) + size);
     std::lock_guard lock(d->mtx);
-    for (auto it = d->swOrig.lower_bound(address); it != d->swOrig.end() && it->first < address + size; ++it) {
-        it->second = data[it->first - address]; // nouvel octet « d'origine » sous le point d'arrêt
+    const auto first = d->swOrig.lower_bound(address);
+    const auto end = size > UINT64_MAX - address ? d->swOrig.end() : d->swOrig.lower_bound(address + size);
+    for (auto it = first; it != end; ++it)
         data[it->first - address] = 0xCC;
-    }
-    return d->proc.writeRaw(address, data.data(), data.size());
+    if (!d->proc.writeRaw(address, data.data(), data.size())) return false;
+    for (auto it = first; it != end; ++it)
+        it->second = static_cast<const uint8_t*>(buffer)[it->first - address];
+    return true;
 }
 
 std::optional<uint64_t> DebugSession::remoteSyscall(long nr, const std::array<uint64_t, 6>& args, std::string* error)
@@ -1797,7 +1894,7 @@ bool DebugSession::Impl::platformAttach(std::string* error)
 {
     threads.clear();
     for (pid_t tid : taskList(pid))
-        if (::ptrace(PTRACE_SEIZE, tid, nullptr, reinterpret_cast<void*>(PTRACE_O_TRACECLONE | PTRACE_O_TRACESYSGOOD)) == 0)
+        if (::ptrace(PTRACE_SEIZE, tid, nullptr, reinterpret_cast<void*>(PTRACE_O_TRACECLONE | PTRACE_O_TRACEEXEC | PTRACE_O_TRACESYSGOOD)) == 0)
             threads[tid] = {};
     if (threads.empty()) {
         *error = std::string(T("ptrace impossible : ")) + std::strerror(errno) + "\n\n" +
@@ -3395,6 +3492,49 @@ uint32_t DebugSession::Impl::mainThread() const
     return threads.empty() ? 0 : static_cast<uint32_t>(threads.begin()->first);
 }
 
+// Le noyau a déjà remplacé la mémoire. Retirer un int3 de l'ancienne image
+// en écrivant son octet d'origine modifierait le nouvel exécutable.
+void DebugSession::Impl::discardReplacedImage(pid_t tid)
+{
+    std::map<int, Bp> retired;
+    {
+        std::lock_guard lock(mtx);
+        retired.swap(bps);
+        swOrig.clear();
+        swRefs.clear();
+        regsCache.clear();
+        traceLog.clear();
+        lastStop.reset();
+        current = static_cast<uint32_t>(tid);
+        unpackBp = 0;
+        guardReported.clear();
+        shieldKey = -1;
+        shieldPages.clear();
+        shieldReported.clear();
+        shieldWanted = false;
+    }
+    temps.clear();
+    tempMessage.clear();
+    vdsoPatches.clear();
+    armedExec.clear();
+    execGadget = entryPoint = runUntil = 0;
+    unpackWatch = unpackCheck = false;
+    sysStop = {};
+    mode = Mode::None;
+    stepTid = 0;
+    is64 = linuxElfIs64(static_cast<uint32_t>(tid)).value_or(is64);
+    // exec ne conserve que le thread qui l'a appelé, sous le TID du chef.
+    for (auto it = threads.begin(); it != threads.end();) {
+        if (it->first != tid) it = threads.erase(it);
+        else ++it;
+    }
+    threads[tid] = {};
+    threads[tid].stopped = true;
+    assignSlots();
+    for (auto& [id, bp] : retired)
+        if (bp.onRemoved) bp.onRemoved();
+}
+
 void DebugSession::Impl::onStoppedWhileStopping(pid_t tid, int st)
 {
     if (WIFEXITED(st) || WIFSIGNALED(st)) {
@@ -3405,6 +3545,10 @@ void DebugSession::Impl::onStoppedWhileStopping(pid_t tid, int st)
     auto& t = threads[tid];
     t.stopped = true;
     const int sig = WSTOPSIG(st), ev = st >> 16;
+    if (ev == PTRACE_EVENT_EXEC) {
+        discardReplacedImage(tid);
+        return;
+    }
     if (ev == PTRACE_EVENT_CLONE) {
         unsigned long nt = 0;
         ::ptrace(PTRACE_GETEVENTMSG, tid, nullptr, &nt);
@@ -3508,6 +3652,35 @@ pid_t DebugSession::Impl::waitThread(int* status, bool block)
     }
 }
 
+// SIGKILL peut terminer un programme même en arrêt ptrace. N'attendre que les TID
+// suivis et laisser tout événement de débogage non terminal disponible pour la reprise.
+void DebugSession::Impl::pollStoppedExits()
+{
+    for (auto it = threads.begin(); it != threads.end();) {
+        const auto tid = it->first;
+        siginfo_t info{};
+        const int result = ::waitid(P_PID, tid, &info, WEXITED | WNOHANG | WNOWAIT | __WALL);
+        bool gone = result < 0 && errno == ECHILD;
+        if (result == 0 && info.si_pid == tid &&
+            (info.si_code == CLD_EXITED || info.si_code == CLD_KILLED || info.si_code == CLD_DUMPED)) {
+            int status = 0;
+            const auto reaped = ::waitpid(tid, &status, __WALL | WNOHANG);
+            gone = reaped == tid || (reaped < 0 && errno == ECHILD);
+        }
+        if (!gone) {
+            ++it;
+            continue;
+        }
+        it = threads.erase(it);
+        std::lock_guard lock(mtx);
+        regsCache.erase(tid);
+        if (current == static_cast<uint32_t>(tid)) current = mainThread();
+    }
+    if (!threads.empty()) return;
+    if (foreign.empty() || peWatch.empty()) notifyEnd(StopReason::Exited);
+    else isStopped = false; // le processus qui charge le .exe est encore suivi
+}
+
 void DebugSession::Impl::stopAll()
 {
     for (auto& [tid, t] : threads)
@@ -3555,6 +3728,10 @@ void DebugSession::Impl::stepOverSoftware(pid_t tid)
         }
         if (!WIFSTOPPED(st)) break;
         const int sig = WSTOPSIG(st), ev = st >> 16;
+        if (ev == PTRACE_EVENT_EXEC) {
+            discardReplacedImage(tid);
+            return;
+        }
         if (sig == (SIGTRAP | 0x80)) {
             const bool done = onSyscallStop(tid);
             logSysStop();
@@ -3752,22 +3929,7 @@ void DebugSession::Impl::handleTrap(pid_t tid)
     if (swAt(r.rip - 1)) {
         r.rip -= 1;
         ::ptrace(PTRACE_SETREGS, tid, nullptr, &r);
-        const uint64_t a = r.rip;
-        const CpuRegisters regs = toRegs(r);
-        if (isTemp(a, static_cast<uint32_t>(tid))) {
-            clearTemps();
-            if (mode == Mode::StepOut || mode == Mode::Trace) {
-                lastWasRet = false;
-                stepped(static_cast<uint32_t>(tid), regs);
-            } else {
-                stopAll();
-                report(StopReason::Step, static_cast<uint32_t>(tid), 0, std::exchange(tempMessage, {}));
-            }
-            return;
-        }
-        if (int id = softwareBreakpointAt(a)) {
-            if (breakpointHit(id, static_cast<uint32_t>(tid), regs)) return;
-        }
+        if (handleSoftwareStop(static_cast<uint32_t>(tid), toRegs(r))) return;
         // Condition fausse ou point d'arrêt temporaire d'un autre thread : on le franchit.
         stepOverSoftware(tid);
         continueThread(static_cast<uint32_t>(tid));
@@ -3803,6 +3965,11 @@ bool DebugSession::Impl::pollEvent()
     t.stopped = true;
     noteStop(w);
     const int sig = WSTOPSIG(st), ev = st >> 16;
+    if (ev == PTRACE_EVENT_EXEC) {
+        discardReplacedImage(w);
+        continueThread(static_cast<uint32_t>(w));
+        return true;
+    }
     if (ev == PTRACE_EVENT_CLONE) {
         unsigned long nt = 0;
         ::ptrace(PTRACE_GETEVENTMSG, w, nullptr, &nt);
@@ -3862,7 +4029,7 @@ bool DebugSession::Impl::pollEvent()
             } else {
                 mode = Mode::None;
                 stopAll();
-                report(StopReason::Syscall, static_cast<uint32_t>(w), 0, caught.message, 0, 0, caught.nr, caught.exit);
+                report(StopReason::Syscall, static_cast<uint32_t>(w), 0, caught.message, 0, {}, caught.nr, caught.exit);
                 return true;
             }
         }
@@ -3897,8 +4064,8 @@ bool DebugSession::Impl::pollEvent()
     const SignalPolicy pol = policyFor(static_cast<uint32_t>(sig));
     if (pol.stop) {
         siginfo_t si{};
-        uint64_t fault = 0;
-        if (::ptrace(PTRACE_GETSIGINFO, w, nullptr, &si) == 0 &&
+        std::optional<uint64_t> fault;
+        if (::ptrace(PTRACE_GETSIGINFO, w, nullptr, &si) == 0 && si.si_code > 0 && si.si_code != SI_KERNEL &&
             (sig == SIGSEGV || sig == SIGBUS || sig == SIGILL || sig == SIGFPE))
             fault = reinterpret_cast<uint64_t>(si.si_addr);
         if (!pol.pass) t.pendingSig = 0;
@@ -4273,18 +4440,7 @@ void DebugSession::Impl::handleException(const DEBUG_EVENT& ev)
         if (swAt(a)) {
             setIp(tid, a);
             r.rip = a;
-            if (isTemp(a, tid)) {
-                clearTemps();
-                if (mode == Mode::StepOut || mode == Mode::Trace) {
-                    lastWasRet = false;
-                    stepped(tid, r);
-                } else {
-                    report(StopReason::Step, tid, 0, std::exchange(tempMessage, {}));
-                }
-                return;
-            }
-            if (int id = softwareBreakpointAt(a))
-                if (breakpointHit(id, tid, r)) return;
+            if (handleSoftwareStop(tid, r)) return;
             resumeAll(0); // franchit l'int3 sans s'arrêter
             return;
         }
@@ -4354,7 +4510,7 @@ void DebugSession::Impl::handleException(const DEBUG_EVENT& ev)
     // (aucun gestionnaire) arrête toujours si le code est surveillé.
     const SignalPolicy pol = policyFor(code);
     if (pol.stop) {
-        uint64_t fault = 0;
+        std::optional<uint64_t> fault;
         const auto& rec = ev.u.Exception.ExceptionRecord;
         if (code == EXCEPTION_ACCESS_VIOLATION && rec.NumberParameters >= 2) fault = rec.ExceptionInformation[1];
         exceptionStatus = pol.pass ? DBG_EXCEPTION_NOT_HANDLED : DBG_CONTINUE;

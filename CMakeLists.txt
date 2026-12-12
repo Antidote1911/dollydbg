@@ -138,14 +138,22 @@ qt_add_executable(dollydbg WIN32
     src/tools/consoletool.cpp src/tools/consoletool.h
     src/app/luaengine.cpp src/app/luaengine.h
     src/app/assistant.cpp src/app/assistant.h
+    src/app/corereport.cpp src/app/corereport.h
+    src/app/ghidrajob.cpp src/app/ghidrajob.h
+    src/app/mazeroute.cpp src/app/mazeroute.h
+    src/app/programstudy.cpp src/app/programstudy.h
+    src/app/framelookup.cpp src/app/framelookup.h
     src/app/framevariables.cpp src/app/framevariables.h
     src/tools/assistanttool.cpp src/tools/assistanttool.h
     src/tools/debugtools.cpp src/tools/debugtools.h
     src/tools/processtools.cpp src/tools/processtools.h
     src/hex/hexeditor.cpp src/hex/hexeditor.h
     src/hex/hextools.cpp src/hex/hextools.h
+    src/hex/elfexplorer.cpp
     src/hex/templatetool.cpp
 )
+qt_add_resources(dollydbg ghidra_signature PREFIX /ghidra BASE resources/ghidra FILES
+    resources/ghidra/DollyDbgFrameSignature.java resources/ghidra/DollyDbgProgramStudy.java)
 # Icône de l'application.
 qt_add_resources(dollydbg appicon PREFIX /icons BASE resources/icons FILES resources/icons/dollydbg.svg)
 if(WIN32)
@@ -238,6 +246,10 @@ if(DOLLYDBG_BUILD_TESTS)
         add_executable(core_test tests/core_test.cpp)
         target_link_libraries(core_test PRIVATE cmcore cmdisasm)
         enable_testing()
+        add_executable(maze_route_test tests/maze_route_test.cpp src/app/mazeroute.cpp)
+        target_include_directories(maze_route_test PRIVATE src/app)
+        target_link_libraries(maze_route_test PRIVATE cmdisasm Qt6::Core)
+        add_test(NAME maze_route COMMAND maze_route_test)
         target_sources(dollydbg PRIVATE tests/ui_appearance.cpp)
         target_compile_definitions(dollydbg PRIVATE DOLLYDBG_UI_TESTS)
         add_test(NAME ui_plugins
@@ -249,6 +261,111 @@ if(DOLLYDBG_BUILD_TESTS)
                  COMMAND ${CMAKE_COMMAND} -DDOLLYDBG=$<TARGET_FILE:dollydbg> -DTESTGAME=$<TARGET_FILE:testgame>
                          -DSCRIPT=${CMAKE_SOURCE_DIR}/tests/lua_headless.lua -P ${CMAKE_SOURCE_DIR}/tests/lua_headless.cmake)
         set_tests_properties(lua_headless PROPERTIES TIMEOUT 60)
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|i.86)$")
+            if(CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang)$")
+                add_executable(exec_worker tests/assistant/exec_worker.cpp)
+                set_target_properties(exec_worker PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
+                target_compile_options(exec_worker PRIVATE -fno-pie)
+                target_link_options(exec_worker PRIVATE -no-pie)
+                set_tests_properties(ui_plugins PROPERTIES ENVIRONMENT "DOLLYDBG_TEST_EXEC_WORKER=$<TARGET_FILE:exec_worker>")
+                foreach(entry null_read zero_divide prepare_flags call_sequence)
+                    add_executable(step_${entry} tests/assistant/step_fixtures.cpp)
+                    set_target_properties(step_${entry} PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
+                    target_link_options(step_${entry} PRIVATE -nostdlib -static -no-pie "-Wl,-e,${entry}")
+                    set_property(TEST ui_plugins APPEND PROPERTY ENVIRONMENT "DOLLYDBG_TEST_${entry}=$<TARGET_FILE:step_${entry}>")
+                endforeach()
+                add_test(NAME switch_debug_sessions
+                         COMMAND ${CMAKE_COMMAND} -E env QT_QPA_PLATFORM=offscreen FIRST=$<TARGET_FILE:testgame>
+                                 NEXT_PROGRAM=$<TARGET_FILE:step_prepare_flags> $<TARGET_FILE:dollydbg> --headless
+                                 --no-plugins --script ${CMAKE_SOURCE_DIR}/tests/assistant/switch_sessions.lua)
+                set_tests_properties(switch_debug_sessions PROPERTIES TIMEOUT 15)
+                add_test(NAME step_breakpoint_conditions
+                         COMMAND ${CMAKE_COMMAND} -E env QT_QPA_PLATFORM=offscreen TARGET=$<TARGET_FILE:step_call_sequence>
+                                 $<TARGET_FILE:dollydbg> --headless --no-plugins --script ${CMAKE_SOURCE_DIR}/tests/assistant/step_breakpoint.lua)
+                set_tests_properties(step_breakpoint_conditions PROPERTIES TIMEOUT 15)
+                # Un objet sans en-têtes système ni édition de liens ne requiert pas de libc 32 bits.
+                add_library(offline_elf32 OBJECT tests/assistant/c11_inline.cpp)
+                set_target_properties(offline_elf32 PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
+                target_compile_options(offline_elf32 PRIVATE -m32 -O2 -ffunction-sections)
+                add_test(NAME offline_elf32
+                         COMMAND ${CMAKE_COMMAND} -E env QT_QPA_PLATFORM=offscreen QT_QPA_PLATFORMTHEME=none
+                                 "DOLLYDBG_TEST_ELF_FUNCTION=displayAverage(int, int)"
+                                 DOLLYDBG_TEST_ELF_SECTIONS=1
+                                 $<TARGET_FILE:dollydbg> --self-test --no-plugins --elf $<TARGET_OBJECTS:offline_elf32>)
+                set_tests_properties(offline_elf32 PROPERTIES TIMEOUT 20)
+                add_library(offline_elf_pages OBJECT tests/offline_elf_pages.cpp)
+                set_target_properties(offline_elf_pages PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
+                add_test(NAME offline_elf_pages
+                         COMMAND ${CMAKE_COMMAND} -E env QT_QPA_PLATFORM=offscreen QT_QPA_PLATFORMTHEME=none
+                                 DOLLYDBG_TEST_ELF_FUNCTION=samples DOLLYDBG_TEST_ELF_PAGES=1
+                                 $<TARGET_FILE:dollydbg> --self-test --no-plugins --elf $<TARGET_OBJECTS:offline_elf_pages>)
+                set_tests_properties(offline_elf_pages PROPERTIES TIMEOUT 20)
+            endif()
+            if(CMAKE_OBJCOPY)
+                add_test(NAME offline_elf_stripped
+                         COMMAND ${CMAKE_COMMAND} -DOBJCOPY=${CMAKE_OBJCOPY} -DTESTGAME=$<TARGET_FILE:testgame>
+                                 -DDOLLYDBG=$<TARGET_FILE:dollydbg> -P ${CMAKE_SOURCE_DIR}/tests/offline_elf.cmake)
+                set_tests_properties(offline_elf_stripped PROPERTIES TIMEOUT 20)
+            endif()
+            add_executable(core_worker tests/assistant/core_worker.cpp)
+            target_link_libraries(core_worker PRIVATE Threads::Threads)
+            add_test(NAME stopped_thread_exit
+                     COMMAND ${CMAKE_COMMAND} -E env QT_QPA_PLATFORM=offscreen TARGET=$<TARGET_FILE:core_worker>
+                             $<TARGET_FILE:dollydbg> --headless --no-plugins --script ${CMAKE_SOURCE_DIR}/tests/assistant/stopped_exit.lua)
+            set_tests_properties(stopped_thread_exit PROPERTIES TIMEOUT 10)
+            find_program(GDB_EXECUTABLE gdb)
+            find_package(Python3 QUIET COMPONENTS Interpreter)
+            if(GDB_EXECUTABLE AND Python3_Interpreter_FOUND)
+                add_test(NAME gdb_core_summary
+                         COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/assistant/core_report.py
+                                 ${GDB_EXECUTABLE} $<TARGET_FILE:core_worker> $<TARGET_FILE:dollydbg>)
+                set_tests_properties(gdb_core_summary PROPERTIES TIMEOUT 40)
+            endif()
+        endif()
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET PkgConfig::LIBDW)
+            find_program(GHIDRA_HEADLESS analyzeHeadless HINTS "$ENV{GHIDRA_INSTALL_DIR}/support" "/opt/ghidra/support")
+            if(GHIDRA_HEADLESS)
+                get_filename_component(ghidra_support "${GHIDRA_HEADLESS}" REALPATH)
+                get_filename_component(ghidra_support "${ghidra_support}" DIRECTORY)
+                get_filename_component(ghidra_root "${ghidra_support}" DIRECTORY)
+                foreach(layout IN ITEMS dwarf stripped)
+                    add_executable(signature_${layout} tests/assistant/c12_signature.cpp)
+                    target_compile_options(signature_${layout} PRIVATE -O2 -g -fPIE)
+                    target_link_options(signature_${layout} PRIVATE -pie)
+                    if(layout STREQUAL "stripped")
+                        target_link_options(signature_${layout} PRIVATE -s)
+                    endif()
+                    add_test(NAME ghidra_signature_${layout}
+                             COMMAND ${CMAKE_COMMAND} -E env --unset=DOLLYDBG_AI_NOGHIDRA QT_QPA_PLATFORM=offscreen GHIDRA_INSTALL_DIR=${ghidra_root}
+                                     STRIPPED=$<STREQUAL:${layout},stripped> TARGET=$<TARGET_FILE:signature_${layout}>
+                                     $<TARGET_FILE:dollydbg> --headless --no-plugins --script ${CMAKE_SOURCE_DIR}/tests/assistant/ghidra_signature.lua)
+                    set_tests_properties(ghidra_signature_${layout} PROPERTIES TIMEOUT 90 RESOURCE_LOCK ghidra)
+                endforeach()
+                add_test(NAME ghidra_program
+                         COMMAND ${CMAKE_COMMAND} -E env --unset=DOLLYDBG_AI_NOGHIDRA QT_QPA_PLATFORM=offscreen GHIDRA_INSTALL_DIR=${ghidra_root}
+                                 TARGET=$<TARGET_FILE:signature_dwarf> SECOND_TARGET=$<TARGET_FILE:signature_stripped>
+                                 $<TARGET_FILE:dollydbg> --headless --no-plugins --script ${CMAKE_SOURCE_DIR}/tests/assistant/ghidra_program.lua)
+                set_tests_properties(ghidra_program PROPERTIES TIMEOUT 220 RESOURCE_LOCK ghidra)
+            endif()
+            find_program(LLVM_SYMBOLIZER llvm-symbolizer)
+            if(LLVM_SYMBOLIZER)
+                foreach(layout IN ITEMS pie exec)
+                    add_executable(inline_${layout} tests/assistant/c11_inline.cpp)
+                    if(layout STREQUAL "pie")
+                        target_compile_options(inline_${layout} PRIVATE -O2 -g -fPIE)
+                        target_link_options(inline_${layout} PRIVATE -pie)
+                    else()
+                        target_compile_options(inline_${layout} PRIVATE -O2 -g -fno-pie)
+                        target_link_options(inline_${layout} PRIVATE -no-pie)
+                    endif()
+                    add_test(NAME source_location_${layout}
+                             COMMAND ${CMAKE_COMMAND} -E env --unset=DOLLYDBG_AI_NOSYMBOLIZER
+                                     QT_QPA_PLATFORM=offscreen TARGET=$<TARGET_FILE:inline_${layout}>
+                                     $<TARGET_FILE:dollydbg> --headless --no-plugins --script ${CMAKE_SOURCE_DIR}/tests/assistant/source_lookup.lua)
+                    set_tests_properties(source_location_${layout} PROPERTIES TIMEOUT 20)
+                endforeach()
+            endif()
+        endif()
         add_executable(stealthprobe examples/stealthprobe.cpp)
         add_executable(timeprobe examples/timeprobe.cpp)
         target_link_libraries(timeprobe PRIVATE Threads::Threads)

@@ -1,6 +1,10 @@
 #include "assistanttool.h"
 
 #include "assistant.h"
+#include "corereport.h"
+#include "hextools.h"
+#include <QFileDialog>
+#include <QFileInfo>
 #include "theme.h"
 #include "workspace.h"
 
@@ -9,14 +13,36 @@
 #include <QInputDialog>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QJsonDocument>
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QRegularExpression>
 #include <QScrollBar>
 #include <QSplitter>
 #include <QTextBlock>
+#include <QTextBrowser>
+#include <QTime>
 #include <QToolButton>
 #include <QVBoxLayout>
+
+namespace {
+const QRegularExpression instructionLine(QStringLiteral("^([0-9A-F]{1,16})  (?=[a-z])"), QRegularExpression::MultilineOption);
+
+QTextCharFormat linkFormat(const QString& target)
+{
+    QTextCharFormat format;
+    format.setAnchor(true);
+    format.setAnchorHref(target);
+    format.setForeground(theme::Accent);
+    format.setFontUnderline(true);
+    return format;
+}
+
+QString cpuLink(int session, quint64 address)
+{
+    return QStringLiteral("cpu:%1/%2").arg(session).arg(address, 0, 16);
+}
+} // namespace
 
 AssistantTool::AssistantTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws), assistant_(new Assistant(ws, this))
 {
@@ -45,9 +71,10 @@ AssistantTool::AssistantTool(Workspace& ws, QWidget* parent) : QWidget(parent), 
     auto* explainBtn = new QToolButton;
     explainBtn->setText(tr("Expliquer la fonction"));
     explainBtn->setToolTip(tr("Demande ce que fait la fonction affichée dans le CPU"));
-    auto* whyBtn = new QToolButton;
-    whyBtn->setText(tr("Pourquoi cet arrêt ?"));
-    whyBtn->setToolTip(tr("Demande d'expliquer l'arrêt courant du programme (plantage, signal, point d'arrêt)"));
+    whyBtn_ = new QToolButton;
+    whyBtn_->setObjectName("ExplainStop");
+    whyBtn_->setText(tr("Pourquoi cet arrêt ?"));
+    whyBtn_->setToolTip(tr("Demande d'expliquer l'arrêt courant du programme (plantage, signal, point d'arrêt)"));
     auto* newBtn = new QToolButton;
     newBtn->setText(tr("Effacer"));
     newBtn->setToolTip(tr("Nouvelle conversation"));
@@ -57,18 +84,125 @@ AssistantTool::AssistantTool(Workspace& ws, QWidget* parent) : QWidget(parent), 
     bar->addWidget(models_, 1);
     bar->addWidget(refreshBtn);
     bar->addWidget(serverBtn);
+    coreBtn_ = new QToolButton;
+    coreBtn_->setText(tr("Ouvrir un core…"));
+    coreBtn_->setToolTip(tr("Examiner un fichier core Linux avec GDB"));
+    coreBtn_->setVisible(!CoreReport::executable().isEmpty());
+    bar->addWidget(coreBtn_);
     bar->addWidget(newBtn);
     lay->addLayout(bar);
     auto* quick = new QHBoxLayout;
     quick->addWidget(explainBtn);
-    quick->addWidget(whyBtn);
+    quick->addWidget(whyBtn_);
+    auto* autoStop = new QToolButton;
+    autoStop->setObjectName("AutoStopReport");
+    autoStop->setText(tr("Relevé automatique"));
+    autoStop->setCheckable(true);
+    autoStop->setToolTip(tr("Afficher l’instruction et le motif de l’arrêt courant, y compris après un pas à pas."));
+    quick->addWidget(autoStop);
     quick->addStretch();
     quick->addWidget(status_);
     lay->addLayout(quick);
+    auto* stopReport = new QLabel;
+    stopReport->setObjectName("LastStopReport");
+    stopReport->setAccessibleName(tr("Dernier arrêt observé"));
+    stopReport->setTextFormat(Qt::PlainText);
+    stopReport->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    stopReport->setWordWrap(true);
+    stopReport->hide();
+    lay->addWidget(stopReport);
+    auto* elfNotice = new QLabel(tr("Cette explication porte sur une capture antérieure. Pour lire les octets actuels, sélectionnez de nouveau l’instruction dans l’explorateur ELF."));
+    elfNotice->setObjectName("ElfCaptureNotice");
+    elfNotice->setWordWrap(true);
+    elfNotice->hide();
+    lay->addWidget(elfNotice);
+    connect(assistant_, &Assistant::elfSourceChanged, elfNotice, &QLabel::show);
+    connect(assistant_, &Assistant::inspectionChanged, this, [this, elfNotice] {
+        QObject::disconnect(elfEdit_);
+        QObject::disconnect(elfClose_);
+        elfNotice->hide();
+    });
+    auto refreshReport = [this, autoStop, stopReport] {
+        if (autoStop->isChecked() && !assistant_->offline() && ws_.stopped()) {
+            if (const auto stop = ws_.debugger()->lastStop()) {
+                stopReport->setText(assistant_->stopSummary(*stop));
+                stopReport->show();
+                return;
+            }
+        }
+        stopReport->hide();
+    };
+    connect(autoStop, &QToolButton::toggled, this, refreshReport);
+    connect(&ws_, &Workspace::debugStateChanged, this, refreshReport);
+    connect(&ws_, &Workspace::processChanged, stopReport, &QLabel::hide);
+    connect(&ws_, &Workspace::patchesChanged, this, refreshReport);
+    connect(assistant_, &Assistant::inspectionChanged, this, [this, autoStop, refreshReport] {
+        autoStop->setEnabled(!assistant_->offline());
+        refreshReport();
+    });
     setMinimumWidth(340);
 
     auto* split = new QSplitter(Qt::Vertical);
-    output_ = new QPlainTextEdit;
+    output_ = new QTextBrowser;
+    output_->setObjectName("AssistantConversation");
+    output_->setOpenLinks(false);
+    detail_ = new QTextBrowser;
+    detail_->setObjectName("AssistantToolResult");
+    detail_->setAccessibleName(tr("Résultat de l'outil"));
+    detail_->setOpenLinks(false);
+    detail_->setFont(theme::monospaceFont());
+    detail_->hide();
+    connect(output_, &QTextBrowser::anchorClicked, this, &AssistantTool::activateLink);
+    connect(detail_, &QTextBrowser::anchorClicked, this, &AssistantTool::activateLink);
+    auto resetSession = [this] {
+        ++session_;
+        showSessionLabel_ = true;
+        instructions_.clear();
+        visibleResult_ = -1;
+        detail_->hide();
+    };
+    connect(&ws_, &Workspace::processChanged, this, [this, resetSession] {
+        if (!assistant_->offline()) resetSession();
+    });
+    connect(assistant_, &Assistant::inspectionChanged, this, [this, explainBtn, resetSession] {
+        resetSession();
+        const bool offline = assistant_->offline();
+        const auto& instruction = assistant_->elfInstruction();
+        coreBtn_->setVisible(offline || !CoreReport::executable().isEmpty());
+        if (!instruction.isEmpty()) {
+            coreBtn_->setText(tr("Fermer la sélection ELF"));
+            coreBtn_->setToolTip(instruction.value("file").toString());
+        } else {
+            coreBtn_->setText(offline ? tr("Fermer le core") : tr("Ouvrir un core…"));
+            coreBtn_->setToolTip(offline ? assistant_->coreFile() : tr("Examiner un fichier core Linux avec GDB"));
+        }
+        explainBtn->setEnabled(!offline);
+        whyBtn_->setEnabled(!offline && ws_.stopped() && !assistant_->busy());
+    });
+    connect(coreBtn_, &QToolButton::clicked, this, [this] {
+        if (assistant_->busy()) return;
+        if (assistant_->offline()) {
+            assistant_->clear();
+            return;
+        }
+        const QString path = QFileDialog::getOpenFileName(this, tr("Ouvrir un fichier core ELF"));
+        if (path.isEmpty()) return;
+        const QString error = assistant_->selectCore(path);
+        if (!error.isEmpty()) append(error, theme::Bad);
+        else send(tr("Quel signal est enregistré dans ce core, quel thread GDB a-t-il sélectionné et combien de threads y figurent ?"));
+    });
+    auto* hexHub = HexHub::of(ws_);
+    connect(hexHub, &HexHub::explainElfRequested, this, [this, hexHub](const QJsonObject& instruction, HexDocument* doc) {
+        const QString error = assistant_->selectElfInstruction(instruction);
+        if (!error.isEmpty()) { append(error, theme::Bad); return; }
+        elfEdit_ = connect(doc, &HexDocument::changed, this, [this, doc, revision = doc->history().contentRevision(), path = doc->path()] {
+            if (revision != doc->history().contentRevision() || path != doc->path()) assistant_->markElfSourceChanged();
+        });
+        elfClose_ = connect(hexHub, &HexHub::documentClosing, this, [this, doc](HexDocument* closing) {
+            if (doc == closing) assistant_->markElfSourceChanged();
+        });
+        send(tr("Que fait cette instruction ?"));
+    });
     output_->setAccessibleName(tr("Conversation avec l'assistant"));
     output_->setReadOnly(true);
     output_->setFont(theme::monospaceFont());
@@ -92,6 +226,7 @@ AssistantTool::AssistantTool(Workspace& ws, QWidget* parent) : QWidget(parent), 
     row->addWidget(input_, 1);
     row->addLayout(buttons);
     split->addWidget(output_);
+    split->addWidget(detail_);
     split->addWidget(bottom);
     split->setStretchFactor(0, 4);
     split->setStretchFactor(1, 1);
@@ -135,6 +270,12 @@ AssistantTool::AssistantTool(Workspace& ws, QWidget* parent) : QWidget(parent), 
     connect(newBtn, &QToolButton::clicked, this, [this] {
         assistant_->clear();
         output_->clear();
+        showSessionLabel_ = true;
+        results_.clear();
+        instructions_.clear();
+        visibleResult_ = -1;
+        detail_->clear();
+        detail_->hide();
         setBusy(false);
     });
     connect(sendBtn_, &QToolButton::clicked, this, [this] { send(input_->toPlainText()); });
@@ -147,7 +288,9 @@ AssistantTool::AssistantTool(Workspace& ws, QWidget* parent) : QWidget(parent), 
         const uint64_t at = ws_.codeCursor() ? ws_.codeCursor() : ws_.defaultCodeAddress();
         send(tr("Explique ce que fait la fonction qui contient l'adresse %1 : son rôle, ses arguments, ce qu'elle renvoie.").arg(at, 0, 16));
     });
-    connect(whyBtn, &QToolButton::clicked, this, [this] { send(tr("Pourquoi le programme est-il arrêté ici ? Regarde l'état du débogueur et le code autour.")); });
+    connect(whyBtn_, &QToolButton::clicked, this, [this] { send(tr("Pourquoi le programme est-il arrêté ici ?"), true); });
+    connect(&ws_, &Workspace::debugStateChanged, this, [this] { whyBtn_->setEnabled(sendBtn_->isEnabled() && !assistant_->offline() && ws_.stopped()); });
+    whyBtn_->setEnabled(ws_.stopped());
 
     connect(assistant_, &Assistant::thinking, this, [this] { status_->setText(tr("réflexion…")); });
     connect(assistant_, &Assistant::textAdded, this, [this](const QString& chunk) {
@@ -158,20 +301,45 @@ AssistantTool::AssistantTool(Workspace& ws, QWidget* parent) : QWidget(parent), 
     });
     connect(assistant_, &Assistant::toolCalled, this, [this](const QString& name, const QString& args, const QString& result) {
         answering_ = false;
-        append(QStringLiteral("→ %1 %2  (%3)").arg(name, args == QLatin1String("{}") ? QString() : args, tr("%n ligne(s)", nullptr, int(result.count('\n')) + 1)),
-               theme::surfaces().TextDim);
+        const bool disassembly = name == QLatin1String("disassemble");
+        if (disassembly) {
+            auto it = instructionLine.globalMatch(result);
+            while (it.hasNext()) instructions_.insert(it.next().captured(1).toULongLong(nullptr, 16));
+        }
+        QString display = result;
+        if (name == QLatin1String("ghidra_program") || name == QLatin1String("elf_instruction")) {
+            const auto report = QJsonDocument::fromJson(result.toUtf8());
+            if (report.isObject()) display = QString::fromUtf8(report.toJson(QJsonDocument::Indented)).trimmed();
+        }
+        QString label = QStringLiteral("→ %1 %2  (%3)").arg(name, args == QLatin1String("{}") ? QString() : args,
+                                                           tr("%n ligne(s)", nullptr, int(display.count('\n')) + 1));
+        if (!assistant_->offline() && ws_.stopped())
+            label += tr(" — %1, thread sélectionné %2").arg(QTime::currentTime().toString("HH:mm:ss.zzz")).arg(ws_.debugger()->currentThread());
+        append(label, theme::Accent, true, QStringLiteral("result:%1").arg(results_.size()));
+        results_.append({display, disassembly, session_});
+        if ((name == QLatin1String("source_location") || name == QLatin1String("ghidra_signature") || name == QLatin1String("gdb_core_summary") ||
+             name == QLatin1String("ghidra_program")) && !result.startsWith(QLatin1String("error:")))
+            activateLink(QUrl(QStringLiteral("result:%1").arg(results_.size() - 1)));
         status_->setText(tr("outil : %1").arg(name));
     });
     // Action sur le programme (tracer) : demandée à l'utilisateur, la conversation attend la réponse.
     connect(assistant_, &Assistant::actionRequested, this, [this](const QString& description) {
         answering_ = false;
         status_->setText(tr("en attente de votre accord"));
-        const auto choice = QMessageBox::question(this, tr("Assistant"), description + QStringLiteral("\n\n") + tr("Autoriser ?"),
-                                                  QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes);
-        const bool ok = choice == QMessageBox::Yes;
-        append(ok ? tr("action autorisée") : tr("action refusée"), theme::surfaces().TextDim);
-        status_->setText(ok ? tr("le programme tourne…") : tr("réflexion…"));
-        assistant_->answerAction(ok);
+        auto* dialog = new QMessageBox(QMessageBox::Question, tr("Assistant"), description + QStringLiteral("\n\n") + tr("Autoriser ?"),
+                                       QMessageBox::Yes | QMessageBox::No, this);
+        dialog->setTextFormat(Qt::PlainText);
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        dialog->setDefaultButton(QMessageBox::Yes);
+        connect(&ws_, &Workspace::processChanged, dialog, &QDialog::reject);
+        connect(dialog, &QDialog::finished, this, [this, session = session_, confirmation = assistant_->pendingConfirmation()](int choice) {
+            if (session != session_ || confirmation != assistant_->pendingConfirmation()) return;
+            const bool ok = choice == QMessageBox::Yes;
+            append(ok ? tr("action autorisée") : tr("action refusée"), theme::surfaces().TextDim);
+            status_->setText(ok ? tr("action en cours…") : tr("réflexion…"));
+            assistant_->answerAction(ok, confirmation);
+        });
+        dialog->open();
     });
     // Premier jet remplacé : la réponse vérifiée arrive ensuite.
     connect(assistant_, &Assistant::revising, this, [this] {
@@ -196,7 +364,9 @@ AssistantTool::AssistantTool(Workspace& ws, QWidget* parent) : QWidget(parent), 
             text.replace(QChar::ParagraphSeparator, QLatin1Char('\n'));
             c.removeSelectedText();
             if (c.position() > 0) c.insertBlock(); // la sélection commençait par le retour à la ligne
+            const int start = c.position();
             insertMarkdown(c, text.trimmed());
+            linkInstructions(start);
         }
         setBusy(false);
     });
@@ -272,12 +442,69 @@ void insertMarkdown(QTextCursor& cursor, const QString& markdown)
     }
 }
 
-void AssistantTool::append(const QString& text, const QColor& color, bool newBlock)
+void AssistantTool::activateLink(const QUrl& link)
+{
+    const QString path = link.path();
+    if (link.scheme() == QLatin1String("cpu")) {
+        bool ok = false;
+        const quint64 address = path.section('/', 1).toULongLong(&ok, 16);
+        if (!ok) return;
+        if (path.section('/', 0, 0) != QString::number(session_)) {
+            status_->setText(tr("Cette adresse appartient à une session précédente."));
+            return;
+        }
+        if (ws_.isOpen()) emit ws_.codeRequested(address);
+        return;
+    }
+    bool ok = false;
+    const int row = path.toInt(&ok);
+    if (link.scheme() != QLatin1String("result") || !ok || row < 0 || row >= results_.size()) return;
+    if (row == visibleResult_) {
+        visibleResult_ = -1;
+        detail_->hide();
+        return;
+    }
+    visibleResult_ = row;
+    const auto& result = results_[row];
+    detail_->setPlainText(result.text);
+    if (result.disassembly) {
+        QTextCursor c(detail_->document());
+        auto it = instructionLine.globalMatch(result.text);
+        while (it.hasNext()) {
+            const auto m = it.next();
+            c.setPosition(m.capturedStart(1));
+            c.setPosition(m.capturedEnd(1), QTextCursor::KeepAnchor);
+            c.mergeCharFormat(linkFormat(cpuLink(result.session, m.captured(1).toULongLong(nullptr, 16))));
+        }
+    }
+    detail_->show();
+}
+
+void AssistantTool::linkInstructions(int from)
+{
+    if (instructions_.isEmpty()) return;
+    static const QRegularExpression number(QStringLiteral(R"(\b(?:0x)?([0-9a-f]{1,16})\b)"), QRegularExpression::CaseInsensitiveOption);
+    QTextCursor c(output_->document());
+    c.setPosition(from);
+    c.movePosition(QTextCursor::End, QTextCursor::KeepAnchor);
+    auto it = number.globalMatch(c.selectedText());
+    while (it.hasNext()) {
+        const auto m = it.next();
+        const quint64 address = m.captured(1).toULongLong(nullptr, 16);
+        if (!instructions_.contains(address)) continue;
+        c.setPosition(from + m.capturedStart());
+        c.setPosition(from + m.capturedEnd(), QTextCursor::KeepAnchor);
+        c.mergeCharFormat(linkFormat(cpuLink(session_, address)));
+    }
+}
+
+void AssistantTool::append(const QString& text, const QColor& color, bool newBlock, const QString& link)
 {
     auto* bar = output_->verticalScrollBar();
     const bool atEnd = bar->value() >= bar->maximum() - 4;
     QTextCharFormat f;
     f.setForeground(color);
+    if (!link.isEmpty()) f.merge(linkFormat(link));
     QTextCursor c(output_->document());
     c.movePosition(QTextCursor::End);
     if (newBlock && !output_->document()->isEmpty()) c.insertBlock();
@@ -289,18 +516,40 @@ void AssistantTool::setBusy(bool busy)
 {
     sendBtn_->setEnabled(!busy);
     stopBtn_->setEnabled(busy);
+    coreBtn_->setEnabled(!busy);
+    whyBtn_->setEnabled(!busy && !assistant_->offline() && ws_.stopped());
     answering_ = false;
     answerStart_ = -1;
     if (!busy) status_->setText(QString());
 }
 
-void AssistantTool::send(const QString& question)
+void AssistantTool::send(const QString& question, bool explainStop)
 {
-    const QString q = question.trimmed();
+    QString q = question.trimmed();
     if (q.isEmpty() || assistant_->busy()) return;
-    if (question == input_->toPlainText()) input_->clear();
+    instructions_.clear();
+    if (explainStop) {
+        if (!ws_.stopped()) return;
+        const auto stop = ws_.debugger()->lastStop();
+        if (!stop) return;
+        instructions_.insert(stop->address);
+        q += QLatin1Char('\n') + assistant_->stopSummary(*stop);
+    } else if (question == input_->toPlainText()) input_->clear();
+    if (showSessionLabel_) {
+        QString label = ws_.processLabel();
+        const auto& instruction = assistant_->elfInstruction();
+        if (!instruction.isEmpty())
+            label = tr("Sélection ELF — %1, décalage fichier %2\n%3  %4")
+                        .arg(instruction["file"].toString(), instruction["file_offset"].toString(),
+                             instruction["bytes"].toString(), instruction["instruction"].toString());
+        else if (assistant_->offline()) label = tr("Fichier core — %1").arg(QFileInfo(assistant_->coreFile()).fileName());
+        append(label, theme::surfaces().TextDim);
+        showSessionLabel_ = false;
+    }
     append(QString(), theme::Accent);
+    const int start = output_->document()->characterCount() - 1;
     append(QStringLiteral("> ") + q, theme::Accent);
+    if (explainStop) linkInstructions(start);
     setBusy(true);
     status_->setText(tr("envoi…"));
     assistant_->ask(q);

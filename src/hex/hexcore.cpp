@@ -338,7 +338,10 @@ bool EditHistory::apply(const Step& s, bool forward, std::string* error)
         ok = forward ? src_.erase(s.offset, s.before.size(), error) : src_.insert(s.offset, s.before.data(), s.before.size(), error);
         break;
     }
-    if (ok) mark(s, forward);
+    if (ok) {
+        mark(s, forward);
+        ++contentRevision_;
+    }
     return ok;
 }
 
@@ -350,6 +353,7 @@ bool EditHistory::overwrite(uint64_t offset, const std::vector<uint8_t>& bytes, 
         if (last.kind == Kind::Overwrite && last.offset == offset && last.after.size() == bytes.size()) {
             if (!src_.write(offset, bytes.data(), bytes.size(), error)) return false;
             last.after = bytes;
+            ++contentRevision_;
             if (changed) changed();
             return true;
         }

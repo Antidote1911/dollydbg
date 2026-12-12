@@ -50,6 +50,36 @@
 - Speedhack (jeux Linux 64 bits) et générateur de **trainers autonomes** Linux et Windows.
 
 **Éditeur hexadécimal**
+
+Pour étudier un fichier sans le lancer, choisis **Fichier → Explorer un ELF hors ligne…** ou lance
+`dollydbg --elf fichier`. Filtre les fonctions par nom, sélectionne-en une, puis clique sur une
+instruction pour sélectionner ses octets dans le même document hexa. L’explorateur lit les symboles
+des fichiers ELF x86 et x86-64. Pour un exécutable sans symboles, il propose le point d’entrée quand
+celui-ci correspond à des octets présents dans le fichier. Les débuts de plages de code indiqués par
+la table de déroulement GNU usuelle sont également consultables, même sans nom de fonction.
+Dans un fichier objet relogeable, chaque fonction est repérée par son décalage dans sa section,
+le numéro de cette section et son nom lorsqu’il est disponible. Deux fonctions au décalage
+`0x0` peuvent ainsi correspondre à des octets différents dans le fichier.
+Pour aller dans l’autre sens, place le curseur hexa sur un octet puis clique sur
+**Instruction au curseur hexa**. La vue sélectionne l’instruction entière, même si
+le curseur était au milieu. Si le filtre masque la fonction trouvée, l’explorateur
+efface le filtre pour la montrer. Pour un octet hors des plages de code indexées,
+il indique le décalage concerné. Après un saut dans une longue fonction, **Afficher la
+page précédente** permet de remonter dans le code en gardant les octets sélectionnés.
+
+Clique sur **Expliquer l’instruction** pour demander à l’assistant ce que fait la ligne
+sélectionnée. Il reçoit son désassemblage, ses octets et son décalage dans le fichier, y compris
+pour une modification encore en mémoire dans l’éditeur. Les questions suivantes portent sur
+cette même sélection. Si l’instruction qui suit dans le fichier peut être décodée dans la
+plage affichée, l’assistant peut aussi s’y référer pour expliquer l’usage local d’un registre.
+**Fermer la sélection ELF** revient au contexte du débogueur.
+Après une édition, **Actualiser** retrouve la fonction et sélectionne l’instruction qui
+contient l’octet précédemment choisi si cet octet existe encore dans la fonction. Si une édition
+rend l’en-tête ELF illisible, annule-la puis clique sur **Actualiser** pour retrouver la sélection. Une explication
+déjà ouverte conserve ses octets d’origine. Le panneau signale toute modification ultérieure
+du document ou sa fermeture. Clique de nouveau sur **Expliquer l’instruction** pour utiliser
+les octets actualisés.
+
 - Fichiers de toute taille et mémoire vivante du processus débogué : annuler / rétablir, modes insertion et
   remplacement, octets modifiés surlignés, signets, couleurs selon la valeur des octets.
 - Inspecteur de données : entiers de toutes tailles, flottants (16/32/64), caractères et chaînes, LEB128, dates
@@ -148,6 +178,97 @@ Une ancienne bibliothèque dans `build/plugins/` peut encore être chargée au l
 
 **Debian / Ubuntu** : paquets `build-essential cmake ninja-build git qt6-base-dev libqt6svg6-dev
 libcapstone-dev`, et `libdw-dev` en option. Le projet est testé avec Qt 6.8 et Qt 6.12.
+
+Dans le panneau Assistant, active **Relevé automatique** pour afficher le thread, l’instruction
+et la ligne source disponible à chaque arrêt, y compris après un pas à pas ou une pause.
+Le relevé se masque pendant l’exécution. Pour un point de surveillance,
+le relevé indique aussi la plage surveillée. Si tu as modifié l’instruction dans DollyDbg,
+le relevé se met à jour dès l’édition ou la restauration pendant la pause. Il décode aussi
+l’instruction d’origine si tous ses octets ont été enregistrés. Pour une sauvegarde partielle,
+il indique l’adresse et les octets dont le changement est vérifiable.
+Ce relevé fonctionne même sans modèle Ollama.
+
+Après avoir modifié manuellement l’instruction à l’arrêt, tu peux demander à l’assistant
+« Restaure l’instruction d’origine ici ». Quand la modification enregistrée couvre exactement
+une instruction complète, la confirmation affiche l’adresse, les octets actuels et ceux à
+restaurer. DollyDbg relit les octets restaurés et garde le programme en pause.
+
+Avec un modèle connecté et le programme en pause, tu peux demander « Pose un point d’arrêt sur
+`main` et garde le programme en pause ». L’assistant demande confirmation avant la création,
+puis peut relire le numéro, l’emplacement et la condition dans la liste du débogueur. Tu peux
+aussi lui demander « Quels points d’arrêt et de surveillance sont configurés ? ».
+
+Demande « Exécute une seule instruction en pas entrant et donne les adresses de départ et
+d’arrêt ». La confirmation affiche le thread et l’adresse de départ. Si tu fais avancer le
+programme pendant que cette confirmation est ouverte, DollyDbg annule la demande. L’assistant
+peut vérifier sa réponse à partir du nouvel arrêt et des registres.
+Tu peux aussi demander « Quelle instruction vient de s’exécuter et laquelle est au nouvel
+arrêt ? ». DollyDbg relève l’assembleur et les octets au départ, puis à l’adresse d’arrêt.
+Si un signal interrompt le pas, l’instruction de départ peut ne pas avoir abouti.
+Pour suivre un appel, demande « Entre dans l’appel et indique la fonction du nouvel arrêt »,
+puis « Sors de cette fonction et donne l’adresse de retour ». Le relevé inclut le nom et le
+décalage lorsque l’adresse correspond à un symbole ou se trouve dans sa plage connue.
+Si un point d’arrêt est posé à l’adresse de retour, un pas au-dessus peut atteindre les deux
+à la fois. Demande « Quel point d’arrêt ai-je atteint et combien de passages a-t-il enregistrés ? ».
+Le compteur inclut les passages pour lesquels la condition du point était fausse.
+Pour comparer les registres, demande « Fais un pas entrant et donne les registres qui ont
+changé, avec leurs valeurs avant et après ». DollyDbg compare les registres généraux et les
+drapeaux lorsque le pas se termine sur le même thread.
+Tu peux aussi cibler un drapeau précis, par exemple « Fais un pas entrant et donne les
+valeurs de CF et ZF avant et après ». L’assistant dispose des valeurs mesurées des neuf
+drapeaux affichés dans la vue des registres, y compris ceux dont la valeur reste identique.
+Si un signal interrompt le pas, tu peux demander « Quel signal a interrompu le pas et à
+quelle adresse ? ». Pour un défaut d’accès mémoire, l’assistant dispose aussi de l’adresse
+mémoire fautive lorsque le système la fournit, y compris si elle vaut zéro.
+
+Sous Linux, si le programme est terminé de l’extérieur alors qu’il est en pause,
+DollyDbg ferme la session et annule les confirmations en attente.
+Si le processus recharge son ELF ou exécute un autre programme sous le même PID,
+DollyDbg annule la confirmation en attente et retire les points d’arrêt de l’ancienne image.
+Si le même ELF est rechargé, les modifications enregistrées dans sa session restent disponibles
+pour une réapplication manuelle.
+
+Un script Lua peut lancer le programme suivant depuis `dbg.onStop` lorsqu’il reçoit
+`exited`. Le nouveau programme s’arrête à son propre point d’entrée. L’assistant
+peut alors relire son PID, son adresse d’arrêt et ses registres avec `debug_state`.
+Un rappel de condition passé à `dbg.breakpoint` appartient au point qui l’a reçu.
+Si le point est restauré lors d’un lancement suivant, le script peut lui associer
+une nouvelle fonction.
+
+Sous Linux, avec `libdw` et Ghidra (testé en version 12.2), tu peux demander à l’assistant
+« Quelle est la signature déclarée de la fonction arrêtée ? ». DollyDbg lance `analyzeHeadless`
+en arrière-plan pour lire la déclaration DWARF du cadre sélectionné par l’assistant. Il détecte
+Ghidra dans le `PATH` ou sous `/opt/ghidra`. Pour une autre installation, définis
+`GHIDRA_INSTALL_DIR` sur sa racine. `DOLLYDBG_AI_NOGHIDRA=1` désactive cet outil.
+
+Pour une vue d’ensemble, ouvre la cible dans DollyDbg et demande par exemple **« Étudie dollytest01 »**.
+Ghidra analyse le fichier du module principal et relève son format, son architecture, ses bibliothèques,
+ses imports et ses fonctions. Tu peux ensuite demander **« Et quelle taille fait `entry` ? »**,
+puis **« Et pour `main` ? »**. DollyDbg lit la taille dans l’index de la cible et signale les
+noms introuvables. Si plusieurs fonctions portent le même nom, réponds avec l’un des identifiants
+proposés, par exemple `#12`. Sur un binaire sans symboles, Ghidra peut attribuer des noms
+automatiques aux fonctions. Les listes de la vue d’ensemble sont des échantillons.
+
+Pour le défi labyrinthe, ouvre `dollytest07` et demande **« Résous dollytest07 »**. L’outil
+`maze_route` retrouve les lignes de la grille ASCII dans le module analysé et calcule un plus
+court chemin du coin supérieur gauche au coin inférieur droit. Le test
+`python3 tests/assistant/maze_solution.py /chemin/vers/dollydbg_tests_suite` contrôle la réponse
+finale avec le validateur du niveau. Ajoute `--runs 3 --output /tmp/dolly-07` pour ouvrir
+trois sessions indépendantes et garder leurs appels d’outils, réponses et verdicts dans un nouveau dossier.
+
+Pour évaluer les réponses finales aux sept niveaux sous Linux, lance
+`python3 tests/assistant/grade_answers.py /chemin/vers/dollydbg_tests_suite reponses.json`.
+Dans le fichier JSON, associe chaque niveau à sa réponse texte. Pour `dollytest03`, fournis
+un objet avec les champs texte `user` et `serial`. Omets les niveaux sans réponse.
+Le rapport indique les réponses acceptées, refusées, absentes ou impossibles à évaluer dans
+l’environnement courant. Le script compile les validateurs de la suite avec `cc` et `c++`.
+Pour tester la version Tigress du niveau 06, ajoute `--cm6 tigress` (par défaut, `plain`).
+
+Pour examiner un plantage après la fin du processus, clique sur **Ouvrir un core…** dans
+le panneau Assistant et choisis un core ELF x86 Linux non compressé. DollyDbg utilise GDB
+avec Python pour lire le signal enregistré, le PID, le TID sélectionné et le nombre de threads.
+**Fermer le core** ramène la conversation au débogueur. En Lua, utilise `ai.core(chemin)`,
+`ai.tool("gdb_core_summary")` puis `ai.core(nil)`.
 
 **Windows** (MSYS2, environnement UCRT64) :
 

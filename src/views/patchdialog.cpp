@@ -251,11 +251,24 @@ bool writeCodePatch(cm::Process& proc, PatchMap& patches, uint64_t at, const std
     return true;
 }
 
-bool restoreCodePatch(cm::Process& proc, PatchMap& patches, uint64_t address)
+bool restoreCodePatch(cm::Process& proc, PatchMap& patches, uint64_t address, QString* error)
 {
+    if (error) error->clear();
     for (auto it = patches.begin(); it != patches.end(); ++it)
-        if (address >= it->first && address < it->first + it->second.size()) {
-            proc.write(it->first, it->second);
+        if (address >= it->first && address - it->first < it->second.size()) {
+            if (!proc.write(it->first, it->second)) {
+                if (error) {
+                    *error = QObject::tr("Impossible de restaurer les octets à 0x%1.").arg(it->first, 0, 16);
+                    const QString detail = proc.isOpen() ? QString::fromStdString(proc.lastError()) : QObject::tr("Aucun processus ouvert.");
+                    if (!detail.isEmpty()) *error += QLatin1Char('\n') + detail;
+                }
+                return false;
+            }
+            std::vector<uint8_t> verified(it->second.size());
+            if (!proc.readExact(it->first, verified.data(), verified.size()) || verified != it->second) {
+                if (error) *error = QObject::tr("Impossible de vérifier les octets restaurés à 0x%1.").arg(it->first, 0, 16);
+                return false;
+            }
             patches.erase(it);
             return true;
         }

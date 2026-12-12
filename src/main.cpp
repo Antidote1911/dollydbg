@@ -25,7 +25,7 @@
 #include <memory>
 
 #ifdef DOLLYDBG_UI_TESTS
-int runUiAppearanceTest(QApplication& app);
+int runUiAppearanceTest(QApplication& app, const QString& elfPath);
 #endif
 
 namespace {
@@ -171,6 +171,8 @@ int main(int argc, char** argv)
     cli.addOption(langOpt);
     QCommandLineOption hexOpt(QStringLiteral("hex"), QString::fromUtf8(cm::T("Ouvre <fichier> dans l'éditeur hexa (option répétable).")), QStringLiteral("fichier"));
     cli.addOption(hexOpt);
+    QCommandLineOption elfOpt(QStringLiteral("elf"), QString::fromUtf8(cm::T("Explore un ELF hors ligne.")), QStringLiteral("fichier"));
+    cli.addOption(elfOpt);
     cli.addPositionalArgument(QStringLiteral("fichiers"), QString::fromUtf8(cm::T("Fichiers à ouvrir dans l'éditeur hexa.")));
     QCommandLineOption noPlugins(QStringLiteral("no-plugins"), QString::fromUtf8(cm::T("Ne charge aucun greffon.")));
     cli.addOption(noPlugins);
@@ -185,7 +187,7 @@ int main(int argc, char** argv)
     plugins::setEnabled(!cli.isSet(noPlugins));
     accessibility::install(app);
 #ifdef DOLLYDBG_UI_TESTS
-    if (cli.isSet(selfTest)) return runUiAppearanceTest(app);
+    if (cli.isSet(selfTest)) return runUiAppearanceTest(app, cli.value(elfOpt));
 #endif
     theme::apply(app);
     LuaEngine::setConsoleEcho(headless);
@@ -206,6 +208,7 @@ int main(int argc, char** argv)
         w.runStartupScripts(cli.values(scriptOpt));
         // Fichiers à éditer : la page Hexa s'ouvre sur le dernier.
         for (const QString& f : cli.values(hexOpt) + cli.positionalArguments()) w.openHexFile(f);
+        for (const QString& f : cli.values(elfOpt)) w.openHexFile(f, true);
     });
     return app.exec();
 }

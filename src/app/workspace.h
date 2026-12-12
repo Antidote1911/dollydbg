@@ -51,6 +51,7 @@ public:
     bool isOpen() const;
     bool attached() const;
     bool stopped() const;
+    bool refreshProgramIdentity(); // un exec peut garder le PID et le chemin
     QString processLabel() const;
     // Symboles et lignes relus (dossiers de symboles changés, PDB ajouté) ; les vues se redessinent.
     void reloadSymbols();
@@ -191,7 +192,9 @@ signals:
 
 private:
     void announceSyscallCatches(); // rappel au journal des appels système surveillés
-    void onEvent(const cm::StopEvent& e);
+    uint64_t currentDebugSession() const;
+    void onEvent(cm::StopEvent e, uint64_t session);
+    void programReplaced();
     void loadSession();
     void snapshotModules();
     void snapshotBreakpoints();
@@ -220,6 +223,7 @@ private:
     std::unique_ptr<cm::SymbolTable> symbols_;
     std::unique_ptr<cm::SourceLines> sources_;
     std::unique_ptr<cm::DebugSession> debugger_;
+    uint64_t closedDebugSession_ = 0;
     std::vector<cm::SyscallCatch> syscallCatches_;
     CheatTableModel* table_;
     uint32_t launchedPid_ = 0;

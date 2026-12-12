@@ -7,7 +7,12 @@
 #include "process.hpp"
 #include "types.hpp"
 
+#include <algorithm>
 #include <cctype>
+#include <filesystem>
+#include <fstream>
+#include <limits>
+#include <vector>
 
 namespace cm {
 
@@ -32,9 +37,92 @@ void setNameResolver(NameResolver r)
 
 namespace {
 
+// Adresse contenue dans un nom automatique de Ghidra (en minuscules) : dat_140255dc4, thunk_fun_00401000,
+// s_hello_140012340… Ghidra écrit au moins 8 chiffres. « sub_ » reste le préfixe des fonctions de DollyDbg.
+std::optional<uint64_t> ghidraAddress(const std::string& low)
+{
+    static constexpr std::string_view prefixes[] = {"dat_", "_dat_", "fun_", "thunk_fun_", "lab_", "ptr_", "unk_", "s_", "u_"};
+    if (std::none_of(std::begin(prefixes), std::end(prefixes), [&](std::string_view p) { return low.starts_with(p); })) return std::nullopt;
+    const std::string digits = low.substr(low.rfind('_') + 1);
+    if (digits.size() < 8 || digits.size() > 16 || digits.find_first_not_of("0123456789abcdef") != std::string::npos) return std::nullopt;
+    const auto v = parseInt(digits, true);
+    return v ? std::optional<uint64_t>(static_cast<uint64_t>(*v)) : std::nullopt;
+}
+
+struct LinkedImage {
+    uint64_t base = 0, size = 0;
+};
+
+// Base et taille de l'image telles que Ghidra les choisit, lues dans le fichier : en mémoire, le chargeur
+// Windows remplace ImageBase par l'adresse réelle.
+std::optional<LinkedImage> readLinkedImage(const std::string& path)
+{
+    std::ifstream f(std::filesystem::path(std::u8string(path.begin(), path.end())), std::ios::binary);
+    auto read = [&f](uint64_t at, size_t size) -> std::optional<std::vector<uint8_t>> {
+        std::vector<uint8_t> b(size);
+        f.clear();
+        if (!f.seekg(static_cast<std::streamoff>(at)) || !f.read(reinterpret_cast<char*>(b.data()), static_cast<std::streamsize>(size)))
+            return std::nullopt;
+        return b;
+    };
+    auto num = [](const std::vector<uint8_t>& b, size_t at, size_t size) {
+        uint64_t v = 0;
+        for (size_t i = 0; i < size; ++i) v |= static_cast<uint64_t>(b[at + i]) << (8 * i);
+        return v;
+    };
+    const auto head = read(0, 64);
+    if (!head) return std::nullopt;
+    if ((*head)[0] == 'M' && (*head)[1] == 'Z') {
+        const auto nt = read(num(*head, 0x3C, 4), 24 + 60);
+        if (!nt || num(*nt, 0, 4) != 0x4550) return std::nullopt;
+        const uint64_t magic = num(*nt, 24, 2);
+        if (magic != 0x10B && magic != 0x20B) return std::nullopt;
+        return LinkedImage{magic == 0x20B ? num(*nt, 24 + 24, 8) : num(*nt, 24 + 28, 4), num(*nt, 24 + 56, 4)};
+    }
+    if (num(*head, 0, 4) != 0x464C457F || (*head)[5] != 1) return std::nullopt;
+    const bool wide = (*head)[4] == 2;
+    const uint64_t phoff = wide ? num(*head, 32, 8) : num(*head, 28, 4);
+    const size_t entry = num(*head, wide ? 54 : 42, 2), count = num(*head, wide ? 56 : 44, 2);
+    if (entry < (wide ? 56u : 32u)) return std::nullopt;
+    const auto ph = read(phoff, entry * count);
+    if (!ph) return std::nullopt;
+    uint64_t low = std::numeric_limits<uint64_t>::max(), high = 0;
+    for (size_t p = 0; p < ph->size(); p += entry) {
+        if (num(*ph, p, 4) != 1) continue; // PT_LOAD
+        const uint64_t address = wide ? num(*ph, p + 16, 8) : num(*ph, p + 8, 4);
+        low = std::min<uint64_t>(low, address & ~0xFFFull);
+        high = std::max(high, address + (wide ? num(*ph, p + 40, 8) : num(*ph, p + 20, 4)));
+    }
+    if (high <= low) return std::nullopt;
+    // Image liée à 0 (PIE, bibliothèque) : Ghidra la place à 0x100000, ou 0x10000 en 32 bits.
+    return LinkedImage{low ? low : wide ? 0x100000ull : 0x10000ull, high - low};
+}
+
+// Une table de triche réévalue ses adresses en continu : le fichier n'est relu que s'il a changé.
+std::optional<LinkedImage> linkedImage(const std::string& path)
+{
+    struct Entry {
+        std::filesystem::file_time_type time;
+        std::optional<LinkedImage> image;
+    };
+    static std::mutex mtx;
+    static std::unordered_map<std::string, Entry> cache;
+    if (path.empty()) return std::nullopt;
+    std::error_code ec;
+    const auto time = std::filesystem::last_write_time(std::filesystem::path(std::u8string(path.begin(), path.end())), ec);
+    if (ec) return std::nullopt;
+    std::lock_guard lock(mtx);
+    auto it = cache.find(path);
+    if (it == cache.end() || it->second.time != time) it = cache.insert_or_assign(path, Entry{time, readLinkedImage(path)}).first;
+    return it->second.image;
+}
+
 class Parser {
 public:
-    Parser(const Process* p, std::string_view s, const SymbolMap* extra) : proc(p), src(s), extra(extra) {}
+    Parser(const Process* p, std::string_view s, const SymbolMap* extra, std::optional<uint64_t> near = {})
+        : proc(p), src(s), extra(extra), near(near)
+    {
+    }
 
     std::optional<uint64_t> parse()
     {
@@ -52,6 +140,7 @@ private:
     const Process* proc;
     std::string_view src;
     const SymbolMap* extra;
+    std::optional<uint64_t> near; // position affichée : son module passe avant le module principal
     size_t pos = 0;
 
     void fail(const std::string& e)
@@ -106,6 +195,17 @@ private:
         return acc;
     }
 
+    std::optional<uint64_t> rebase(uint64_t address) const
+    {
+        if (!proc) return std::nullopt;
+        for (const auto& m : {near ? proc->moduleAt(*near) : std::nullopt, proc->mainModule()}) {
+            if (!m) continue;
+            const auto image = linkedImage(m->path);
+            if (image && address >= image->base && address - image->base < image->size) return m->base + (address - image->base);
+        }
+        return std::nullopt;
+    }
+
     std::optional<uint64_t> lookup(const std::string& name)
     {
         std::string low = toLower(name);
@@ -119,6 +219,8 @@ private:
         }
         if (auto r = resolver())
             if (auto v = (*r)(name)) return v;
+        if (auto g = ghidraAddress(low))
+            if (auto v = rebase(*g)) return v;
         // Fonction sans symbole nommée par l'analyse : sub_<adresse en hexadécimal> (« sub_55C4341E47D0+190 »).
         if (low.size() > 4 && low.rfind("sub_", 0) == 0 && low.find_first_not_of("0123456789abcdef", 4) == std::string::npos)
             if (auto v = parseInt(low.substr(4), true)) return static_cast<uint64_t>(*v);
@@ -219,6 +321,7 @@ private:
         // Symbole / module d'abord (un module peut s'appeler "abc"), puis hexadécimal.
         if (auto v = lookup(tok)) return v;
         if (auto v = parseInt(tok, true)) return static_cast<uint64_t>(*v);
+        if (ghidraAddress(toLower(tok))) fail(T("adresse Ghidra hors du module courant et du programme : ") + tok);
         fail(T("symbole inconnu : ") + tok);
         return std::nullopt;
     }
@@ -233,6 +336,25 @@ std::optional<uint64_t> evaluateAddress(const Process* proc, std::string_view ex
     auto v = p.parse();
     if (!v && error) *error = p.error.empty() ? "expression invalide" : p.error;
     return v;
+}
+
+std::optional<uint64_t> evaluateAddressNear(const Process& proc, std::string_view expr, uint64_t near, std::string* error)
+{
+    while (!expr.empty() && std::isspace(static_cast<unsigned char>(expr.front()))) expr.remove_prefix(1);
+    auto evaluate = [&](std::string_view text) {
+        Parser p(&proc, text, nullptr, near);
+        auto v = p.parse();
+        if (!v && error) *error = p.error.empty() ? "expression invalide" : p.error;
+        return v;
+    };
+    if (expr.empty() || expr.front() != '+') return evaluate(expr);
+    auto mod = proc.moduleAt(near);
+    if (!mod) mod = proc.mainModule();
+    if (!mod) {
+        if (error) *error = T("module courant introuvable : écrivez module+décalage");
+        return std::nullopt;
+    }
+    return evaluate(hexAddress(mod->base) + std::string(expr));
 }
 
 } // namespace cm

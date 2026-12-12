@@ -59,11 +59,9 @@ QString hex(uint64_t v, int width) { return QStringLiteral("%1").arg(v, width, 1
 
 QString flagsText(uint64_t f)
 {
-    static const std::pair<int, const char*> bits[] = {{0, "CF"}, {2, "PF"}, {4, "AF"}, {6, "ZF"}, {7, "SF"},
-                                                        {8, "TF"}, {9, "IF"}, {10, "DF"}, {11, "OF"}};
     QStringList on;
-    for (auto& [b, n] : bits)
-        if (f & (1ull << b)) on << QString::fromLatin1(n);
+    for (const auto& flag : x86FlagBits)
+        if (f & (1ull << flag.bit)) on << QString::fromLatin1(flag.name);
     return on.join(' ');
 }
 

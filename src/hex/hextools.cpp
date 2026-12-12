@@ -118,10 +118,24 @@ public:
             goto_ = new QLineEdit;
             goto_->setAccessibleName(doc->isMemory() ? tr("Adresse") : tr("Décalage"));
             goto_->setClearButtonEnabled(true);
-            goto_->setPlaceholderText(doc->isMemory() ? tr("Aller à : adresse, module+décalage, [rsp+8]… (Ctrl+G)")
+            goto_->setPlaceholderText(doc->isMemory() ? tr("Aller à : adresse, +décalage, module+décalage, [rsp+8]… (Ctrl+G)")
                                                       : tr("Aller à : décalage hexa, #décimal, +/-relatif, fin (Ctrl+G)"));
             bar->addWidget(goto_, 1);
             if (!doc->isMemory()) {
+                auto* explore = new QPushButton(tr("Explorer ELF"));
+                explore->setObjectName("openElfExplorer");
+                explore->setCheckable(true);
+                bar->addWidget(explore);
+                connect(HexHub::of(ws), &HexHub::exploreElfRequested, explore, [doc, explore](HexDocument* requested) {
+                    if (requested == doc) explore->setChecked(true);
+                });
+                connect(explore, &QPushButton::toggled, this, [this, lay](bool visible) {
+                    if (!explorer_ && visible) {
+                        explorer_ = createElfExplorer(editor_, HexHub::of(ws_));
+                        lay->insertWidget(1, explorer_, 1);
+                    }
+                    if (explorer_) explorer_->setVisible(visible);
+                });
                 auto* symbols = new QPushButton(tr("Symboles ELF…"));
                 bar->addWidget(symbols);
                 connect(symbols, &QPushButton::clicked, this, &EditorPane::chooseFileSymbol);
@@ -260,7 +274,7 @@ private:
         if (t.isEmpty()) return;
         if (doc_->isMemory()) {
             std::string err;
-            auto a = cm::evaluateAddress(&ws_.process(), t.toStdString(), &err);
+            auto a = cm::evaluateAddressNear(ws_.process(), t.toStdString(), editor_->cursor(), &err);
             if (!a) return QMessageBox::warning(this, tr("Aller à"), QString::fromStdString(err)), void();
             editor_->gotoOffset(*a);
         } else {
@@ -314,6 +328,7 @@ private:
     Workspace& ws_;
     HexDocument* doc_;
     HexEditor* editor_;
+    QWidget* explorer_ = nullptr;
     QLineEdit* goto_ = nullptr;
     QLabel* status_;
     QTimer* messageTimer_;

@@ -12,6 +12,7 @@
 namespace cm {
 
 #ifndef _WIN32
+std::optional<bool> linuxElfIs64(uint32_t pid);
 // Outils ptrace partagés avec le débogueur (Linux).
 namespace ptraceutil {
 // Adresse d'une instruction « syscall » (0F 05) exécutable dans le processus (0 : aucune).
@@ -52,6 +53,7 @@ struct Process::Impl {
     void* handle = nullptr;
 #else
     int memfd = -1;
+    int identityFd = -1; // conserve l'espace d'adressage ouvert, même si les lectures rouvrent memfd
 #endif
 };
 

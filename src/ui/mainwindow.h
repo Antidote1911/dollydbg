@@ -36,7 +36,7 @@ public:
     void setHeadless(bool on);
     bool openTable(const QString& path);
     // Ouvre un fichier dans l'éditeur hexa (--hex).
-    void openHexFile(const QString& path);
+    void openHexFile(const QString& path, bool exploreElf = false);
     // Scripts Lua de démarrage : ceux du dossier autorun, puis 'files' (--script).
     void runStartupScripts(const QStringList& files);
 

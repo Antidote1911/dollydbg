@@ -1,23 +1,30 @@
 // Assistant : dialogue avec un modèle de langage local (serveur Ollama, http://localhost:11434 par défaut).
 // Rien ne sort de la machine. Le modèle ne devine pas : il interroge DollyDbg par des outils en lecture seule
 // (désassembler, lister les fonctions et les chaînes, références, mémoire, état du débogueur), plus des
-// annotations (étiquettes, commentaires) et trois actions qui font avancer le programme après accord de
-// l'utilisateur (record_trace, run_to, step).
+// annotations et des actions de débogage confirmées depuis le panneau.
 #pragma once
 
+#include "programstudy.h"
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QLocale>
 #include <QObject>
 #include <QStringList>
+#include <QTimer>
+#include <optional>
 
 class QNetworkAccessManager;
 class QNetworkReply;
+class QProcess;
 class Workspace;
+namespace cm { struct StopEvent; }
 
 class Assistant : public QObject {
     Q_OBJECT
 public:
     explicit Assistant(Workspace& ws, QObject* parent = nullptr);
+
+    ~Assistant() override;
 
     // Réglages (préférences) : adresse du serveur et modèle.
     static QString serverUrl();
@@ -33,13 +40,22 @@ public:
     void listModels();
     // Pose une question ; la réponse arrive par morceaux (textAdded), puis finished() ou failed().
     void ask(const QString& question);
+    QString selectCore(const QString& path);
+    QString selectElfInstruction(const QJsonObject& instruction);
+    void markElfSourceChanged();
+    const QJsonObject& elfInstruction() const { return elfInstruction_; }
+    bool offline() const { return !coreFile_.isEmpty() || !elfInstruction_.isEmpty(); }
+    const QString& coreFile() const { return coreFile_; }
+    QString stopSummary(const cm::StopEvent& stop) const;
     void stop();
     void clear(); // nouvelle conversation
     bool busy() const { return reply_ != nullptr || !pendingCalls_.isEmpty() || awaiting_ != Awaiting::None; }
     // Outils qui agissent sur le programme (record_trace, run_to, step : le font avancer) : demandés par actionRequested,
     // exécutés après answerAction(true). Sans personne pour répondre (aucun panneau), refusés, sauf si
-    // setActionsAllowed(true) (scripts, banc d'essai).
-    void answerAction(bool allowed);
+    // setActionsAllowed(true) (scripts, banc d'essai). Une restauration demande toujours une confirmation.
+    void answerAction(bool allowed) { answerAction(allowed, pendingConfirmation()); }
+    void answerAction(bool allowed, quint64 confirmation);
+    quint64 pendingConfirmation() const { return awaiting_ == Awaiting::Confirmation ? confirmation_ : 0; }
     void setActionsAllowed(bool allowed) { actionsAllowed_ = allowed; }
 
     // Outils offerts au modèle (schémas au format « function calling ») et leur exécution : le résultat est
@@ -48,6 +64,8 @@ public:
     QString callTool(const QString& name, const QJsonObject& args) const;
 
 signals:
+    void inspectionChanged();
+    void elfSourceChanged();
     void modelsListed(const QStringList& names);
     void textAdded(const QString& chunk);
     void thinking(); // le modèle réfléchit (rien à afficher encore)
@@ -66,23 +84,46 @@ private:
     void onDone();
     QString context() const;
     void runPendingCalls();          // appels d'outils de la réponse, un à un ; puis envoi des résultats
+    template<class Lookup>
+    void startLookup(const QString& name, const QJsonObject& args, const Lookup& lookup);
+    mutable ProgramStudyCache programStudy_;
+    bool mazeQuestion_ = false;
+    QString studyReplyInstruction_; // consigne de réponse pour la commande « étudie <cible> »
+    QLocale::Language studySizeLanguage_ = QLocale::AnyLanguage;
+    QTimer studyDispatch_; // diffère aussi les réponses en cache, comme les autres appels ai.ask
+    QString coreFile_;
+    QJsonObject elfInstruction_;
+    QProcess* frameProcess_ = nullptr;
     void toolDone(const QString& name, const QJsonObject& args, const QString& result);
     static bool isAction(const QString& name); // record_trace, run_to, step : font avancer le programme
     void startAction();              // vérification, puis confirmation
+    bool finishIfBreakpointExists(quint64 address, const QString& condition);
     void executeAction();
     void finishAction(const QString& result);
+    void cancelPendingActions(const QString& message);
     enum class Awaiting { None, Confirmation, Run };
     QString actionName_;
+    quint64 actionStopSequence_ = 0;
+    quint32 actionThread_ = 0;
+    std::optional<quint64> actionPc_;
+    QJsonObject restorePreview_; // octets présentés lors de la confirmation
     Awaiting awaiting_ = Awaiting::None;
+    quint64 confirmation_ = 0;
     QJsonArray pendingCalls_;        // appels restant à exécuter pour la réponse en cours
     QJsonObject actionArgs_;         // arguments de l'action en attente
     QMetaObject::Connection traceConn_;
+    QTimer* actionTimeout_;
     bool actionsAllowed_ = false;
+    bool breakpointConfigured_ = false;
+    QJsonObject stepObservation_;
+    bool instructionRestored_ = false;
 
     Workspace& ws_;
     QNetworkAccessManager* net_;
     QNetworkReply* reply_ = nullptr;
     QJsonArray messages_;   // conversation, sans le message système (refait à chaque envoi)
+    qsizetype questionMessage_ = 0;
+    QString currentQuestion_; // demande à laquelle se rapporte l'observation du pas
     QByteArray pending_;    // ligne JSON incomplète
     QString answer_;        // réponse en cours
     qsizetype shown_ = 0;   // caractères de la réponse déjà transmis (textAdded)

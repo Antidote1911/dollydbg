@@ -49,6 +49,31 @@
 - Speedhack (64-bit Linux games) and **standalone trainer** generator for Linux and Windows.
 
 **Hex editor**
+
+Choose **File → Explore an ELF offline…** or run `dollydbg --elf file` to inspect a file without
+starting it. Filter functions by name, select one, then click an instruction to select its bytes
+in the same hex document. The explorer reads symbols from x86 and x86-64 ELF files. For a stripped
+executable, you can start at its entry point when the file contains the corresponding bytes.
+Code ranges recorded in the common GNU unwind table encoding are also available without function names.
+For a relocatable object, each function shows its offset within its section, the section number
+and its name when available. Two functions at offset `0x0` can select different bytes in the file.
+To go the other way, place the hex cursor on a byte and click **Instruction at hex cursor**.
+The explorer selects the entire instruction containing that byte and clears the filter
+if it hides the matching function. For a byte outside the indexed code ranges, the
+explorer reports the file offset. After jumping into a long function, **Load previous
+page** shows earlier instructions and keeps the selected bytes highlighted.
+
+Click **Explain instruction** to ask the assistant about the selected row. It receives the
+disassembly, bytes and file offset from the editor, including unsaved edits. Follow-up questions
+use the same captured selection. If the next instruction in file order can be decoded within
+the code range, the assistant can use it to explain how a register is used locally.
+**Close ELF selection** returns to the debugger context.
+After an edit, **Refresh** finds the same function and selects the instruction containing
+the previously selected byte when it still falls within the function. If an edit makes the ELF
+header unreadable, undo it and click **Refresh** to return to the selection. An open explanation
+keeps its captured bytes. The panel flags subsequent edits or closure of the document.
+Click **Explain instruction** again to use the updated bytes.
+
 - Files of any size and the live memory of the debugged process, with undo/redo, insert and overwrite modes,
   modified bytes highlighted, bookmarks and byte colors by value.
 - Data inspector: integers of every width, floats (16/32/64), characters and strings, LEB128, dates (time_t,
@@ -144,6 +169,89 @@ An older library in `build/plugins/` can still load at startup. By default, `./b
 
 **Debian / Ubuntu**: packages `build-essential cmake ninja-build git qt6-base-dev libqt6svg6-dev
 libcapstone-dev`, plus `libdw-dev` (optional). The project is tested with Qt 6.8 and Qt 6.12.
+
+In the Assistant panel, turn on **Automatic stop report** to see the thread, instruction and
+available source line at each stop, including after a single step or a pause. The report
+is hidden while the program runs. A watchpoint also shows the watched range.
+If you edit or restore the instruction while paused, the report updates immediately. It also
+decodes the original instruction when its bytes are fully recorded. For a partial record it
+shows the address and the bytes known to have changed. This works without an Ollama model.
+
+After manually editing the stopped instruction, ask the assistant “Restore the original
+instruction here.” When the recorded edit covers exactly one complete instruction, the
+confirmation shows the address, current bytes and original bytes. DollyDbg reads back
+the restored bytes and keeps the program paused.
+
+With a model connected and the program paused, ask “Set a breakpoint on `main` and leave the
+program paused.” The assistant asks for confirmation before creating the breakpoint and can
+read back its ID, location and condition. You can also ask “Which breakpoints and watchpoints
+are configured?”
+
+Ask “Step into one instruction and give me the starting and stopping addresses.” The
+confirmation shows the thread and starting address. If you advance the program while the
+confirmation is open, DollyDbg cancels the request. The assistant can verify its answer
+using the new stop and the registers.
+You can also ask “Which instruction just executed, and which one is at the new stop?”
+DollyDbg reads the assembly and bytes at the starting address before the step and at the
+stopping address afterwards. If a signal interrupts the step, the starting instruction
+may not have completed.
+To follow a call, ask “Step into the call and name the function at the new stop,” then
+“Step out of this function and give the return address.” The observation includes a symbol
+name and offset when the address matches the symbol or falls within its known range.
+If you set a breakpoint at the return address, stepping over the call can reach both targets
+at once. Ask “Which breakpoint did I hit and what is its hit count?” The count includes
+encounters where the breakpoint condition was false.
+Ask “Step into one instruction and give the old and new values of each changed register.”
+DollyDbg compares general registers and flags when the step completes on the same thread.
+You can ask for specific flags, for example “Step into one instruction and give CF and ZF
+before and after.” The assistant receives the measured values for all nine flags shown
+in the register view, including flags whose values stayed the same.
+If a signal interrupts the step, ask “Which signal interrupted the step and at which
+instruction address?” For a memory access fault, the assistant also receives the faulting
+memory address when the system supplies one, including address zero.
+
+On Linux, if a paused process is killed externally, DollyDbg closes the session and cancels
+pending confirmations. If the process reloads its ELF or runs another program under the same PID, DollyDbg
+cancels the pending confirmation and discards breakpoints from the previous image. When the
+same ELF reloads, edits saved in its session remain available to reapply manually.
+
+A Lua script can launch the next program from `dbg.onStop` when it receives
+`exited`. The new program stops at its own entry point. The assistant can then
+read its PID, stop address and registers with `debug_state`.
+A condition callback passed to `dbg.breakpoint` belongs to that breakpoint.
+When a later session restores the breakpoint, the script can assign it a new callback.
+
+On Linux with `libdw` and Ghidra (tested with 12.2), ask the assistant “What is the declared
+signature of the stopped function?” DollyDbg runs `analyzeHeadless` in the background to read
+the DWARF declaration for the requested frame. It finds Ghidra on `PATH` or under `/opt/ghidra`.
+For another installation, set `GHIDRA_INSTALL_DIR` to its root. Set `DOLLYDBG_AI_NOGHIDRA=1`
+to disable this tool.
+
+For an overview, open the target in DollyDbg and ask **“Study dollytest01”**, substituting your
+program’s name. Ghidra analyzes the main module file and reports its format, architecture, libraries,
+imports and functions. You can then ask **“How big is `entry`?”** and **“What about `main`?”**.
+DollyDbg reads the size from the target’s index and reports missing names. If several functions
+share a name, reply with one of the suggested IDs, such as `#12`. Stripped binaries can have automatically named functions.
+The lists in the overview are samples.
+
+For the maze challenge, open `dollytest07` and ask **“Solve dollytest07”**. The `maze_route`
+tool identifies the ASCII grid in the analyzed module and computes a shortest path from its
+top left to its bottom right corner. Run `python3 tests/assistant/maze_solution.py /path/to/dollydbg_tests_suite`
+to check the final answer against the level’s own validator. Add `--runs 3 --output /tmp/dolly-07`
+to start three independent sessions and save their tool calls, answers and verdicts in a new directory.
+
+To grade final answers for all seven levels on Linux, run
+`python3 tests/assistant/grade_answers.py /path/to/dollydbg_tests_suite answers.json`.
+Map each level name to its answer string in the JSON file. For `dollytest03`, supply an
+object with the string fields `user` and `serial`. Omit levels with no answer.
+The report lists accepted, rejected and missing answers and flags levels the environment
+could not evaluate. The script builds the suite validators with `cc` and `c++`.
+Pass `--cm6 tigress` to test the Tigress version of level 06 (default `plain`).
+
+To examine a crash after the process has exited, click **Open core…** in the Assistant panel
+and select an uncompressed x86 Linux ELF core. DollyDbg uses GDB with Python to read the
+recorded signal, PID, selected Linux TID and thread count. **Close core** returns the assistant
+to the debugger. In Lua, use `ai.core(path)`, `ai.tool("gdb_core_summary")` and `ai.core(nil)`.
 
 **Windows** (MSYS2, UCRT64 environment):
 

@@ -23,7 +23,7 @@ struct SymbolHit {
     std::string shortName; // nom court : Game::update
     uint64_t start = 0;    // adresse du début de la fonction
     uint64_t offset = 0;   // décalage de l'adresse demandée dans la fonction
-    uint64_t size = 0;     // taille du symbole (0 : inconnue ; renseignée pour les variables)
+    uint64_t size = 0;     // taille du symbole si elle est connue
 };
 
 // Fonction nommée d'un module (symbole), pour les listes.
@@ -39,6 +39,23 @@ struct FileSymbol {
 };
 using ReadFileBytes = std::function<bool(uint64_t, void*, size_t)>;
 std::vector<FileSymbol> elfFileSymbols(uint64_t fileSize, const ReadFileBytes& read);
+
+struct ElfCodeRange {
+    enum class Origin { Symbol, Entry, Unwind };
+    std::string name;
+    uint64_t address, offset, length;
+    bool knownSize; // sinon, borne de lecture jusqu'au symbole suivant ou à la fin de la zone
+    Origin origin = Origin::Symbol;
+    uint32_t sectionIndex = 0;
+};
+struct ElfCodeIndex {
+    enum class Architecture { Invalid, Unsupported, X86, X64 };
+    Architecture architecture = Architecture::Invalid;
+    bool sectionRelative = false; // ET_REL : les valeurs de symboles sont relatives à leur section
+    std::vector<ElfCodeRange> functions;
+    std::vector<std::string> sectionNames; // noms des sections exécutables des objets relogeables
+};
+ElfCodeIndex elfCodeIndex(uint64_t fileSize, const ReadFileBytes& read);
 
 class SymbolTable {
 public:

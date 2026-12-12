@@ -87,12 +87,86 @@ static void testElfFileSymbols()
     auto symbols = cm::elfFileSymbols(src->size(), [&](uint64_t off, void* dst, size_t n) { return src->readExact(off, dst, n); });
     CHECK(symbols.size() == 1 && symbols[0].name == "data" && symbols[0].offset == 0x207 && symbols[0].size == 5);
 }
+
+static void testOfflineCode()
+{
+    // Sans table de sections : le point d'entrée doit être dans la partie du PT_LOAD présente sur disque.
+    std::vector<uint8_t> file(0x128);
+    Elf32_Ehdr eh{};
+    std::memcpy(eh.e_ident, ELFMAG, SELFMAG);
+    eh.e_ident[EI_CLASS] = ELFCLASS32;
+    eh.e_ident[EI_DATA] = ELFDATA2LSB;
+    eh.e_machine = EM_386;
+    eh.e_type = ET_EXEC;
+    eh.e_entry = 0x8048103;
+    eh.e_phoff = sizeof(eh);
+    eh.e_phnum = 1;
+    eh.e_phentsize = sizeof(Elf32_Phdr);
+    Elf32_Phdr segment{};
+    segment.p_type = PT_LOAD;
+    segment.p_vaddr = 0x8048100;
+    segment.p_offset = 0x100;
+    segment.p_filesz = 8;
+    segment.p_memsz = 64;
+    segment.p_flags = PF_R | PF_X;
+    auto index = [&] {
+        std::memcpy(file.data(), &eh, sizeof(eh));
+        std::memcpy(file.data() + sizeof(eh), &segment, sizeof(segment));
+        return cm::elfCodeIndex(file.size(), [&](uint64_t off, void* dest, size_t n) {
+            if (off > file.size() || n > file.size() - off) return false;
+            std::memcpy(dest, file.data() + off, n);
+            return true;
+        });
+    };
+    auto result = index();
+    CHECK(result.architecture == cm::ElfCodeIndex::Architecture::X86 && result.functions.size() == 1);
+    if (!result.functions.empty()) {
+        const auto& entry = result.functions.front();
+        CHECK(entry.address == eh.e_entry && entry.offset == 0x103 && entry.length == 5 && !entry.knownSize);
+    }
+    eh.e_entry += 5;
+    CHECK(index().functions.empty());
+    eh.e_entry -= 5;
+    segment.p_filesz = file.size() - segment.p_offset + 1;
+    CHECK(index().functions.empty());
+    segment.p_filesz = 8;
+    segment.p_flags = PF_R;
+    CHECK(index().functions.empty());
+    eh.e_machine = EM_ARM;
+    CHECK(index().architecture == cm::ElfCodeIndex::Architecture::Unsupported);
+    eh.e_machine = EM_386;
+    segment.p_flags |= PF_X;
+    eh.e_phnum = 2;
+    Elf32_Phdr unwind{};
+    unwind.p_type = PT_GNU_EH_FRAME;
+    unwind.p_offset = 0x110;
+    unwind.p_filesz = 20;
+    unwind.p_vaddr = 0x8048300;
+    std::memcpy(file.data() + eh.e_phoff + sizeof(segment), &unwind, sizeof(unwind));
+    const uint8_t header[]{1, 0x1b, 3, 0x3b, 0, 0, 0, 0, 1, 0, 0, 0};
+    std::memcpy(file.data() + unwind.p_offset, header, sizeof(header));
+    const int32_t delta = -0x1fa; // début de plage 0x8048106 (fichier 0x106)
+    std::memcpy(file.data() + unwind.p_offset + sizeof(header), &delta, sizeof(delta));
+    result = index();
+    CHECK(result.functions.size() == 2);
+    if (result.functions.size() == 2) {
+        CHECK(result.functions[0].length == 3 && result.functions[0].offset == 0x103);
+        const auto& range = result.functions[1];
+        CHECK(range.origin == cm::ElfCodeRange::Origin::Unwind && range.offset == 0x106 && range.address == 0x8048106 && !range.knownSize);
+    }
+    file[unwind.p_offset + 8] = 2;  // table tronquée
+    CHECK(index().functions.size() == 1);
+    file[unwind.p_offset + 8] = 1;
+    file[unwind.p_offset + 3] = 0xff; // aucune table
+    CHECK(index().functions.size() == 1);
+}
 #endif
 
 int main()
 {
 #ifdef __linux__
     testElfFileSymbols();
+    testOfflineCode();
 #endif
     std::printf("== gros fichier paginé\n");
     {
