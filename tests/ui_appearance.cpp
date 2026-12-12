@@ -1610,7 +1610,9 @@ static bool testDialogNames(MainWindow& window)
         }
         QElapsedTimer t;
         t.start();
-        while (!ws->stopped() && t.elapsed() < 5000) QApplication::processEvents(QEventLoop::AllEvents, 20);
+        // Juste après launch(), le programme est arrêté sans événement avant de repartir vers son point d'entrée :
+        // seul lastStop() prouve que cet arrêt-là est atteint.
+        while (!(ws->stopped() && ws->debugger()->lastStop()) && t.elapsed() < 5000) QApplication::processEvents(QEventLoop::AllEvents, 20);
         if (!testStopLink(*ws)) problems << QStringLiteral("Assistant : le relevé d’arrêt ou son lien CPU manque.");
     }
     QList<QAction*> actions;

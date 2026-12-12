@@ -16,7 +16,7 @@ int totalCents(const Item* items, int n)
 
 int main()
 {
-    const Item cart[] = {{"serveur", 950000000, 1}, {"baie", 700000000, 1}, {"câbles", 1500, 40}};
+    const Item cart[] = {{"serveur", 950000000, 1}, {"baie", 1300000000, 1}, {"câbles", 1500, 40}};
     std::printf("total : %d centimes\n", totalCents(cart, 3));
     return 0;
 }
