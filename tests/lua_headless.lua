@@ -45,7 +45,9 @@ dbg.onStop(function(ev)
     -- Outils de trace de l'assistant : résumé, lecture filtrée et suivi de données.
     local summary = ai.tool("trace_summary")
     if not summary:find("12 instructions recorded") or not summary:find("main") then print(summary); quit(9) end
-    if not ai.tool("trace_read", {first = 1, count = 3}):find("#1 %x+  push") then quit(10) end
+    -- endbr64 : main compilé avec -fcf-protection (par défaut sous Ubuntu).
+    local first = ai.tool("trace_read", {first = 1, count = 3})
+    if not first:find("#1 %x+  push") and not first:find("#1 %x+  endbr64") then print(first); quit(10); return end
     if not ai.tool("trace_read", {address = "main", count = 5}):find("^#1 ") then quit(11) end
     if not ai.tool("trace_slice", {index = 2}):find("line%(s%)") then quit(12) end
     print("outils de trace de l'assistant : ok")

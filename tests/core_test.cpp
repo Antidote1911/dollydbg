@@ -388,6 +388,7 @@ static void assemblerTests()
 
 int main(int argc, char** argv)
 {
+    std::cout << std::unitbuf; // un test interrompu montre où il en était
     setenv("DOLLYDBG_TMPDIR", "/var/tmp", 0); // ne pas écrire dans ~/.cache pendant les tests
     unitTests();
     patcherTests();

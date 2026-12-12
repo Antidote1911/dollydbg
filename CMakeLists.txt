@@ -44,7 +44,7 @@ if(NOT DOLLYDBG_BUILD_GUI AND DOLLYDBG_ENGINE_TESTS_ONLY AND DOLLYDBG_BUILD_TEST
             add_custom_target(testgame_upx ALL DEPENDS ${TESTGAME_UPX})
         endif()
         add_test(NAME engine COMMAND core_test $<TARGET_FILE:testgame> $<TARGET_FILE:stealthprobe> $<TARGET_FILE:timeprobe> ${TESTGAME_UPX})
-        set_tests_properties(engine PROPERTIES TIMEOUT 90)
+        set_tests_properties(engine PROPERTIES TIMEOUT 300) # traces pas à pas : lentes sur une machine virtuelle
         add_executable(hex_test tests/hex_test.cpp)
         target_link_libraries(hex_test PRIVATE hexcore)
         add_test(NAME hex COMMAND hex_test)
@@ -387,7 +387,7 @@ if(DOLLYDBG_BUILD_TESTS)
             add_custom_target(testgame_upx ALL DEPENDS ${TESTGAME_UPX})
         endif()
         add_test(NAME engine COMMAND core_test $<TARGET_FILE:testgame> $<TARGET_FILE:stealthprobe> $<TARGET_FILE:timeprobe> ${TESTGAME_UPX})
-        set_tests_properties(engine PROPERTIES TIMEOUT 90)
+        set_tests_properties(engine PROPERTIES TIMEOUT 300) # traces pas à pas : lentes sur une machine virtuelle
         add_executable(hex_test tests/hex_test.cpp)
         target_link_libraries(hex_test PRIVATE hexcore)
         add_test(NAME hex COMMAND hex_test)
