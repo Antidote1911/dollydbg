@@ -1,4 +1,5 @@
-// Assistant : dialogue avec un modèle de langage local (serveur Ollama, http://localhost:11434 par défaut).
+// Assistant : dialogue avec un modèle de langage local (serveur Ollama, http://localhost:11434 par
+// défaut, ou serveur compatible OpenAI comme llama-server de llama.cpp, reconnu à sa réponse).
 // Rien ne sort de la machine. Le modèle ne devine pas : il interroge DollyDbg par des outils en lecture seule
 // (désassembler, lister les fonctions et les chaînes, références, mémoire, état du débogueur), plus des
 // annotations et des actions de débogage confirmées depuis le panneau.
@@ -27,6 +28,7 @@ public:
     ~Assistant() override;
 
     // Réglages (préférences) : adresse du serveur et modèle.
+    // Adresse : http://hôte:port, ou chemin absolu d'un socket local (« unix:/run/… » ou « /run/… »).
     static QString serverUrl();
     static void setServerUrl(const QString& url);
     static QString model();
@@ -129,6 +131,7 @@ private:
     qsizetype shown_ = 0;   // caractères de la réponse déjà transmis (textAdded)
     QJsonArray toolCalls_;  // appels demandés par la réponse en cours
     QString streamError_;
+    bool foreignError_ = false; // erreur qui ne vient pas d'Ollama (objet JSON, ou pas de JSON)
     int rounds_ = 0;        // allers-retours d'outils pour la question en cours
     bool finalOnly_ = false; // budget d'outils épuisé : réponse finale demandée, sans outils
     bool verified_ = false; // la vérification de la réponse a été demandée pour cette question

@@ -2,7 +2,7 @@
 # Banc d'essai de l'assistant de DollyDbg sur de petits défis de débogage.
 # Usage : tests/assistant/run.sh [essais par défi (3)] [modèle (celui des préférences)] [défi…]
 # DOLLYDBG_ASSISTANT_OUT permet de conserver les journaux d’une série dans un autre dossier.
-# Il faut un serveur Ollama local et Python 3 pour les contrôles d’appels d’outils. Les réponses complètes vont dans build/assistant/<défi>.<n>.log.
+# Il faut un serveur de modèles local (Ollama ou llama.cpp) et Python 3 pour les contrôles d’appels d’outils. Les réponses complètes vont dans build/assistant/<défi>.<n>.log.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)

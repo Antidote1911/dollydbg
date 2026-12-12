@@ -52,13 +52,13 @@ AssistantTool::AssistantTool(Workspace& ws, QWidget* parent) : QWidget(parent), 
     auto* bar = new QHBoxLayout;
     models_ = new QComboBox;
     models_->setAccessibleName(tr("Modèle"));
-    models_->setToolTip(tr("Modèle installé sur le serveur local (ollama pull <nom> pour en ajouter)"));
+    models_->setToolTip(tr("Modèle proposé par le serveur local (avec Ollama : ollama pull <nom> pour en ajouter)"));
     models_->setMinimumContentsLength(18);
     // Taille du contexte : plus grande, le modèle garde plus de résultats d'outils, mais il lui faut plus de mémoire.
     auto* context = new QComboBox;
     context->setAccessibleName(tr("Taille du contexte"));
     context->setToolTip(tr("Taille du contexte du modèle, en jetons : plus grande, l'assistant garde plus de résultats d'outils, "
-                           "mais le modèle demande plus de mémoire à la carte graphique"));
+                           "mais le modèle demande plus de mémoire à la carte graphique. Avec llama.cpp, ne pas dépasser le contexte du serveur (--ctx-size)"));
     for (int k : {8, 16, 32, 64}) context->addItem(tr("%1 k").arg(k), k * 1024);
     if (context->findData(Assistant::contextTokens()) < 0)
         context->addItem(tr("%1 k").arg(Assistant::contextTokens() / 1024), Assistant::contextTokens());
@@ -67,7 +67,7 @@ AssistantTool::AssistantTool(Workspace& ws, QWidget* parent) : QWidget(parent), 
     auto* refreshBtn = theme::iconButton("refresh", tr("Relire la liste des modèles"));
     auto* serverBtn = new QToolButton;
     serverBtn->setText(tr("Serveur…"));
-    serverBtn->setToolTip(tr("Adresse du serveur de modèles (Ollama)"));
+    serverBtn->setToolTip(tr("Adresse du serveur de modèles (Ollama ou llama.cpp)"));
     auto* explainBtn = new QToolButton;
     explainBtn->setText(tr("Expliquer la fonction"));
     explainBtn->setToolTip(tr("Demande ce que fait la fonction affichée dans le CPU"));
@@ -232,7 +232,7 @@ AssistantTool::AssistantTool(Workspace& ws, QWidget* parent) : QWidget(parent), 
     split->setStretchFactor(1, 1);
     lay->addWidget(split, 1);
 
-    append(tr("Assistant local : le modèle tourne sur cette machine (serveur Ollama), rien n'est envoyé ailleurs. "
+    append(tr("Assistant local : le modèle tourne sur cette machine (serveur Ollama ou llama.cpp), rien n'est envoyé ailleurs. "
               "Il lit le programme (désassemblage, chaînes, mémoire, état du débogueur) sans le modifier ; il ne le fait avancer (pas à pas, trace) qu'avec votre accord. "
               "Ses réponses peuvent être fausses : vérifiez les adresses qu'il cite."),
            theme::surfaces().TextDim);
@@ -262,7 +262,7 @@ AssistantTool::AssistantTool(Workspace& ws, QWidget* parent) : QWidget(parent), 
     connect(refreshBtn, &QToolButton::clicked, assistant_, &Assistant::listModels);
     connect(serverBtn, &QToolButton::clicked, this, [this] {
         bool ok = false;
-        const QString url = QInputDialog::getText(this, tr("Serveur de modèles"), tr("Adresse du serveur Ollama :"), QLineEdit::Normal, Assistant::serverUrl(), &ok);
+        const QString url = QInputDialog::getText(this, tr("Serveur de modèles"), tr("Adresse du serveur (http://hôte:port) ou chemin de son socket local :"), QLineEdit::Normal, Assistant::serverUrl(), &ok);
         if (!ok || url.trimmed().isEmpty()) return;
         Assistant::setServerUrl(url);
         assistant_->listModels();

@@ -359,18 +359,91 @@ void Assistant::setModel(const QString& name) { QSettings().setValue("assistant/
 int Assistant::contextTokens() { return std::clamp(QSettings().value("assistant/context", 16384).toInt(), 4096, 262144); }
 void Assistant::setContextTokens(int tokens) { QSettings().setValue("assistant/context", tokens); }
 
+namespace {
+
+// Serveurs reconnus comme compatibles OpenAI (/v1/…) au lieu d'Ollama (/api/…), par adresse.
+QSet<QString>& openAiServers()
+{
+    static QSet<QString> servers;
+    return servers;
+}
+bool usesOpenAi() { return openAiServers().contains(Assistant::serverUrl()); }
+
+QNetworkRequest serverRequest(const QString& path)
+{
+    QString server = Assistant::serverUrl();
+    if (server.startsWith(QLatin1String("unix:"))) server = server.mid(5);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+    if (server.startsWith(QLatin1Char('/'))) {
+        while (server.startsWith(QLatin1String("//"))) server.remove(0, 1); // unix:///run/…
+        QNetworkRequest request(QUrl(QStringLiteral("local+http://localhost") + path));
+        request.setAttribute(QNetworkRequest::FullLocalServerNameAttribute, server);
+        return request;
+    }
+#endif
+    while (server.endsWith(QLatin1Char('/'))) server.chop(1);
+    return QNetworkRequest(QUrl(server + path));
+}
+
+// Ollama : "error": "texte" ; OpenAI : "error": {"message": "texte", …}.
+QString errorText(const QJsonValue& error)
+{
+    return error.isObject() ? error.toObject().value("message").toString() : error.toString();
+}
+
+// Historique au format OpenAI : chaque appel d'outil a un identifiant, repris par son résultat, et des arguments
+// en texte JSON. Les résultats suivent toujours leurs appels dans le même ordre.
+QJsonArray openAiMessages(const QJsonArray& messages)
+{
+    QJsonArray out;
+    QStringList waiting;
+    int next = 0;
+    for (const auto& entry : messages) {
+        QJsonObject m = entry.toObject();
+        if (m.contains("tool_calls")) {
+            QJsonArray calls;
+            waiting.clear();
+            for (const auto& c : m.value("tool_calls").toArray()) {
+                QJsonObject fn = c.toObject().value("function").toObject();
+                if (!fn.value("arguments").isString())
+                    fn.insert("arguments", QString::fromUtf8(QJsonDocument(fn.value("arguments").toObject()).toJson(QJsonDocument::Compact)));
+                waiting << QStringLiteral("call_%1").arg(++next);
+                calls.append(QJsonObject{{"id", waiting.last()}, {"type", "function"}, {"function", fn}});
+            }
+            m.insert("tool_calls", calls);
+            if (!m.contains("content")) m.insert("content", QString());
+        } else if (m.value("role") == QLatin1String("tool")) {
+            m.insert("name", m.take("tool_name"));
+            if (!waiting.isEmpty()) m.insert("tool_call_id", waiting.takeFirst());
+        }
+        out.append(m);
+    }
+    return out;
+}
+
+} // namespace
+
 void Assistant::listModels()
 {
-    auto* reply = net_->get(QNetworkRequest(QUrl(serverUrl() + QStringLiteral("/api/tags"))));
-    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+    const QString server = serverUrl();
+    const bool openAi = usesOpenAi();
+    auto* reply = net_->get(serverRequest(openAi ? QStringLiteral("/v1/models") : QStringLiteral("/api/tags")));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, server, openAi] {
         reply->deleteLater();
+        if (server != serverUrl()) return; // adresse changée entre-temps
+        if (!openAi && reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() == 404) {
+            openAiServers().insert(server); // joignable, mais ce n'est pas Ollama
+            listModels();
+            return;
+        }
         if (reply->error() != QNetworkReply::NoError) {
-            emit failed(tr("Serveur de modèles injoignable (%1) : %2").arg(serverUrl(), reply->errorString()));
+            emit failed(tr("Serveur de modèles injoignable (%1) : %2").arg(server, reply->errorString()));
             return;
         }
         QStringList names;
-        for (const auto& m : QJsonDocument::fromJson(reply->readAll()).object().value("models").toArray())
-            names << m.toObject().value("name").toString();
+        const QJsonObject list = QJsonDocument::fromJson(reply->readAll()).object();
+        for (const auto& m : list.value(openAi ? "data" : "models").toArray())
+            names << m.toObject().value(openAi ? "id" : "name").toString();
         names.sort();
         emit modelsListed(names);
     });
@@ -759,38 +832,47 @@ void Assistant::send()
             (ws_.patches()->empty() || !receivers(SIGNAL(actionRequested(QString))))) continue;
         tools.append(t);
     }
-    const QJsonObject body{{"model", model()},
-                           {"messages", messages},
-                           {"tools", tools},
-                           {"stream", true},
-                           {"options", QJsonObject{{"num_ctx", contextTokens()}, {"temperature", 0.2}}}};
+    const bool openAi = usesOpenAi();
+    QJsonObject body{{"model", model()}, {"messages", openAi ? openAiMessages(messages) : messages}, {"stream", true}};
+    if (!openAi || !tools.isEmpty()) body.insert("tools", tools);
+    if (openAi) body.insert("temperature", 0.2); // le contexte est fixé au démarrage du serveur
+    else body.insert("options", QJsonObject{{"num_ctx", contextTokens()}, {"temperature", 0.2}});
     if (qEnvironmentVariableIsSet("DOLLYDBG_AI_DEBUG"))
         fprintf(stderr, "[ai-request] round=%d nudge=%d review=%d tools=%lld actions=%d step_observed=%d\n",
                 rounds_, nudges_, int(verified_), qlonglong(tools.size()), int(actions), int(!stepObservation_.isEmpty()));
-    QNetworkRequest request(QUrl(serverUrl() + QStringLiteral("/api/chat")));
+    QNetworkRequest request = serverRequest(openAi ? QStringLiteral("/v1/chat/completions") : QStringLiteral("/api/chat"));
     request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
     pending_.clear();
     answer_.clear();
     shown_ = 0;
     toolCalls_ = {};
     streamError_.clear();
+    foreignError_ = false;
     reply_ = net_->post(request, QJsonDocument(body).toJson(QJsonDocument::Compact));
     connect(reply_, &QNetworkReply::readyRead, this, &Assistant::onData);
     connect(reply_, &QNetworkReply::finished, this, &Assistant::onDone);
 }
 
-// Réponse en flux : une ligne JSON par morceau.
+// Réponse en flux : une ligne JSON par morceau (Ollama), précédée de « data: » chez les serveurs OpenAI.
 void Assistant::onData()
 {
     pending_ += reply_->readAll();
     for (;;) {
         const int end = pending_.indexOf('\n');
         if (end < 0) break;
-        const QJsonObject line = QJsonDocument::fromJson(pending_.left(end)).object();
+        QByteArray json = pending_.left(end).trimmed();
+        if (json.startsWith("data:")) json = json.mid(5);
+        else if (json.startsWith("error:")) json = json.mid(6);
+        const QJsonObject line = QJsonDocument::fromJson(json).object();
         if (qEnvironmentVariableIsSet("DOLLYDBG_AI_DEBUG")) fprintf(stderr, "[ai] %s\n", pending_.left(end).constData());
         pending_.remove(0, end + 1);
-        if (line.contains("error")) streamError_ = line.value("error").toString();
-        const QJsonObject message = line.value("message").toObject();
+        if (line.contains("error")) {
+            streamError_ = errorText(line.value("error"));
+            foreignError_ = line.value("error").isObject();
+        }
+        const bool delta = line.contains("choices");
+        const QJsonObject message = delta ? line.value("choices").toArray().at(0).toObject().value("delta").toObject()
+                                          : line.value("message").toObject();
         const QString text = message.value("content").toString();
         if (!text.isEmpty()) {
             answer_ += text;
@@ -806,10 +888,25 @@ void Assistant::onData()
                 emit textAdded(answer_.mid(shown_, end - shown_));
                 shown_ = end;
             }
-        } else if (!message.value("thinking").toString().isEmpty()) {
+        } else if (!message.value("thinking").toString().isEmpty() || !message.value("reasoning_content").toString().isEmpty()) {
             emit thinking();
         }
-        for (const auto& call : message.value("tool_calls").toArray()) toolCalls_.append(call);
+        for (const auto& entry : message.value("tool_calls").toArray()) {
+            if (!delta) {
+                toolCalls_.append(entry);
+                continue;
+            }
+            // OpenAI : le nom, puis le texte des arguments par fragments, repérés par le numéro de l'appel.
+            const QJsonObject part = entry.toObject();
+            const int index = part.value("index").toInt();
+            if (index < 0 || index > toolCalls_.size()) continue;
+            if (index == toolCalls_.size()) toolCalls_.append(QJsonObject{{"function", QJsonObject{{"name", ""}, {"arguments", ""}}}});
+            QJsonObject fn = toolCalls_[index].toObject().value("function").toObject();
+            const QJsonObject add = part.value("function").toObject();
+            fn["name"] = fn["name"].toString() + add["name"].toString();
+            fn["arguments"] = fn["arguments"].toString() + add["arguments"].toString();
+            toolCalls_[index] = QJsonObject{{"function", fn}};
+        }
     }
 }
 
@@ -822,7 +919,17 @@ void Assistant::onDone()
     if (reply->error() != QNetworkReply::NoError || !streamError_.isEmpty()) {
         // Erreur HTTP : le corps (une ligne JSON) dit pourquoi — modèle absent, outils non gérés…
         QString why = streamError_;
-        if (why.isEmpty()) why = QJsonDocument::fromJson(pending_ + reply->readAll()).object().value("error").toString();
+        if (why.isEmpty()) {
+            const QJsonValue error = QJsonDocument::fromJson(pending_ + reply->readAll()).object().value("error");
+            why = errorText(error);
+            foreignError_ = !error.isString();
+        }
+        // /api/chat inconnu (et non « modèle absent », que dit Ollama) : serveur compatible OpenAI, même question.
+        if (foreignError_ && !usesOpenAi() && reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() == 404) {
+            openAiServers().insert(serverUrl());
+            send();
+            return;
+        }
         if (why.isEmpty()) why = reply->errorString();
         messages_.removeLast(); // la question reste sans réponse : elle ne fait pas partie de la conversation
         emit failed(tr("Le serveur de modèles a répondu : %1").arg(why));
@@ -834,6 +941,13 @@ void Assistant::onDone()
             R"((?:<tool_call>\s*)?<function=elf_instruction>\s*</function>\s*(?:</tool_call>)?\s*$)"));
         const auto call = captureCall.match(answer_);
         if (call.hasMatch()) answer_.truncate(call.capturedStart());
+    }
+    // Arguments reçus en texte (OpenAI) : en objet, comme ceux d'Ollama, pour la suite et l'historique.
+    for (qsizetype i = 0; i < toolCalls_.size(); ++i) {
+        QJsonObject fn = toolCalls_[i].toObject().value("function").toObject();
+        if (!fn.value("arguments").isString()) continue;
+        fn.insert("arguments", QJsonDocument::fromJson(fn.value("arguments").toString().toUtf8()).object());
+        toolCalls_[i] = QJsonObject{{"function", fn}};
     }
     // Certains modèles (qwen2.5-coder…) écrivent l'appel d'outil dans le texte, en JSON, au lieu de le déclarer.
     if (toolCalls_.isEmpty()) {

@@ -40,6 +40,8 @@
 #include <QTableWidget>
 #include <QTreeWidget>
 #include <QListView>
+#include <QLocalServer>
+#include <QLocalSocket>
 #include <QPushButton>
 #include <QTemporaryDir>
 #include <QTimer>
@@ -56,6 +58,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
+#include <utility>
 
 static QWidget* assistantPanel();
 
@@ -1670,6 +1673,104 @@ static bool testDialogNames(MainWindow& window)
     return true;
 }
 
+// Même dialogue avec un serveur compatible OpenAI (llama-server) sur un socket local : refus de l'API d'Ollama,
+// flux « data: », arguments d'outil en fragments, résultat rattaché à son appel, erreur sous forme d'objet.
+static bool testAssistantOpenAi(MainWindow& window)
+{
+#if QT_VERSION < QT_VERSION_CHECK(6, 8, 0)
+    return true; // pas de HTTP sur socket local
+#endif
+    auto* ws = window.findChild<Workspace*>();
+    QTemporaryDir dir;
+    if (!ws || !dir.isValid()) return false;
+    const auto chunk = [](const QJsonObject& delta) {
+        return "data: " + QJsonDocument(QJsonObject{{"choices", QJsonArray{QJsonObject{{"index", 0}, {"delta", delta}}}}}).toJson(QJsonDocument::Compact) + "\n\n";
+    };
+    const auto call = [&](int index, const QJsonObject& fn) {
+        return chunk({{"tool_calls", QJsonArray{QJsonObject{{"index", index}, {"function", fn}}}}});
+    };
+    const QByteArray end = "data: [DONE]\n\n";
+    const QList<QByteArray> script = {
+        chunk({{"role", "assistant"}, {"content", QJsonValue::Null}}) + chunk({{"reasoning_content", "Hmm"}}) +
+            call(0, {{"name", "disassemble"}, {"arguments", "{\"addr"}}) + call(0, {{"arguments", "ess\":\"0x10\"}"}}) +
+            call(1, {{"name", "debug_state"}, {"arguments", "{}"}}) + end,
+        chunk({{"content", "Premier jet."}}) + end,
+        chunk({{"content", "Réponse "}}) + chunk({{"content", "finale."}}) + end,
+    };
+    QStringList paths;
+    QList<QJsonObject> chats;
+    QLocalServer server;
+    const QString socketPath = dir.filePath("llm.sock");
+    if (!server.listen(socketPath)) return false;
+    QObject::connect(&server, &QLocalServer::newConnection, &server, [&] {
+        QLocalSocket* socket = server.nextPendingConnection();
+        auto buffer = std::make_shared<QByteArray>();
+        QObject::connect(socket, &QLocalSocket::disconnected, socket, &QObject::deleteLater);
+        QObject::connect(socket, &QLocalSocket::readyRead, socket, [&, socket, buffer] {
+            *buffer += socket->readAll();
+            const qsizetype head = buffer->indexOf("\r\n\r\n");
+            if (head < 0) return;
+            static const QRegularExpression length(QStringLiteral("Content-Length: *(\\d+)"), QRegularExpression::CaseInsensitiveOption);
+            const auto m = length.match(QString::fromLatin1(buffer->left(head)));
+            if (buffer->size() < head + 4 + (m.hasMatch() ? m.captured(1).toLongLong() : 0)) return;
+            const QString path = QString::fromLatin1(buffer->split(' ').value(1));
+            paths << path;
+            QByteArray status = "200 OK", reply;
+            if (path == "/v1/models") reply = R"({"data":[{"id":"modele-local"}]})";
+            else if (path == "/v1/chat/completions") {
+                chats << QJsonDocument::fromJson(buffer->mid(head + 4)).object();
+                if (chats.size() <= script.size()) reply = script[chats.size() - 1];
+                else status = "400 Bad Request", reply = R"({"error":{"code":400,"message":"contexte trop petit"}})";
+            } else status = "404 Not Found", reply = R"({"error":{"message":"File Not Found","code":404}})";
+            socket->write("HTTP/1.1 " + status + "\r\nConnection: close\r\nContent-Length: " + QByteArray::number(reply.size()) + "\r\n\r\n" + reply);
+            socket->disconnectFromServer();
+        });
+    });
+    const auto savedServer = Assistant::serverUrl(), savedModel = Assistant::model();
+    const auto restore = qScopeGuard([&] { Assistant::setServerUrl(savedServer); Assistant::setModel(savedModel); });
+    Assistant::setServerUrl("unix:" + socketPath);
+    Assistant::setModel("modele-local");
+    Assistant assistant(*ws);
+    QString answer, error;
+    QStringList tools, models;
+    bool ended = false;
+    QObject::connect(&assistant, &Assistant::modelsListed, [&](const QStringList& names) { models = names; ended = true; });
+    QObject::connect(&assistant, &Assistant::textAdded, [&](const QString& t) { answer += t; });
+    QObject::connect(&assistant, &Assistant::revising, [&] { answer.clear(); });
+    QObject::connect(&assistant, &Assistant::toolCalled, [&](const QString& name, const QString& args, const QString&) { tools << name + args; });
+    QObject::connect(&assistant, &Assistant::finished, [&] { ended = true; });
+    QObject::connect(&assistant, &Assistant::failed, [&](const QString& e) { error = e; ended = true; });
+    const auto wait = [&] {
+        QElapsedTimer t;
+        t.start();
+        while (!ended && t.elapsed() < 10000) QApplication::processEvents(QEventLoop::AllEvents, 50);
+        return std::exchange(ended, false);
+    };
+    assistant.ask("Pourquoi ?"); // sans lire la liste des modèles : cas d'un script
+    bool ok = wait() && error.isEmpty() && answer == QStringLiteral("Réponse finale.") && paths.value(0) == "/api/chat" &&
+              tools == QStringList{R"(disassemble{"address":"0x10"})", "debug_state{}"} && chats.size() == 3;
+    if (ok) {
+        QStringList ids, results;
+        for (const auto& entry : chats[1]["messages"].toArray()) {
+            const auto m = entry.toObject();
+            for (const auto& c : m["tool_calls"].toArray()) {
+                ids << c.toObject()["id"].toString();
+                ok &= c.toObject()["function"].toObject()["arguments"].isString();
+            }
+            if (m["role"] == "tool") results << m["tool_call_id"].toString();
+        }
+        ok = ok && ids.size() == 2 && ids[0] != ids[1] && results == ids && !chats[1].contains("options");
+    }
+    assistant.ask("Et ensuite ?");
+    ok = wait() && ok && error.contains("contexte trop petit") && !assistant.busy();
+    assistant.listModels();
+    ok = wait() && ok && models == QStringList{"modele-local"};
+    if (!ok)
+        std::fprintf(stderr, "\nAssistant OpenAI : erreur '%s', réponse '%s', outils '%s', chemins '%s', modèles '%s'\n", qPrintable(error),
+                     qPrintable(answer), qPrintable(tools.join(' ')), qPrintable(paths.join(' ')), qPrintable(models.join(' ')));
+    return ok;
+}
+
 // Comparaison hexadécimale : « précédente » et « suivante » parcourent toutes les plages dans les deux sens.
 static bool testHexCompare(MainWindow& window)
 {
@@ -1728,7 +1829,7 @@ int runUiAppearanceTest(QApplication& app, const QString& elfPath)
         const bool ok = elfPath.isEmpty()
             ? testAppearance(window) && testKeyboardAccess(window) &&
               testOfflineElf(window, qEnvironmentVariable("TESTGAME"), "takeDamage(Player*, int)") &&
-              testTraceDialog() && testHexCompare(window) && testAssistantPanel(window) && testAssistantLoop(window) && testAssistantMarkdown() && testDialogNames(window)
+              testTraceDialog() && testHexCompare(window) && testAssistantOpenAi(window) && testAssistantPanel(window) && testAssistantLoop(window) && testAssistantMarkdown() && testDialogNames(window)
             : testOfflineElf(window, elfPath, qEnvironmentVariable("DOLLYDBG_TEST_ELF_FUNCTION"));
         settings.remove();
         // Comme le smoke test ADS, quitter avant la destruction des conteneurs flottants hors écran.

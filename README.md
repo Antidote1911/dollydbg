@@ -177,7 +177,10 @@ available source line at each stop, including after a single step or a pause. Th
 is hidden while the program runs. A watchpoint also shows the watched range.
 If you edit or restore the instruction while paused, the report updates immediately. It also
 decodes the original instruction when its bytes are fully recorded. For a partial record it
-shows the address and the bytes known to have changed. This works without an Ollama model.
+shows the address and the bytes known to have changed. This works without a model.
+
+The **Server…** button accepts an Ollama server or an OpenAI-compatible one (llama.cpp `llama-server`, detected
+automatically): `http://host:port`, or `unix:/path/to/socket` for a local socket (Qt 6.8 or later).
 
 After manually editing the stopped instruction, ask the assistant “Restore the original
 instruction here.” When the recorded edit covers exactly one complete instruction, the

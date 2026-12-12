@@ -187,7 +187,10 @@ le relevé indique aussi la plage surveillée. Si tu as modifié l’instruction
 le relevé se met à jour dès l’édition ou la restauration pendant la pause. Il décode aussi
 l’instruction d’origine si tous ses octets ont été enregistrés. Pour une sauvegarde partielle,
 il indique l’adresse et les octets dont le changement est vérifiable.
-Ce relevé fonctionne même sans modèle Ollama.
+Ce relevé fonctionne même sans modèle.
+
+Le bouton **Serveur…** accepte un serveur Ollama ou compatible OpenAI (`llama-server` de llama.cpp, reconnu
+automatiquement) : `http://hôte:port`, ou `unix:/chemin/du/socket` pour un socket local (Qt 6.8 ou plus).
 
 Après avoir modifié manuellement l’instruction à l’arrêt, tu peux demander à l’assistant
 « Restaure l’instruction d’origine ici ». Quand la modification enregistrée couvre exactement
