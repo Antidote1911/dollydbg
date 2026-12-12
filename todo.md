@@ -134,6 +134,9 @@ Ce qui reste de la feuille de route et des manques relevés en construisant la t
       `TESTGAME`, fournie par ctest) : 20 dialogues inspectés, testgame tué à la fin.
 - [x] **Boutons d'ADS en français** : traducteur des 21 libellés des panneaux ancrables (Fermer le groupe,
       Liste des onglets, Épingler sur…), contextes `ads::` et `QObject`, installé avec l'interface française.
+- [x] **Correctif d'ADS, panneau épinglé sur un bord** : `AutoHideSideBar.cpp` appelait un contrôleur de focus
+      absent (option `FocusHighlighting` désactivée) ; trouvé avec ASan dans le projet Imagine, corrigé par un
+      second correctif dans `cmake/patch-qtads.cmake`. Prend effet à la prochaine compilation.
 - [ ] **Accessibilité** : parcours avec un lecteur d'écran (Orca).
 - [x] **Greffons** : activation / désactivation individuelle mémorisée pour le prochain lancement ; le
       déchargement à chaud reste volontairement exclu (les panneaux utilisent le code du greffon).
