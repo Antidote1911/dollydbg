@@ -437,11 +437,12 @@ std::vector<ModuleInfo> Process::platformModules() const
 
 namespace ptraceutil {
 
-uint64_t findSyscallGadget(uint32_t pid)
+uint64_t findSyscallGadget(uint32_t pid, const std::vector<std::pair<uint64_t, uint64_t>>& avoid)
 {
     std::vector<uint8_t> buf;
     for (auto& m : readMaps(pid)) {
         if (m.perms[0] != 'r' || m.perms[2] != 'x' || m.path == "[vsyscall]") continue;
+        if (std::any_of(avoid.begin(), avoid.end(), [&](const auto& z) { return z.first < m.end && z.second > m.start; })) continue;
         buf.resize(static_cast<size_t>(std::min<uint64_t>(m.end - m.start, 1 << 20)));
         iovec local{buf.data(), buf.size()}, remote{reinterpret_cast<void*>(m.start), buf.size()};
         ssize_t n = ::process_vm_readv(static_cast<pid_t>(pid), &local, 1, &remote, 1, 0);
@@ -479,6 +480,11 @@ std::optional<uint64_t> syscallOnStoppedThread(pid_t tid, uint64_t gadget, long 
                 result = after.rax;
                 break;
             }
+            // L'instruction syscall n'est plus exécutable : chaque nouvel essai échouerait de la même façon.
+            siginfo_t si{};
+            if (WSTOPSIG(st) == SIGSEGV && after.rip == gadget && ::ptrace(PTRACE_GETSIGINFO, tid, nullptr, &si) == 0 &&
+                si.si_code > 0 && reinterpret_cast<uint64_t>(si.si_addr) == gadget)
+                break;
             if (WSTOPSIG(st) != SIGTRAP && (st >> 16) == 0) *pending = WSTOPSIG(st);
             if (after.rip != gadget || ::ptrace(PTRACE_SINGLESTEP, tid, nullptr, nullptr) != 0) break;
         }

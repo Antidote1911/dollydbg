@@ -1,5 +1,7 @@
 #pragma once
 
+#include <vector>
+#include <utility>
 #include <array>
 #include <optional>
 
@@ -16,7 +18,8 @@ std::optional<bool> linuxElfIs64(uint32_t pid);
 // Outils ptrace partagés avec le débogueur (Linux).
 namespace ptraceutil {
 // Adresse d'une instruction « syscall » (0F 05) exécutable dans le processus (0 : aucune).
-uint64_t findSyscallGadget(uint32_t pid);
+// 'avoid' : zones [début, fin[ où ne pas la prendre (leurs droits vont changer).
+uint64_t findSyscallGadget(uint32_t pid, const std::vector<std::pair<uint64_t, uint64_t>>& avoid = {});
 // Fait exécuter un appel système à un thread déjà arrêté (ptrace-stop) et restaure ses registres ;
 // un signal reçu entre-temps est rangé dans *pending.
 std::optional<uint64_t> syscallOnStoppedThread(int tid, uint64_t gadget, long nr, const std::array<uint64_t, 6>& args,

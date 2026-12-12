@@ -408,6 +408,7 @@ struct DebugSession::Impl {
     // qui se décompresse en mémoire) ; un point d'arrêt matériel est alors posé à son point d'entrée.
     bool unpackWatch = false;
     bool unpackCheck = false;           // un appel qui modifie les projections vient de se terminer
+    bool unpackLoaderSeen = false;      // le chargeur intermédiaire d'UPX a déjà été laissé passer
     int unpackBudget = 0;               // appels système restants avant d'abandonner
     // Code écrit puis rendu exécutable dans une zone anonyme (sans en-tête ELF) : la zone est gardée non
     // exécutable ; sa première exécution (SIGSEGV) arrête le programme, les droits sont rendus.
@@ -416,10 +417,10 @@ struct DebugSession::Impl {
         int prot = 0;
     };
     std::vector<ArmedExec> armedExec;
-    uint64_t execGadget = 0;
     bool protectRemote(pid_t tid, uint64_t lo, uint64_t len, int prot);
     void armExec(pid_t tid, uint64_t lo, uint64_t len, int prot);
     void disarmExec(pid_t tid); // droits rendus à toutes les zones gardées
+    bool readsOwnFile(uint64_t address);
     bool firstExec(pid_t tid);  // SIGSEGV d'exécution dans une zone gardée : arrêt
     bool armUnpackedEntry();            // vrai si l'image existe et que le point d'arrêt est posé
     int idlePolls = 0;                  // tours de boucle sans événement (attente courte tant qu'il est petit)
@@ -1564,6 +1565,7 @@ void DebugSession::runToUnpacked()
         if (!d->armUnpackedEntry()) {
             d->unpackWatch = true;
             d->unpackCheck = false;
+            d->unpackLoaderSeen = false;
             d->unpackBudget = 200000;
         }
         d->resumeCmd();
@@ -3053,10 +3055,12 @@ void DebugSession::Impl::hideTracerPidVec(pid_t tid, user_regs_struct& r)
 
 bool DebugSession::Impl::protectRemote(pid_t tid, uint64_t lo, uint64_t len, int prot)
 {
-    if (!execGadget) execGadget = ptraceutil::findSyscallGadget(static_cast<uint32_t>(pid));
-    if (!execGadget) return false;
+    // Recherchée à chaque fois, et hors de la zone : celle-ci va perdre le droit d'exécution, et le chargeur d'un
+    // programme compressé libère ses propres zones.
+    const uint64_t gadget = ptraceutil::findSyscallGadget(static_cast<uint32_t>(pid), {{lo, lo + len}});
+    if (!gadget) return false;
     long pending = 0;
-    const auto res = ptraceutil::syscallOnStoppedThread(tid, execGadget, SYS_mprotect,
+    const auto res = ptraceutil::syscallOnStoppedThread(tid, gadget, SYS_mprotect,
                                                         {lo, len, static_cast<uint64_t>(prot), 0, 0, 0}, &pending);
     return res && *res == 0;
 }
@@ -3080,6 +3084,20 @@ void DebugSession::Impl::disarmExec(pid_t tid)
     for (const ArmedExec& z : std::exchange(armedExec, {})) protectRemote(tid, z.lo, z.hi - z.lo, z.prot);
 }
 
+// Vrai si la zone de 'address', ou le fichier du programme en mémoire, contient « /proc/self/exe ».
+bool DebugSession::Impl::readsOwnFile(uint64_t address)
+{
+    static constexpr std::string_view needle = "/proc/self/exe";
+    const auto module = proc.mainModule();
+    for (const auto& reg : proc.regions()) {
+        const bool own = module && !module->path.empty() && reg.file == module->path;
+        if (!reg.readable || !(own || (address >= reg.base && address < reg.end()))) continue;
+        std::string data(static_cast<size_t>(std::min<uint64_t>(reg.size, 1 << 20)), '\0');
+        if (proc.readRaw(reg.base, data.data(), data.size()) == data.size() && data.find(needle) != std::string::npos) return true;
+    }
+    return false;
+}
+
 bool DebugSession::Impl::firstExec(pid_t tid)
 {
     user_regs_struct r{};
@@ -3091,6 +3109,13 @@ bool DebugSession::Impl::firstExec(pid_t tid)
     for (const ArmedExec& z : armedExec) armed = armed || (r.rip >= z.lo && r.rip < z.hi);
     if (!armed) return false;
     disarmExec(tid);
+    // Chargeur d'UPX (4.x) : copié en mémoire anonyme, il relit /proc/self/exe pour reconstruire l'image d'origine.
+    // Ce n'est pas encore le programme : il continue, une seule fois, jusqu'à l'apparition de l'image.
+    if (!std::exchange(unpackLoaderSeen, true) && readsOwnFile(r.rip)) {
+        threads[tid].pendingSig = 0;
+        continueThread(static_cast<uint32_t>(tid));
+        return true;
+    }
     unpackWatch = unpackCheck = false;
     threads[tid].pendingSig = 0;
     mode = Mode::None;
@@ -3517,7 +3542,7 @@ void DebugSession::Impl::discardReplacedImage(pid_t tid)
     tempMessage.clear();
     vdsoPatches.clear();
     armedExec.clear();
-    execGadget = entryPoint = runUntil = 0;
+    entryPoint = runUntil = 0;
     unpackWatch = unpackCheck = false;
     sysStop = {};
     mode = Mode::None;

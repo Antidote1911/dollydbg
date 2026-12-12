@@ -220,7 +220,8 @@ suit. Classé par ordre d'utilité.
       code dans `memfd:upx`) devient le module `nom.mem`, module principal du processus ; il est analysé dès
       qu'il apparaît (`Process::mainModule`, `addMemoryImages`). Vérifié sur dollytest05 : 40 fonctions.
 - [x] **Exécuter jusqu'au programme décompressé** (menu Débogueur, `dbg.runToUnpacked()`) : appels système
-      suivis jusqu'à l'apparition de l'image, point d'arrêt matériel interne à son point d'entrée.
+      suivis jusqu'à l'apparition de l'image, point d'arrêt matériel interne à son point d'entrée. UPX 5 (memfd)
+      et UPX 4 (mémoire anonyme, chargeur intermédiaire laissé passer) ; la CI teste UPX 4.2.2.
 - [x] **Enregistrer le module en ELF** (menu Analyse, `dumpModule(a, chemin)`) : segments replacés à leur
       décalage de fichier, `.dynamic` et cases de la GOT remises dans leur état d'origine, table des sections
       retirée. Sur dollytest05, code et données en lecture seule identiques à `upx -d`, et le fichier se relance.
