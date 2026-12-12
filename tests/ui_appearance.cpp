@@ -1670,6 +1670,48 @@ static bool testDialogNames(MainWindow& window)
     return true;
 }
 
+// Comparaison hexadécimale : « précédente » et « suivante » parcourent toutes les plages dans les deux sens.
+static bool testHexCompare(MainWindow& window)
+{
+    auto* ws = window.findChild<Workspace*>();
+    if (!ws) return false;
+    HexHub* hub = HexHub::of(*ws);
+    QByteArray a(4096, 0), b = a;
+    for (int i : {0x100, 0x101, 0x102, 0x103, 0x400, 0x800, 0x801}) b[i] = 1;
+    HexDocument* da = hub->newDocument("compare-a", a);
+    HexDocument* db = hub->newDocument("compare-b", b);
+    std::unique_ptr<QWidget> tool(createHexCompareTool(*ws));
+    tool->resize(1200, 500);
+    tool->show();
+    QApplication::processEvents();
+    bool ok = false;
+    const auto combos = tool->findChildren<QComboBox*>();
+    auto* previous = tool->findChild<QPushButton*>("comparePrevious");
+    auto* next = tool->findChild<QPushButton*>("compareNext");
+    if (combos.size() >= 2 && previous && next) {
+        combos[0]->setCurrentIndex(combos[0]->findText(da->title()));
+        combos[1]->setCurrentIndex(combos[1]->findText(db->title()));
+        const auto editors = tool->findChildren<HexEditor*>();
+        ok = editors.size() == 2;
+        const auto at = [&](QPushButton* button, uint64_t begin, uint64_t end) {
+            button->click();
+            for (auto* e : editors)
+                if (e->selectionBegin() != begin || e->selectionEnd() != end) {
+                    std::fprintf(stderr, "\nHex compare: %s at %llx-%llx, expected %llx-%llx", qPrintable(button->objectName()),
+                                 static_cast<unsigned long long>(e->selectionBegin()), static_cast<unsigned long long>(e->selectionEnd()),
+                                 static_cast<unsigned long long>(begin), static_cast<unsigned long long>(end));
+                    return false;
+                }
+            return true;
+        };
+        ok = ok && at(next, 0x100, 0x104) && at(next, 0x400, 0x401) && at(next, 0x800, 0x802) && at(previous, 0x400, 0x401) &&
+             at(previous, 0x100, 0x104) && at(next, 0x400, 0x401);
+    }
+    tool.reset();
+    for (HexDocument* d : {da, db}) hub->closeDocument(d, &window);
+    return ok;
+}
+
 int runUiAppearanceTest(QApplication& app, const QString& elfPath)
 {
     QTemporaryDir settings;
@@ -1686,7 +1728,7 @@ int runUiAppearanceTest(QApplication& app, const QString& elfPath)
         const bool ok = elfPath.isEmpty()
             ? testAppearance(window) && testKeyboardAccess(window) &&
               testOfflineElf(window, qEnvironmentVariable("TESTGAME"), "takeDamage(Player*, int)") &&
-              testTraceDialog() && testAssistantPanel(window) && testAssistantLoop(window) && testAssistantMarkdown() && testDialogNames(window)
+              testTraceDialog() && testHexCompare(window) && testAssistantPanel(window) && testAssistantLoop(window) && testAssistantMarkdown() && testDialogNames(window)
             : testOfflineElf(window, elfPath, qEnvironmentVariable("DOLLYDBG_TEST_ELF_FUNCTION"));
         settings.remove();
         // Comme le smoke test ADS, quitter avant la destruction des conteneurs flottants hors écran.

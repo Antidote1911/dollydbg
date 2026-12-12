@@ -1616,6 +1616,8 @@ public:
         bLabel->setBuddy(b_);
         bar->addWidget(bLabel);
         bar->addWidget(b_, 1);
+        prev->setObjectName("comparePrevious");
+        next->setObjectName("compareNext");
         bar->addWidget(prev);
         bar->addWidget(next);
         summary_ = new QLabel;
@@ -1730,6 +1732,9 @@ private:
         if (!paneA_ || diffs_.empty()) return;
         HexEditor* ea = paneA_->editor();
         const uint64_t cur = ea->cursor();
+        // En arrière, partir du début de la sélection : après un saut, le curseur est sur le dernier octet
+        // de la plage, et la recherche retomberait sur cette même plage.
+        const uint64_t from = ea->selectionBegin();
         const std::pair<uint64_t, uint64_t>* target = nullptr;
         if (!backward) {
             for (const auto& d : diffs_)
@@ -1739,7 +1744,7 @@ private:
                 }
         } else {
             for (auto it = diffs_.rbegin(); it != diffs_.rend(); ++it)
-                if (it->second <= cur || (it->first < cur && it->second > cur && it->first != cur)) {
+                if (it->second <= from) {
                     target = &*it;
                     break;
                 }
