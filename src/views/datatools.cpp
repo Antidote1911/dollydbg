@@ -262,6 +262,7 @@ StructureDialog::StructureDialog(Process& proc, const QString& expression, QWidg
     top->addWidget(go);
     lay->addLayout(top);
     tree_ = new QTreeWidget;
+    tree_->setAccessibleName(tr("Champs de la structure"));
     tree_->setHeaderLabels({tr("Décalage"), tr("Adresse"), tr("Type"), tr("Valeur"), tr("Changements")});
     tree_->setUniformRowHeights(true);
     tree_->setContextMenuPolicy(Qt::CustomContextMenu);

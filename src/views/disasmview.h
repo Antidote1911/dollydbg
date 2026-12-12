@@ -65,6 +65,7 @@ signals:
     void conditionalBreakpoint(uint64_t address);
     void hardwareBreakpoint(uint64_t address);
     void changeRegisters(uint64_t address);
+    void logBreakpoint(uint64_t address, const QString& suggestion); // point d'arrêt journal, texte proposé
     void runToCursor(uint64_t address);
     void setInstructionPointer(uint64_t address);
     void patchesChanged();
@@ -94,7 +95,8 @@ private:
     void restoreSelected();
     void makeSignature();
     void makeInjection(const QString& captureRegister = {});
-    void patchJump(int kind, bool asScript); // cm::JumpPatch
+    // cm::JumpPatch, sur le saut 'from' (la sélection par défaut) ; redirection vers 'to' sans la demander.
+    void patchJump(int kind, bool asScript, std::optional<uint64_t> from = {}, std::optional<uint64_t> to = {});
     void nopScript();
     void editComment();
     void addBookmark();
@@ -130,6 +132,8 @@ private:
     PatchMap ownPatches_;
     PatchMap* patched_ = &ownPatches_; // octets d'origine des zones modifiées à la main
     std::map<uint64_t, cm::CpuRegisters> lastRegs_;
+    std::optional<uint64_t> redirectFrom_; // saut dont on choisit la destination par clic droit
+    std::optional<std::pair<uint64_t, bool>> ipBranch_; // saut conditionnel courant : adresse, pris
     int highlightReg_ = -1; // famille de registre surlignée (clic sur un registre)
     int charW_ = 8, lineH_ = 16;
     int arrowsW_ = 0, addrX_ = 0, bytesX_ = 0, mnemX_ = 0, opX_ = 0;

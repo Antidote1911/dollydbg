@@ -401,11 +401,12 @@ void HexEditor::gotoOffset(uint64_t offset, bool select)
 
 void HexEditor::selectRange(uint64_t begin, uint64_t end)
 {
+    const bool nonempty = end > begin;
     if (end <= begin) end = begin + 1;
     const bool visible = begin >= top_ && end <= top_ + static_cast<uint64_t>(visibleRows() * bpr_);
     if (!visible) gotoOffset(begin, false);
     anchor_ = begin;
-    selecting_ = end - begin > 1;
+    selecting_ = nonempty;
     cursor_ = end - 1;
     lowNibble_ = false;
     emit cursorChanged(cursor_);

@@ -4,6 +4,7 @@
 #include "cheattable.h"
 #include "debugger.hpp"
 #include "debuggerpanels.h"
+#include "framevariables.h"
 #include "process.hpp"
 #include "theme.h"
 #include "types.hpp"
@@ -19,6 +20,7 @@
 #include <QPushButton>
 #include <QTableWidget>
 #include <QTimer>
+#include <QTreeWidget>
 #include <QVBoxLayout>
 
 using namespace cm;
@@ -244,6 +246,108 @@ QWidget* createCallStackTool(Workspace& ws)
         if (!i) return;
         if (col == 4 && i->data(Qt::UserRole + 1).toULongLong()) emit ws.dataRequested(i->data(Qt::UserRole + 1).toULongLong());
         else emit ws.codeRequested(i->data(Qt::UserRole).toULongLong());
+    });
+    return w;
+}
+
+// ====================================================================== variables locales
+
+QWidget* createLocalsTool(Workspace& ws)
+{
+    auto* w = new LazyPanel;
+    auto* lay = new QVBoxLayout(w);
+    lay->setContentsMargins(0, 0, 0, 0);
+    lay->setSpacing(0);
+    QHBoxLayout* bar = nullptr;
+    lay->addWidget(strip(bar));
+    auto* info = new QLabel;
+    info->setWordWrap(true);
+    bar->addWidget(info, 1);
+    auto* tree = new QTreeWidget;
+    tree->setAccessibleName(QObject::tr("Variables locales"));
+    tree->setColumnCount(3);
+    tree->setHeaderLabels({QObject::tr("Nom"), QObject::tr("Type"), QObject::tr("Valeur")});
+    tree->header()->resizeSection(0, 180);
+    tree->header()->resizeSection(1, 140);
+    tree->setAlternatingRowColors(true);
+    tree->setUniformRowHeights(true);
+    tree->setAccessibleName(QObject::tr("Variables locales"));
+    lay->addWidget(tree, 1);
+    // Valeurs du dernier arrêt (« cadre:fonction:nom ») : celles qui ont changé depuis sont en rouge.
+    auto previous = std::make_shared<QHash<QString, QString>>();
+
+    w->fill = [tree, info, previous, &ws] {
+        tree->clear();
+        if (!ws.stopped()) {
+            info->setText(ws.attached() ? QObject::tr("Programme en cours d'exécution.") : QObject::tr("Débogueur non attaché."));
+            return;
+        }
+        auto* dbg = ws.debugger();
+        auto r = dbg->registers(dbg->currentThread());
+        if (!r) return;
+        const auto frames = callStack(ws.process(), ws.symbols(), *r);
+        const auto list = readFrameVariables(ws.process(), ws.sources(), frames, *r, 8);
+        if (list.empty()) {
+            info->setText(SourceLines::available() ? QObject::tr("Aucune variable : pas d'informations de débogage (DWARF) pour ces fonctions.")
+                                                   : QObject::tr("DollyDbg a été compilé sans la lecture DWARF."));
+            previous->clear();
+            return;
+        }
+        QHash<QString, QString> now;
+        int count = 0;
+        for (const FrameVariableValues& f : list) {
+            auto* top = new QTreeWidgetItem(tree, {QStringLiteral("#%1  %2").arg(f.frame).arg(f.function)});
+            top->setFirstColumnSpanned(true);
+            top->setData(0, Qt::UserRole, QVariant::fromValue<qulonglong>(frames[f.frame].address));
+            QFont bold = top->font(0);
+            bold.setBold(true);
+            top->setFont(0, bold);
+            for (const VariableValue& v : f.variables) {
+                QString value;
+                QColor color;
+                switch (v.state) {
+                case VariableValue::State::Value: value = v.value; break;
+                case VariableValue::State::Unavailable:
+                    value = QObject::tr("(indisponible ici)");
+                    color = theme::surfaces().TextDim;
+                    break;
+                case VariableValue::State::Opaque:
+                    value = QObject::tr("(%n octet(s) en %1)", nullptr, int(v.var.size)).arg(QString::fromStdString(hexAddress(*v.address)));
+                    color = theme::surfaces().TextDim;
+                    break;
+                case VariableValue::State::LargeArray:
+                    value = QObject::tr("(%n élément(s) en %1)", nullptr, int(v.var.count)).arg(QString::fromStdString(hexAddress(*v.address)));
+                    color = theme::surfaces().TextDim;
+                    break;
+                }
+                const QString name = QString::fromStdString(v.var.name);
+                const QString key = QStringLiteral("%1:%2:%3").arg(f.frame).arg(f.function, name);
+                now.insert(key, value);
+                if (!color.isValid() && previous->contains(key) && previous->value(key) != value) color = theme::code::Changed;
+                auto* it = new QTreeWidgetItem(top, {name, QString::fromStdString(v.var.type), value});
+                if (v.var.parameter) it->setToolTip(0, QObject::tr("Argument"));
+                if (v.var.parameter) it->setForeground(0, theme::code::Call);
+                if (color.isValid()) it->setForeground(2, color);
+                if (v.address) {
+                    it->setData(0, Qt::UserRole, QVariant::fromValue<qulonglong>(*v.address));
+                    it->setData(0, Qt::UserRole + 1, true); // donnée : double-clic vers l'hexa
+                    it->setToolTip(2, QObject::tr("En %1 — double-clic : afficher en mémoire").arg(QString::fromStdString(hexAddress(*v.address))));
+                }
+                ++count;
+            }
+        }
+        tree->expandAll();
+        *previous = std::move(now);
+        info->setText(QObject::tr("Thread %1 : %n variable(s)", nullptr, count).arg(dbg->currentThread()) +
+                      QObject::tr(" — arguments en bleu, valeurs changées depuis l'arrêt précédent en rouge."));
+    };
+    QObject::connect(&ws, &Workspace::stopStateChanged, w, [w] { w->invalidate(); });
+    QObject::connect(&ws, &Workspace::debugStateChanged, w, [w] { w->invalidate(); });
+    QObject::connect(tree, &QTreeWidget::itemDoubleClicked, w, [&ws](QTreeWidgetItem* it, int) {
+        const auto a = it->data(0, Qt::UserRole).toULongLong();
+        if (!a) return;
+        if (it->data(0, Qt::UserRole + 1).toBool()) emit ws.dataRequested(a);
+        else emit ws.codeRequested(a);
     });
     return w;
 }

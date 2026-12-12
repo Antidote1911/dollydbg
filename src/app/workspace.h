@@ -51,6 +51,7 @@ public:
     bool isOpen() const;
     bool attached() const;
     bool stopped() const;
+    bool refreshProgramIdentity(); // un exec peut garder le PID et le chemin
     QString processLabel() const;
     // Symboles et lignes relus (dossiers de symboles changés, PDB ajouté) ; les vues se redessinent.
     void reloadSymbols();
@@ -60,7 +61,7 @@ public:
     // Ouvre un processus (sans l'arrêter) ; 'debug' : y attache aussi le débogueur.
     bool openProcess(uint32_t pid, bool debug, QString* error);
     // Démarre un programme sous le débogueur, arrêté à son point d'entrée.
-    bool launch(const QString& path, QString* error);
+    bool launch(const QString& path, QString* error, const cm::LaunchOptions& options = {});
     bool attach(QString* error);
     void detach();
     void closeProcess(const QString& reason = {});
@@ -114,6 +115,25 @@ public:
 
     // Réglages des signaux et exceptions (enregistrés dans les préférences) appliqués au moteur.
     void applySignalPolicies();
+    // Réglage d'un signal (ou d'une exception) : préférences de l'utilisateur, sinon valeur par défaut.
+    cm::SignalPolicy signalPolicy(uint32_t code) const;
+    // Enregistré dans les préférences (comme le dialogue des signaux) et appliqué à la session en cours.
+    void setSignalPolicy(uint32_t code, cm::SignalPolicy policy);
+    // Mode furtif du débogueur (DebugSession::setStealth), enregistré dans les préférences.
+    bool stealth() const;
+    void setStealth(bool on);
+    // Temps caché (DebugSession::setHideTime), enregistré dans les préférences ; pris en compte au prochain
+    // lancement d'un programme.
+    bool hideTime() const;
+    void setHideTime(bool on);
+    // Points d'arrêt d'exécution posés par F5 / clic : registres de débogage plutôt que int3 (le code n'est pas
+    // modifié : un programme qui vérifie son code ne les voit pas). Au-delà de 4, int3 de nouveau.
+    bool hardwareBreakpointsByDefault() const;
+    void setHardwareBreakpointsByDefault(bool on);
+    // Appels système surveillés (DebugSession::setSyscallCatches) ; enregistrés dans les préférences et
+    // annoncés au journal quand ils s'appliquent à une nouvelle session de débogage.
+    const std::vector<cm::SyscallCatch>& syscallCatches() const { return syscallCatches_; }
+    void setSyscallCatches(std::vector<cm::SyscallCatch> catches);
 
     // ---------------------------------------------------------------- analyse statique
     // Analyse du module qui contient 'address' si elle est prête (nul sinon). Le module principal est
@@ -147,6 +167,8 @@ signals:
     void breakpointsChanged();
     void codeRequested(uint64_t address);   // montrer cette adresse dans le désassembleur
     void dataRequested(uint64_t address);   // montrer cette adresse dans la vue hexa
+    // Vue hexa sur cette adresse, modèle 'text' appliqué avec elle pour base (outil Modèles).
+    void templateRequested(uint64_t address, const QString& text);
     void registersSeen(uint64_t ip, const cm::CpuRegisters& regs);
     void logMessage(const QString& message);
     void errorOccurred(const QString& message);
@@ -169,7 +191,10 @@ signals:
     void toolRequested(const QString& id); // montrer ce panneau (et sa page)
 
 private:
-    void onEvent(const cm::StopEvent& e);
+    void announceSyscallCatches(); // rappel au journal des appels système surveillés
+    uint64_t currentDebugSession() const;
+    void onEvent(cm::StopEvent e, uint64_t session);
+    void programReplaced();
     void loadSession();
     void snapshotModules();
     void snapshotBreakpoints();
@@ -198,6 +223,8 @@ private:
     std::unique_ptr<cm::SymbolTable> symbols_;
     std::unique_ptr<cm::SourceLines> sources_;
     std::unique_ptr<cm::DebugSession> debugger_;
+    uint64_t closedDebugSession_ = 0;
+    std::vector<cm::SyscallCatch> syscallCatches_;
     CheatTableModel* table_;
     uint32_t launchedPid_ = 0;
     uint64_t codeCursor_ = 0;

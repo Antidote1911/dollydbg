@@ -83,6 +83,8 @@ std::vector<Instruction> disassemble(const uint8_t* data, size_t len, uint64_t a
                 int f = registerFamily(cs_reg_name(h.h, reg));
                 return f < 0 ? kNoReg : static_cast<uint8_t>(f);
             };
+            // Capstone ne range pas loop / loope / loopne parmi les sauts : ce sont pourtant des sauts conditionnels.
+            if (insn->id == X86_INS_LOOP || insn->id == X86_INS_LOOPE || insn->id == X86_INS_LOOPNE) i.isJump = true;
             i.conditional = i.isJump && insn->id != X86_INS_JMP && insn->id != X86_INS_LJMP;
             for (uint8_t k = 0; k < x.op_count; ++k) {
                 const auto& op = x.operands[k];
@@ -92,21 +94,87 @@ std::vector<Instruction> disassemble(const uint8_t* data, size_t len, uint64_t a
                     i.imm = op.imm;
                     i.immOperandSize = op.size;
                 }
-                if (op.type == X86_OP_MEM && !i.mem.present) {
-                    i.mem.present = true;
-                    i.mem.base = family(op.mem.base);
-                    i.mem.index = family(op.mem.index);
-                    i.mem.scale = static_cast<uint8_t>(op.mem.scale);
-                    i.mem.disp = op.mem.disp;
-                    i.mem.size = op.size;
-                    i.mem.segment = op.mem.segment == X86_REG_FS || op.mem.segment == X86_REG_GS;
-                    i.mem.write = (op.access & CS_AC_WRITE) != 0;
+                if (op.type == X86_OP_MEM && !i.mem2.present) {
+                    MemOperand& m = i.mem.present ? i.mem2 : i.mem;
+                    m.present = true;
+                    m.base = family(op.mem.base);
+                    m.index = family(op.mem.index);
+                    m.scale = static_cast<uint8_t>(op.mem.scale);
+                    m.disp = op.mem.disp;
+                    m.size = op.size;
+                    m.segment = op.mem.segment == X86_REG_FS || op.mem.segment == X86_REG_GS;
+                    m.gs = op.mem.segment == X86_REG_GS;
+                    m.write = (op.access & CS_AC_WRITE) != 0;
                     // lea ne lit pas la mémoire : l'adresse calculée reste utile, la taille non.
-                    if (insn->id == X86_INS_LEA) i.mem.size = 0;
+                    if (insn->id == X86_INS_LEA) m.size = 0;
                 }
             }
         }
         out.push_back(std::move(i));
+    }
+    cs_free(insn, 1);
+    return out;
+}
+
+RegAccess registerAccess(const uint8_t* data, size_t len, uint64_t address, bool is64)
+{
+    RegAccess out;
+    thread_local Handle h64(true), h32(false);
+    Handle& h = is64 ? h64 : h32;
+    if (!h.ok || len == 0) return out;
+    cs_insn* insn = cs_malloc(h.h);
+    const uint8_t* code = data;
+    size_t size = len;
+    uint64_t addr = address;
+    if (cs_disasm_iter(h.h, &code, &size, &addr, insn)) {
+        cs_regs read, written;
+        uint8_t nRead = 0, nWritten = 0;
+        if (cs_regs_access(h.h, insn, read, &nRead, written, &nWritten) == CS_ERR_OK) {
+            auto bit = [&](uint16_t reg) -> uint64_t {
+                if (reg == X86_REG_EFLAGS) return kAccessFlags;
+                const char* text = reg == X86_REG_INVALID ? nullptr : cs_reg_name(h.h, reg);
+                if (!text) return 0;
+                const std::string_view name = text;
+                if (const int f = registerFamily(name); f >= 0 && f < 16) return 1ull << f;
+                if (name.size() >= 4 && (name[0] == 'x' || name[0] == 'y' || name[0] == 'z') && name.substr(1, 2) == "mm") {
+                    const int n = std::atoi(std::string(name.substr(3)).c_str());
+                    if (n >= 0 && n < 16) return 1ull << (32 + n);
+                }
+                return 0;
+            };
+            // Écriture partielle : registre de 8 ou 16 bits (le reste de la famille garde son ancienne valeur).
+            auto isPartial = [&](uint16_t reg) {
+                const char* text = cs_reg_name(h.h, reg);
+                const std::string_view name = text ? text : "";
+                if (name.empty() || reg == X86_REG_EFLAGS || name.find("mm") != std::string_view::npos) return false;
+                if (name[0] == 'e') return false;
+                if (name[0] == 'r') return name.back() == 'w' || name.back() == 'b' || name.back() == 'l';
+                return true;
+            };
+            for (uint8_t i = 0; i < nRead; ++i) out.read |= bit(read[i]);
+            for (uint8_t i = 0; i < nWritten; ++i) {
+                out.written |= bit(written[i]);
+                if (isPartial(written[i])) out.partial |= bit(written[i]);
+            }
+            const cs_x86& x = insn->detail->x86;
+            uint64_t data = 0, address = 0;
+            for (uint8_t i = 0; i < x.op_count; ++i) {
+                const cs_x86_op& op = x.operands[i];
+                if (op.type == X86_OP_REG && (op.access & CS_AC_READ)) data |= bit(static_cast<uint16_t>(op.reg));
+                if (op.type != X86_OP_MEM) continue;
+                if (insn->id != X86_INS_LEA && insn->id != X86_INS_NOP) {
+                    out.memRead = out.memRead || (op.access & CS_AC_READ);
+                    out.memWritten = out.memWritten || (op.access & CS_AC_WRITE);
+                    address |= bit(static_cast<uint16_t>(op.mem.base)) | bit(static_cast<uint16_t>(op.mem.index));
+                }
+            }
+            out.addressing = address & ~data & out.read;
+            if ((insn->id == X86_INS_XOR || insn->id == X86_INS_SUB || insn->id == X86_INS_PXOR || insn->id == X86_INS_XORPS ||
+                 insn->id == X86_INS_XORPD) &&
+                x.op_count == 2 && x.operands[0].type == X86_OP_REG && x.operands[1].type == X86_OP_REG &&
+                x.operands[0].reg == x.operands[1].reg)
+                out.clears = true;
+        }
     }
     cs_free(insn, 1);
     return out;
@@ -157,6 +225,7 @@ FastInsn decodeFast(const uint8_t* data, size_t len, bool is64)
 #else
 
 bool disassemblerAvailable() { return false; }
+RegAccess registerAccess(const uint8_t*, size_t, uint64_t, bool) { return {}; }
 FastInsn decodeFast(const uint8_t*, size_t, bool) { return {}; }
 std::vector<Instruction> disassemble(const uint8_t* data, size_t len, uint64_t address, bool, size_t maxCount)
 {
@@ -203,12 +272,90 @@ uint64_t registerValue(const CpuRegisters& r, uint8_t family)
 
 std::optional<uint64_t> effectiveAddress(const Instruction& ins, const CpuRegisters& regs, bool is64)
 {
-    if (!ins.mem.present || ins.mem.segment) return std::nullopt;
-    uint64_t a = static_cast<uint64_t>(ins.mem.disp);
-    if (ins.mem.base == kRegRip) a += ins.end();
-    else if (ins.mem.base != kNoReg) a += registerValue(regs, ins.mem.base);
-    if (ins.mem.index != kNoReg) a += registerValue(regs, ins.mem.index) * ins.mem.scale;
+    return effectiveAddress(ins, ins.mem, regs, is64);
+}
+
+std::optional<uint64_t> effectiveAddress(const Instruction& ins, const MemOperand& m, const CpuRegisters& regs, bool is64)
+{
+    if (!m.present) return std::nullopt;
+    uint64_t a = static_cast<uint64_t>(m.disp);
+    // fs: / gs: (zone des threads, canari de pile fs:[0x28]) : base du segment, si le système la donne.
+    if (m.segment) {
+        const uint64_t segBase = m.gs ? regs.gsBase : regs.fsBase;
+        if (!segBase) return std::nullopt;
+        a += segBase;
+    }
+    if (m.base == kRegRip) a += ins.end();
+    else if (m.base != kNoReg) a += registerValue(regs, m.base);
+    if (m.index != kNoReg) a += registerValue(regs, m.index) * m.scale;
     return is64 ? a : (a & 0xFFFFFFFFull);
+}
+
+std::optional<std::string> immediateAscii(const Instruction& ins)
+{
+    if (!ins.imm) return std::nullopt;
+    const uint64_t v = static_cast<uint64_t>(*ins.imm);
+    std::string text;
+    int n = 0;
+    for (; n < 8; ++n) {
+        const auto c = static_cast<uint8_t>(v >> (8 * n));
+        if (c < 0x20 || c > 0x7E) break;
+        text += static_cast<char>(c);
+    }
+    if (n >= 4 && (n == 8 || (v >> (8 * n)) == 0)) return text;
+    return std::nullopt;
+}
+
+std::optional<bool> branchTaken(const Instruction& ins, const CpuRegisters& regs, bool is64)
+{
+    if (!ins.conditional) return std::nullopt;
+    const std::string_view m = ins.mnemonic;
+    const uint64_t f = regs.rflags;
+    const bool cf = f & 0x1, pf = f & 0x4, zf = f & 0x40, sf = f & 0x80, of = f & 0x800;
+    // Compteur : rcx, ecx ou cx selon la mnémonique (jrcxz / jecxz / jcxz) ou le mode (loop).
+    if (m == "jrcxz") return regs.rcx == 0;
+    if (m == "jecxz") return (regs.rcx & 0xFFFFFFFFull) == 0;
+    if (m == "jcxz") return (regs.rcx & 0xFFFFull) == 0;
+    if (m.rfind("loop", 0) == 0) {
+        const uint64_t mask = is64 ? ~0ull : 0xFFFFFFFFull;
+        const bool counting = ((regs.rcx - 1) & mask) != 0; // loop décrémente avant de tester
+        if (m == "loop") return counting;
+        if (m == "loope" || m == "loopz") return counting && zf;
+        if (m == "loopne" || m == "loopnz") return counting && !zf;
+        return std::nullopt;
+    }
+    if (m.empty() || m[0] != 'j') return std::nullopt;
+    std::string_view c = m.substr(1);
+    bool negate = false;
+    // jne, jnz, jnc… : négation de la condition, sauf les formes qui ont un sens propre (jnae = jb…).
+    static const std::pair<std::string_view, std::string_view> aliases[] = {
+        {"z", "e"},   {"nae", "b"}, {"c", "b"},   {"nb", "ae"}, {"nc", "ae"}, {"na", "be"}, {"nbe", "a"},
+        {"pe", "p"},  {"po", "np"}, {"nge", "l"}, {"nl", "ge"}, {"ng", "le"}, {"nle", "g"}, {"nz", "ne"},
+    };
+    for (auto& [from, to] : aliases)
+        if (c == from) {
+            c = to;
+            break;
+        }
+    if (c == "ne" || c == "no" || c == "ns" || c == "np") {
+        negate = true;
+        c = c.substr(1);
+    }
+    bool r;
+    if (c == "e") r = zf;
+    else if (c == "o") r = of;
+    else if (c == "s") r = sf;
+    else if (c == "p") r = pf;
+    else if (c == "b") r = cf;
+    else if (c == "ae") r = !cf;
+    else if (c == "be") r = cf || zf;
+    else if (c == "a") r = !cf && !zf;
+    else if (c == "l") r = sf != of;
+    else if (c == "ge") r = sf == of;
+    else if (c == "le") r = zf || sf != of;
+    else if (c == "g") r = !zf && sf == of;
+    else return std::nullopt;
+    return negate ? !r : r;
 }
 
 namespace {

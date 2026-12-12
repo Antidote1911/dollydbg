@@ -30,6 +30,15 @@ namespace cm {
 
 class Process;
 
+struct X86FlagBit {
+    uint8_t bit;
+    const char* name;
+};
+
+inline constexpr X86FlagBit x86FlagBits[] = {
+    {0, "CF"}, {2, "PF"}, {4, "AF"}, {6, "ZF"}, {7, "SF"}, {8, "TF"}, {9, "IF"}, {10, "DF"}, {11, "OF"}
+};
+
 // Registres (rax…r15, eax…, ax…, al…, rip, rflags) en symboles d'expression, noms en minuscules.
 SymbolMap registerSymbols(const CpuRegisters& r);
 
@@ -56,7 +65,8 @@ struct Breakpoint {
 // NewProcess : le programme lancé a créé le processus qui exécute réellement le .exe (Wine, programme
 // 32 bits) ; la session le suit désormais (threadId : son PID). Le processus doit être rouvert avec ce PID,
 // puis runToEntry() rappelé pour s'arrêter au point d'entrée du .exe.
-enum class StopReason : uint8_t { Breakpoint, Step, Pause, Trace, Exited, Detached, Signal, NewProcess };
+// Syscall : arrêt à l'entrée ou à la sortie d'un appel système choisi (setSyscallCatches).
+enum class StopReason : uint8_t { Breakpoint, Step, Pause, Trace, Exited, Detached, Signal, NewProcess, Syscall };
 
 struct StopEvent {
     StopReason reason = StopReason::Pause;
@@ -64,8 +74,17 @@ struct StopEvent {
     uint64_t address = 0; // rip au moment de l'arrêt
     int breakpoint = 0;   // identifiant du point d'arrêt atteint
     uint32_t signal = 0;  // Signal : numéro du signal (Linux) ou code d'exception (Windows)
-    uint64_t faultAddress = 0; // Signal : adresse fautive (accès mémoire), si connue
+    uint64_t faultAddress = 0; // adresse signalée par le système (mémoire ou instruction selon le signal)
+    int64_t syscall = -1;      // Syscall : numéro de l'appel
+    bool syscallExit = false;  // Syscall : arrêt à la sortie de l'appel (sinon à l'entrée)
+    bool hasFaultAddress = false; // vrai aussi pour une adresse fautive nulle
     std::string message;
+    uint64_t sequence = 0; // identifie cet arrêt, même si le thread revient à la même adresse
+    bool reachedRunTarget = false; // l'adresse demandée (pas par-dessus ou exécution jusqu'à) a aussi été atteinte
+    uint64_t breakpointHits = 0; // compteur au moment de cet arrêt sur point d'arrêt
+
+    const char* reasonName() const;
+    bool hasMemoryFaultAddress() const;
 };
 
 // Signaux (Linux) et exceptions (Windows) reçus par le programme : s'arrêter dessus ou non, et les
@@ -82,11 +101,71 @@ struct SignalInfo {
     SignalPolicy defaults;
 };
 
+// Lancement d'un programme : arguments (sans le nom du programme) et fichier lu comme entrée standard (Linux).
+struct LaunchOptions {
+    std::vector<std::string> args;
+    std::string stdinPath; // vide : entrée standard de DollyDbg
+};
+
+// Arrêt sur appel système (Linux x86-64), équivalent de « catch syscall ».
+struct SyscallCatch {
+    long nr = -1;     // numéro de l'appel (cm::syscallNumber) ; -1 : tous les appels
+    bool stop = true; // vrai : le programme s'arrête à l'entrée puis à la sortie de l'appel ;
+                      // faux : une ligne « nom(arguments) = résultat » au journal, sans arrêt
+};
+
 struct TraceEntry {
     uint64_t address = 0; // instruction sur le point de s'exécuter
     uint32_t threadId = 0;
     CpuRegisters regs;    // registres avant son exécution
+    // Octets de l'instruction au moment de son exécution (code qui se modifie, machine virtuelle).
+    std::array<uint8_t, 15> bytes{};
+    uint8_t length = 0;
+    // Accès mémoire de l'instruction : opérande mémoire, ou sommet de pile pour push / pop / call / ret.
+    // memSize == 0 : aucun (ou adresse inconnue : base de fs / gs non fournie). Valeurs sur 8 octets au plus.
+    uint64_t memAddress = 0;
+    uint8_t memSize = 0;
+    bool memWrite = false;
+    bool memDone = false;   // memAfter relevé (instruction exécutée)
+    uint8_t memSpan = 0;    // taille réelle si plus de 8 octets (SSE : 16, AVX : 32, AVX-512 : 64), pour le suivi
+    uint64_t memBefore = 0; // valeur avant l'instruction
+    uint64_t memAfter = 0;  // valeur après (écriture)
+    // Second accès, plus rare : source de movs / cmps, ou pile de push [mem], pop [mem], call [mem] (l'opérande
+    // explicite est le premier). Lecture seule ou écriture seule ; mem2Size == 0 : aucun.
+    uint64_t mem2Address = 0;
+    uint8_t mem2Size = 0;
+    bool mem2Write = false;
+    uint8_t mem2Span = 0;
+    uint64_t mem2Before = 0;
+    uint64_t mem2After = 0; // relevé avec memDone
+    // Accès SSE / AVX (memSpan) : ses octets en ordre mémoire, avant (memSpan premiers) puis après une écriture
+    // (memSpan suivants, relevés avec memDone). Partagé entre les copies de la trace.
+    std::shared_ptr<std::vector<uint8_t>> wide;
 };
+
+// Octets d'un accès SSE / AVX en hexadécimal, ordre mémoire, par groupes de 4 : « 41424344 45464748 … ».
+// after : valeur après l'écriture ; vide si rien n'a été relevé.
+std::string wideHex(const TraceEntry& e, bool after);
+
+// Texte d'un point d'arrêt journal : {thread} et {hits} en décimal ; {address}, {rip} et toute expression entre
+// accolades ({rax}, {[rbp-8]}) en hexadécimal. Suffixes : 1, 2, 4 (taille), d (décimal), s (chaîne). Échec : {x?}.
+std::string formatLogMessage(const Process& proc, std::string message, uint64_t address, uint32_t tid, uint64_t hits, const CpuRegisters& regs);
+
+// Suivi de données dans une trace. Vers l'avant : instructions dont le résultat dépend de ce que l'entrée 'seed'
+// a écrit (registres, mémoire) ou, si seedSize != 0, des octets [seedAddress, seedAddress + seedSize) tels qu'ils
+// sont à partir de l'entrée 'seed'. Vers l'arrière : instructions dont dépend ce que lit l'entrée 'seed'.
+// 'throughAddresses' : une valeur suivie qui sert d'adresse (indice de table) transmet la dépendance.
+// Renvoie les indices des entrées retenues, dans l'ordre de la trace. Limites : les drapeaux comptent comme un
+// registre ; les accès mémoire non relevés dans la trace (chaînes répétées, fs / gs sous Windows) ne sont pas suivis.
+// Accès SSE / AVX : suivis sur toute leur taille (memSpan), valeurs relevées sur 8 octets.
+// 'control' (vers l'avant) : dépendances de contrôle en plus. Un saut conditionnel vers l'avant qui dépend de la
+// valeur suivie rend dépendant ce qu'il fait exécuter, jusqu'à ce que les deux chemins se rejoignent (sa cible
+// s'il n'est pas pris ; s'il est pris, la fin du « else » : d'après le « jmp » qui le saute s'il figure dans la
+// trace, sinon d'après le code du processus 'code' juste avant le « else »), fonctions appelées comprises ; ce que
+// ces instructions écrivent est suivi à son tour.
+std::vector<size_t> traceSlice(const std::vector<TraceEntry>& log, size_t seed, bool is64, bool backward = false,
+                               uint64_t seedAddress = 0, size_t seedSize = 0, bool throughAddresses = true, bool control = false,
+                               const Process* code = nullptr);
 
 struct XmmRegisters {
     std::array<std::array<uint8_t, 16>, 16> xmm{};
@@ -108,12 +187,14 @@ public:
     // Démarre 'path' sous le débogueur et le garde arrêté avant sa première instruction (Linux : juste après
     // l'execve ; Windows : point d'arrêt initial du chargeur). Renvoie son PID, 0 en cas d'échec.
     // Ouvrir ensuite ce PID dans 'proc', puis appeler runToEntry().
-    uint32_t launch(const std::string& path, const std::string& workingDir, std::string* error);
+    uint32_t launch(const std::string& path, const std::string& workingDir, std::string* error, const LaunchOptions& options = {});
     // Après launch() : continue jusqu'au point d'entrée de l'exécutable et s'y arrête.
     void runToEntry();
     // Retire les points d'arrêt, efface les registres de débogage et relâche le processus.
     void detach();
     bool attached() const;
+    // Identifie le dernier lancement ou attachement, y compris pendant la livraison de sa notification de fin.
+    uint64_t sessionId() const;
     // Vrai quand le jeu est arrêté et attend une commande.
     bool stopped() const;
 
@@ -121,6 +202,9 @@ public:
     void setListener(std::function<void(const StopEvent&)> listener);
     void setLogListener(std::function<void(const std::string&)> listener);
     std::optional<StopEvent> lastStop() const;
+    std::optional<StopEvent> dismissBreakpointAtRunTarget(uint64_t sequence);
+    // Vérifie l'arrêt après les commandes de reprise ou de pas déjà envoyées au moteur.
+    bool matchesStop(uint64_t sequence, uint32_t thread, std::optional<uint64_t> pc) const;
 
     // Contrôle de l'exécution (asynchrone : l'arrêt suivant est signalé au listener).
     void pause();
@@ -130,7 +214,9 @@ public:
     void stepOut();
     void runTo(uint64_t address);
     // Exécute 'count' instructions pas à pas en les enregistrant (overCalls : sans entrer dans les call).
-    void trace(int count, bool overCalls);
+    // [rangeStart, rangeEnd) non vide : seules les instructions de cette plage (un module) sont enregistrées ; un
+    // appel ou un saut qui en sort est franchi d'un coup, jusqu'à son retour dans la plage.
+    void trace(int count, bool overCalls, uint64_t rangeStart = 0, uint64_t rangeEnd = 0);
     std::vector<TraceEntry> traceLog() const;
 
     // Signaux et exceptions : réglage par code (les codes absents de knownSignals() suivent 'otherSignals').
@@ -143,11 +229,44 @@ public:
     bool signalPending() const;
     void discardSignal();
 
+    // Mode furtif (Linux, programmes 64 bits) : cache le débogueur au programme. Les appels système sont
+    // suivis (PTRACE_SYSCALL) pour corriger ce qu'ils révèlent :
+    //   - ptrace(PTRACE_TRACEME) réussit la première fois (puis échoue, comme sans débogueur) ;
+    //   - la ligne TracerPid lue dans /proc/<pid>/status vaut 0.
+    // Chaque correction est signalée au journal (setLogListener). Réglable avant launch() ou attach(), et
+    // en cours de session. Sans effet sous Windows.
+    void setStealth(bool on);
+    bool stealth() const;
+
+    // Temps caché (Linux, programmes 64 bits lancés par launch()) : le temps passé à l'arrêt, en pas à pas, en
+    // trace et dans les arrêts internes du débogueur est retranché de ce que le programme lit :
+    //   - clock_gettime, gettimeofday, time : le vDSO est retiré au lancement (AT_SYSINFO_EHDR), ces appels
+    //     passent par le noyau et leur résultat est corrigé ;
+    //   - rdtsc / rdtscp : rendues fautives (prctl PR_SET_TSC) et émulées ;
+    //   - échéances absolues (clock_nanosleep, futex, timerfd_settime, timer_settime) : décalées dans l'autre sens.
+    // À régler avant launch() ; sans effet sur un processus auquel on s'attache, ni sous Windows.
+    void setHideTime(bool on);
+    bool hideTime() const;
+    // Vrai si le programme en cours a été lancé avec le temps caché.
+    bool timeHidden() const;
+
+    // Appels système à surveiller (Linux, programmes 64 bits). Un appel nommé l'emporte sur « tous » (nr == -1).
+    // Arrêt : StopReason::Syscall à l'entrée (arguments dans rdi, rsi, rdx, r10, r8, r9 ; rip suit l'instruction
+    // syscall) puis à la sortie (résultat dans rax) ; StopEvent::message décrit l'appel. Journal : une ligne à
+    // la sortie de l'appel (à l'entrée pour exit et exit_group). Réglable à tout moment. Sans effet sous Windows.
+    void setSyscallCatches(std::vector<SyscallCatch> catches);
+    std::vector<SyscallCatch> syscallCatches() const;
+
+    // Programme qui se décompresse en mémoire (UPX…), Linux : reprend l'exécution et s'arrête au point d'entrée
+    // du programme d'origine, dès que son image ELF apparaît (module « nom.mem »). Sans effet sous Windows.
+    void runToUnpacked();
+
     // État pendant un arrêt.
     std::vector<uint32_t> threads() const;
     uint32_t currentThread() const;
     void setCurrentThread(uint32_t tid);
     std::optional<CpuRegisters> registers(uint32_t tid) const;
+    std::optional<CpuRegisters> registersAtStop(uint64_t sequence, uint32_t tid) const;
     XmmRegisters xmm(uint32_t tid) const;
     bool setRegisters(uint32_t tid, const CpuRegisters& regs, std::string* error);
 

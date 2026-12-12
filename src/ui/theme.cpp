@@ -56,7 +56,7 @@ QToolBar::separator { background: @borderSoft; width: 1px; margin: 4px 6px; }
 
 /* ---- Boutons ---- */
 QToolButton { background: transparent; border: 1px solid transparent; border-radius: 4px; padding: 3px; }
-QToolButton:focus, QPushButton:focus, #PageBar QToolButton:focus { border: 1px solid @accent; }
+QToolButton:focus, QPushButton:focus { border: 1px solid @accent; }
 QToolButton:hover { background: @raised; }
 QToolButton:pressed { background: @border; }
 QToolButton:checked { background: @accentSoft; border-color: @accent; }

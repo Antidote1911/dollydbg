@@ -13,15 +13,28 @@
 class Engine {
 public:
     explicit Engine(cm::TrainerConfig c);
+    virtual ~Engine() = default;
 
-    void start(bool terminalKeys);
+    // Textes de la fenêtre qui changent entre un trainer et un patcher.
+    struct Labels {
+        std::string subtitle;           // sous le titre
+        std::string target, targetName; // « Jeu : », nom du jeu ou du fichier
+        std::string status;             // à droite, en vert si 'ready'
+        bool ready = false;
+        std::string hint, credit; // texte défilant
+        std::string footer;       // barre du bas
+        bool keys = true;         // colonne des raccourcis
+    };
+    virtual Labels labels() const;
+
+    virtual void start(bool terminalKeys);
     // À appeler régulièrement : recherche du jeu, raccourcis, gels.
-    void tick();
+    virtual void tick();
     void trigger(size_t i);
     // Touche reçue par la fenêtre (utile sans raccourcis globaux).
     void windowKey(cm::HotKey k);
     // Désactive proprement les scripts actifs.
-    void shutdown();
+    virtual void shutdown();
 
     const cm::TrainerConfig& config() const { return cfg_; }
     bool connected() const { return proc_.isOpen(); }
@@ -34,6 +47,9 @@ public:
     unsigned revision() const { return revision_; }
     int lastTriggered() const { return lastTriggered_; }
     unsigned triggerCount() const { return triggerCount_; }
+
+protected:
+    void say(std::string m);
 
 private:
     using Clock = std::chrono::steady_clock;
@@ -54,7 +70,7 @@ private:
     Clock::time_point lastSearch_{};
     Clock::time_point lastFreeze_{};
 
-    void say(std::string m);
+    virtual void perform(size_t i); // action de la ligne i
     void apply(size_t i);
     void applyFreezes();
 };

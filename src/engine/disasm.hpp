@@ -22,7 +22,8 @@ struct MemOperand {
     uint8_t base = kNoReg, index = kNoReg, scale = 1;
     int64_t disp = 0;
     uint8_t size = 0;     // taille de l'accès en octets (0 = inconnue)
-    bool segment = false; // fs:/gs: (base de segment inconnue)
+    bool segment = false; // fs:/gs: (base lue dans les registres : CpuRegisters::fsBase / gsBase)
+    bool gs = false;      // segment gs (sinon fs)
     bool write = false;   // l'instruction écrit à cette adresse (mov [x], …, add [x], …)
 };
 
@@ -39,6 +40,7 @@ struct Instruction {
     std::optional<int64_t> imm;     // valeur immédiate (hors cible de saut)
     uint8_t immOperandSize = 0;     // taille de l'opérande qui reçoit l'immédiat (octets)
     MemOperand mem;
+    MemOperand mem2; // second opérande mémoire (source [rsi] de movs, [rdi] de cmps), rare
     std::string text() const { return operands.empty() ? mnemonic : mnemonic + " " + operands; }
     uint64_t end() const { return address + bytes.size(); }
     // Adresse visée par un opérande [rip ± X].
@@ -53,8 +55,29 @@ struct CpuRegisters;
 // Famille d'un registre général (rax/eax/ax/al/ah → 0, ordre de CpuRegisters), 16 pour rip, -1 sinon.
 int registerFamily(std::string_view name);
 uint64_t registerValue(const CpuRegisters& regs, uint8_t family);
-// Adresse visée par l'opérande mémoire, d'après les registres avant l'exécution de l'instruction.
+// Adresse visée par l'opérande mémoire, d'après les registres avant l'exécution de l'instruction (fs: / gs:
+// comprises si la base du segment est connue).
 std::optional<uint64_t> effectiveAddress(const Instruction& ins, const CpuRegisters& regs, bool is64);
+// Même calcul pour un opérande donné de l'instruction ('m' : ins.mem ou ins.mem2).
+std::optional<uint64_t> effectiveAddress(const Instruction& ins, const MemOperand& m, const CpuRegisters& regs, bool is64);
+// Saut conditionnel (jcc, jrcxz, loop…) : vrai s'il sera pris d'après les registres avant son exécution,
+// vide pour une autre instruction.
+std::optional<bool> branchTaken(const Instruction& ins, const CpuRegisters& regs, bool is64);
+// Valeur immédiate faite d'au moins 4 caractères imprimables (morceau de texte comparé ou copié par blocs,
+// « movabs rdx, 0x617365536e65704f » → « OpenSesa »), dans l'ordre de la mémoire ; vide sinon.
+std::optional<std::string> immediateAscii(const Instruction& ins);
+
+// Registres lus et écrits par une instruction, opérandes implicites compris (Capstone). Bits 0-15 : familles
+// rax…r15 ; bit 16 : drapeaux ; bits 32-47 : xmm0…xmm15 (ou ymm / zmm).
+struct RegAccess {
+    uint64_t read = 0, written = 0;
+    uint64_t partial = 0;    // parmi 'written' : registres écrits en partie seulement (al, ax…)
+    uint64_t addressing = 0; // parmi 'read' : registres qui ne servent qu'au calcul d'une adresse mémoire
+    bool memRead = false, memWritten = false; // opérande mémoire explicite
+    bool clears = false;     // xor r, r / sub r, r / pxor x, x : le résultat ne dépend pas de l'opérande
+};
+constexpr uint64_t kAccessFlags = 1ull << 16;
+RegAccess registerAccess(const uint8_t* data, size_t len, uint64_t address, bool is64);
 
 bool disassemblerAvailable();
 std::vector<Instruction> disassemble(const uint8_t* data, size_t len, uint64_t address, bool is64, size_t maxCount);

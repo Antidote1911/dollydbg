@@ -4,6 +4,7 @@
 #include "hexcore.hpp"
 #include "hexeditor.h"
 #include "icons.h"
+#include "patcherdialog.h"
 #include "process.hpp"
 #include "style.h"
 #include "symbols.hpp"
@@ -118,10 +119,24 @@ public:
             goto_ = new QLineEdit;
             goto_->setAccessibleName(doc->isMemory() ? tr("Adresse") : tr("Décalage"));
             goto_->setClearButtonEnabled(true);
-            goto_->setPlaceholderText(doc->isMemory() ? tr("Aller à : adresse, module+décalage, [rsp+8]… (Ctrl+G)")
+            goto_->setPlaceholderText(doc->isMemory() ? tr("Aller à : adresse, +décalage, module+décalage, [rsp+8]… (Ctrl+G)")
                                                       : tr("Aller à : décalage hexa, #décimal, +/-relatif, fin (Ctrl+G)"));
             bar->addWidget(goto_, 1);
             if (!doc->isMemory()) {
+                auto* explore = new QPushButton(tr("Explorer ELF"));
+                explore->setObjectName("openElfExplorer");
+                explore->setCheckable(true);
+                bar->addWidget(explore);
+                connect(HexHub::of(ws), &HexHub::exploreElfRequested, explore, [doc, explore](HexDocument* requested) {
+                    if (requested == doc) explore->setChecked(true);
+                });
+                connect(explore, &QPushButton::toggled, this, [this, lay](bool visible) {
+                    if (!explorer_ && visible) {
+                        explorer_ = createElfExplorer(editor_, HexHub::of(ws_));
+                        lay->insertWidget(1, explorer_, 1);
+                    }
+                    if (explorer_) explorer_->setVisible(visible);
+                });
                 auto* symbols = new QPushButton(tr("Symboles ELF…"));
                 bar->addWidget(symbols);
                 connect(symbols, &QPushButton::clicked, this, &EditorPane::chooseFileSymbol);
@@ -260,7 +275,7 @@ private:
         if (t.isEmpty()) return;
         if (doc_->isMemory()) {
             std::string err;
-            auto a = cm::evaluateAddress(&ws_.process(), t.toStdString(), &err);
+            auto a = cm::evaluateAddressNear(ws_.process(), t.toStdString(), editor_->cursor(), &err);
             if (!a) return QMessageBox::warning(this, tr("Aller à"), QString::fromStdString(err)), void();
             editor_->gotoOffset(*a);
         } else {
@@ -314,6 +329,7 @@ private:
     Workspace& ws_;
     HexDocument* doc_;
     HexEditor* editor_;
+    QWidget* explorer_ = nullptr;
     QLineEdit* goto_ = nullptr;
     QLabel* status_;
     QTimer* messageTimer_;
@@ -891,6 +907,7 @@ public:
         docLabel_->setObjectName("Dim");
         bar->addWidget(docLabel_);
         tree_ = new QTreeWidget;
+        tree_->setAccessibleName(tr("Signets"));
         tree_->setHeaderLabels({tr("Nom"), tr("Début"), tr("Taille"), tr("Valeur"), tr("Commentaire")});
         tree_->setRootIsDecorated(false);
         tree_->setUniformRowHeights(true);
@@ -1321,6 +1338,7 @@ public:
         infoRow->addWidget(cancelB_);
         lay->addLayout(infoRow);
         results_ = new QTreeWidget;
+        results_->setAccessibleName(tr("Résultats de la recherche"));
         results_->setHeaderLabels({tr("Position"), tr("Octets")});
         results_->setRootIsDecorated(false);
         results_->setUniformRowHeights(true);
@@ -1599,8 +1617,14 @@ public:
         bLabel->setBuddy(b_);
         bar->addWidget(bLabel);
         bar->addWidget(b_, 1);
+        prev->setObjectName("comparePrevious");
+        next->setObjectName("compareNext");
+        patcher_ = new QPushButton(tr("Générer un patcher…"));
+        patcher_->setToolTip(tr("Petit exécutable autonome qui transforme l'un des deux fichiers en l'autre"));
+        patcher_->setEnabled(false);
         bar->addWidget(prev);
         bar->addWidget(next);
+        bar->addWidget(patcher_);
         summary_ = new QLabel;
         summary_->setContentsMargins(8, 3, 8, 3);
         summary_->setObjectName("Dim");
@@ -1617,6 +1641,9 @@ public:
         connect(b_, &QComboBox::currentIndexChanged, this, &CompareTool::rebuild);
         connect(next, &QPushButton::clicked, this, [this] { jump(false); });
         connect(prev, &QPushButton::clicked, this, [this] { jump(true); });
+        connect(patcher_, &QPushButton::clicked, this, [this] {
+            if (docA() && docB() && docA() != docB()) PatcherDialog(docA(), docB(), this).exec();
+        });
         fillCombos();
     }
 
@@ -1656,6 +1683,7 @@ private:
         delete paneA_;
         delete paneB_;
         if (!ok) {
+            patcher_->setEnabled(false);
             summary_->clear();
             return;
         }
@@ -1681,6 +1709,7 @@ private:
     void computeDiffs()
     {
         diffs_.clear();
+        patcher_->setEnabled(false);
         HexDocument* a = docA();
         HexDocument* b = docB();
         if (!a || !b || a == b) return;
@@ -1701,6 +1730,7 @@ private:
                 }
         }
         if (na != nb) diffs_.push_back({common, std::max(na, nb)});
+        patcher_->setEnabled(!diffs_.empty());
         summary_->setText(diffs_.empty() ? tr("Contenus identiques (%1 octets).").arg(na)
                                          : tr("%1 plage(s) différente(s), %2 octet(s) différent(s)%3.")
                                                .arg(diffs_.size())
@@ -1713,6 +1743,9 @@ private:
         if (!paneA_ || diffs_.empty()) return;
         HexEditor* ea = paneA_->editor();
         const uint64_t cur = ea->cursor();
+        // En arrière, partir du début de la sélection : après un saut, le curseur est sur le dernier octet
+        // de la plage, et la recherche retomberait sur cette même plage.
+        const uint64_t from = ea->selectionBegin();
         const std::pair<uint64_t, uint64_t>* target = nullptr;
         if (!backward) {
             for (const auto& d : diffs_)
@@ -1722,7 +1755,7 @@ private:
                 }
         } else {
             for (auto it = diffs_.rbegin(); it != diffs_.rend(); ++it)
-                if (it->second <= cur || (it->first < cur && it->second > cur && it->first != cur)) {
+                if (it->second <= from) {
                     target = &*it;
                     break;
                 }
@@ -1736,6 +1769,7 @@ private:
     HexHub* hub_;
     QComboBox *a_, *b_;
     QLabel *summary_, *hint_;
+    QPushButton* patcher_;
     QSplitter* split_;
     QPointer<EditorPane> paneA_, paneB_;
     std::vector<std::pair<uint64_t, uint64_t>> diffs_;

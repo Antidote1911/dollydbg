@@ -78,6 +78,7 @@ ScriptEditor::ScriptEditor(cm::Process& proc, const QString& description, const 
     form->addRow(tr("Description :"), desc_);
     lay->addLayout(form);
     edit_ = new QPlainTextEdit;
+    edit_->setAccessibleName(tr("Code du script"));
     edit_->setFont(monospaceFont());
     edit_->setPlainText(script.isEmpty() ? QString::fromStdString(cm::PatchScript::templateScript()) : script);
     edit_->setTabStopDistance(4 * QFontMetrics(monospaceFont()).horizontalAdvance(' '));

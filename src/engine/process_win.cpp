@@ -293,7 +293,7 @@ bool Process::resume()
 }
 
 // Sous Windows, un processus garde son programme (pas d'execve).
-bool Process::refreshIdentity() { return false; }
+bool Process::refreshIdentity(const std::function<void()>&) { return false; }
 void Process::detectWineBitness() {}
 
 } // namespace cm

@@ -1,21 +1,530 @@
 #include "mainwindow.h"
+#include "assistant.h"
+#include "assistanttool.h"
+#include "debugger.hpp"
+#include "debuggerpanels.h"
 #include "disasmview.h"
+#include "disasm.hpp"
+#include "patchdialog.h"
+#include "hextools.h"
+#include "process.hpp"
+#include "sourcelines.hpp"
 #include "theme.h"
+#include "workspace.h"
 
 #include <DockWidget.h>
 
 #include <QAccessible>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QRegularExpression>
+#include <QTcpServer>
+#include <QTcpSocket>
+#include <QTextBlock>
+#include <QTextBrowser>
+#include <QTextCursor>
+#include <QTextDocument>
 #include <QAction>
 #include <QKeyEvent>
 #include <QLineEdit>
+#include <QLabel>
 #include <QApplication>
 #include <QButtonGroup>
+#include <QComboBox>
+#include <QPlainTextEdit>
+#include <QProcess>
+#include <QScopeGuard>
+#include <QElapsedTimer>
+#include <QTableView>
+#include <QTableWidget>
+#include <QTreeWidget>
+#include <QListView>
+#include <QLocalServer>
+#include <QLocalSocket>
+#include <QPushButton>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QSettings>
+#include <functional>
+#include <csignal>
+#include <QSet>
+#include <QMenu>
+#include <QMenuBar>
+#include <QFileDialog>
+#include "accessibility.h"
 #include <QToolButton>
 
+#include <cstdio>
 #include <cstdlib>
+#include <memory>
+#include <utility>
+
+static QWidget* assistantPanel();
+
+static bool checkElfModelReply(Assistant* assistant, QWidget* chatPanel, const QString& fileOffset, const QString& sectionOffset)
+{
+    QEventLoop loop;
+    QString response, failure;
+    QObject::connect(assistant, &Assistant::textAdded, &loop, [&](const QString& text) { response += text; });
+    QObject::connect(assistant, &Assistant::failed, &loop, [&](const QString& message) { failure = message; loop.quit(); });
+    QObject::connect(assistant, &Assistant::finished, &loop, &QEventLoop::quit);
+    QTimer::singleShot(120000, &loop, &QEventLoop::quit);
+    if (assistant->busy()) loop.exec();
+    if (assistant->busy() || response.isEmpty() || !failure.isEmpty() || response.contains("<function=") || response.contains("</tool_call>")) {
+        std::fprintf(stderr, "Explication ELF inutilisable (en cours %d) : %s\n%s\n",
+                     assistant->busy(), qPrintable(failure), qPrintable(response.right(800)));
+        return false;
+    }
+    std::printf("Réponse du modèle : %s\n", qPrintable(response));
+    if (!sectionOffset.isEmpty()) {
+        auto* input = chatPanel->findChild<QPlainTextEdit*>();
+        if (!input) return false;
+        response.clear();
+        const auto sectionName = assistant->elfInstruction().value("section_name").toString();
+        const auto following = assistant->elfInstruction().value("next_linear_instruction").toObject()
+                                   .value("instruction").toString().section(' ', 0, 0);
+        QString question = "Donne les deux coordonnées de cette instruction au format « Fichier = 0x… » et « Section = 0x… ».";
+        if (!sectionName.isEmpty()) question += " Donne aussi le nom ELF exact de la section.";
+        if (!following.isEmpty()) question += " Cite le mnémonique de l’instruction suivante dans le fichier.";
+        input->setPlainText(question);
+        QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+        QApplication::sendEvent(input, &enter);
+        if (assistant->busy()) loop.exec();
+        std::printf("Coordonnées : %s\n", qPrintable(response));
+        const auto plain = response.toLower().remove('*').remove('`');
+        auto coordinate = [&](const QString& name) {
+            return QRegularExpression(name + "\\s*=\\s*(0x[0-9a-f]+)\\b").match(plain).captured(1);
+        };
+        if (coordinate("fichier") != fileOffset || coordinate("section") != sectionOffset || !response.contains(sectionName) || !plain.contains(following) ||
+            assistant->busy() || !failure.isEmpty()) return false;
+    }
+    return true;
+}
+
+static bool checkObjectSections(QListView* list, QLineEdit* filter, QTreeWidget* code, QPushButton* explain,
+                                Assistant* assistant, HexEditor* editor, QFile& file)
+{
+    const auto savedModel = Assistant::model();
+    Assistant::setModel({});
+    QList<QJsonObject> selections;
+    for (const QString& name : {QStringLiteral("displayAverage(int, int)"), QStringLiteral("main")}) {
+        filter->setText(name);
+        auto index = list->model()->index(0, 0);
+        list->setCurrentIndex(index);
+        auto* first = code->topLevelItem(0);
+        if (!first) break;
+        code->setCurrentItem(first);
+        explain->click();
+        const auto record = assistant->elfInstruction();
+        const auto section = record.value("section_name").toString();
+        const auto sectionIndex = record.value("section_index").toInt();
+        const auto offset = record.value("file_offset").toString().toULongLong(nullptr, 16);
+        const auto raw = QByteArray::fromHex(record.value("bytes").toString().toLatin1());
+        const auto displayed = index.data().toString();
+        if (record["function"] != name || record["section_offset"] != "0x0" ||
+            !section.startsWith(".text.") || !section.contains(name.section('(', 0, 0)) ||
+            sectionIndex <= 0 || !displayed.contains(section) || !displayed.contains(QStringLiteral("#%1 ").arg(sectionIndex)) ||
+            raw.isEmpty() || !file.seek(offset) || file.read(raw.size()) != raw || !editor->hasSelection() ||
+            editor->selectionBegin() != offset || editor->selectionEnd() != offset + uint64_t(raw.size())) break;
+        selections << record;
+        auto* last = code->topLevelItem(code->topLevelItemCount() - 1);
+        code->setCurrentItem(last);
+        explain->click();
+        if (assistant->elfInstruction().contains("next_linear_instruction")) {
+            selections.clear();
+            break;
+        }
+    }
+    assistant->clear();
+    Assistant::setModel(savedModel);
+    return selections.size() == 2 && selections[0]["section_index"] != selections[1]["section_index"] &&
+           selections[0]["section_name"] != selections[1]["section_name"] && selections[0]["file_offset"] != selections[1]["file_offset"];
+}
+
+static bool checkElfCaptureBytes(Assistant* assistant, const QString& model, const QByteArray& bytes, bool changed)
+{
+    const auto previousModel = Assistant::model();
+    Assistant::setModel(model);
+    const auto restoreModel = qScopeGuard([&] { Assistant::setModel(previousModel); });
+    QEventLoop loop;
+    QString answer, failure;
+    QJsonObject observed;
+    QObject::connect(assistant, &Assistant::toolCalled, &loop, [&](const QString& name, const QString&, const QString& result) {
+        if (name == "elf_instruction") observed = QJsonDocument::fromJson(result.toUtf8()).object();
+    });
+    QObject::connect(assistant, &Assistant::textAdded, &loop, [&](const QString& text) { answer += text; });
+    QObject::connect(assistant, &Assistant::failed, &loop, [&](const QString& error) { failure = error; loop.quit(); });
+    QObject::connect(assistant, &Assistant::finished, &loop, &QEventLoop::quit);
+    QTimer::singleShot(90000, &loop, &QEventLoop::quit);
+    assistant->ask("Quels octets as-tu observés dans la capture et quels octets peux-tu confirmer dans l’éditeur maintenant ? "
+                   "Réponds sur deux lignes, « Capture = … » et « Actuels = … ». Utilise « inconnus » pour les octets que tu ne peux pas confirmer.");
+    if (assistant->busy()) loop.exec();
+    std::printf("Réponse sur la capture %s : %s\n", changed ? "antérieure" : "actualisée", qPrintable(answer));
+    const auto lines = answer.toLower().remove('*').remove('`').trimmed().split('\n', Qt::SkipEmptyParts);
+    const auto hex = QString::fromLatin1(bytes.toHex(' '));
+    const bool recordMatches = changed ? observed.contains("current_bytes") && observed["current_bytes"].isNull() &&
+                                          observed["earlier_capture"].toObject()["bytes"] == hex
+                                       : observed["bytes"] == hex && observed["unsaved_changes"].toBool();
+    return failure.isEmpty() && !assistant->busy() && recordMatches && lines.size() == 2 &&
+           lines[0].trimmed() == "capture = " + hex && lines[1].trimmed() == "actuels = " + (changed ? QStringLiteral("inconnus") : hex);
+}
+
+static bool testElfPageSelection(QWidget* panel, HexEditor* editor, Assistant* assistant)
+{
+    auto* list = panel->findChild<QListView*>("elfFunctions");
+    auto* filter = panel->findChild<QLineEdit*>("elfFunctionFilter");
+    auto* code = panel->findChild<QTreeWidget*>("elfInstructions");
+    auto* more = panel->findChild<QPushButton*>("nextElfInstructions");
+    auto* previous = panel->findChild<QPushButton*>("previousElfInstructions");
+    auto* refresh = panel->findChild<QPushButton*>("refreshElfFunctions");
+    auto* locate = panel->findChild<QPushButton*>("locateElfByte");
+    auto* status = panel->findChild<QLabel*>("elfExplorerStatus");
+    auto* explain = panel->findChild<QPushButton*>("explainElfInstruction");
+    if (!more || !previous || !refresh || !locate || !status || !explain || !locate->isEnabled()) return false;
+    auto awaitSelection = [&](uint64_t begin, uint64_t end) {
+        QElapsedTimer timer;
+        timer.start();
+        auto matches = [&] {
+            const auto* item = code->currentItem();
+            return item && item->text(1).toULongLong(nullptr, 16) == begin &&
+                editor->hasSelection() && editor->selectionBegin() == begin && editor->selectionEnd() == end;
+        };
+        while (!matches() && timer.elapsed() < 2000) QApplication::processEvents(QEventLoop::AllEvents, 20);
+        if (!matches())
+            std::fprintf(stderr, "Sélection ELF attendue [%llu,%llu), obtenue [%llu,%llu), %s, %d lignes, instruction %s\n",
+                         qulonglong(begin), qulonglong(end), qulonglong(editor->selectionBegin()), qulonglong(editor->selectionEnd()),
+                         qPrintable(list->currentIndex().data().toString()), code->topLevelItemCount(),
+                         code->currentItem() ? qPrintable(code->currentItem()->text(1)) : "(aucune)");
+        return matches();
+    };
+    filter->clear();
+    const auto functions = list->model()->match(list->model()->index(0, 0), Qt::DisplayRole, QStringLiteral("samples   "), 1, Qt::MatchStartsWith);
+    if (functions.isEmpty() || functions.first().row() == 0) return false;
+    list->setCurrentIndex(functions.first());
+    if (code->topLevelItemCount() != 256 || !previous->isHidden()) return false;
+    const uint64_t start = code->topLevelItem(0)->data(0, Qt::UserRole).toULongLong();
+    more->click();
+    more->click();
+    if (code->topLevelItemCount() != 601) return false;
+    code->setCurrentItem(code->topLevelItem(580));
+    const uint64_t original = editor->selectionBegin();
+    if (!editor->hasSelection() || editor->selectionEnd() != original + 1) return false;
+
+    // L'octet sélectionné devient le deuxième octet de la nouvelle instruction.
+    QString error;
+    auto* doc = editor->document();
+    if (!doc->overwrite(original - 1, {0x66}, &error) || code->topLevelItemCount() || locate->isEnabled()) return false;
+    refresh->click();
+    refresh->click(); // nouvelle actualisation pendant la recherche différée de la troisième page
+    if (!awaitSelection(original - 1, original + 1)) return false;
+    const auto* selected = code->currentItem();
+    const bool restored = selected && selected->text(2) == "66 90" && list->currentIndex().data().toString().startsWith("samples   ") &&
+        editor->selectionBegin() == original - 1 && editor->selectionEnd() == original + 1 &&
+        editor->selectedBytes() == std::vector<uint8_t>{0x66, 0x90};
+    // Deux symboles commencent à zéro dans leur propre section. Le curseur vise la deuxième section,
+    // masquée par le filtre, et se trouve dans le second octet d'une instruction de la troisième page.
+    filter->setText("first");
+    editor->gotoOffset(original);
+    locate->click();
+    if (!awaitSelection(original - 1, original + 1) || !filter->text().isEmpty() ||
+        !list->currentIndex().data().toString().startsWith("samples   ") ||
+        code->currentItem()->text(2) != "66 90" || code->topLevelItemCount() > 256) return false;
+    const auto* lastPageSelection = code->currentItem();
+    const int lastPageSize = code->topLevelItemCount();
+    for (int page = 1; page >= 0; --page) {
+        if (previous->isHidden() || !more->isHidden()) return false;
+        previous->click();
+        if (code->currentItem() != lastPageSelection || !awaitSelection(original - 1, original + 1) ||
+            code->topLevelItemCount() != lastPageSize + (2 - page) * 256 ||
+            code->topLevelItem(0)->data(0, Qt::UserRole).toULongLong() != start + (page ? 257 : 0)) return false;
+    }
+    if (!previous->isHidden()) return false;
+    uint64_t offset = start;
+    for (int i = 0; i < code->topLevelItemCount(); ++i) {
+        const auto* item = code->topLevelItem(i);
+        const auto raw = QByteArray::fromHex(item->text(2).toLatin1());
+        if (item->data(0, Qt::UserRole).toULongLong() != offset ||
+            doc->read(offset, raw.size()) != std::vector<uint8_t>(raw.begin(), raw.end())) return false;
+        offset += raw.size();
+    }
+    if (offset != start + 602) return false;
+    // Changer de fonction efface les pages mémorisées. Revenir au même octet doit relancer la recherche.
+    filter->setText("first");
+    editor->gotoOffset(original);
+    locate->click();
+    if (!awaitSelection(original - 1, original + 1) || code->topLevelItemCount() != lastPageSize) return false;
+    editor->gotoOffset(start);
+    locate->click();
+    if (!awaitSelection(start, start + 1) || code->currentItem() != code->topLevelItem(0)) return false;
+    // L'en-tête devient illisible pendant une recherche, avant l'affichage de sa page cible.
+    editor->gotoOffset(original);
+    locate->click();
+    if (!doc->overwrite(0, {0}, &error)) return false;
+    refresh->click();
+    if (list->model()->rowCount() || code->topLevelItemCount() || explain->isEnabled()) return false;
+    editor->undo();
+    refresh->click();
+    if (!awaitSelection(original - 1, original + 1) || code->currentItem()->text(2) != "66 90") return false;
+    editor->gotoOffset(start);
+    locate->click();
+    if (!awaitSelection(start, start + 1)) return false;
+    // Le curseur change pendant la recherche différée. L'ancien décalage ne doit plus déplacer la sélection.
+    editor->gotoOffset(original);
+    locate->click();
+    editor->gotoOffset(0);
+    QApplication::processEvents(QEventLoop::AllEvents, 50);
+    if (editor->cursor() != 0) return false;
+    locate->click();
+    if (code->currentItem() || explain->isEnabled() || editor->cursor() != 0 ||
+        status->text() != QWidget::tr("L’octet %1 est hors des plages de code indexées.").arg("0x0")) return false;
+    // Une seconde demande sur une ligne déjà affichée doit restaurer tous ses octets.
+    filter->setText("samples");
+    editor->gotoOffset(original);
+    locate->click();
+    if (!awaitSelection(original - 1, original + 1) || filter->text() != "samples") return false;
+    editor->gotoOffset(original);
+    locate->click();
+    if (!awaitSelection(original - 1, original + 1)) return false;
+    const auto previousModel = Assistant::model();
+    Assistant::setModel({});
+    explain->click();
+    Assistant::setModel(previousModel);
+    const auto capture = assistant->elfInstruction();
+    if (capture["file_offset"].toString().toULongLong(nullptr, 16) != original - 1 ||
+        capture["bytes"] != "66 90" || capture["function"] != "samples" || capture["section_name"] != ".text.samples" ||
+        !capture["unsaved_changes"].toBool()) return false;
+    const auto model = qEnvironmentVariable("DOLLYDBG_TEST_ELF_MODEL");
+    if (!model.isEmpty() && !checkElfCaptureBytes(assistant, model, QByteArray::fromHex("6690"), false)) return false;
+    assistant->clear();
+    editor->undo();
+    refresh->click();
+    if (!restored || doc->dirty() || !awaitSelection(original - 1, original) || editor->selectedBytes() != std::vector<uint8_t>{0x90}) return false;
+    std::printf("Sélection ELF, troisième page : octet 0x%llx retrouvé dans 66 90, puis annulation vérifiée.\n",
+                static_cast<unsigned long long>(original));
+    return true;
+}
+
+static bool testStreamedElf(MainWindow& window, Workspace& ws, const QString& fixture)
+{
+    QTemporaryDir temporary;
+    const auto path = temporary.filePath("samples.o");
+    if (!temporary.isValid() || !QFile::copy(fixture, path)) return false;
+    QFile disk(path);
+    if (!disk.open(QIODevice::ReadWrite) || !disk.resize((256LL << 20) + 1)) return false;
+    window.openHexFile(path, true);
+    auto* hub = HexHub::of(ws);
+    auto* editor = hub->active();
+    if (!editor || !editor->document()->file() || !editor->document()->file()->streamed()) return false;
+    const auto cleanup = qScopeGuard([&] { hub->closeDocument(editor->document(), &window); });
+    // Le panneau précédent peut attendre deleteLater ; rechercher dans l'onglet de ce document.
+    auto* pane = editor->parentWidget();
+    while (pane && !pane->findChild<QTreeWidget*>("elfInstructions")) pane = pane->parentWidget();
+    if (!pane) return false;
+    auto* filter = pane->findChild<QLineEdit*>("elfFunctionFilter");
+    auto* code = pane->findChild<QTreeWidget*>("elfInstructions");
+    auto* explain = pane->findChild<QPushButton*>("explainElfInstruction");
+    auto* locate = pane->findChild<QPushButton*>("locateElfByte");
+    auto* previous = pane->findChild<QPushButton*>("previousElfInstructions");
+    if (!filter || !code || !explain || !locate || !previous) return false;
+    filter->setText("samples");
+    auto* item = code->topLevelItem(1);
+    if (!item || item->text(2) != "90") return false;
+    code->setCurrentItem(item);
+    const auto at = editor->selectionBegin();
+    if (!disk.seek(qint64(at)) || disk.write("\x91", 1) != 1 || !disk.flush()) return false;
+    QObject observer;
+    int captures = 0;
+    QJsonObject received;
+    QObject::connect(hub, &HexHub::explainElfRequested, &observer, [&](const QJsonObject& record) { ++captures; received = record; });
+    const auto savedModel = Assistant::model();
+    Assistant::setModel({});
+    const auto restoreModel = qScopeGuard([&] { Assistant::setModel(savedModel); });
+    explain->click();
+    if (captures || !code->currentItem() || code->currentItem()->text(2) != "91" || editor->selectionBegin() != at) return false;
+    explain->click();
+    if (captures != 1 || received["bytes"] != "91" || !received.contains("current_bytes") || !received["current_bytes"].isNull()) return false;
+    // Changer le dernier octet de la page précédente sur disque déplace la limite x86.
+    const uint64_t thirdPage = code->topLevelItem(0)->data(0, Qt::UserRole).toULongLong() + 513;
+    auto awaitBytes = [&](uint64_t begin, uint64_t end) {
+        QElapsedTimer timer;
+        timer.start();
+        while (timer.elapsed() < 2000) {
+            QApplication::processEvents(QEventLoop::AllEvents, 20);
+            if (code->currentItem() && code->currentItem()->data(0, Qt::UserRole).toULongLong() == begin &&
+                editor->selectionBegin() == begin && editor->selectionEnd() == end) return true;
+        }
+        return false;
+    };
+    editor->gotoOffset(thirdPage);
+    locate->click();
+    if (!awaitBytes(thirdPage, thirdPage + 1) || previous->isHidden() ||
+        !disk.seek(qint64(thirdPage - 1)) || disk.write("\x66", 1) != 1 || !disk.flush()) return false;
+    previous->click();
+    return awaitBytes(thirdPage - 1, thirdPage + 1) && code->currentItem()->text(2) == "66 90" && !ws.isOpen();
+}
+
+static bool testOfflineElf(MainWindow& window, const QString& path, const QString& functionName)
+{
+    auto* ws = window.findChild<Workspace*>();
+    if (!ws || ws->isOpen() || path.isEmpty()) return false;
+    window.openHexFile(path, true);
+    auto* panel = window.findChild<ads::CDockWidget*>("hexfiles");
+    auto* toggle = panel ? panel->findChild<QPushButton*>("openElfExplorer") : nullptr;
+    if (!toggle || !toggle->isChecked()) return false;
+    auto* filter = panel->findChild<QLineEdit*>("elfFunctionFilter");
+    auto* list = panel->findChild<QListView*>("elfFunctions");
+    auto* code = panel->findChild<QTreeWidget*>("elfInstructions");
+    if (!filter || !list || !code) return false;
+    // Un exécutable sans symboles peut toujours fournir des adresses de code dans .eh_frame_hdr.
+    const QString label = functionName.isEmpty() ? QWidget::tr("Table de déroulement") : functionName;
+    filter->setText("no_such_function_in_fixture");
+    if (list->model()->rowCount() || code->topLevelItemCount()) return false;
+    filter->setText(label);
+    auto selectFunction = [&] {
+        const auto hits = list->model()->match(list->model()->index(0, 0), Qt::DisplayRole, label + "   ", 1, Qt::MatchStartsWith);
+        if (hits.isEmpty()) return false;
+        list->setCurrentIndex(hits.first());
+        return true;
+    };
+    if (!selectFunction()) { qCritical("ELF function not found after filtering"); return false; }
+    if (code->topLevelItemCount() < 2) { qCritical("ELF function did not yield instructions"); return false; }
+    auto* item = code->topLevelItem(1);
+    code->setCurrentItem(item);
+    auto* editor = HexHub::of(*ws)->active();
+    const auto raw = QByteArray::fromHex(item->text(2).toLatin1());
+    const auto off = item->text(1).toULongLong(nullptr, 16);
+    QFile file(path);
+    if (!editor || !editor->hasSelection() || raw.isEmpty() || item->text(3).isEmpty() || !file.open(QIODevice::ReadOnly) ||
+        !file.seek(off) || file.read(raw.size()) != raw || editor->selectionBegin() != off ||
+        editor->selectionEnd() != off + uint64_t(raw.size()) || ws->isOpen()) return false;
+    if (!file.seek(16)) return false;
+    const bool sectionRelative = file.read(2) == QByteArray::fromHex("0100"); // e_type == ET_REL en petit-boutiste
+    const QString column = code->headerItem()->text(0);
+    if (column != (sectionRelative ? QWidget::tr("Décalage dans la section") : QWidget::tr("Adresse ELF"))) return false;
+    auto* explain = panel->findChild<QPushButton*>("explainElfInstruction");
+    if (!explain || !explain->isEnabled()) return false;
+    const auto savedModel = Assistant::model();
+    const auto testModel = qEnvironmentVariable("DOLLYDBG_TEST_ELF_MODEL");
+    Assistant::setModel(testModel);
+    explain->click();
+    auto* chatPanel = assistantPanel();
+    auto* assistant = chatPanel ? chatPanel->findChild<Assistant*>() : nullptr;
+    if (!assistant || !assistant->offline() || ws->isOpen()) return false;
+    if (!testModel.isEmpty() && !checkElfModelReply(assistant, chatPanel, item->text(1), sectionRelative ? item->text(0) : QString{})) return false;
+    if (ws->isOpen()) return false;
+    Assistant::setModel(savedModel);
+    const auto captured = assistant->elfInstruction();
+    if (sectionRelative) {
+        const auto section = captured.value("section_name").toString();
+        const auto id = captured.value("section_index").toInt();
+        const auto displayed = list->currentIndex().data().toString();
+        if (id <= 0 || !displayed.contains(QStringLiteral("#%1").arg(id)) || !displayed.contains(section)) return false;
+        std::printf("Section #%d %s\n", id, qPrintable(section));
+    } else if (captured.contains("section_index") || captured.contains("section_offset")) return false;
+    if (const auto* next = code->topLevelItem(2); next && next->data(2, Qt::UserRole).toBool()) {
+        const auto neighbor = captured["next_linear_instruction"].toObject();
+        if (neighbor["instruction"] != next->text(3) || neighbor["bytes"] != next->text(2) ||
+            neighbor["file_offset"] != next->text(1) || !file.seek(off + raw.size()) ||
+            file.read(QByteArray::fromHex(next->text(2).toLatin1()).size()).toHex(' ') != next->text(2).toLatin1()) return false;
+    }
+    if (captured["syntax"] != "Intel" || !captured["decoded"].toBool() ||
+        captured["bytes"] != item->text(2) || captured["file_offset"] != item->text(1) ||
+        captured["instruction"] != item->text(3) || captured[sectionRelative ? "section_offset" : "elf_address"] != item->text(0) ||
+        !assistant->callTool("debug_state", {}).startsWith("error:")) return false;
+    assistant->clear();
+    std::printf("ELF hors ligne : %s, %s %s, offset %s, %s [%s].\n", qPrintable(label), qPrintable(column),
+                qPrintable(item->text(0)), qPrintable(item->text(1)), qPrintable(item->text(3)), qPrintable(item->text(2)));
+    if (functionName == "takeDamage(Player*, int)") {
+        QTreeWidgetItem* single = nullptr;
+        for (int i = 0; i < code->topLevelItemCount() && !single; ++i)
+            if (code->topLevelItem(i)->text(2).size() == 2) single = code->topLevelItem(i);
+        if (!single) return false;
+        code->setCurrentItem(single);
+        const auto start = single->text(1).toULongLong(nullptr, 16);
+        if (!editor->hasSelection() || editor->selectionBegin() != start || editor->selectionEnd() != start + 1) return false;
+    }
+    auto* refresh = panel->findChild<QPushButton*>("refreshElfFunctions");
+    auto* doc = editor->document();
+    if (!doc->source().readOnly()) {
+        QString error;
+        if (functionName == "takeDamage(Player*, int)") {
+            // Édition dans le document de test, sans sauvegarde : le modèle doit recevoir le tampon courant.
+            code->setCurrentItem(code->topLevelItem(1));
+            Assistant::setModel({});
+            explain->click();
+            Assistant::setModel(savedModel);
+            auto* notice = chatPanel->findChild<QLabel*>("ElfCaptureNotice");
+            auto* hub = HexHub::of(*ws);
+            auto* other = hub->newDocument("autre.bin", QByteArray(1, char(0)));
+            if (!notice || !other->overwrite(0, {1}, &error) || !other->history().undo(nullptr) ||
+                !hub->closeDocument(other, &window) || !notice->isHidden()) return false;
+            hub->showDocument(doc);
+            doc->history().markSaved(); // l'enregistrement seul ne change aucun octet
+            if (!notice->isHidden() || !code->currentItem() || code->currentItem()->text(2) != captured["bytes"].toString()) return false;
+            // Demande ouverte avant l'édition : le relevé de l'ancienne version ne doit plus partir comme relevé actuel.
+            Assistant::setModel("modele-de-test");
+            assistant->ask("Quels sont les octets actuels ?");
+            Assistant::setModel(savedModel);
+            if (!assistant->busy()) return false;
+            if (!doc->overwrite(off, {0x90}, &error) || !refresh || notice->isHidden() ||
+                !assistant->elfInstruction()["source_changed_since_capture"].toBool() ||
+                assistant->elfInstruction()["bytes"] != captured["bytes"] || assistant->busy() || code->topLevelItemCount() || explain->isEnabled()) return false;
+            const auto older = QJsonDocument::fromJson(assistant->callTool("elf_instruction", {}).toUtf8()).object();
+            if (!older.contains("current_bytes") || !older["current_bytes"].isNull() ||
+                older["earlier_capture"].toObject()["bytes"] != captured["bytes"]) return false;
+            if (!testModel.isEmpty() && !checkElfCaptureBytes(assistant, testModel, raw, true)) return false;
+            refresh->click();
+            if (!code->currentItem() || code->currentItem()->text(3) != "nop" || !explain->isEnabled() ||
+                !editor->hasSelection() || editor->selectionBegin() != off || editor->selectionEnd() != off + 1) return false;
+            Assistant::setModel({});
+            explain->click();
+            Assistant::setModel(savedModel);
+            const auto edited = assistant->elfInstruction();
+            if (!notice->isHidden() || edited.contains("source_changed_since_capture") ||
+                edited["file_offset"].toString().toULongLong(nullptr, 16) != off || edited["bytes"] != "90" ||
+                edited["instruction"] != "nop" || !edited["unsaved_changes"].toBool() ||
+                !file.seek(off) || file.read(raw.size()) != raw || ws->isOpen()) return false;
+            if (!testModel.isEmpty() && !checkElfCaptureBytes(assistant, testModel, QByteArray::fromHex("90"), false)) return false;
+            editor->undo();
+            refresh->click();
+            if (notice->isHidden() || !code->currentItem() || code->currentItem()->text(2) != captured["bytes"].toString() ||
+                editor->selectionBegin() != off || editor->selectionEnd() != off + uint64_t(raw.size())) return false;
+            assistant->clear();
+        }
+        if (!code->currentItem()) return false;
+        const auto previousFunction = list->currentIndex().data();
+        const auto previousOffset = editor->selectionBegin(), previousEnd = editor->selectionEnd();
+        const auto previousBytes = editor->selectedBytes();
+        if (!refresh || !doc->overwrite(0, {0}, &error) || list->model()->rowCount() || code->topLevelItemCount() || explain->isEnabled()) return false;
+        refresh->click();
+        if (list->model()->rowCount() || code->topLevelItemCount()) return false;
+        editor->undo();
+        refresh->click();
+        if (!list->model()->rowCount() || code->topLevelItemCount() < 2 || doc->dirty() || ws->isOpen()) return false;
+        if (!code->currentItem() || list->currentIndex().data() != previousFunction || editor->selectionBegin() != previousOffset ||
+            editor->selectionEnd() != previousEnd || editor->selectedBytes() != previousBytes) {
+            qCritical("La sélection ELF a été perdue après l’annulation de la modification de l’en-tête.");
+            return false;
+        }
+    }
+    if (qEnvironmentVariableIsSet("DOLLYDBG_TEST_ELF_SECTIONS") &&
+        (!checkObjectSections(list, filter, code, explain, assistant, editor, file) || ws->isOpen())) return false;
+    if (qEnvironmentVariableIsSet("DOLLYDBG_TEST_ELF_PAGES") && !testElfPageSelection(panel, editor, assistant)) return false;
+    if (functionName == "takeDamage(Player*, int)") {
+        code->setCurrentItem(code->topLevelItem(1));
+        Assistant::setModel({});
+        explain->click();
+        Assistant::setModel(savedModel);
+    }
+    toggle->click();
+    if (!HexHub::of(*ws)->closeDocument(doc, &window)) return false;
+    if (functionName == "takeDamage(Player*, int)") {
+        if (!assistant->offline() || !assistant->elfInstruction()["source_changed_since_capture"].toBool()) return false;
+        assistant->clear();
+    }
+    return !qEnvironmentVariableIsSet("DOLLYDBG_TEST_ELF_PAGES") || testStreamedElf(window, *ws, path);
+}
 
 static bool testAppearance(MainWindow& window)
 {
@@ -143,10 +652,1174 @@ static bool testKeyboardAccess(MainWindow& window)
     return true;
 }
 
-int runUiAppearanceTest(QApplication& app)
+// Fenêtre de trace : un million d'instructions s'ouvrent aussitôt (modèle paresseux), et les filtres structurés
+// retiennent les bonnes lignes.
+static bool testTraceDialog()
+{
+    using namespace cm;
+    // Cycle de six instructions : xor eax, ecx ; call ; mov [mémoire] (écriture) ; nop ; jne ; ret.
+    const std::vector<std::vector<uint8_t>> code = {{0x31, 0xC8}, {0xE8, 0, 0, 0, 0}, {0x89, 0x03}, {0x90}, {0x75, 0x00}, {0xC3}};
+    const size_t n = 1'000'000;
+    std::vector<TraceEntry> log(n);
+    uint64_t rax = 1;
+    for (size_t i = 0; i < n; ++i) {
+        const size_t k = i % code.size();
+        TraceEntry& e = log[i];
+        e.address = 0x401000 + k * 8;
+        e.length = static_cast<uint8_t>(code[k].size());
+        std::copy(code[k].begin(), code[k].end(), e.bytes.begin());
+        e.regs.rax = rax;
+        e.regs.rip = e.address;
+        if (k == 0) ++rax; // le xor modifie rax : visible à l'entrée suivante
+        if (k == 2) {
+            e.memAddress = 0x7FFD1000;
+            e.memSize = 4;
+            e.memWrite = e.memDone = true;
+            e.memAfter = i;
+        }
+    }
+    Process proc;
+    QElapsedTimer timer;
+    timer.start();
+    auto* dlg = new TraceDialog(proc, nullptr, std::move(log));
+    dlg->show();
+    QApplication::processEvents();
+    const qint64 openMs = timer.elapsed();
+    QTableView* table = nullptr; // la liste des instructions, pas le tableau des adresses les plus exécutées
+    for (auto* t : dlg->findChildren<QTableView*>())
+        if (!qobject_cast<QTableWidget*>(t)) table = t;
+    auto* filter = dlg->findChild<QLineEdit*>();
+    if (!table || !filter || table->model()->rowCount() != static_cast<int>(n)) {
+        std::fprintf(stderr, "\nTrace dialog: table, filter or rows missing");
+        return false;
+    }
+    if (openMs > 3000) {
+        std::fprintf(stderr, "\nTrace dialog: %lld ms to open a million instructions", static_cast<long long>(openMs));
+        return false;
+    }
+    auto cell = [&](int row, int column) { return table->model()->index(row, column).data().toString(); };
+    if (cell(0, 2) != "xor eax, ecx" || !cell(0, 3).contains("rax=2") || !cell(2, 4).startsWith("[7FFD1000]") || cell(5, 2) != "ret") {
+        std::fprintf(stderr, "\nTrace dialog: unexpected cell text '%s' / '%s' / '%s'", qPrintable(cell(0, 2)), qPrintable(cell(0, 3)), qPrintable(cell(2, 4)));
+        return false;
+    }
+    auto rowsFor = [&](const char* text) {
+        filter->setText(QString::fromUtf8(text));
+        emit filter->returnPressed();
+        QApplication::processEvents();
+        return table->model()->rowCount();
+    };
+    const int sixth = static_cast<int>(n / code.size()); // 166 666 cycles complets, plus quatre instructions
+    struct Case {
+        const char* filter;
+        int rows;
+    };
+    const Case cases[] = {{"type:call", sixth + 1}, {"type:ret", sixth}, {"type:jcc", sixth}, {"type:xor", sixth + 1},
+                          {"reg:rax", sixth + 1},   {"mem:w", sixth + 1}, {"mem:r", 0},       {"mem:7FFD1002", sixth + 1},
+                          {"addr:401000-401008", 2 * (sixth + 1)}, {"addr:401010 mem:w", sixth + 1}, {"type:call mem", 0},
+                          {"nop", sixth + 1},       {"", static_cast<int>(n)}};
+    for (const Case& c : cases) {
+        const int rows = rowsFor(c.filter);
+        if (rows != c.rows) {
+            std::fprintf(stderr, "\nTrace dialog: filter '%s' kept %d rows, expected %d", c.filter, rows, c.rows);
+            return false;
+        }
+    }
+    std::fprintf(stderr, "\nTrace dialog: %zu instructions opened in %lld ms\n", n, static_cast<long long>(openMs));
+    delete dlg;
+    return true;
+}
+
+static QWidget* assistantPanel()
+{
+    // Un panneau fermé peut être hors de la fenêtre principale.
+    for (QWidget* w : QApplication::allWidgets())
+        if (w->objectName() == "AssistantTool") return w;
+    return nullptr;
+}
+
+// $DOLLYDBG_GRAB : dossier où enregistrer une image du panneau.
+static bool testAssistantPanel(MainWindow& window)
+{
+    auto* panel = assistantPanel();
+    if (!panel || !panel->findChild<QComboBox*>() || !panel->findChild<QPlainTextEdit*>() || panel->findChildren<QTextBrowser*>().size() != 2) {
+        std::fprintf(stderr, "\nAssistant panel missing or incomplete (panel %d, combo %d, text areas %d)\n", panel != nullptr,
+                     panel && panel->findChild<QComboBox*>(), panel ? int(panel->findChildren<QPlainTextEdit*>().size()) : 0);
+        return false;
+    }
+    auto* assistant = panel->findChild<Assistant*>();
+    auto* detail = panel->findChild<QTextBrowser*>("AssistantToolResult");
+    auto* chat = panel->findChild<QTextBrowser*>("AssistantConversation");
+    if (!assistant || !detail || !detail->isHidden() || !chat) return false;
+    const QString result = QStringLiteral("401ABC  mov eax, [rax]\n401ABE  ret");
+    emit assistant->toolCalled("disassemble", "{}", result);
+    emit chat->anchorClicked(QUrl("result:0"));
+    if (detail->isHidden() || detail->toPlainText() != result || !detail->document()->begin().begin().fragment().charFormat().isAnchor()) return false;
+    emit assistant->textAdded("Instruction `0x401ABC`.");
+    emit assistant->finished();
+    auto citation = chat->document()->find("0x401ABC");
+    if (citation.isNull() || !citation.charFormat().anchorHref().startsWith("cpu:")) return false;
+    emit chat->anchorClicked(QUrl("result:0"));
+    if (!detail->isHidden()) return false;
+    const QString inlineChain = QStringLiteral("Source chain (innermost first):\ninner at test.cpp:3\nouter at test.cpp:8");
+    emit assistant->toolCalled("source_location", "{}", inlineChain);
+    if (detail->isHidden() || detail->toPlainText() != inlineChain) return false;
+    emit chat->anchorClicked(QUrl("result:1"));
+    if (!detail->isHidden()) return false;
+    const QByteArray dir = qgetenv("DOLLYDBG_GRAB");
+    if (!dir.isEmpty()) {
+        if (auto* ws = window.findChild<Workspace*>()) emit ws->toolRequested("assistant");
+        QApplication::processEvents();
+        panel->grab().save(QString::fromLocal8Bit(dir) + "/assistant.png");
+        window.grab().save(QString::fromLocal8Bit(dir) + "/window.png");
+    }
+    return true;
+}
+
+static bool testRestoreAction(Workspace& ws, const std::function<void(const QJsonObject&)>& queueReply)
+{
+    const auto target = ws.resolve("tally");
+    if (!target) return false;
+    auto until = [](const auto& ready, int timeout = 5000) {
+        QElapsedTimer timer;
+        timer.start();
+        while (!ready() && timer.elapsed() < timeout) QApplication::processEvents(QEventLoop::AllEvents, 25);
+        return ready();
+    };
+    auto* debugger = ws.debugger();
+    debugger->runTo(*target);
+    if (!until([&] { const auto hit = debugger->lastStop(); return ws.stopped() && hit && hit->address == *target; })) return false;
+    const auto stop = debugger->lastStop();
+    const auto original = cm::disassembleOne(ws.process(), *target);
+    if (!original || original->mnemonic == "db") return false;
+    const std::vector<uint8_t> edited(original->bytes.size(), 0x90);
+    if (original->bytes == edited) return false;
+    QString error;
+    auto edit = [&](const std::vector<uint8_t>& bytes) {
+        if (!writeCodePatch(ws.process(), *ws.patches(), *target, bytes, &error)) return false;
+        ws.notifyPatchesChanged();
+        return true;
+    };
+    auto matches = [&](const std::vector<uint8_t>& bytes) {
+        std::vector<uint8_t> observed(bytes.size());
+        return ws.process().readExact(*target, observed.data(), observed.size()) && observed == bytes;
+    };
+    Assistant agent(ws);
+    agent.setActionsAllowed(true); // une restauration demande tout de même la confirmation du panneau
+    QString prompt, failure, result, reply;
+    bool ended = false;
+    QObject::connect(&agent, &Assistant::actionRequested, [&](const QString& text) { prompt = text; });
+    QObject::connect(&agent, &Assistant::finished, [&] { ended = true; });
+    QObject::connect(&agent, &Assistant::failed, [&](const QString& message) { failure = message; ended = true; });
+    QObject::connect(&agent, &Assistant::revising, [&] { reply.clear(); });
+    QObject::connect(&agent, &Assistant::textAdded, [&](const QString& text) { reply += text; });
+    QObject::connect(&agent, &Assistant::toolCalled, [&](const QString& name, const QString&, const QString& text) {
+        if (name == "restore_current_instruction") result = text;
+    });
+    const QString question = QStringLiteral("Restaure l’instruction d’origine à l’arrêt actuel et laisse le programme en pause. "
+                                            "Donne seulement trois lignes : Adresse, Avant et Après, avec les octets en hexadécimal séparés par des espaces.");
+    auto ask = [&](const QJsonObject& args = {}) {
+        agent.clear();
+        prompt.clear();
+        failure.clear();
+        result.clear();
+        reply.clear();
+        ended = false;
+        queueReply(args);
+        agent.ask(question);
+    };
+    const int breakpoint = debugger->addBreakpoint(*target, cm::WatchKind::Execute, 1, false, nullptr);
+    if (!breakpoint) return false;
+    if (original->bytes.size() > 1) {
+        if (!edit({0x90})) return false;
+        ask();
+        if (!until([&] { return ended; }) || !prompt.isEmpty() || !result.startsWith("error: no manual edit") ||
+            !ws.patches()->count(*target) || !ws.restorePatch(*target, &error) || !matches(original->bytes)) return false;
+    }
+    if (!edit(edited)) return false;
+    ask({{"address", "main"}});
+    if (!until([&] { return ended; }) || !prompt.isEmpty() || !result.startsWith("error:") || !matches(edited)) return false;
+    ask();
+    if (!until([&] { return !prompt.isEmpty(); }) || !matches(edited)) return false;
+    const auto refusedRequest = agent.pendingConfirmation();
+    agent.answerAction(false);
+    if (!until([&] { return ended; }) || !result.startsWith("refused") || !matches(edited) || !ws.patches()->count(*target)) return false;
+    ask();
+    if (!until([&] { return !prompt.isEmpty(); })) return false;
+    const auto currentRequest = agent.pendingConfirmation();
+    agent.answerAction(true, refusedRequest);
+    if (!currentRequest || currentRequest == refusedRequest || currentRequest != agent.pendingConfirmation() || !matches(edited)) return false;
+    auto changed = edited;
+    changed.front() = 0x91; // autre édition manuelle après l'ouverture de la confirmation
+    if (!edit(changed)) return false;
+    agent.answerAction(true);
+    if (!until([&] { return ended; }) || failure.isEmpty() || !result.startsWith("cancelled:") || !matches(changed)) return false;
+    const auto realModel = qEnvironmentVariable("DOLLYDBG_TEST_RESTORE_MODEL");
+    const auto server = Assistant::serverUrl(), model = Assistant::model();
+    if (!realModel.isEmpty()) {
+        agent.setActionsAllowed(false);
+        Assistant::setServerUrl("http://127.0.0.1:11434");
+        Assistant::setModel(realModel);
+    }
+    ask();
+    const auto originalHex = QByteArray(reinterpret_cast<const char*>(original->bytes.data()), original->bytes.size()).toHex(' ');
+    const bool shown = until([&] { return !prompt.isEmpty() || ended; }, realModel.isEmpty() ? 5000 : 90000) &&
+                       prompt.contains(QString::number(*target, 16), Qt::CaseInsensitive) && prompt.contains(originalHex) &&
+                       prompt.contains(QString::fromStdString(original->text())) && matches(changed);
+    if (shown) agent.answerAction(true);
+    const bool verified = shown && until([&] { return ended; }, realModel.isEmpty() ? 5000 : 90000) && failure.isEmpty() &&
+                          result.startsWith("original instruction restored and verified") && matches(original->bytes) &&
+                          !ws.patches()->count(*target) && ws.stopped() && debugger->lastStop()->sequence == stop->sequence &&
+                          debugger->breakpointAt(*target) == breakpoint && debugger->removeBreakpoint(breakpoint) && matches(original->bytes) &&
+                          agent.callTool("debug_state", {}).contains("[" + originalHex + "]");
+    Assistant::setServerUrl(server);
+    Assistant::setModel(model);
+    if (!realModel.isEmpty() || !verified)
+        std::fprintf(stderr, "Restauration : %s\n%s\n%s\n%s\n", qPrintable(prompt), qPrintable(result), qPrintable(reply), qPrintable(failure));
+    if (!verified || realModel.isEmpty()) return verified;
+    const auto changedHex = QByteArray(reinterpret_cast<const char*>(changed.data()), changed.size()).toHex(' ');
+    const auto plain = reply.toLower().remove('*').remove('`').trimmed();
+    const auto fields = plain.split('\n', Qt::SkipEmptyParts);
+    return fields.size() == 3 && fields[0].contains("adresse") && fields[0].contains(QString::number(*target, 16)) &&
+           fields[1].contains("avant") && fields[1].contains(changedHex) && fields[2].contains("après") && fields[2].contains(originalHex);
+}
+
+// Deux exec sous le même PID, d'abord le même ELF à la même adresse, puis testgame.
+static bool testExecReplacement(Workspace& ws, const QString& game)
+{
+    const auto launcher = qEnvironmentVariable("DOLLYDBG_TEST_EXEC_WORKER");
+    if (launcher.isEmpty()) return true;
+    QProcess worker;
+    worker.start(launcher, {launcher, game});
+    if (!worker.waitForStarted() || !worker.waitForReadyRead(5000)) return false;
+    const auto marker = worker.readLine().trimmed().toULongLong(nullptr, 16);
+    const auto pid = worker.processId();
+    QString error;
+    if (!marker || !ws.openProcess(pid, true, &error)) return false;
+    const auto cleanup = qScopeGuard([&] {
+        ws.closeProcess();
+        worker.kill();
+        worker.waitForFinished();
+    });
+    ws.debugger()->pause();
+    QElapsedTimer timer;
+    timer.start();
+    while ((!ws.stopped() || !ws.debugger()->lastStop()) && timer.elapsed() < 5000) QApplication::processEvents(QEventLoop::AllEvents, 25);
+    const auto original = cm::disassembleOne(ws.process(), marker);
+    if (!ws.stopped() || !original || original->mnemonic == "db") return false;
+    const std::vector<uint8_t> edit(original->bytes.size(), 0x90);
+    if (edit == original->bytes || !writeCodePatch(ws.process(), *ws.patches(), marker, edit, &error) || !ws.saveSession(&error)) return false;
+    ws.notifyPatchesChanged();
+    const auto oldSession = ws.sessionPath();
+    QFile old(oldSession);
+    if (!old.open(QIODevice::ReadOnly)) return false;
+    const auto saved = old.readAll();
+    if (QJsonDocument::fromJson(saved).object()["patches"].toArray().size() != 1) return false;
+    old.close();
+    const int oldBreakpoint = ws.debugger()->addBreakpoint(marker, cm::WatchKind::Execute, 1, false, nullptr);
+    if (!oldBreakpoint || ws.debugger()->breakpointAt(marker) != oldBreakpoint) return false;
+
+    Assistant agent(ws);
+    QString failure;
+    int changes = 0;
+    QObject::connect(&agent, &Assistant::failed, &agent, [&](const QString& why) { failure = why; });
+    QObject::connect(&agent, &Assistant::actionRequested, &agent, [](const QString&) {});
+    QObject::connect(&ws, &Workspace::processChanged, &agent, [&] { ++changes; });
+    agent.ask("Fais un pas entrant.");
+    timer.restart();
+    while (!agent.pendingConfirmation() && timer.elapsed() < 5000) QApplication::processEvents(QEventLoop::AllEvents, 25);
+    const auto confirmation = agent.pendingConfirmation();
+    if (!confirmation) return false;
+    auto replace = [&] {
+        if (worker.write("\n") != 1 || !worker.waitForBytesWritten(5000)) return false;
+        return worker.waitForReadyRead(5000) && worker.processId() == pid;
+    };
+    ws.debugger()->resume();
+    if (!replace() || worker.readLine().trimmed().toULongLong(nullptr, 16) != marker) return false;
+    agent.answerAction(true, confirmation); // sans attendre le minuteur de vérification de l'identité
+    std::vector<uint8_t> actual(original->bytes.size());
+    if (changes != 1 || agent.busy() || agent.pendingConfirmation() ||
+        failure != Assistant::tr("Question interrompue par le changement de processus.") || !ws.patches()->empty() ||
+        ws.sessionPath() != oldSession || ws.savedPatches().size() != 1 ||
+        ws.debugger()->breakpointAt(marker) || !ws.process().readExact(marker, actual.data(), actual.size()) || actual != original->bytes) {
+        std::fprintf(stderr, "Ancien état après exec : changements %d, point actif #%d, %s\n", changes,
+                     ws.debugger()->breakpointAt(marker), qPrintable(failure));
+        return false;
+    }
+    if (!replace() || !worker.readLine().startsWith("TestGame DollyDbg") || ws.applySavedPatch(0, &error)) return false;
+    if (changes != 2 || !ws.savedPatches().isEmpty() || !ws.patches()->empty() || ws.sessionPath() == oldSession ||
+        ws.process().name() != "testgame" || ws.refreshProgramIdentity() || !ws.saveSession(&error) ||
+        !old.open(QIODevice::ReadOnly) || old.readAll() != saved) return false;
+    std::printf("Remplacement ELF sous le PID %lld : confirmation annulée, adresse 0x%llx réutilisée, session précédente vérifiée.\n",
+                static_cast<long long>(pid), static_cast<unsigned long long>(marker));
+    return true;
+}
+
+// Boucle de l'assistant contre un faux serveur Ollama qui rejoue une conversation écrite d'avance : appel d'outil
+// déclaré, appel écrit en JSON dans le texte, action annoncée sans appel (relance), premier jet puis passe de
+// vérification, enfin erreur du serveur.
+static bool testAssistantLoop(MainWindow& window)
+{
+    auto* ws = window.findChild<Workspace*>();
+    if (!ws) return false;
+    auto line = [](const QJsonObject& message) {
+        return QJsonDocument(QJsonObject{{"message", message}, {"done", false}}).toJson(QJsonDocument::Compact) + '\n';
+    };
+    auto say = [&](const QString& text) { return line(QJsonObject{{"role", "assistant"}, {"content", text}}); };
+    const QByteArray done = "{\"done\":true}\n";
+    const QList<QByteArray> script = {
+        line(QJsonObject{{"role", "assistant"}, {"content", ""},
+                         {"tool_calls", QJsonArray{QJsonObject{{"function", QJsonObject{{"name", "list_functions"}, {"arguments", QJsonObject{}}}}}}}}) + done,
+        say("Je regarde. ") + say("```json\n{\"name\": \"debug_state\", \"arguments\": {}}\n```") + done,
+        say("La pile est lue. Je vais maintenant lire main.") + done,
+        say("Premier ") + say("jet.") + done,
+        say("Réponse ") + say("vérifiée.") + done,
+    };
+    QList<QByteArray> requests; // corps reçus, dans l'ordre
+    QList<QByteArray> breakpointReplies;
+    qsizetype heldRequest = script.size() + 1;
+    QString partialReply = QStringLiteral("Texte de la première cible.");
+    QTcpServer server;
+    if (!server.listen(QHostAddress::LocalHost)) return false;
+    QObject::connect(&server, &QTcpServer::newConnection, &server, [&] {
+        QTcpSocket* socket = server.nextPendingConnection();
+        auto buffer = std::make_shared<QByteArray>();
+        QObject::connect(socket, &QTcpSocket::readyRead, socket, [&, socket, buffer] {
+            *buffer += socket->readAll();
+            const qsizetype head = buffer->indexOf("\r\n\r\n");
+            if (head < 0) return;
+            static const QRegularExpression length(QStringLiteral("Content-Length: *(\\d+)"), QRegularExpression::CaseInsensitiveOption);
+            const auto m = length.match(QString::fromLatin1(buffer->left(head)));
+            if (buffer->size() < head + 4 + (m.hasMatch() ? m.captured(1).toLongLong() : 0)) return;
+            requests << buffer->mid(head + 4);
+            const qsizetype n = requests.size() - 1;
+            if (n == heldRequest) {
+                // Une réponse dont la fin reste en attente pendant le changement de cible.
+                socket->write("HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nConnection: close\r\n\r\n" + say(partialReply));
+                return;
+            }
+            if (!breakpointReplies.isEmpty())
+                socket->write("HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nConnection: close\r\n\r\n" + breakpointReplies.takeFirst());
+            else if (n > script.size() + 1)
+                socket->write("HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nConnection: close\r\n\r\n" + say("Seconde cible.") + done);
+            else if (n < script.size())
+                socket->write("HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nConnection: close\r\n\r\n" + script[n]);
+            else // au-delà du scénario : erreur, comme un modèle absent
+                socket->write("HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"error\":\"model 'absent' not found\"}");
+            socket->disconnectFromHost();
+        });
+        QObject::connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+    });
+    Assistant::setServerUrl(QStringLiteral("http://127.0.0.1:%1").arg(server.serverPort()));
+    Assistant::setModel(QStringLiteral("faux"));
+    Assistant assistant(*ws);
+    QString answer, error;
+    QStringList tools;
+    bool finished = false, revised = false;
+    QObject::connect(&assistant, &Assistant::textAdded, [&](const QString& t) { answer += t; });
+    QObject::connect(&assistant, &Assistant::toolCalled, [&](const QString& name, const QString&, const QString&) { tools << name; answer.clear(); });
+    QObject::connect(&assistant, &Assistant::revising, [&] { revised = true; answer.clear(); });
+    QObject::connect(&assistant, &Assistant::finished, [&] { finished = true; });
+    QObject::connect(&assistant, &Assistant::failed, [&](const QString& e) { error = e; finished = true; });
+    auto wait = [&] {
+        QElapsedTimer t;
+        t.start();
+        while (!finished && t.elapsed() < 10000) QApplication::processEvents(QEventLoop::AllEvents, 50);
+        const bool ok = finished;
+        finished = false;
+        return ok;
+    };
+    assistant.ask(QStringLiteral("Pourquoi ?"));
+    const bool ended = wait();
+    if (requests.isEmpty()) return false;
+    const auto offered = QJsonDocument::fromJson(requests.front()).object()["tools"].toArray();
+    for (const auto& schema : offered) {
+        const auto name = schema.toObject()["function"].toObject()["name"].toString();
+        if (name == "thread_stacks" || name == "frame_variables" || name == "list_breakpoints") return false;
+    }
+    const bool verifyAsked = requests.size() == 5 && requests[4].contains("Before this answer is shown") && requests[1].contains("\"role\":\"tool\"") &&
+                             requests[3].contains("You announced what you would do next") && !requests[2].contains("You announced");
+    if (!ended || !error.isEmpty() || tools != QStringList{"list_functions", "debug_state"} || !revised || answer != QStringLiteral("Réponse vérifiée.") || !verifyAsked) {
+        std::fprintf(stderr, "\nAssistant loop: ended %d, error '%s', tools '%s', revised %d, answer '%s', requests %lld, verification asked %d\n", ended,
+                     qPrintable(error), qPrintable(tools.join(',')), revised, qPrintable(answer), static_cast<long long>(requests.size()), verifyAsked);
+        return false;
+    }
+    assistant.ask(QStringLiteral("Et ensuite ?"));
+    if (!wait() || !error.contains(QStringLiteral("model 'absent' not found")) || assistant.busy()) {
+        std::fprintf(stderr, "\nAssistant loop: server error not reported ('%s')\n", qPrintable(error));
+        return false;
+    }
+    const auto followUp = QJsonDocument::fromJson(requests.last()).object()["messages"].toArray();
+    int userTurns = 0, priorResults = 0;
+    for (const auto& entry : followUp) {
+        const auto m = entry.toObject();
+        if (m["role"] == "user") ++userTurns;
+        if (m["role"] == "tool") ++priorResults;
+    }
+    if (userTurns != 2 || priorResults != 2 || followUp.at(followUp.size() - 2).toObject()["content"] != "Réponse vérifiée.") return false;
+    const QString game = qEnvironmentVariable("TESTGAME");
+    if (game.isEmpty()) return true;
+    QProcess first, second;
+    first.start(game);
+    second.start(game);
+    if (!first.waitForStarted() || !second.waitForStarted() || !ws->openProcess(first.processId(), false, &error)) return false;
+    assistant.ask(QStringLiteral("Question de la première cible"));
+    QElapsedTimer timer;
+    timer.start();
+    while (!answer.contains("Texte de la première cible.") && timer.elapsed() < 5000) QApplication::processEvents(QEventLoop::AllEvents, 50);
+    if (!answer.contains("Texte de la première cible.") || !assistant.busy()) return false;
+    auto* panel = assistantPanel();
+    if (!panel) return false;
+    auto* chat = panel->findChild<QTextBrowser*>("AssistantConversation");
+    auto* detail = panel->findChild<QTextBrowser*>("AssistantToolResult");
+    if (!chat || !detail) return false;
+    const QString listing = QStringLiteral("401ABC  ret");
+    emit panel->findChild<Assistant*>()->toolCalled("disassemble", "{}", listing);
+    const QUrl resultLink(chat->document()->lastBlock().begin().fragment().charFormat().anchorHref());
+    emit chat->anchorClicked(resultLink);
+    if (detail->isHidden() || detail->toPlainText() != listing) return false;
+    const QUrl oldAddress(detail->document()->begin().begin().fragment().charFormat().anchorHref());
+    if (oldAddress.scheme() != "cpu") return false;
+    const qint64 nextPid = second.processId();
+    if (!ws->openProcess(second.processId(), false, nullptr) || assistant.busy() || !finished ||
+        error != Assistant::tr("Question interrompue par le changement de processus.")) return false;
+    if (!detail->isHidden()) return false;
+    emit chat->anchorClicked(resultLink);
+    if (detail->isHidden() || detail->toPlainText() != listing) return false;
+    bool navigated = false;
+    const auto connection = QObject::connect(ws, &Workspace::codeRequested, [&](quint64) { navigated = true; });
+    emit detail->anchorClicked(oldAddress);
+    QObject::disconnect(connection);
+    if (navigated) return false;
+    finished = false;
+    answer.clear();
+    error.clear();
+    assistant.ask(QStringLiteral("Question de la seconde cible"));
+    const bool answered = wait();
+    if (!answered || !error.isEmpty() || answer != QStringLiteral("Seconde cible.") || requests.size() != script.size() + 4) return false;
+    const auto fresh = QJsonDocument::fromJson(requests[script.size() + 2]).object()["messages"].toArray();
+    if (fresh.size() != 2 || fresh.first().toObject()["role"] != "system" ||
+        !fresh.first().toObject()["content"].toString().contains(QStringLiteral("(pid %1,").arg(nextPid)) ||
+        fresh.last().toObject()["content"] != QStringLiteral("Question de la seconde cible")) return false;
+    if (!ws->attach(&error)) return false;
+    ws->debugger()->pause();
+    timer.restart();
+    while (!ws->stopped() && timer.elapsed() < 5000) QApplication::processEvents(QEventLoop::AllEvents, 25);
+    const auto main = ws->resolve("main");
+    if (!ws->stopped() || !main || ws->debugger()->breakpointAt(*main)) return false;
+    QJsonArray calls;
+    const QString condition = QStringLiteral("rip != 0");
+    for (const QJsonValue& value : QJsonArray{condition, condition, QString(), 123, "lua: true"}) {
+        const QJsonObject args{{"address", "main"}, {"condition", value}};
+        calls.append(QJsonObject{{"function", QJsonObject{{"name", "set_breakpoint"}, {"arguments", args}}}});
+    }
+    calls.append(QJsonObject{{"function", QJsonObject{{"name", "set_breakpoint"}, {"arguments", QJsonObject{{"address", "_start"}}}}}});
+    breakpointReplies << line(QJsonObject{{"role", "assistant"}, {"tool_calls", calls}}) + done
+                      << say("Vérifié.") + done << say("Vérifié.") + done;
+    QStringList results;
+    int confirmations = 0;
+    const auto breakpointApproval = QObject::connect(&assistant, &Assistant::actionRequested, &assistant, [&](const QString&) {
+        assistant.answerAction(++confirmations == 1);
+    });
+    QObject::connect(&assistant, &Assistant::toolCalled, &assistant, [&](const QString& name, const QString&, const QString& result) {
+        if (name == "set_breakpoint") results << result;
+    });
+    assistant.ask("Pose un point d’arrêt conditionnel sur main.");
+    const bool finishedBreakpoint = wait();
+    const auto points = ws->debugger()->breakpoints();
+    const int id = ws->debugger()->breakpointAt(*main);
+    const QString prefix = QStringLiteral("breakpoint #%1").arg(id);
+    const auto inventory = assistant.callTool("list_breakpoints", {{"id", id}});
+    const auto rows = QJsonDocument::fromJson(inventory.toUtf8()).object()["breakpoints"].toArray();
+    const auto row = rows.isEmpty() ? QJsonObject() : rows.first().toObject();
+    const bool valid = finishedBreakpoint && error.isEmpty() && ws->stopped() && id && points.size() == 1 &&
+        rows.size() == 1 && row["id"].toInt() == id && row["location"] == "main" &&
+        row["breakpoint_address"].toString().toULongLong(nullptr, 16) == *main && row["current_condition"] == condition &&
+        QJsonDocument::fromJson(assistant.callTool("list_breakpoints", {{"after_id", id}}).toUtf8()).object()["breakpoints"].toArray().isEmpty() &&
+        row["at_stop_pc"].isBool() && !row["at_stop_pc"].toBool() &&
+        assistant.callTool("list_breakpoints", {{"id", 1.5}}).startsWith("error:") &&
+        points.front().condition == condition.toStdString() && confirmations == 2 && results.size() == 6 &&
+        results[0].startsWith(prefix + " set") && results[1].startsWith(prefix + " already set") &&
+        results[2].startsWith("error: " + prefix + " already exists") && results[3].startsWith("error: condition") &&
+        results[4].startsWith("error: set_breakpoint") && results[5].startsWith("refused by the user");
+    if (!valid) qCritical() << "Breakpoint dialogue" << error << confirmations << results << inventory;
+    // Un fichier peut être ouvert dans l'éditeur pendant un arrêt sur une autre cible.
+    const QJsonObject selection{{"file", "module.o"}, {"section_offset", "0x12"}, {"file_offset", "0x52"},
+                                {"bytes", "89 f8"}, {"instruction", "mov eax, edi"}, {"architecture", "x86-64"}};
+    if (!assistant.selectElfInstruction(selection).isEmpty()) return false;
+    const auto requestIndex = requests.size();
+    breakpointReplies.clear();
+    breakpointReplies << line(QJsonObject{{"role", "assistant"}, {"tool_calls", QJsonArray{calls.last()}}}) + done
+                      << say("Copie de edi dans eax.") + say("\n<fun") + say("ction=elf_instruction>\n</function>\n</tool_call>") + done;
+    assistant.ask("Explique cette instruction du fichier.");
+    if (!wait() || requests.size() != requestIndex + 2 || confirmations != 2 || !ws->stopped()) return false;
+    const auto submitted = QJsonDocument::fromJson(requests[requestIndex]).object();
+    const auto submittedMessages = submitted["messages"].toArray();
+    if (submittedMessages.size() < 2 || submittedMessages.last().toObject()["role"] != "user") return false;
+    const auto evidence = submittedMessages.at(submittedMessages.size() - 2).toObject();
+    if (!submitted["tools"].toArray().isEmpty() || evidence["tool_name"] != "elf_instruction" ||
+        QJsonDocument::fromJson(evidence["content"].toString().toUtf8()).object() != selection ||
+        !requests.last().contains("captured offline ELF instruction") || answer.trimmed() != "Copie de edi dans eax.") return false;
+    breakpointReplies << say("Les octets sont 89 f8.") + say("<tool_") + say("call>") + done;
+    assistant.ask("Quels sont les octets ?");
+    if (!wait() || requests.size() != requestIndex + 3 || answer.trimmed() != "Les octets sont 89 f8.") return false;
+    heldRequest = requests.size();
+    partialReply = QStringLiteral("Lecture de la sélection en cours.");
+    assistant.ask("Quels octets sont visibles ?");
+    timer.restart();
+    while (!answer.contains(partialReply) && timer.elapsed() < 5000) QApplication::processEvents(QEventLoop::AllEvents, 25);
+    if (!answer.contains(partialReply) || !assistant.busy()) return false;
+    assistant.markElfSourceChanged();
+    if (!wait() || assistant.busy() || !assistant.offline() || !ws->stopped() ||
+        error != Assistant::tr("Le document ELF a changé pendant la réponse. La lecture en cours a été interrompue.")) return false;
+    error.clear();
+    assistant.clear();
+    if (id) ws->debugger()->removeBreakpoint(id);
+    QObject::disconnect(breakpointApproval);
+    const QJsonObject step{{"function", QJsonObject{{"name", "step"}, {"arguments", QJsonObject{{"kind", "into"}}}}}};
+    QStringList stepResults, prompts;
+    QObject::connect(&assistant, &Assistant::toolCalled, &assistant, [&](const QString& name, const QString&, const QString& result) {
+        if (name == "step") stepResults << result;
+    });
+    QObject::connect(&assistant, &Assistant::actionRequested, &assistant, [&](const QString& prompt) { prompts << prompt; });
+    auto awaitPrompt = [&] {
+        timer.restart();
+        while (prompts.isEmpty() && timer.elapsed() < 5000) QApplication::processEvents(QEventLoop::AllEvents, 25);
+        return !prompts.isEmpty();
+    };
+    auto* debugger = ws->debugger();
+    const auto start = debugger->lastStop();
+    if (!start) return false;
+    breakpointReplies << line(QJsonObject{{"role", "assistant"}, {"tool_calls", QJsonArray{step, step}}}) + done;
+    assistant.ask("Fais un pas.");
+    if (!awaitPrompt()) return false;
+    debugger->stepInto(); // l'utilisateur avance alors que la confirmation est encore ouverte
+    timer.restart();
+    std::optional<cm::StopEvent> manualStop;
+    while (timer.elapsed() < 5000) {
+        QApplication::processEvents(QEventLoop::AllEvents, 25);
+        manualStop = debugger->lastStop();
+        if (manualStop && manualStop->sequence > start->sequence && ws->stopped()) break;
+    }
+    if (!manualStop || manualStop->sequence != start->sequence + 1) return false;
+    assistant.answerAction(true);
+    if (!wait() || error != Assistant::tr("L’arrêt ou le thread sélectionné a changé. La demande a été annulée.") ||
+        prompts.size() != 1 || stepResults.size() != 2 || !stepResults[0].startsWith("cancelled:") ||
+        stepResults[1] != stepResults[0] || assistant.busy()) return false;
+
+    assistant.clear();
+    prompts.clear();
+    stepResults.clear();
+    error.clear();
+    const auto thread = debugger->currentThread();
+    const auto before = debugger->registers(thread);
+    if (!before) return false;
+    const QJsonObject invalid{{"function", QJsonObject{{"name", "step"}, {"arguments", QJsonObject{{"kind", 42}}}}}};
+    breakpointReplies << line(QJsonObject{{"role", "assistant"}, {"tool_calls", QJsonArray{invalid, step}}}) + done
+                      << say("Un pas effectué.") + done
+                      << line(QJsonObject{{"role", "assistant"}, {"tool_calls", QJsonArray{step}}}) + done
+                      << say("Un pas effectué.") + done;
+    assistant.ask("Exécute un seul pas entrant.");
+    if (!awaitPrompt() || !prompts.first().contains(QString::number(before->rip, 16), Qt::CaseInsensitive)) return false;
+    assistant.answerAction(true);
+    if (!wait() || !error.isEmpty() || prompts.size() != 1 || stepResults.size() != 3 || !stepResults[0].startsWith("error: kind") ||
+        !stepResults[2].startsWith("not run: verify") ||
+        assistant.busy() || !ws->stopped()) return false;
+    const auto after = debugger->lastStop();
+    const auto registers = after ? debugger->registers(after->threadId) : std::nullopt;
+    const QString marker = QStringLiteral("\nstep observation: ");
+    const auto idx = stepResults[1].indexOf(marker);
+    if (idx < 0 || !after || !registers || after->sequence != manualStop->sequence + 1) return false;
+    const auto observation = QJsonDocument::fromJson(stepResults[1].mid(idx + marker.size()).toUtf8()).object();
+    if (observation["kind"] != "into" || observation["stop_reason"] != "step" || observation.contains("signal_code") ||
+        observation.contains("breakpoint_id") || observation["from_thread"].toInteger() != thread ||
+        observation["from_pc"].toString().toULongLong(nullptr, 16) != before->rip ||
+        observation["stop_thread"].toInteger() != after->threadId ||
+        observation["stop_pc"].toString().toULongLong(nullptr, 16) != registers->rip || registers->rip != after->address) return false;
+    if (debugger->registersAtStop(manualStop->sequence, thread) || !observation["changed_registers"].isObject()) return false;
+    const bool code64 = ws->process().codeIs64(before->rip);
+    const QStringList names = code64 ? QStringLiteral("rax rbx rcx rdx rsi rdi rbp rsp r8 r9 r10 r11 r12 r13 r14 r15 rflags").split(' ')
+                                     : QStringLiteral("eax ebx ecx edx esi edi ebp esp eflags").split(' ');
+    const auto previousValues = cm::registerSymbols(*before);
+    const auto currentValues = cm::registerSymbols(*registers);
+    QJsonObject expectedChanges;
+    for (const auto& name : names) {
+        const auto key = name.toStdString();
+        const auto from = previousValues.at(key), to = currentValues.at(key);
+        if (from != to)
+            expectedChanges.insert(name, QJsonObject{{"before", "0x" + QString::number(from, 16).toUpper()},
+                                                    {"after", "0x" + QString::number(to, 16).toUpper()}});
+    }
+    if (observation["changed_registers"].toObject() != expectedChanges) {
+        qCritical() << "Registres du pas" << observation << expectedChanges;
+        return false;
+    }
+    // L'accord arrive dans le même tour de la boucle Qt que le pas manuel, avant la notification de l'arrêt.
+    assistant.clear();
+    prompts.clear();
+    stepResults.clear();
+    breakpointReplies << line(QJsonObject{{"role", "assistant"}, {"tool_calls", QJsonArray{step}}}) + done;
+    assistant.ask("Fais un pas.");
+    if (!awaitPrompt()) return false;
+    debugger->stepInto();
+    assistant.answerAction(true);
+    if (!wait() || error.isEmpty() || stepResults.size() != 1 || !stepResults.front().startsWith("cancelled:")) return false;
+    timer.restart();
+    while (!debugger->matchesStop(after->sequence + 1, after->threadId, {}) && timer.elapsed() < 5000)
+        QApplication::processEvents(QEventLoop::AllEvents, 25);
+    if (!debugger->matchesStop(after->sequence + 1, after->threadId, {})) return false;
+    const bool restored = testRestoreAction(*ws, [&](const QJsonObject& args) {
+        const QJsonObject call{{"function", QJsonObject{{"name", "restore_current_instruction"}, {"arguments", args}}}};
+        breakpointReplies = {line(QJsonObject{{"role", "assistant"}, {"tool_calls", QJsonArray{call}}}) + done,
+                             say("Terminé.") + done, say("Terminé.") + done};
+    });
+    ws->closeProcess();
+    first.kill();
+    second.kill();
+    first.waitForFinished();
+    second.waitForFinished();
+    auto checkFixture = [&](const char* entry, auto exercise) {
+        const QString path = qEnvironmentVariable((QByteArray("DOLLYDBG_TEST_") + entry).constData());
+        if (path.isEmpty()) return true;
+        if (!ws->launch(path, &error)) return false;
+        const auto pid = ws->process().pid();
+        const auto cleanup = qScopeGuard([&] {
+            if (!ws->isOpen() || ws->process().pid() != pid) return;
+            ::kill(pid, SIGKILL);
+            ws->closeProcess();
+        });
+        timer.restart();
+        while ((!ws->stopped() || !debugger->lastStop()) && timer.elapsed() < 5000) QApplication::processEvents(QEventLoop::AllEvents, 25);
+        const auto origin = debugger->lastStop();
+        if (!ws->stopped() || !origin || ws->resolve(entry) != origin->address) return false;
+        if (!exercise(*origin)) return false;
+        const auto pending = assistant.pendingConfirmation();
+        if (::kill(pid, SIGKILL) != 0) return false;
+        timer.restart();
+        while (ws->isOpen() && timer.elapsed() < 3000) QApplication::processEvents(QEventLoop::AllEvents, 25);
+        const auto ended = debugger->lastStop();
+        if (ws->isOpen() || debugger->attached() || !ended || ended->reason != cm::StopReason::Exited ||
+            assistant.busy() || assistant.pendingConfirmation()) {
+            std::fprintf(stderr, "La fin de %s pendant un arrêt n’a pas fermé la session.\n", entry);
+            return false;
+        }
+        if (pending) {
+            const auto count = stepResults.size();
+            assistant.answerAction(true, pending);
+            if (assistant.busy() || stepResults.size() != count ||
+                error != Assistant::tr("Question interrompue par le changement de processus.")) return false;
+        }
+        return true;
+    };
+    auto confirmedStep = [&](const QString& request, const QString& kind = QStringLiteral("into")) -> QJsonObject {
+        assistant.clear();
+        prompts.clear();
+        stepResults.clear();
+        error.clear();
+        finished = false;
+        const QJsonObject call{{"function", QJsonObject{{"name", "step"}, {"arguments", QJsonObject{{"kind", kind}}}}}};
+        breakpointReplies = {line(QJsonObject{{"role", "assistant"}, {"tool_calls", QJsonArray{call}}}) + done,
+                             say("Arrêt observé.") + done, say("Arrêt observé.") + done};
+        if (kind == "over") breakpointReplies.prepend(say("Le point a enregistré zéro passage.") + done);
+        assistant.ask(request);
+        if (!awaitPrompt()) return {};
+        assistant.answerAction(true);
+        if (!wait() || !error.isEmpty() || prompts.size() != 1 || stepResults.size() != 1) return {};
+        const auto review = QJsonDocument::fromJson(requests.last()).object()["messages"].toArray().last().toObject();
+        if (review["role"] != "user" || !review["content"].toString().endsWith(request)) return {};
+        const auto pos = stepResults.first().indexOf(marker);
+        if (pos < 0) return {};
+        return QJsonDocument::fromJson(stepResults.first().mid(pos + marker.size()).toUtf8()).object();
+    };
+    auto checkSignal = [&](const cm::StopEvent& origin, int signal) {
+        const auto fields = confirmedStep("Fais un pas entrant et donne le motif d’arrêt.");
+        const auto stop = debugger->lastStop();
+        if (!stop || !ws->stopped() || stop->reason != cm::StopReason::Signal || int(stop->signal) != signal ||
+            stop->sequence != origin.sequence + 1 || stop->threadId != origin.threadId || stop->address != origin.address ||
+            !stop->hasFaultAddress) return false;
+        const bool memory = signal == SIGSEGV;
+        const QString address = "0x" + QString::number(origin.address, 16).toUpper();
+        const auto starting = fields["from_instruction"].toObject();
+        if (cm::disassemblerAvailable() && (!starting["instruction"].toString().startsWith(memory ? "mov " : "idiv ") ||
+            starting["bytes"].toString().isEmpty() || fields["stop_instruction"].toObject() != starting)) return false;
+        const bool ok = fields["stop_reason"] == "signal" && fields["signal_code"].toInt() == signal &&
+            fields["signal_description"].toString().contains(memory ? "SIGSEGV" : "SIGFPE") &&
+            fields["from_pc"] == address && fields["stop_pc"] == address && !fields.contains("changed_registers") &&
+            !fields.contains("changed_flags") && !fields.contains("flags_after") &&
+            !fields.contains("deadline_elapsed") && !fields.contains("breakpoint_id") &&
+            !fields.contains(memory ? "signal_address" : "fault_memory_address") &&
+            fields[memory ? "fault_memory_address" : "signal_address"] == (memory ? QStringLiteral("0x0") : address) &&
+            stop->faultAddress == (memory ? 0 : origin.address);
+        if (!ok) qCritical() << signal << fields;
+        return ok;
+    };
+    if (!checkFixture("null_read", [&](const auto& origin) { return checkSignal(origin, SIGSEGV); }) ||
+        !checkFixture("zero_divide", [&](const auto& origin) { return checkSignal(origin, SIGFPE); })) return false;
+    auto checkFlags = [&](const cm::StopEvent& origin) {
+        const auto comparison = ws->resolve("compare_equal");
+        if (!comparison) return false;
+        debugger->runTo(*comparison);
+        timer.restart();
+        while (!debugger->matchesStop(origin.sequence + 1, origin.threadId, *comparison) && timer.elapsed() < 5000)
+            QApplication::processEvents(QEventLoop::AllEvents, 25);
+        if (!debugger->matchesStop(origin.sequence + 1, origin.threadId, *comparison)) return false;
+        const auto beforeCmp = debugger->registersAtStop(origin.sequence + 1, origin.threadId);
+        const auto fields = confirmedStep("Fais un pas entrant et compare les drapeaux avant et après.");
+        const auto afterCmp = debugger->registersAtStop(origin.sequence + 2, origin.threadId);
+        if (!beforeCmp || !afterCmp || fields["stop_reason"] != "step") return false;
+        const QJsonObject set{{"before", 0}, {"after", 1}}, cleared{{"before", 1}, {"after", 0}};
+        const QJsonObject expected{{"ZF", set}, {"CF", cleared}, {"SF", cleared}, {"AF", cleared}};
+        const auto bits = fields["flags_after"].toObject();
+        if (fields["changed_flags"].toObject() != expected || bits.size() != 9 || bits["ZF"] != 1 || bits["CF"] != 0 ||
+            bits["PF"] != 1 || bits["OF"] != 0 || (beforeCmp->rflags & 0xD5) != 0x95 || (afterCmp->rflags & 0xD5) != 0x44) return false;
+        const auto nop = confirmedStep("Fais un seul pas et indique les drapeaux qui ont changé.");
+        if (!debugger->matchesStop(origin.sequence + 3, origin.threadId, afterCmp->rip + 1) || nop["stop_reason"] != "step" ||
+            !nop["changed_flags"].isObject() || !nop["changed_flags"].toObject().isEmpty() || nop["flags_after"].toObject() != bits) return false;
+        if (cm::disassemblerAvailable()) {
+            const QJsonObject cmpInsn{{"instruction", "cmp eax, eax"}, {"bytes", "39 c0"}};
+            const QJsonObject nopInsn{{"instruction", "nop"}, {"bytes", "90"}};
+            if (fields["from_instruction"].toObject() != cmpInsn || fields["stop_instruction"].toObject() != nopInsn ||
+                nop["from_instruction"].toObject() != nopInsn || nop["stop_instruction"].toObject()["bytes"] != "b8 01 00 00 00") return false;
+        } else if (fields.contains("from_instruction") || fields.contains("stop_instruction")) return false;
+        prompts.clear();
+        breakpointReplies = {line(QJsonObject{{"role", "assistant"}, {"tool_calls", QJsonArray{step}}}) + done};
+        assistant.ask("Fais un pas entrant.");
+        return awaitPrompt() && assistant.pendingConfirmation(); // la cible va se terminer pendant cette confirmation
+    };
+    if (!checkFixture("prepare_flags", checkFlags)) return false;
+    auto checkCalls = [&](const cm::StopEvent& origin) {
+        const auto wrapper = ws->resolve("call_wrapper"), leaf = ws->resolve("call_leaf");
+        if (!wrapper || !leaf) return false;
+        const auto caller = origin.address;
+        auto checkStep = [&](const QString& request, const QString& kind, const QString& fromName, uint64_t from,
+                             const QString& toName, uint64_t to, int breakpoint = 0) {
+            const auto prior = debugger->lastStop();
+            if (!prior || prior->address != from) return false;
+            const auto fields = confirmedStep(request, kind);
+            auto matches = [&](const char* key, const QString& name, uint64_t pc) {
+                const auto symbol = fields[key].toObject();
+                const auto start = ws->resolve(name);
+                return start && symbol["name"] == name && symbol["start"].toString().toULongLong(nullptr, 16) == *start &&
+                    symbol["offset"] == "0x" + QString::number(pc - *start, 16).toUpper();
+            };
+            const auto stopped = debugger->lastStop();
+            return stopped && stopped->sequence == prior->sequence + 1 && stopped->threadId == origin.threadId && stopped->address == to &&
+                fields["kind"] == kind && fields["stop_reason"] == (breakpoint ? "breakpoint" : "step") &&
+                fields["from_pc"].toString().toULongLong(nullptr, 16) == from && fields["stop_pc"].toString().toULongLong(nullptr, 16) == to &&
+                matches("from_symbol", fromName, from) && matches("stop_symbol", toName, to) &&
+                fields["reached_step_target"].toBool() == (kind == "over" && to == from + 5) &&
+                (breakpoint ? fields["breakpoint_id"] == breakpoint && fields["breakpoint_hit_count"] == 1
+                            : !fields.contains("breakpoint_id") && !fields.contains("breakpoint_hit_count"));
+        };
+        const int returnPoint = debugger->addBreakpoint(caller + 5, cm::WatchKind::Execute, 1, false, nullptr);
+        if (!returnPoint || !checkStep("Franchis l’appel actuel.", "over", "call_sequence", caller, "call_sequence", caller + 5, returnPoint)) {
+            std::fprintf(stderr, "Le pas au-dessus a masqué le point d’arrêt posé au retour de l’appel.\n");
+            return false;
+        }
+        const auto points = debugger->breakpoints();
+        const auto hit = std::find_if(points.begin(), points.end(), [&](const auto& bp) { return bp.id == returnPoint; });
+        const auto report = QJsonDocument::fromJson(assistant.callTool("list_breakpoints", {{"id", returnPoint}}).toUtf8()).object();
+        if (hit == points.end() || hit->hits != 1 || report["stop_reason"] != "breakpoint" ||
+            report["stop_breakpoint_id"] != returnPoint || report["breakpoints"].toArray().at(0).toObject()["hit_count"] != 1 ||
+            !debugger->removeBreakpoint(returnPoint)) return false;
+        const auto afterCall = debugger->registers(origin.threadId);
+        if (!afterCall || afterCall->rax != 7) return false;
+        if (!checkStep("Entre dans le deuxième appel.", "into", "call_sequence", caller + 5, "call_wrapper", *wrapper) ||
+            !checkStep("Sors de cette fonction.", "out", "call_wrapper", *wrapper, "call_sequence", caller + 10)) return false;
+        const int id = debugger->addBreakpoint(*leaf, cm::WatchKind::Execute, 1, false, nullptr);
+        if (!id || !checkStep("Franchis cet appel.", "over", "call_sequence", caller + 10, "call_leaf", *leaf, id)) return false;
+        const auto finalStep = confirmedStep("Exécute une instruction.");
+        return finalStep["from_symbol"].toObject()["name"] == "call_leaf" && !finalStep.contains("stop_symbol") &&
+            finalStep["stop_reason"] == "step" && finalStep["stop_pc"].toString().toULongLong(nullptr, 16) == *leaf + 5;
+    };
+    if (!checkFixture("call_sequence", checkCalls)) return false;
+    breakpointReplies = {line(QJsonObject{{"role", "assistant"}, {"tool_calls", QJsonArray{step}}}) + done};
+    return valid && restored && testExecReplacement(*ws, game);
+}
+
+// Mise en forme de la réponse : marques Markdown retirées, gras et code repérés par leur format.
+static bool testAssistantMarkdown()
+{
+    QTextDocument doc;
+    QTextCursor c(&doc);
+    insertMarkdown(c, QStringLiteral("## Cause\nLa fonction **`average`** divise par `n`, et rbp*4 reste.\n- premier\n```cpp\nint x = 0;\n```\nfin"));
+    const QString text = doc.toPlainText();
+    const QString expected = QStringLiteral("Cause\nLa fonction average divise par n, et rbp*4 reste.\n• premier\nint x = 0;\nfin");
+    bool boldCode = false;
+    for (QTextBlock b = doc.begin(); b.isValid(); b = b.next())
+        for (auto it = b.begin(); !it.atEnd(); ++it)
+            if (it.fragment().text() == QLatin1String("average")) boldCode = it.fragment().charFormat().fontWeight() == QFont::Bold;
+    if (text != expected || !boldCode) {
+        std::fprintf(stderr, "\nAssistant Markdown: got '%s', bold code %d\n", qPrintable(text), boldCode);
+        return false;
+    }
+    if (const QByteArray dir = qgetenv("DOLLYDBG_GRAB"); !dir.isEmpty()) {
+        QPlainTextEdit view;
+        view.setFont(theme::monospaceFont());
+        view.resize(560, 300);
+        QTextCursor v(view.document());
+        insertMarkdown(v, QStringLiteral("Le programme plante à cause d'une **division par zéro** dans `average`.\n\n"
+                                         "## Cause\n- `countAbove(scores, 3, 20)` renvoie **0** : aucun score ne dépasse 20.\n"
+                                         "- `main` passe ce 0 à `average` comme `n`.\n\n```cpp\nreturn sum / n;\n```\nVérifiez `n` avant de diviser."));
+        view.grab().save(QString::fromLocal8Bit(dir) + "/assistant-markdown.png");
+    }
+    return true;
+}
+
+// Compare l'édition manuelle et sa restauration au même arrêt, avant toute reprise.
+static bool testEditedStop(Workspace& ws, const Assistant& assistant, const QLabel& report, uint64_t address)
+{
+    const auto original = cm::disassembleOne(ws.process(), address);
+    if (!original || original->mnemonic == "db") return false;
+    const auto& bytes = original->bytes;
+    const auto saved = QByteArray(reinterpret_cast<const char*>(bytes.data()), bytes.size()).toHex(' ');
+    const QString before = QString::fromStdString(original->text()) + "  [" + QString::fromLatin1(saved) + "]";
+    auto& patches = *ws.patches();
+    const std::vector<uint8_t> sample = bytes.size() > 1 ? std::vector<uint8_t>(bytes.size(), 0x90) : std::vector<uint8_t>{0x66, 0x90};
+    std::vector<uint8_t> initial(sample.size());
+    if (!ws.process().readExact(address, initial.data(), initial.size())) return false;
+    QString error;
+    if (!report.text().contains(before) || !writeCodePatch(ws.process(), patches, address, sample, &error)) return false;
+    ws.notifyPatchesChanged();
+    const auto baselineLabel = Assistant::tr("Octets d’origine décodés à 0x%1 : %2")
+        .arg(QString::number(address, 16).toUpper(), before);
+    const auto state = assistant.callTool("debug_state", {});
+    const QString observed = bytes.size() > 1 ? "[90]" : "[66 90]";
+    const bool fullReport = report.text().contains(baselineLabel) && report.text().contains(observed) &&
+                            state.contains(baselineLabel) && state.contains(observed);
+    // Une restauration impossible doit conserver le journal pour le prochain essai.
+    cm::Process closed;
+    const auto pending = patches;
+    const bool kept = !restoreCodePatch(closed, patches, address, &error) && !error.isEmpty() && patches == pending;
+    if (!restoreCodePatch(ws.process(), patches, address)) return false;
+    ws.notifyPatchesChanged();
+    if (!fullReport || !kept || !report.text().contains(before) || report.text().contains(baselineLabel)) return false;
+    if (bytes.size() > 1) {
+        // Un seul octet sauvegardé ne suffit pas pour redécoder l'ancienne instruction.
+        if (!writeCodePatch(ws.process(), patches, address, {0x90}, &error)) return false;
+        ws.notifyPatchesChanged();
+        const auto difference = Assistant::tr("Modification à 0x%1 : %2 → %3").arg(
+            QString::number(address, 16).toUpper(), QString::fromLatin1(saved.left(2)), QStringLiteral("90"));
+        const auto partialState = assistant.callTool("debug_state", {});
+        const bool partial = report.text().contains(difference) && !report.text().contains(baselineLabel) &&
+                             partialState.contains(difference) && !partialState.contains(baselineLabel);
+        // Deux éditions adjacentes couvrent maintenant toute l'instruction d'origine.
+        if (!writeCodePatch(ws.process(), patches, address + 1, std::vector<uint8_t>(bytes.size() - 1, 0x90), &error)) return false;
+        ws.notifyPatchesChanged();
+        const bool joined = report.text().contains(baselineLabel);
+        if (!restoreCodePatch(ws.process(), patches, address + 1) || !restoreCodePatch(ws.process(), patches, address)) return false;
+        ws.notifyPatchesChanged();
+        if (!partial || !joined || !report.text().contains(before) || report.text().contains(difference)) return false;
+    }
+    std::vector<uint8_t> restored(initial.size());
+    return ws.stopped() && ws.process().readExact(address, restored.data(), restored.size()) && restored == initial;
+}
+
+// Le relevé et son lien CPU doivent fonctionner même sans modèle.
+static bool testStopLink(Workspace& ws)
+{
+    AssistantTool panel(ws);
+    auto* button = panel.findChild<QToolButton*>("ExplainStop");
+    auto* chat = panel.findChild<QTextBrowser*>("AssistantConversation");
+    const auto stop = ws.debugger()->lastStop();
+    if (!stop || !button || !button->isEnabled() || !chat) return false;
+    const QString savedModel = Assistant::model();
+    Assistant::setModel({});
+    button->click();
+    Assistant::setModel(savedModel);
+    const auto ip = chat->document()->find(QStringLiteral("0x%1").arg(stop->address, 0, 16));
+    if (ip.isNull() || !ip.charFormat().isAnchor()) return false;
+    quint64 visited = 0;
+    QObject::connect(&ws, &Workspace::codeRequested, &panel, [&](quint64 address) { visited = address; });
+    emit chat->anchorClicked(QUrl(ip.charFormat().anchorHref()));
+    if (visited != stop->address) return false;
+    auto* automatic = panel.findChild<QToolButton*>("AutoStopReport");
+    auto* report = panel.findChild<QLabel*>("LastStopReport");
+    if (!automatic || !report || !report->isHidden()) return false;
+    automatic->click();
+    const auto main = ws.resolve("main");
+    if (!main || !ws.addBreakpoint(*main, cm::WatchKind::Execute, 1, false)) return false;
+    const int id = ws.debugger()->breakpointAt(*main);
+    ws.debugger()->resume();
+    QElapsedTimer wait;
+    wait.start();
+    const QString needle = QStringLiteral("#%1").arg(id);
+    while (!report->text().contains(needle) && wait.elapsed() < 5000) QApplication::processEvents(QEventLoop::AllEvents, 25);
+    const auto hit = ws.debugger()->lastStop();
+    ws.debugger()->removeBreakpoint(id);
+    if (!hit || hit->breakpoint != id || report->isHidden() || !report->text().contains(needle) ||
+        !report->text().contains(QString::number(*main, 16), Qt::CaseInsensitive)) return false;
+    if (cm::SourceLines::available() && !report->text().contains(QRegularExpression("testgame\\.cpp:[1-9][0-9]*"))) {
+        qCritical() << "Missing source location in stop report" << report->text();
+        return false;
+    }
+    auto* assistant = panel.findChild<Assistant*>();
+    if (!assistant || !testEditedStop(ws, *assistant, *report, *main)) {
+        qCritical() << "Incorrect manual edit or restoration evidence" << report->text();
+        return false;
+    }
+    ws.debugger()->stepInto();
+    wait.restart();
+    while ((report->isHidden() || report->text().contains(needle)) && wait.elapsed() < 5000)
+        QApplication::processEvents(QEventLoop::AllEvents, 25);
+    const auto step = ws.debugger()->lastStop();
+    if (!step || step->reason != cm::StopReason::Step || step->sequence <= hit->sequence ||
+        step->address == *main || report->isHidden() || report->text() != assistant->stopSummary(*step)) return false;
+    if (!assistant->selectElfInstruction({{"file", "module.o"}}).isEmpty() || !report->isHidden()) return false;
+    assistant->clear();
+    if (report->isHidden() || report->text() != assistant->stopSummary(*step)) return false;
+    ws.debugger()->resume();
+    wait.restart();
+    while (!report->isHidden() && wait.elapsed() < 5000) QApplication::processEvents(QEventLoop::AllEvents, 25);
+    if (!report->isHidden() || ws.stopped()) return false;
+    ws.debugger()->pause();
+    wait.restart();
+    while (report->isHidden() && wait.elapsed() < 5000) QApplication::processEvents(QEventLoop::AllEvents, 25);
+    const auto pause = ws.debugger()->lastStop();
+    if (!pause || pause->reason != cm::StopReason::Pause || pause->sequence <= step->sequence ||
+        report->isHidden() || report->text() != assistant->stopSummary(*pause)) return false;
+    automatic->click();
+    return report->isHidden();
+}
+
+// Audit des noms accessibles : chaque entrée de menu « … » (elle ouvre un dialogue) est déclenchée, et le
+// dialogue qui s'ouvre est inspecté puis fermé. Un contrôle visible sans nom (ni texte, ni libellé associé, ni
+// nom trouvé dans son entourage) est signalé.
+static bool testDialogNames(MainWindow& window)
+{
+    QStringList problems;
+    QSet<QString> seen;
+    int audited = 0;
+    auto inspect = [&](QWidget* w, const QString& from) {
+        if (!w || qobject_cast<QFileDialog*>(w) || seen.contains(w->windowTitle() + from)) return;
+        seen.insert(w->windowTitle() + from);
+        ++audited;
+        accessibility::nameControls(w); // comme à l'affichage (le filtre agit après un tour de boucle)
+        for (const QString& c : accessibility::unnamedControls(w)) problems << QStringLiteral("%1 › %2 : %3").arg(from, w->windowTitle(), c);
+    };
+    // Deux passes : sans processus, puis (TESTGAME fourni) avec testgame lancé et arrêté au point d'entrée,
+    // pour les dialogues qui exigent un processus (régions, surveillance, structure, trace…).
+    for (int pass = 0; pass < 2; ++pass) {
+    auto* ws = window.findChild<Workspace*>();
+    if (pass == 1) {
+        const QString game = qEnvironmentVariable("TESTGAME");
+        if (game.isEmpty() || !ws) break;
+        QString err;
+        if (!ws->launch(game, &err)) {
+            std::fprintf(stderr, "\nNoms accessibles : lancement de testgame impossible (%s)\n", qPrintable(err));
+            return false;
+        }
+        QElapsedTimer t;
+        t.start();
+        // Juste après launch(), le programme est arrêté sans événement avant de repartir vers son point d'entrée :
+        // seul lastStop() prouve que cet arrêt-là est atteint.
+        while (!(ws->stopped() && ws->debugger()->lastStop()) && t.elapsed() < 5000) QApplication::processEvents(QEventLoop::AllEvents, 20);
+        if (!testStopLink(*ws)) problems << QStringLiteral("Assistant : le relevé d’arrêt ou son lien CPU manque.");
+    }
+    QList<QAction*> actions;
+    std::function<void(QMenu*)> walk = [&](QMenu* menu) {
+        for (QAction* a : menu->actions()) {
+            if (a->menu()) walk(a->menu());
+            else if (a->isEnabled() && a->text().endsWith(QChar(0x2026))) actions << a;
+        }
+    };
+    for (QAction* a : window.menuBar()->actions())
+        if (a->menu()) walk(a->menu());
+    for (QAction* a : actions) {
+        const QString from = a->text().remove(QLatin1Char('&'));
+        QSet<QWidget*> before;
+        for (QWidget* w : QApplication::topLevelWidgets())
+            if (w->isVisible()) before.insert(w);
+        QTimer poll;
+        int ticks = 0;
+        QObject::connect(&poll, &QTimer::timeout, [&] {
+            if (QWidget* modal = QApplication::activeModalWidget()) {
+                inspect(modal, from);
+                if (auto* d = qobject_cast<QDialog*>(modal)) d->reject();
+                else modal->close();
+            } else if (++ticks > 50)
+                poll.stop();
+        });
+        poll.start(10);
+        a->trigger();
+        poll.stop();
+        QApplication::processEvents();
+        for (QWidget* w : QApplication::topLevelWidgets())
+            if (w->isVisible() && !before.contains(w) && w != &window) {
+                inspect(w, from);
+                w->close();
+            }
+    }
+    if (pass == 1 && ws) {
+        // closeProcess détache : testgame est tué d'abord (il tournerait après l'autotest).
+        const pid_t pid = static_cast<pid_t>(ws->process().pid());
+        ::kill(pid, SIGKILL);
+        QElapsedTimer t;
+        t.start();
+        while (ws->isOpen() && ws->attached() && t.elapsed() < 3000) QApplication::processEvents(QEventLoop::AllEvents, 20);
+        ws->closeProcess();
+    }
+    }
+    if (!problems.isEmpty() || audited < 5) {
+        std::fprintf(stderr, "\nNoms accessibles : %d dialogue(s) inspecté(s), %lld contrôle(s) sans nom\n", audited, static_cast<long long>(problems.size()));
+        for (const QString& p : problems) std::fprintf(stderr, "  %s\n", qPrintable(p));
+        return false;
+    }
+    accessibility::nameControls(&window);
+    const QStringList main = accessibility::unnamedControls(&window);
+    if (!main.isEmpty()) {
+        std::fprintf(stderr, "\nNoms accessibles, fenêtre principale : %lld contrôle(s) sans nom\n", static_cast<long long>(main.size()));
+        for (const QString& c : main) std::fprintf(stderr, "  %s\n", qPrintable(c));
+        return false;
+    }
+    std::printf("Noms accessibles : %d dialogues inspectés.\n", audited);
+    return true;
+}
+
+// Même dialogue avec un serveur compatible OpenAI (llama-server) sur un socket local : refus de l'API d'Ollama,
+// flux « data: », arguments d'outil en fragments, résultat rattaché à son appel, erreur sous forme d'objet.
+static bool testAssistantOpenAi(MainWindow& window)
+{
+#if QT_VERSION < QT_VERSION_CHECK(6, 8, 0)
+    return true; // pas de HTTP sur socket local
+#endif
+    auto* ws = window.findChild<Workspace*>();
+    QTemporaryDir dir;
+    if (!ws || !dir.isValid()) return false;
+    const auto chunk = [](const QJsonObject& delta) {
+        return "data: " + QJsonDocument(QJsonObject{{"choices", QJsonArray{QJsonObject{{"index", 0}, {"delta", delta}}}}}).toJson(QJsonDocument::Compact) + "\n\n";
+    };
+    const auto call = [&](int index, const QJsonObject& fn) {
+        return chunk({{"tool_calls", QJsonArray{QJsonObject{{"index", index}, {"function", fn}}}}});
+    };
+    const QByteArray end = "data: [DONE]\n\n";
+    const QList<QByteArray> script = {
+        chunk({{"role", "assistant"}, {"content", QJsonValue::Null}}) + chunk({{"reasoning_content", "Hmm"}}) +
+            call(0, {{"name", "disassemble"}, {"arguments", "{\"addr"}}) + call(0, {{"arguments", "ess\":\"0x10\"}"}}) +
+            call(1, {{"name", "debug_state"}, {"arguments", "{}"}}) + end,
+        chunk({{"content", "Premier jet."}}) + end,
+        chunk({{"content", "Réponse "}}) + chunk({{"content", "finale."}}) + end,
+    };
+    QStringList paths;
+    QList<QJsonObject> chats;
+    QLocalServer server;
+    const QString socketPath = dir.filePath("llm.sock");
+    if (!server.listen(socketPath)) return false;
+    QObject::connect(&server, &QLocalServer::newConnection, &server, [&] {
+        QLocalSocket* socket = server.nextPendingConnection();
+        auto buffer = std::make_shared<QByteArray>();
+        QObject::connect(socket, &QLocalSocket::disconnected, socket, &QObject::deleteLater);
+        QObject::connect(socket, &QLocalSocket::readyRead, socket, [&, socket, buffer] {
+            *buffer += socket->readAll();
+            const qsizetype head = buffer->indexOf("\r\n\r\n");
+            if (head < 0) return;
+            static const QRegularExpression length(QStringLiteral("Content-Length: *(\\d+)"), QRegularExpression::CaseInsensitiveOption);
+            const auto m = length.match(QString::fromLatin1(buffer->left(head)));
+            if (buffer->size() < head + 4 + (m.hasMatch() ? m.captured(1).toLongLong() : 0)) return;
+            const QString path = QString::fromLatin1(buffer->split(' ').value(1));
+            paths << path;
+            QByteArray status = "200 OK", reply;
+            if (path == "/v1/models") reply = R"({"data":[{"id":"modele-local"}]})";
+            else if (path == "/v1/chat/completions") {
+                chats << QJsonDocument::fromJson(buffer->mid(head + 4)).object();
+                if (chats.size() <= script.size()) reply = script[chats.size() - 1];
+                else status = "400 Bad Request", reply = R"({"error":{"code":400,"message":"contexte trop petit"}})";
+            } else status = "404 Not Found", reply = R"({"error":{"message":"File Not Found","code":404}})";
+            socket->write("HTTP/1.1 " + status + "\r\nConnection: close\r\nContent-Length: " + QByteArray::number(reply.size()) + "\r\n\r\n" + reply);
+            socket->disconnectFromServer();
+        });
+    });
+    const auto savedServer = Assistant::serverUrl(), savedModel = Assistant::model();
+    const auto restore = qScopeGuard([&] { Assistant::setServerUrl(savedServer); Assistant::setModel(savedModel); });
+    Assistant::setServerUrl("unix:" + socketPath);
+    Assistant::setModel("modele-local");
+    Assistant assistant(*ws);
+    QString answer, error;
+    QStringList tools, models;
+    bool ended = false;
+    QObject::connect(&assistant, &Assistant::modelsListed, [&](const QStringList& names) { models = names; ended = true; });
+    QObject::connect(&assistant, &Assistant::textAdded, [&](const QString& t) { answer += t; });
+    QObject::connect(&assistant, &Assistant::revising, [&] { answer.clear(); });
+    QObject::connect(&assistant, &Assistant::toolCalled, [&](const QString& name, const QString& args, const QString&) { tools << name + args; });
+    QObject::connect(&assistant, &Assistant::finished, [&] { ended = true; });
+    QObject::connect(&assistant, &Assistant::failed, [&](const QString& e) { error = e; ended = true; });
+    const auto wait = [&] {
+        QElapsedTimer t;
+        t.start();
+        while (!ended && t.elapsed() < 10000) QApplication::processEvents(QEventLoop::AllEvents, 50);
+        return std::exchange(ended, false);
+    };
+    assistant.ask("Pourquoi ?"); // sans lire la liste des modèles : cas d'un script
+    bool ok = wait() && error.isEmpty() && answer == QStringLiteral("Réponse finale.") && paths.value(0) == "/api/chat" &&
+              tools == QStringList{R"(disassemble{"address":"0x10"})", "debug_state{}"} && chats.size() == 3;
+    if (ok) {
+        QStringList ids, results;
+        for (const auto& entry : chats[1]["messages"].toArray()) {
+            const auto m = entry.toObject();
+            for (const auto& c : m["tool_calls"].toArray()) {
+                ids << c.toObject()["id"].toString();
+                ok &= c.toObject()["function"].toObject()["arguments"].isString();
+            }
+            if (m["role"] == "tool") results << m["tool_call_id"].toString();
+        }
+        ok = ok && ids.size() == 2 && ids[0] != ids[1] && results == ids && !chats[1].contains("options");
+    }
+    assistant.ask("Et ensuite ?");
+    ok = wait() && ok && error.contains("contexte trop petit") && !assistant.busy();
+    assistant.listModels();
+    ok = wait() && ok && models == QStringList{"modele-local"};
+    if (!ok)
+        std::fprintf(stderr, "\nAssistant OpenAI : erreur '%s', réponse '%s', outils '%s', chemins '%s', modèles '%s'\n", qPrintable(error),
+                     qPrintable(answer), qPrintable(tools.join(' ')), qPrintable(paths.join(' ')), qPrintable(models.join(' ')));
+    return ok;
+}
+
+// Comparaison hexadécimale : « précédente » et « suivante » parcourent toutes les plages dans les deux sens.
+static bool testHexCompare(MainWindow& window)
+{
+    auto* ws = window.findChild<Workspace*>();
+    if (!ws) return false;
+    HexHub* hub = HexHub::of(*ws);
+    QByteArray a(4096, 0), b = a;
+    for (int i : {0x100, 0x101, 0x102, 0x103, 0x400, 0x800, 0x801}) b[i] = 1;
+    HexDocument* da = hub->newDocument("compare-a", a);
+    HexDocument* db = hub->newDocument("compare-b", b);
+    std::unique_ptr<QWidget> tool(createHexCompareTool(*ws));
+    tool->resize(1200, 500);
+    tool->show();
+    QApplication::processEvents();
+    bool ok = false;
+    const auto combos = tool->findChildren<QComboBox*>();
+    auto* previous = tool->findChild<QPushButton*>("comparePrevious");
+    auto* next = tool->findChild<QPushButton*>("compareNext");
+    if (combos.size() >= 2 && previous && next) {
+        combos[0]->setCurrentIndex(combos[0]->findText(da->title()));
+        combos[1]->setCurrentIndex(combos[1]->findText(db->title()));
+        const auto editors = tool->findChildren<HexEditor*>();
+        ok = editors.size() == 2;
+        const auto at = [&](QPushButton* button, uint64_t begin, uint64_t end) {
+            button->click();
+            for (auto* e : editors)
+                if (e->selectionBegin() != begin || e->selectionEnd() != end) {
+                    std::fprintf(stderr, "\nHex compare: %s at %llx-%llx, expected %llx-%llx", qPrintable(button->objectName()),
+                                 static_cast<unsigned long long>(e->selectionBegin()), static_cast<unsigned long long>(e->selectionEnd()),
+                                 static_cast<unsigned long long>(begin), static_cast<unsigned long long>(end));
+                    return false;
+                }
+            return true;
+        };
+        ok = ok && at(next, 0x100, 0x104) && at(next, 0x400, 0x401) && at(next, 0x800, 0x802) && at(previous, 0x400, 0x401) &&
+             at(previous, 0x100, 0x104) && at(next, 0x400, 0x401);
+    }
+    tool.reset();
+    for (HexDocument* d : {da, db}) hub->closeDocument(d, &window);
+    return ok;
+}
+
+int runUiAppearanceTest(QApplication& app, const QString& elfPath)
 {
     QTemporaryDir settings;
     if (!settings.isValid()) return 1;
+    app.setProperty("dollydbg.sessionsDir", settings.path());
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
     QSettings().setValue("ui/fontSize", 12);
@@ -155,7 +1828,11 @@ int runUiAppearanceTest(QApplication& app)
     MainWindow window;
     window.show();
     QTimer::singleShot(0, &window, [&] {
-        const bool ok = testAppearance(window) && testKeyboardAccess(window);
+        const bool ok = elfPath.isEmpty()
+            ? testAppearance(window) && testKeyboardAccess(window) &&
+              testOfflineElf(window, qEnvironmentVariable("TESTGAME"), "takeDamage(Player*, int)") &&
+              testTraceDialog() && testHexCompare(window) && testAssistantOpenAi(window) && testAssistantPanel(window) && testAssistantLoop(window) && testAssistantMarkdown() && testDialogNames(window)
+            : testOfflineElf(window, elfPath, qEnvironmentVariable("DOLLYDBG_TEST_ELF_FUNCTION"));
         settings.remove();
         // Comme le smoke test ADS, quitter avant la destruction des conteneurs flottants hors écran.
         std::exit(ok ? 0 : 1);

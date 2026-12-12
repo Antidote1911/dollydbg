@@ -1,5 +1,6 @@
 // Outils fournis avec DollyDbg. Un nouvel outil = une entrée ici (et un panneau dans le menu Affichage).
 #include "analysistools.h"
+#include "assistanttool.h"
 #include "cheattools.h"
 #include "codetools.h"
 #include "consoletool.h"
@@ -23,6 +24,7 @@ void registerBuiltins()
     add({"stack", tr("Pile"), "stack", debug, createStackTool});
     add({"breakpoints", tr("Points d'arrêt"), "breakpoints", debug, createBreakpointsTool});
     add({"callstack", tr("Pile d'appels"), "callstack", debug, createCallStackTool});
+    add({"locals", tr("Variables locales"), "callstack", debug, createLocalsTool});
     add({"threads", tr("Threads"), "threads", debug, createThreadsTool});
     add({"functions", tr("Fonctions"), "function", analysis, [](Workspace& ws) { return new FunctionsTool(ws); }});
     add({"strings", tr("Chaînes"), "string", analysis, [](Workspace& ws) { return new StringsTool(ws); }});
@@ -35,6 +37,7 @@ void registerBuiltins()
     add({"notes", tr("Notes"), "note", process, createNotesTool});
     add({"log", tr("Journal"), "log", process, createLogTool});
     add({"console", tr("Console Lua"), "console", process, createConsoleTool});
+    add({"assistant", tr("Assistant"), "console", process, createAssistantTool});
     add({"scanner", tr("Recherche de valeurs"), "search", cheat, [](Workspace& ws) { return new ScannerTool(ws); }});
     add({"cheattable", tr("Table de triche"), "table", cheat, [](Workspace& ws) { return new CheatTableTool(ws); }});
     add({"speedhack", tr("Speedhack"), "speed", cheat, createSpeedhackTool});

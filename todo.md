@@ -97,8 +97,10 @@ Ce qui reste de la feuille de route et des manques relevés en construisant la t
 - [x] **Autocomplétion des symboles** dans « Aller au symbole ou à l'adresse », avec fonctions, modules et historique.
 - [x] **Historique global du débogueur** : journal persistant (2000 événements) avec arrêts, exceptions,
       points d'arrêt, threads actifs et chargement/déchargement des modules.
-- [ ] **Points d'arrêt avancés** : compteur, conditions d'expression et journal personnalisé réalisés ; conditions
-      Lua directement évaluées dans le moteur restent à concevoir.
+- [x] **Points d'arrêt avancés** : compteur, conditions d'expression, journal personnalisé ; conditions Lua :
+      `dbg.breakpoint(a, matériel, function(regs) … end)`, fausse → le programme repart sans arrêt visible (erreur
+      dans la fonction : arrêt). testgame, `(rdi & 3) == 2` sur tally : arrêts à rdi 2, 6, 2. Dans le dialogue
+      Condition… : `lua: regs.rdi % 4 == 3` (ou des instructions avec `return`) ; Lua : `dbg.condition(a, texte)`.
 - [x] **Désassembleur** : recherche d'instructions et références croisées, avec navigation précédent / suivant
       dans les résultats et ouverture directe de l'instruction.
 
@@ -107,6 +109,7 @@ Ce qui reste de la feuille de route et des manques relevés en construisant la t
 - [x] **Traceur d'appels** : exporter le journal en CSV / JSON.
 - [x] **Traceur d'appels** : exporter le profil agrégé en CSV / JSON.
 - [x] **Comparaison hexadécimale** : visualisation différentielle par blocs et navigation entre différences.
+- [x] **Patcher autonome** : bouton « Générer un patcher… » de la comparaison hexadécimale, même stub que les trainers.
 - [x] **Favoris de fichiers hexadécimaux** : fichiers récents, signets persistants et recherche conservée.
 - [ ] **Gros fichiers** : projection mémoire ou édition paginée des fichiers volumineux, sans perdre
       l'annulation et l'édition des fichiers compatibles (refonte du modèle d'édition nécessaire).
@@ -123,7 +126,19 @@ Ce qui reste de la feuille de route et des manques relevés en construisant la t
       des panneaux visibles et retrouvent le dernier contrôle utilisé quand il est encore disponible.
 - [x] **Contrôles accessibles** : noms des boutons à icône des outils intégrés, des éditeurs CPU, hexa, Lua et
       de modèles. Champs de recherche, de remplacement et de comparaison hexa reliés à leurs libellés.
-- [ ] **Accessibilité** : poursuivre l'audit dans les dialogues et vérifier le parcours avec un lecteur d'écran.
+- [x] **Noms accessibles automatiques** : à l'affichage d'une fenêtre ou d'un panneau, un contrôle sans nom ni
+      libellé associé prend celui de son entourage (libellé voisin, texte indicatif, infobulle courte, groupe,
+      titre du panneau ou du dialogue). `--self-test` ouvre les 14 dialogues des entrées « … » des menus et
+      échoue si un contrôle visible reste sans nom, fenêtre principale comprise. `DOLLYDBG_A11Y_DUMP=1` écrit
+      les noms déduits.
+- [x] **Audit avec un processus** : `--self-test` relance l'audit avec testgame arrêté au point d'entrée (variable
+      `TESTGAME`, fournie par ctest) : 20 dialogues inspectés, testgame tué à la fin.
+- [x] **Boutons d'ADS en français** : traducteur des 21 libellés des panneaux ancrables (Fermer le groupe,
+      Liste des onglets, Épingler sur…), contextes `ads::` et `QObject`, installé avec l'interface française.
+- [x] **Correctif d'ADS, panneau épinglé sur un bord** : `AutoHideSideBar.cpp` appelait un contrôleur de focus
+      absent (option `FocusHighlighting` désactivée) ; trouvé avec ASan dans le projet Imagine, corrigé par un
+      second correctif dans `cmake/patch-qtads.cmake`. Prend effet à la prochaine compilation.
+- [ ] **Accessibilité** : parcours avec un lecteur d'écran (Orca).
 - [x] **Greffons** : activation / désactivation individuelle mémorisée pour le prochain lancement ; le
       déchargement à chaud reste volontairement exclu (les panneaux utilisent le code du greffon).
 
@@ -131,3 +146,321 @@ Ce qui reste de la feuille de route et des manques relevés en construisant la t
 
 - [x] **Tests d'interface et de greffons** : smoke test Qt hors écran (`ui_plugins`) construisant la fenêtre et
       chargeant les greffons ; les scénarios interactifs détaillés restent à étendre.
+
+## Rétro-ingénierie : manques relevés sur la suite dollytests
+
+Relevé fait en comparant chaque niveau de `dollydbg_tests_suite` (dollytest01 à 07) avec ce que DollyDbg sait
+faire, par lecture du code. Les niveaux 1, 2, 3 et 7 se résolvent déjà ; les niveaux 4, 5 et 6 demandent ce qui
+suit. Classé par ordre d'utilité.
+
+### 1. Mode furtif contre l'anti-debug (dollytest04, dollytest05)
+
+- [x] **Suivi des appels système** dans le moteur (`PTRACE_SYSCALL`, entrée / sortie par
+      `PTRACE_GET_SYSCALL_INFO`), y compris en pas à pas et en trace sur une instruction `syscall`.
+- [x] **`ptrace(PTRACE_TRACEME)`** : réussit la première fois, échoue ensuite, comme sans débogueur.
+- [x] **`TracerPid`** : réécrit dans ce que `read` rend de `/proc/<pid>/status` (0, ou le PID du parent après
+      un `PTRACE_TRACEME` du programme, comme sans débogueur).
+- [x] **Option « Cacher le débogueur »** (menu Débogueur, `dbg.stealth()` en Lua, réglage enregistré), avec les
+      corrections signalées au Journal. Tests : `examples/stealthprobe.cpp` dans `core_test` ; le contrôle de
+      dollytest04 (`ad::token()` + `cm4::check`) accepte `07A5-D4A2` sous le débogueur.
+- [x] **Arrêt sur appel système** (équivalent de `catch syscall`, menu Débogueur › Appels système…) : pour des
+      appels choisis ou pour tous, arrêt à l'entrée puis à la sortie (`StopReason::Syscall`), ou ligne au
+      journal `openat(AT_FDCWD, "/proc/self/status", O_RDONLY, 0) = 3`. Noms des 385 appels x86-64, arguments
+      décodés pour les plus courants (`syscalls.cpp`). Lua : `dbg.catchSyscall`, `dbg.uncatchSyscall`,
+      `dbg.syscallCatches`, `dbg.onSyscall(function(appel, regs) … end)`. Test : `core_test` sur stealthprobe.
+- [x] **Drapeaux des appels système** décodés au journal : `O_RDONLY|O_CLOEXEC`, `PROT_READ|PROT_EXEC`,
+      `MAP_PRIVATE|MAP_ANONYMOUS`, `PTRACE_TRACEME` (open, openat, mmap, mprotect, pkey_mprotect, ptrace).
+- [x] **Appels système surveillés enregistrés** dans les préférences, rappelés au journal à chaque lancement
+      ou attachement (`Appels système surveillés : openat (journal), ptrace (arrêt).`).
+- [x] **Programmes Linux 32 bits** : arrêt au point d'entrée (vecteur auxiliaire lu en mots de 32 bits ; le
+      programme filait jusqu'au bout) ; appels système surveillés et journalisés (table i386 tirée de
+      `asm/unistd_32.h`, équivalent x86-64 d'après le nom pour la surveillance et les arguments ; `mmap2` décodé
+      comme `mmap`, les autres appels propres à i386 en arguments bruts ; résultat sur 32 bits).
+- [x] **Mode furtif pour les programmes 32 bits** : `ptrace(PTRACE_TRACEME)`, TracerPid, nom du parent,
+      corrigés sur une vue x86-64 des registres (numéro traduit, arguments ebx… ebp), résultat réécrit dans eax.
+      Sonde 32 bits : TRACEME 0 au lieu de -1, TracerPid 0.
+- [x] **Temps caché pour les programmes 32 bits** : vecteur auxiliaire 32 bits (AT_SYSINFO_EHDR et AT_SYSINFO
+      ignorés : la libc passe par int 0x80), `clock_gettime`, `clock_gettime64`, `gettimeofday`, `time` corrigés,
+      rdtsc émulée. Sonde 32 bits arrêtée 2 s : 0 ms vu par le programme.
+- [ ] **Appels système, suite** : filtre du noyau (seccomp) pour ne pas arrêter le programme à chaque appel non
+      surveillé ; ~~échéances absolues des programmes 32 bits~~ (`clock_nanosleep`, `futex`, `timerfd_settime`,
+      `timer_settime`, `mq_timed*`, formes anciennes et time64 : attente de 1 s après un arrêt de 2 s, 0,00 s →
+      1,00 s).
+- [x] **Temps caché** (Débogueur › Cacher le temps passé à l'arrêt, `dbg.hideTime()`, `setHideTime`) : pour un
+      programme lancé, le temps passé à l'arrêt, en pas à pas, en trace et dans les arrêts internes du débogueur
+      est retranché de ses horloges. vDSO retiré au lancement (`AT_SYSINFO_EHDR`) : `clock_gettime`,
+      `gettimeofday` et `time` passent par le noyau et sont corrigés ; `rdtsc` / `rdtscp` rendues fautives
+      (`PR_SET_TSC`) et émulées, threads compris ; échéances absolues (`clock_nanosleep`, `futex`,
+      `timerfd_settime`, `timer_settime`) décalées dans l'autre sens. Test (`examples/timeprobe.cpp`) : boucle
+      tracée 1,5 s réelle → moins d'une milliseconde pour le programme, attentes de 50 ms intactes.
+      La boucle de `ad::timingAnomaly()` est la même ; dollytest04 lui-même (fenêtre Qt) reste à essayer.
+- [x] **Trace** : cadence d'attente courte pendant une trace (elle avançait à 1 ms par instruction hors mode
+      furtif ; environ 50 µs maintenant).
+- [ ] **Temps caché, suite** : ~~processus auquel on s'attache~~ (64 bits : fonctions d'horloge du vDSO remplacées
+      par de vrais appels système, remises au détachement ; arrêt de 2 s invisible ; 32 bits aussi, fonctions `__vdso_*` remplacées par
+      `int 0x80`), ~~activation pendant une session~~, Wine ;
+      une paire de `rdtsc` consécutifs coûte encore ~20 000 tops (essai de compensation abandonné : coût d'une faute
+      mesuré de 15 000 à 33 000 tops, plus que le travail entre deux lectures, et déjà en partie caché comme arrêt
+      interne ; il faudrait savoir à quel moment la faute a lieu) ; l'horloge fait un bond au détachement ;
+      (`futex_waitv` : échéance absolue corrigée, attente de 1 s vue 0,00 s → 1,00 s.) (`/proc/uptime` lu par
+      read / pread64 : corrigé, 2,01 s → 0,00 s ; dates des fichiers en 64 bits, `stat` / `fstat` / `lstat` /
+      `newfstatat` / `statx`, et en 32 bits `stat64` / `lstat64` / `fstat64` / `fstatat64` / `statx` : écart de deux
+      fichiers écrits de part et d'autre d'un arrêt de 2 s, 2,01 s → moins d'une milliseconde.)
+- [x] **Nom du parent** : en mode furtif, ce que le programme lit de `/proc/<débogueur>/comm`, `cmdline`,
+      `status` (ligne Name) et `exe` (readlink) devient l'interpréteur de commandes de l'utilisateur (`$SHELL`),
+      comme s'il était lancé depuis un terminal. Test : stealthprobe (`parent=zsh` au lieu de `core_test`).
+- [x] **TracerPid lu par `readv`** (`preadv`, `preadv2`) : tampons rassemblés, corrigés et répartis de nouveau,
+      64 et 32 bits. (Les fichiers de `/proc` ne se projettent pas par `mmap` : pas d'indice de ce côté.)
+- [ ] **Autres indices** : équivalent Windows (`IsDebuggerPresent`, `NtQueryInformationProcess`). (`int3` et
+      sommes de contrôle du code : lecture sous un point d'arrêt signalée, « Qu'est-ce qui lit ce code ? ».)
+
+### 2. Décompression manuelle (dollytest05)
+
+- [x] **Image ELF en mémoire** : un programme décompressé (UPX : en-tête ELF d'origine dans une zone anonyme,
+      code dans `memfd:upx`) devient le module `nom.mem`, module principal du processus ; il est analysé dès
+      qu'il apparaît (`Process::mainModule`, `addMemoryImages`). Vérifié sur dollytest05 : 40 fonctions.
+- [x] **Exécuter jusqu'au programme décompressé** (menu Débogueur, `dbg.runToUnpacked()`) : appels système
+      suivis jusqu'à l'apparition de l'image, point d'arrêt matériel interne à son point d'entrée. UPX 5 (memfd)
+      et UPX 4 (mémoire anonyme, chargeur intermédiaire laissé passer) ; la CI teste UPX 4.2.2.
+- [x] **Enregistrer le module en ELF** (menu Analyse, `dumpModule(a, chemin)`) : segments replacés à leur
+      décalage de fichier, `.dynamic` et cases de la GOT remises dans leur état d'origine, table des sections
+      retirée. Sur dollytest05, code et données en lecture seule identiques à `upx -d`, et le fichier se relance.
+      Test : `testgame.upx` dans `core_test` (si upx est installé).
+- [x] **Greffon UPX Unpack** : signature `UPX!` modifiée reconnue dans l'en-tête de fin d'un ELF, réparée sur
+      une copie, puis `upx -d`. Méthode vérifiée à la main sur dollytest05 (`CMK!`) ; le greffon lui-même reste
+      à essayer dans l'interface.
+- [x] **Symboles lus en mémoire** (`loadElfMemory`, par `PT_DYNAMIC`) pour un module sans fichier ou sans
+      table des sections (sstrip) : imports (cases de la GOT) et fonctions exportées.
+- [x] **Analyse** : souches PLT nommées `fonction@plt` dans la liste des fonctions ; fonctions atteintes par
+      pointeur (cibles de `lea`, pointeurs rangés dans les données) ; `main` reconnue par l'appel à
+      `__libc_start_main`. dollytest05 : 45 fonctions dont 37 nommées (`ptrace@plt`, `read@plt`, `main`…).
+- [x] **Point d'entrée** nommé (`_start`, d'après `e_entry` lu dans l'en-tête ELF en mémoire) dans la liste des
+      fonctions, quand aucun symbole ne le nomme. Test : image décompressée de `testgame.upx`.
+- [x] **Code décompressé sans en-tête ELF** : pendant « Exécuter jusqu'au programme décompressé », une zone
+      anonyme rendue exécutable (mprotect, ou mmap anonyme exécutable) est gardée non exécutable ; sa première
+      exécution arrête le programme, les droits rendus. Sonde : arrêt sur `mov eax, 0x2a` écrit en mémoire, le
+      programme finit ensuite normalement (42).
+- [x] **Programmes 32 bits** : UPX 32 bits (statique) décompressé jusqu'à `_start` ; zone anonyme exécutable
+      créée par `mmap2` gardée comme en 64 bits (sonde 32 bits : arrêt sur `mov eax, 0x2a` ; avant, le programme
+      allait jusqu'au bout).
+- [ ] **Autres compresseurs** : signature UPX modifiée dans un PE.
+
+### 3. Trace d'exécution (dollytest05, dollytest06)
+
+- [x] **Accès mémoire dans la trace** : opérande mémoire de chaque instruction (adresse, valeur avant, valeur
+      après pour une écriture) et sommet de pile pour push / pop / call / ret ; octets de l'instruction
+      enregistrés à son exécution (code qui se modifie).
+- [x] **Fenêtre de trace** : colonne Mémoire, valeurs des registres modifiés, filtre par texte, export CSV des
+      lignes visibles, onglet « Adresses les plus exécutées » (le répartiteur d'une machine virtuelle ou d'un
+      flot de contrôle aplati ressort en tête).
+- [x] **Lua** : `dbg.trace(n[, sansEntrer])`, `dbg.traceLog([premier[, nombre]])`. Essayé sur la machine
+      virtuelle de dollytest05 (`beast::run` en ligne de commande) : répartiteur en tête des adresses, et
+      `cmp eax, ecx` qui montre la valeur calculée face à la valeur attendue.
+- [x] **Opérandes `fs:` / `gs:`** : adresse calculée avec la base du segment (registres `fs_base` / `gs_base`),
+      dans la trace et les commentaires du CPU (`mov rax, fs:[0x28]` : valeur du canari de pile).
+- [x] **Second accès mémoire** dans la trace : source de `movs` / `cmps`, pile de `push [mem]`, `pop [mem]` et
+      `call [mem]` ; colonne Mémoire, filtres `mem`, suivi de données, `traceLog` (`mem2`) et outils de l'assistant.
+- [x] **Accès SSE / AVX dans la trace** : taille réelle gardée (16, 32, 64 octets) pour le suivi de données,
+      le filtre `mem:ADRESSE` et `traceLog` (`size`) ; valeur relevée sur ses 8 premiers octets, marquée « …(16) ».
+- [x] **Valeur complète des accès SSE / AVX** : 16, 32 ou 64 octets relevés avant et après l'écriture, rangés à
+      part (`TraceEntry::wide`, partagé) ; colonne Mémoire et `trace_read` en ordre mémoire par groupes de 4,
+      `traceLog` : `mem.bytes`, `mem.bytesAfter`.
+- [ ] **Accès non relevés** : fs / gs sous Windows.
+- [x] **Trace limitée à un module** (troisième mode de « Tracer… », `dbg.trace(n, sansEntrer, true)`) : un appel
+      ou un saut hors du module est franchi d'un coup jusqu'à son retour (liaison paresseuse comprise) ; la
+      trace s'arrête quand l'exécution quitte le module par un `ret`. Sur la VM de dollytest05 : 687
+      instructions de `main` à son `ret`, avec les 15 comparaisons calculé / attendu.
+- [x] **Filtres structurés** dans la fenêtre de trace, cumulables avec le texte : `reg:rax` (le registre
+      change), `mem`, `mem:r`, `mem:w`, `mem:ADRESSE`, `addr:A-B`, `type:call|jmp|jcc|ret|<mnémonique>`.
+- [x] **Suivi de données dans la trace** (`traceSlice`, `dbg.traceSlice(i[, {backward, address, size, addresses}])`,
+      clic droit dans la fenêtre de trace) : vers l'avant, les instructions qui dépendent de ce qu'une instruction
+      écrit (ou d'octets de mémoire) ; vers l'arrière, celles dont dépend ce qu'elle lit. Registres lus / écrits par
+      Capstone, drapeaux compris. Sur dollytest06 (Tigress) : 29 039 instructions → 246, où l'on lit directement
+      `xor` clé, `rol`, `add` table, `cmp`, `sete`, `and` sur le drapeau de validité.
+- [x] **Dépendances de contrôle** dans le suivi vers l'avant (clic droit « …sauts conditionnels compris »,
+      `dbg.traceSlice(i, {control = true})`) : corps d'un `if` dont la condition dépend de la valeur, jusqu'à la
+      jonction ; `else` quand le `jmp` qui le saute figure dans la trace ; fonctions appelées comprises. Sur
+      `if (argc != 5) { y = 7; z++; }` : `y`, `z` et leurs lectures pour `printf` entrent dans le suivi.
+- [x] **Boucles** : un saut conditionnel vers l'arrière pris, qui dépend de la valeur suivie, rend dépendant le
+      tour suivant (de sa cible jusqu'après le saut) ; la suite après la sortie de boucle ne l'est pas.
+- [x] **Dépendances de contrôle en arrière** : « Remonter à l'origine, sauts conditionnels compris » (Lua
+      `control` avec `backward`, `trace_slice` de l'assistant) : sauts qui ont décidé de l'exécution d'une entrée
+      retenue (if, tour de boucle), puis l'origine de leur condition. 200 000 instructions : 0,11 s. Dans une
+      boucle principale, presque tout en dépend : à utiliser sur une trace courte.
+- [x] **`else` sans son « then » dans la trace** : le `jmp` qui saute le `else` est lu dans le code du processus,
+      juste avant la cible du saut conditionnel (jmp court ou proche). `if (argc == 5) {…} else { y = 3; z += 2; }`
+      lancé sans arguments : le corps du `else` et ses lectures pour `printf` entrent dans le suivi (avant : rien
+      après le saut).
+- [x] **Grandes traces** : modèle paresseux (le texte d'une ligne n'est calculé qu'à son affichage) ; un
+      million d'instructions s'ouvrent en 16 ms ; « Tracer… » accepte jusqu'à 2 000 000 d'instructions (100 000
+      avant). Test hors écran dans `--self-test`. Correction au passage : registres modifiés affichés
+      `rax=2A` (et non `rAX=2A`).
+- [x] **Journal des points d'arrêt avec expressions** : `{rax}`, `{[rbp-8]}`, `{[rsi]:1}`, `{ecx:d}`,
+      `{[rdi]:s}` ; `{address}` et `{rip}` en hexadécimal. Vue CPU › Point d'arrêt journal… ; sur le `jmp` d'un
+      switch, « Journaliser le cas pris à chaque passage… » propose `cas {rdi:d}` (registre d'indice relevé par
+      l'analyse). Lua : `dbg.logpoint(a, texte)`. Sur tally() de testgame : cas 0, 1, 2, 3…
+- [x] **Journal regroupé** (clic droit dans le Journal) : lignes identiques, l'heure retirée, comptées avec leur
+      première apparition, de la sélection ou de tout le journal ; « Effacer le journal ». Avec un point d'arrêt
+      journal sur un répartiteur : fréquence de chaque opcode.
+- [x] **Cas journalisé relié à son bloc** : sur un `jmp reg` de switch, la suggestion devient
+      `cas {rdi:d} → {rax}` (destination du cas) ; dans « Regrouper les lignes identiques… », double-clic sur une
+      ligne « … → adresse » : le graphe centré sur ce bloc (menu : graphe ou CPU). testgame : cas 0 → tally+50,
+      cas 1 → tally+60…
+
+### 4. Lua
+
+- [x] `dbg.stealth()`, `dbg.runToUnpacked()`, `dumpModule()`, `dbg.trace()`, `dbg.traceLog()`.
+- [x] **Scripter un niveau entier** : `regions()`, `launch(chemin)`, `dbg.kill()`, `dbg.watch(a[, taille[, "w" |
+      "rw"]])` / `dbg.unwatch(a)` (points d'arrêt sur les données), `dbg.onStop(function(ev) … end)` pour tout
+      arrêt et la fin du programme, `quit([code])`. Option `--headless` : fenêtre hors écran, `print()` et le
+      journal sur la sortie standard. Test : `tests/lua_headless.lua` (CTest `lua_headless`).
+- [x] **Variables globales par leur nom** (`g_world`, symboles de données ELF) dans les expressions : « Aller
+      à », points d'arrêt, `dbg.watch("g_world", 8)`.
+- [x] **`--headless` isolé** : les réglages de l'utilisateur sont lus (copie dans un dossier temporaire) mais
+      rien n'y est écrit (journal, disposition) ; sessions ni restaurées ni enregistrées (points d'arrêt).
+- [x] **`dbg.signal(nom | code[, {stop, pass}])`** : politique des signaux en Lua (`"segv"`, `"SIGUSR1"`, 11),
+      enregistrée comme celle du dialogue ; `dbg.signal()` les liste.
+- [x] **Arguments et entrée standard** du programme lancé : Fichier › Lancer avec des arguments… (Ctrl+Maj+L,
+      valeurs mémorisées), `launch(chemin, {arg1, …, stdin = "fichier"})` en Lua. Entrée standard depuis un
+      fichier : Linux seulement.
+
+### 5. Analyse, moins prioritaire
+
+- [x] **Constantes connues** (Analyse › Constantes connues, commentaire dans le CPU, `constants([a])` en Lua) :
+      valeurs immédiates (FNV-1a, djb2, CRC32, TEA, xxHash, Murmur, MD5, SHA-1, SHA-256, générateurs
+      congruentiels, Mersenne Twister, ChaCha, Blowfish, SipHash) et tables dans les données (CRC32, CRC32C,
+      S-box AES, constantes MD5 et SHA-256, alphabet Base64). Sur dollytest03 : `mov r8d, 0x1505` (djb2),
+      `mov r9d, 0x811c9dc5` et `imul r9d, r9d, 0x1000193` (FNV-1a), rien d'autre.
+- [x] **Tables de données** (Analyse › Tables de données, commentaire dans le CPU, `dataTables([a])` en Lua) :
+      accès indexés dont la base est une adresse de données, fixe ou chargée par `lea [rip+X]` plus haut (registre
+      d'indice compris, forme `-O0`) ; taille d'élément, nombre estimé (jusqu'à la donnée désignée suivante).
+- [x] **Tableaux parcourus par un pointeur** : registre chargé par `lea`, lu par `[reg + k]` et avancé par
+      `add` / `sub` / `inc` / `lea reg, [reg + n]` ; table à la plus petite adresse lue. Taille bornée par celle
+      du symbole de données quand il existe (`PROG` : 13 octets à -O1 comme à -O0).
+- [x] **Table ouverte avec un modèle** : clic droit sur une table dans les Résultats, « Ouvrir avec un modèle dans
+      l'éditeur hexa » : mémoire sur la table, `u32 K[8] @ 0;` appliqué avec elle pour base (nom du symbole de
+      données s'il existe). Lua : `dataTables()[i].template`, `hexTemplate(a, texte)`. (Résultats : une adresse de données s'ouvre dans l'éditeur
+      hexa, où « Copier comme › Tableau C » existe déjà.)
+- [x] **Points d'arrêt matériels par défaut** (menu Débogueur, réglage enregistré) : F5 et le clic posent un
+      point d'arrêt matériel, le code n'est pas modifié ; au-delà de quatre, int3 avec une ligne au journal.
+- [x] **Lectures du code dans la trace** : filtre `mem:code` de la fenêtre de trace ; `trace_summary` de
+      l'assistant signale un programme qui lit son propre code (recherche de `0xCC`, somme de contrôle).
+- [x] **Dépendances à travers `read`** : la tranche de trace compte les octets que le noyau écrit pour
+      `read`, `pread64` et `recvfrom` (64 bits ; taille d'après le résultat, 4 Kio au plus).
+- [x] **Qu'est-ce qui lit ce code ?** (vue CPU) : surveillance matérielle en lecture sur les 8 octets alignés
+      de l'instruction, l'exécution ne la déclenche pas ; essayé sur un programme qui cherche `0xCC` dans une
+      de ses fonctions (arrêt sur la lecture, à chaque tour).
+- [x] **Code relu sous un int3, signalé** (Linux) : les registres de débogage libres surveillent en lecture
+      l'octet de chaque point d'arrêt logiciel ; une lecture par le programme est journalisée une fois, avec
+      l'instruction qui l'a faite et le conseil d'un point d'arrêt matériel. Les points d'arrêt matériels de
+      l'utilisateur passent avant. Sonde qui somme son code : 1271 au lieu de 1208, lecture signalée.
+- [ ] **Programmes qui vérifient leur code**, suite : ~~au-delà de 4 points d'arrêt~~ (Linux, processeur avec
+      clés de protection : pages sous les int3 de l'utilisateur rendues illisibles par une clé allouée dans le
+      programme, `pkey_mprotect` ; une lecture fait une faute, la page est rendue lisible et ses int3 retirés le temps
+      d'un pas, le programme lit les octets d'origine. Actif quand des int3 échappent aux registres de surveillance,
+      ou dès qu'un registre a vu le programme lire son code. Sonde qui somme six fonctions sous six int3 : 1961 →
+      1835, comme sans débogueur ; avec deux int3, première somme encore fausse puis juste. Pas pour Wine.)
+      ~~Écritures dans ces pages~~ (l'octet écrit par-dessus un int3 devient son octet d'origine, la protection
+      actuelle de la page relue : code modifié par le programme après son `mprotect`, `g=7`, point d'arrêt sur `g`
+      toujours atteint). Deux threads, l'un qui somme le code 300 fois pendant que l'autre passe 18 fois sur six int3 : toutes
+      les sommes justes. Restent : les autres threads qui tournent pendant le pas (un int3 de la page peut leur
+      échapper à cet instant), lectures d'autres octets du code.
+- [ ] **Exécution symbolique ou émulation** (Unicorn, Triton) pour les MBA et prédicats opaques de dollytest06 :
+      gros chantier, à évaluer en dernier.
+
+## Assistant (modèle de langage local)
+
+- [x] **Panneau Assistant** (Affichage › Assistant ; onglet des pages Débogage et Analyse) : questions à un
+      modèle local servi par Ollama (`http://localhost:11434`, réglable), rien ne sort de la machine. Le modèle
+      interroge DollyDbg par sept outils en lecture seule : `debug_state`, `disassemble`, `list_functions`,
+      `list_strings`, `xrefs`, `read_memory`, `known_constants`. Boutons « Expliquer la fonction » et
+      « Pourquoi cet arrêt ? ». Lua : `ai.ask`, `ai.tool`, `ai.model`, `ai.context`, `ai.clear`.
+      Essayé sur dollytest03 avec `qwen2.5-coder:14b` : trouve djb2 et FNV-1a par `known_constants` et situe
+      les boucles ; `mimo-v2.6:9b` s'y perd (réflexion sans réponse).
+- [x] **Fonctions sans symboles découpées** : une fonction dont la taille n'est pas connue est coupée à chaque
+      adresse alignée sur 16 octets qui suit un `ret` ou un `jmp` et du remplissage, si aucun de ses sauts ne
+      l'enjambe. Sur dollytest03, le bloc de 1712 octets devient le code de démarrage (quatre petites
+      fonctions) et la lambda de vérification (1472 octets). L'assistant nomme aussi les fonctions importées
+      (`snprintf@plt`).
+- [x] **Outils de trace de l'assistant** : `trace_summary` (instructions par fonction, adresses les plus
+      exécutées, écritures hors pile avec première et dernière valeur), `trace_read` (lignes, filtrées par
+      instruction ou par adresse mémoire), `trace_slice` (suivi de données vers l'arrière ou l'avant). La trace
+      est celle que l'utilisateur a enregistrée. Avec `qwen2.5-coder:14b` sur `testgame` : il cite les fonctions
+      et les adresses écrites, sans interpréter les valeurs.
+- [x] **Texte dans les valeurs immédiates** : le désassemblage rendu à l'assistant annote
+      `movabs rdx, 0x617365536e65704f` par `ASCII "OpenSesa"` (mot de passe de dollytest01 comparé par blocs
+      de 8 octets). Appel d'outil annoncé après une phrase (bloc ```json) reconnu. Modèle conseillé :
+      `qwen3-coder:30b` (appels d'outils natifs, plusieurs par tour, environ 80 jetons/s, 15 Go) — il trouve
+      seul la fonction de vérification de dollytest01 et les deux morceaux du mot de passe.
+- [x] **Méthode et texte reconstitué** : le message système indique de partir des textes affichés (toutes les
+      chaînes, puis `xrefs`) et de suivre jusqu'au rappel qui fait le travail ; les outils de trace ne sont
+      proposés que s'il y a une trace ; `disassemble` assemble les blocs ASCII comparés ou écrits à des
+      décalages d'un même registre (`"OpenSesa"` en +0 et `"same2024"` en +6 : `"OpenSesame2024"`).
+      Sur dollytest01 avec `qwen3-coder:30b`, depuis le point d'entrée : bonne fonction et bon mot de passe
+      quatre fois sur quatre, en 3 à 11 s.
+- [x] **Outil `decode_bytes`** : transforme une suite d'octets (XOR glissant, César add/sub) et montre le texte,
+      sans exécuter le programme. Les octets sont donnés en hexadécimal ou en immédiats petit-boutistes
+      étiquetés (`q:` `d:` `w:` `b:`). Sur dollytest02 (mot de passe chiffré par XOR glissant, clé 0x5a, pas 7),
+      `qwen3-coder:30b` lit les immédiats, appelle l'outil et donne « x0r_1s_w34k_42 » (deux fois sur deux). Le
+      modèle ne calcule plus de tête (il inventait « dollytest02 »).
+- [x] **Secret chiffré décodé dans le désassemblage** : `disassemble` relève les octets constants écrits à la
+      suite (immédiats, y compris par un registre) et, si la fonction contient une clé XOR glissante
+      (`mov ecx, K` … `xor edx, ecx` … `add ecx, N`), ajoute le texte décodé. Le modèle, qui préférait calculer
+      de tête (et se trompait : « x0r_1sw »), n'a plus qu'à le citer. Consignes : ne jamais calculer à la main,
+      réponse courte d'abord, dans la langue de la question. dollytest02 : « x0r_1s_w34k_42 » trois fois sur
+      trois avec `qwen3-coder:30b`. Aucune note sur testgame, dollytest03 et dollytest05.
+- [x] **Banc d'essai de l'assistant** (`tests/assistant/run.sh [essais] [modèle] [défi…]`, serveur Ollama
+      requis, hors CTest) : cinq petits programmes à déboguer (pointeur nul, division par zéro, débordement de
+      pile, blocage, débordement d'entier), une question et des mots attendus pour chacun. Avec
+      `qwen3-coder:30b`, trois essais par défi : 2/5 au départ, 9/15 avec le code source et les variables
+      nommées, 15/15 avec la passe de vérification (environ 14 s par réponse au lieu de 5).
+  - `disassemble` intercale les lignes du code source (DWARF) ; la pile d'appels de `debug_state` donne
+    fichier, ligne et texte de chaque appel ; les variables globales sont nommées (`SymbolTable::variableAt`) ;
+    `xrefs` dit `WRITE` / `read` et la ligne source.
+  - Passe de vérification : après sa première réponse, le modèle doit vérifier avec les outils ce qui reste
+    supposé, puis redonner la réponse entière ; le premier jet est retiré du panneau
+    (`DOLLYDBG_AI_NOVERIFY=1` la désactive).
+- [x] **Outil `hash_text`** (djb2, djb2-xor, sdbm, FNV-1, FNV-1a, CRC32 d'un texte) ; `disassemble` dit quelle
+      variante le code utilise et dans quel registre ; notes placées en tête. dollytest03, serial d'ANTIDOTE :
+      juste deux fois sur trois avant la passe de vérification (non remesuré depuis).
+- [x] **Test de la boucle de l'assistant** (autotest `--self-test`, sans Ollama) : un faux serveur local rejoue
+      une conversation : appel d'outil déclaré, appel écrit en JSON dans le texte, premier jet puis passe de
+      vérification, erreur du serveur (modèle absent).
+- [x] **Réponse mise en forme** : à la fin de la réponse, le panneau remplace le texte brut par sa mise en
+      forme (titres, listes, **gras**, `code`, blocs de code), sans les marques Markdown (`insertMarkdown`,
+      testé dans l'autotest). Taille du contexte (8 k à 64 k jetons) choisie dans le panneau, sous « Arrêter ».
+- [x] **Arguments et variables locales** dans `debug_state` (DWARF, `SourceLines::variablesAt`) : nom, type
+      écrit comme en C et valeur pour les quatre premiers cadres qui ont des informations de débogage
+      (entiers, booléens, flottants, pointeurs, chaînes, tableaux de valeurs simples). Base du cadre déduite
+      de l'emplacement de l'adresse de retour du cadre appelé. Banc d'essai : 23/24.
+- [x] **Panneau « Variables locales »** (onglet de la page Débogage, à côté de la pile d'appels) : arguments et
+      variables des huit premiers cadres qui ont des informations DWARF, valeurs changées depuis l'arrêt précédent
+      en rouge, double-clic vers la mémoire. Calcul partagé avec l'assistant (`readFrameVariables`).
+- [x] **Texte ASCII des valeurs immédiates dans le CPU** : `movabs rdx, 0x617365536e65704f` commenté
+      `"OpenSesa"` (`cm::immediateAscii`, partagé avec l'assistant).
+- [x] **Relance de l'assistant** quand sa réponse finit par une action annoncée sans appel d'outil (« Let me
+      check the caller: », « Je vais lire main. ») : deux fois au plus par question. Testé avec le faux serveur.
+- [ ] **Assistant, suite** :
+  - ~~outils sur les types~~ : membres des structures dans les variables, et `type_layout` (taille, membres avec
+    décalage, taille et type, d'après le DWARF du programme) ;
+  - banc d'essai : ~~défis plus durs~~ (c9 tas corrompu, c10 threads et taille en octets ; `debug_state` vérifie le
+    tas de la glibc et situe une adresse fautive par rapport au gros bloc malloc le plus proche : c9 0/3 → 3/3,
+    c10 1/3 → environ 2/3), jugement par mots-clés à remplacer par mieux ; défis de débogage seulement ;
+  - ~~programme sans symboles (défi 8)~~ : `debug_state` relit l'emplacement de pile où le code a rangé le
+    résultat du dernier appel (« holds 0 now: the call returned NULL ») ; adresse fautive 0 déduite de
+    l'opérande (strlen(NULL)) ; banc 16/16 sur deux passes ;
+  - variables : ~~membres des structures~~ (fait : `{x = 3, y = 4.5, name = 0x… "abc", tab = {1, 2, 3}}`,
+    et pour un pointeur vers une structure `0x… → {…}`, un niveau), ~~variables des programmes optimisés~~
+    (fait : registre + décalage, constante, petit calcul DWARF terminé par `DW_OP_stack_value`, premier morceau ;
+    -O2 : `p`, `total`, `scaled = rdx*4+1` lus) ; ~~registres des cadres appelants~~ (CFI de .eh_frame :
+    rsp = CFA, registres sauvegardés relus dans la pile, rbx / rbp / r12-r15 inchangés sinon ; -O2 : `acc` de
+    main lu deux cadres plus haut, comme gdb) ; ~~`DW_OP_entry_value`~~ (valeur d'entrée d'un argument mort,
+    retrouvée au site d'appel de l'appelant, `DW_AT_call_value`, avec ses registres déroulés : `n = 21` comme
+    gdb) ; restent les variables des PDB ;
+  - ~~trace~~ : `record_trace` (nombre, sans entrer dans les appels, module seul) fait avancer le programme après
+    accord de l'utilisateur (dialogue du panneau ; `ai.allowActions(true)` dans un script, refusé sinon) ;
+  - ~~étiquette, commentaire~~ : `set_label`, `set_comment` (annotations seulement, relues par `disassemble`
+    en « note: ») ; ~~outils qui agissent~~ : `run_to` (adresse ou nom) et `step` (into / over / out), après
+    accord, pause au bout de 10 s (30 s pour `record_trace`) ; `set_breakpoint` (condition facultative, vérifiée
+    avant de demander) et `continue` ;
+

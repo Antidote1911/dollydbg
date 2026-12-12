@@ -1,6 +1,7 @@
 #include "hexcore.hpp"
 
 #include "i18n.hpp"
+#include "patcher.hpp"
 #include "process.hpp"
 
 #include <algorithm>
@@ -338,7 +339,10 @@ bool EditHistory::apply(const Step& s, bool forward, std::string* error)
         ok = forward ? src_.erase(s.offset, s.before.size(), error) : src_.insert(s.offset, s.before.data(), s.before.size(), error);
         break;
     }
-    if (ok) mark(s, forward);
+    if (ok) {
+        mark(s, forward);
+        ++contentRevision_;
+    }
     return ok;
 }
 
@@ -350,6 +354,7 @@ bool EditHistory::overwrite(uint64_t offset, const std::vector<uint8_t>& bytes, 
         if (last.kind == Kind::Overwrite && last.offset == offset && last.after.size() == bytes.size()) {
             if (!src_.write(offset, bytes.data(), bytes.size(), error)) return false;
             last.after = bytes;
+            ++contentRevision_;
             if (changed) changed();
             return true;
         }
@@ -532,11 +537,14 @@ bool parseInteger(std::string text, int size, uint64_t& out, std::string* error)
 
 bool parseDouble(const std::string& text, double& out)
 {
+    // std::from_chars : indépendant de la locale (strtod attend une virgule quand Qt a mis la locale française).
     std::string t = text;
     std::replace(t.begin(), t.end(), ',', '.');
-    char* end = nullptr;
-    out = std::strtod(t.c_str(), &end);
-    return !t.empty() && end && *end == 0;
+    const char* b = t.data();
+    const char* e = t.data() + t.size();
+    if (b != e && *b == '+') ++b;
+    const auto [p, ec] = std::from_chars(b, e, out);
+    return !t.empty() && ec == std::errc() && p == e;
 }
 
 uint16_t floatToHalf(float f)
@@ -1149,22 +1157,7 @@ std::optional<std::vector<uint8_t>> encodeValue(const std::string& id, const std
 
 // ====================================================================== sommes et informations
 
-uint32_t crc32(const uint8_t* data, size_t n, uint32_t crc)
-{
-    static uint32_t table[256];
-    static bool init = [] {
-        for (uint32_t i = 0; i < 256; ++i) {
-            uint32_t c = i;
-            for (int k = 0; k < 8; ++k) c = c & 1 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
-            table[i] = c;
-        }
-        return true;
-    }();
-    (void)init;
-    crc = ~crc;
-    for (size_t i = 0; i < n; ++i) crc = table[(crc ^ data[i]) & 0xFF] ^ (crc >> 8);
-    return ~crc;
-}
+uint32_t crc32(const uint8_t* data, size_t n, uint32_t crc) { return cm::crc32(data, n, crc); }
 
 uint32_t adler32(const uint8_t* data, size_t n, uint32_t adler)
 {

@@ -6,6 +6,7 @@
 #include "hexeditor.h"
 
 #include <QList>
+#include <QJsonObject>
 #include <QObject>
 #include <QPointer>
 #include <QString>
@@ -52,6 +53,8 @@ signals:
     void documentOpened(HexDocument* doc);
     void documentClosing(HexDocument* doc);
     void showRequested(HexDocument* doc);
+    void exploreElfRequested(HexDocument* doc);
+    void explainElfRequested(const QJsonObject& instruction, HexDocument* document);
     void findRequested(const QString& pattern);
     void findNextRequested(bool backward);
     void gotoRequested();
@@ -70,6 +73,7 @@ private:
 // Fabriques des outils (registre des outils).
 QWidget* createHexMemoryTool(Workspace& ws);
 QWidget* createHexFilesTool(Workspace& ws);
+QWidget* createElfExplorer(HexEditor* editor, HexHub* hub);
 QWidget* createInspectorTool(Workspace& ws);
 QWidget* createBookmarksTool(Workspace& ws);
 QWidget* createTemplatesTool(Workspace& ws);

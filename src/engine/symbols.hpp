@@ -16,12 +16,14 @@
 namespace cm {
 
 class Process;
+struct ModuleInfo;
 
 struct SymbolHit {
     std::string name;      // nom complet décodé : <chenille_neon::game::Game>::update
     std::string shortName; // nom court : Game::update
     uint64_t start = 0;    // adresse du début de la fonction
     uint64_t offset = 0;   // décalage de l'adresse demandée dans la fonction
+    uint64_t size = 0;     // taille du symbole si elle est connue
 };
 
 // Fonction nommée d'un module (symbole), pour les listes.
@@ -38,6 +40,23 @@ struct FileSymbol {
 using ReadFileBytes = std::function<bool(uint64_t, void*, size_t)>;
 std::vector<FileSymbol> elfFileSymbols(uint64_t fileSize, const ReadFileBytes& read);
 
+struct ElfCodeRange {
+    enum class Origin { Symbol, Entry, Unwind };
+    std::string name;
+    uint64_t address, offset, length;
+    bool knownSize; // sinon, borne de lecture jusqu'au symbole suivant ou à la fin de la zone
+    Origin origin = Origin::Symbol;
+    uint32_t sectionIndex = 0;
+};
+struct ElfCodeIndex {
+    enum class Architecture { Invalid, Unsupported, X86, X64 };
+    Architecture architecture = Architecture::Invalid;
+    bool sectionRelative = false; // ET_REL : les valeurs de symboles sont relatives à leur section
+    std::vector<ElfCodeRange> functions;
+    std::vector<std::string> sectionNames; // noms des sections exécutables des objets relogeables
+};
+ElfCodeIndex elfCodeIndex(uint64_t fileSize, const ReadFileBytes& read);
+
 class SymbolTable {
 public:
     explicit SymbolTable(const Process& proc);
@@ -53,6 +72,8 @@ public:
     // (Game::update, tally), puis sans tenir compte de la casse. Le programme principal est cherché
     // en premier, puis les bibliothèques.
     std::optional<uint64_t> addressOf(std::string_view name);
+    // Variable globale (symbole de données) qui contient 'address' : nom court et décalage dans la variable.
+    std::optional<SymbolHit> variableAt(uint64_t address);
     // Oublie tout (processus changé, modules rechargés). Les étiquettes de l'utilisateur sont conservées.
     void clear();
     // Étiquettes de l'utilisateur (adresse -> nom) : prioritaires sur les symboles du module, elles
@@ -76,5 +97,11 @@ private:
 std::string demangle(std::string_view name);
 // Nom court pour l'affichage : sans paramètres génériques ni chemin de crate, deux derniers éléments.
 std::string shortSymbolName(std::string_view demangled);
+
+// Enregistre l'image ELF d'un module telle qu'elle est en mémoire (programme décompressé, code modifié) dans
+// un fichier ELF lisible par un désassembleur : chaque segment PT_LOAD est replacé à son décalage de fichier,
+// la table des sections (absente de la mémoire) est retirée de l'en-tête. Les octets sous les points d'arrêt
+// sont ceux d'origine. Renvoie la taille écrite, 0 en cas d'échec.
+uint64_t dumpElfImage(const Process& proc, const ModuleInfo& module, const std::string& path, std::string* error);
 
 } // namespace cm

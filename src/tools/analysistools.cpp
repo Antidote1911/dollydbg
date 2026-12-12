@@ -299,8 +299,14 @@ ResultsTool::ResultsTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(
     list_ = makeList({tr("Adresse"), tr("Fonction"), tr("Type"), tr("Instruction")});
     lay->addWidget(list_, 1);
     connect(filter_, &QLineEdit::textChanged, this, [this] { applyFilter(); });
+    // Adresse de code : le CPU ; de données (table, constante rangée en mémoire) : l'éditeur hexa.
     connect(list_, &QTreeWidget::itemActivated, this, [this](QTreeWidgetItem* it) {
-        emit ws_.codeRequested(it->data(0, AddressRole).toULongLong());
+        const uint64_t a = it->data(0, AddressRole).toULongLong();
+        bool code = false;
+        for (const auto& r : ws_.process().regions())
+            if (a >= r.base && a < r.end()) code = r.executable;
+        if (code) emit ws_.codeRequested(a);
+        else emit ws_.dataRequested(a);
     });
     connect(list_, &QWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
         auto* it = list_->itemAt(pos);
@@ -308,6 +314,15 @@ ResultsTool::ResultsTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(
         const uint64_t a = it->data(0, AddressRole).toULongLong();
         QMenu m(this);
         m.addAction(tr("Afficher dans le CPU"), this, [this, a] { emit ws_.codeRequested(a); });
+        m.addAction(tr("Afficher dans l'éditeur hexa"), this, [this, a] { emit ws_.dataRequested(a); });
+        if (auto an = ws_.analysis(a))
+            if (const cm::DataTable* t = an->dataTableAt(a)) {
+                std::string name = "table";
+                if (auto* sy = ws_.symbols())
+                    if (auto v = sy->variableAt(a); v && v->offset == 0) name = v->shortName;
+                const QString text = QString::fromStdString(cm::dataTableTemplate(*t, name));
+                m.addAction(tr("Ouvrir avec un modèle dans l'éditeur hexa"), this, [this, a, text] { emit ws_.templateRequested(a, text); });
+            }
         m.addAction(tr("Point d'arrêt"), this, [this, a] { ws_.toggleBreakpoint(a); });
         m.addAction(tr("Copier les lignes sélectionnées"), this, [this] {
             QStringList lines;

@@ -11,10 +11,13 @@
 #include "scanner.hpp"
 #include "script.hpp"
 #include "symbols.hpp"
+#include "syscalls.hpp"
+#include "patcher.hpp"
 #include "trainer.hpp"
 #include "watcher.hpp"
 
 #include <signal.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -23,7 +26,10 @@
 #include <mutex>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <iostream>
+#include <iterator>
+#include <map>
 #include <set>
 #include <thread>
 
@@ -46,6 +52,17 @@ static void sleepMs(int ms) { std::this_thread::sleep_for(std::chrono::milliseco
 static void unitTests()
 {
     std::cout << "== Unitaires : motifs, valeurs, expressions, trainer\n";
+    StopEvent event;
+    event.reason = StopReason::Signal;
+    event.signal = SIGSEGV;
+    CHECK(!event.hasMemoryFaultAddress());
+    event.hasFaultAddress = true; // accès à l’adresse zéro
+    CHECK(event.hasMemoryFaultAddress());
+    event.signal = SIGFPE;
+    CHECK(!event.hasMemoryFaultAddress());
+    event.signal = SIGILL;
+    CHECK(!event.hasMemoryFaultAddress());
+
     auto pat = parsePattern("48 8B ?? 05 4?");
     CHECK(pat && pat->size() == 5 && pat->bytes[0] == 0x48 && pat->mask[2] == 0x00 && pat->mask[4] == 0xF0);
     CHECK(parsePattern("488B??05") && parsePattern("488B??05")->size() == 4);
@@ -63,6 +80,8 @@ static void unitTests()
     CHECK(evaluateAddress(nullptr, "#100+8", &e) == 108);
     SymbolMap syms{{"base", 0x1000}};
     CHECK(evaluateAddress(nullptr, "base+20", &e, &syms) == 0x1020);
+    CHECK(evaluateAddress(nullptr, "sub_55C4341E47D0+190", &e) == 0x55C4341E4960ull); // étiquette de la marge du CPU
+    CHECK(!evaluateAddress(nullptr, "sub_xyz", &e));
     CHECK(!evaluateAddress(nullptr, "", &e) && !evaluateAddress(nullptr, "[[", &e) && !evaluateAddress(nullptr, "1+", &e));
 
     // Tampon d'instantané : RAM et fichier mappé se comportent pareil, le déplacement transfère la propriété.
@@ -109,6 +128,96 @@ static void unitTests()
         CHECK(!loadEmbeddedTrainer(path));
         std::remove(path.c_str());
     }
+}
+
+static std::vector<uint8_t> fileBytes(const std::string& path)
+{
+    std::ifstream f(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(f), {}};
+}
+
+static void writeFile(const std::string& path, const std::vector<uint8_t>& data)
+{
+    std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
+}
+
+// Patcher autonome : différences, format, application, restauration et refus.
+static void patcherTests()
+{
+    std::cout << "== Unitaires : patcher autonome\n";
+    const auto input = [](const std::vector<uint8_t>& d) {
+        return PatchInput{d.size(), [&d](uint64_t at, uint8_t* out, size_t n) {
+                              std::memcpy(out, d.data() + at, n);
+                              return n;
+                          }};
+    };
+    const std::string dir = "/tmp/cm_patcher_test_" + std::to_string(getpid());
+    const std::string target = dir + "/prog";
+    mkdir(dir.c_str(), 0755);
+    std::vector<uint8_t> base((1 << 20) + 5000);
+    for (size_t i = 0; i < base.size(); ++i) base[i] = static_cast<uint8_t>(i * 31 + (i >> 8));
+    auto same = base;
+    same[0] ^= 1;                                                          // premier octet
+    for (size_t i = (1 << 20) - 3; i < (1 << 20) + 3; ++i) same[i] ^= 0xFF; // à cheval sur deux blocs de lecture
+    auto longer = same, shorter = same;
+    longer.insert(longer.end(), (1 << 20) + 10, 0xAB);
+    shorter.resize(shorter.size() - 1000);
+    for (const auto& after : {same, longer, shorter, std::vector<uint8_t>{}}) {
+        PatcherConfig cfg;
+        cfg.targetName = "prog";
+        std::string err;
+        CHECK(diffForPatch(input(base), input(after), cfg, &err));
+        CHECK(cfg.chunks.size() == (after.empty() ? 1u : after.size() == base.size() ? 2u : 3u));
+        const auto back = deserializePatcher(serializePatcher(cfg));
+        CHECK(back && back->chunks.size() == cfg.chunks.size() && back->patchedCrc == cfg.patchedCrc);
+        if (!back) continue;
+        writeFile(target, base);
+        chmod(target.c_str(), 0550); // droits gardés, même sans écriture
+        std::string backup;
+        CHECK(applyPatch(*back, target, false, &backup, &err) && fileBytes(target) == after);
+        CHECK(backup == target + ".bak" && fileBytes(backup) == base);
+        struct stat st{};
+        CHECK(stat(target.c_str(), &st) == 0 && (st.st_mode & 0777) == 0550);
+        CHECK(patchState(*back, target) == PatchState::Patched && !applyPatch(*back, target, false, nullptr, &err));
+        CHECK(applyPatch(*back, target, true, nullptr, &err) && fileBytes(target) == base);
+        std::remove(target.c_str());
+        std::remove(backup.c_str());
+    }
+    PatcherConfig cfg;
+    cfg.targetName = "prog";
+    std::string err;
+    CHECK(!diffForPatch(input(base), input(base), cfg, &err)); // rien à modifier
+    CHECK(diffForPatch(input(base), input(same), cfg, &err));
+    {
+        // Autre version du fichier : intacte, et pas de sauvegarde.
+        auto other = base;
+        other[500] ^= 1;
+        writeFile(target, other);
+        CHECK(!applyPatch(cfg, target, false, nullptr, &err) && fileBytes(target) == other && access((target + ".bak").c_str(), F_OK) != 0);
+        // Une sauvegarde étrangère n'est pas écrasée.
+        writeFile(target, base);
+        writeFile(target + ".bak", {1, 2, 3});
+        std::string backup;
+        CHECK(applyPatch(cfg, target, false, &backup, &err) && backup == target + ".bak2" && fileBytes(target + ".bak").size() == 3);
+        for (const char* ext : {"", ".bak", ".bak2"}) std::remove((target + ext).c_str());
+    }
+    for (const char* bad : {"", "..", "a/b", "a\\b", "C:x"}) CHECK(!validTargetName(bad));
+    cfg.chunks.resize(1);
+    const auto good = serializePatcher(cfg);
+    CHECK(deserializePatcher(good).has_value());
+    bool rejected = true;
+    for (size_t n = 0; n < good.size(); ++n)
+        if (deserializePatcher({good.begin(), good.begin() + static_cast<std::ptrdiff_t>(n)})) rejected = false;
+    CHECK(rejected);
+    cfg.chunks[0].offset = base.size() + 1; // hors du fichier
+    CHECK(!deserializePatcher(serializePatcher(cfg)));
+    {
+        // Un stub antérieur au format est refusé au lieu de produire un patcher muet.
+        writeFile(target, std::vector<uint8_t>(64, 0));
+        CHECK(!buildPatcher(target, target + ".out", cfg, &err) && access((target + ".out").c_str(), F_OK) != 0);
+        std::remove(target.c_str());
+    }
+    CHECK(rmdir(dir.c_str()) == 0); // aucun fichier temporaire oublié
 }
 
 // Signe des entiers et raccourcis avec modificateurs.
@@ -279,8 +388,10 @@ static void assemblerTests()
 
 int main(int argc, char** argv)
 {
+    std::cout << std::unitbuf; // un test interrompu montre où il en était
     setenv("DOLLYDBG_TMPDIR", "/var/tmp", 0); // ne pas écrire dans ~/.cache pendant les tests
     unitTests();
+    patcherTests();
     assemblerTests();
     signAndHotkeyTests();
     if (argc < 2) {
@@ -420,6 +531,171 @@ int main(int argc, char** argv)
     }
     CHECK(good);
 
+    if (disassemblerAvailable()) {
+        std::cout << "== Trace : suivi de données\n";
+        // Trace fabriquée : une valeur lue en mémoire, mêlée à une constante, rangée sur la pile, relue et comparée.
+        struct Step {
+            std::vector<uint8_t> bytes;
+            uint64_t mem;
+            uint8_t size;
+            bool write;
+        };
+        const std::vector<Step> steps = {
+            {{0x8b, 0x03}, 0x1000, 4, false},             // 0 mov eax, [rbx]
+            {{0xb9, 0x05, 0x00, 0x00, 0x00}, 0, 0, false}, // 1 mov ecx, 5
+            {{0x01, 0xc8}, 0, 0, false},                   // 2 add eax, ecx
+            {{0x89, 0x44, 0x24, 0x08}, 0x2008, 4, true},   // 3 mov [rsp+8], eax
+            {{0x31, 0xc0}, 0, 0, false},                   // 4 xor eax, eax
+            {{0x8b, 0x54, 0x24, 0x08}, 0x2008, 4, false},  // 5 mov edx, [rsp+8]
+            {{0x83, 0xfa, 0x07}, 0, 0, false},             // 6 cmp edx, 7
+            {{0x75, 0x00}, 0, 0, false},                   // 7 jne
+            {{0x89, 0xc6}, 0, 0, false},                   // 8 mov esi, eax
+            {{0x88, 0xd8}, 0, 0, false},                   // 9 mov al, bl
+            {{0x89, 0xc7}, 0, 0, false},                   // 10 mov edi, eax
+        };
+        std::vector<TraceEntry> tlog;
+        uint64_t at = 0x400000;
+        for (const Step& st : steps) {
+            TraceEntry e;
+            e.address = at;
+            e.threadId = 1;
+            e.length = static_cast<uint8_t>(st.bytes.size());
+            std::copy(st.bytes.begin(), st.bytes.end(), e.bytes.begin());
+            e.memAddress = st.mem;
+            e.memSize = st.size;
+            e.memWrite = st.write;
+            at += st.bytes.size();
+            tlog.push_back(e);
+        }
+        using Slice = std::vector<size_t>;
+        // Vers l'avant : xor eax, eax coupe la dépendance ; la comparaison et le saut en dépendent.
+        CHECK(traceSlice(tlog, 0, true) == (Slice{0, 2, 3, 5, 6, 7}));
+        // Même suivi à partir des octets de mémoire lus.
+        CHECK(traceSlice(tlog, 0, true, false, 0x1000, 4) == (Slice{0, 2, 3, 5, 6, 7}));
+        // Vers l'arrière depuis la comparaison : la constante en fait partie, pas rbx (simple adresse).
+        CHECK(traceSlice(tlog, 6, true, true, 0, 0, false) == (Slice{0, 1, 2, 3, 5, 6}));
+        // Écriture partielle (mov al, bl) : le reste d'eax garde sa dépendance.
+        CHECK(traceSlice(tlog, 2, true) == (Slice{2, 3, 5, 6, 7}));
+        std::vector<TraceEntry> partial(tlog.begin(), tlog.begin() + 3);
+        partial.push_back(tlog[9]);
+        partial.push_back(tlog[10]);
+        CHECK(traceSlice(partial, 0, true) == (Slice{0, 2, 4}));
+        std::cout << "     avant : " << traceSlice(tlog, 0, true).size() << " instructions sur " << tlog.size() << "\n";
+        // Second accès mémoire : source de movs, pile de push [mem].
+        auto entry = [](std::vector<uint8_t> b, uint64_t addr, uint64_t mem, uint8_t size, bool write, uint64_t mem2 = 0, uint8_t size2 = 0,
+                        bool write2 = false) {
+            TraceEntry e;
+            e.address = addr;
+            e.threadId = 1;
+            e.length = static_cast<uint8_t>(b.size());
+            std::copy(b.begin(), b.end(), e.bytes.begin());
+            e.memAddress = mem, e.memSize = size, e.memWrite = write;
+            e.mem2Address = mem2, e.mem2Size = size2, e.mem2Write = write2;
+            return e;
+        };
+        const std::vector<TraceEntry> movs = {
+            entry({0x89, 0x03}, 0x400000, 0x3000, 4, true),                // 0 mov [rbx], eax
+            entry({0xA5}, 0x400002, 0x4000, 4, true, 0x3000, 4, false),    // 1 movsd [rdi], [rsi]
+            entry({0x8B, 0x11}, 0x400003, 0x4000, 4, false),               // 2 mov edx, [rcx]
+            entry({0x83, 0xFA, 0x07}, 0x400005, 0, 0, false),              // 3 cmp edx, 7
+        };
+        CHECK(traceSlice(movs, 0, true) == (Slice{0, 1, 2, 3}));
+        CHECK(traceSlice(movs, 3, true, true) == (Slice{0, 1, 2, 3}));
+        const std::vector<TraceEntry> push = {
+            entry({0x48, 0x89, 0x03}, 0x400000, 0x5000, 8, true),          // 0 mov [rbx], rax
+            entry({0xFF, 0x30}, 0x400003, 0x5000, 8, false, 0x7FF8, 8, true), // 1 push qword ptr [rax]
+            entry({0x5A}, 0x400005, 0x7FF8, 8, false),                     // 2 pop rdx
+            entry({0x48, 0x83, 0xFA, 0x07}, 0x400006, 0, 0, false),        // 3 cmp rdx, 7
+        };
+        CHECK(traceSlice(push, 0, true) == (Slice{0, 1, 2, 3}));
+        CHECK(traceSlice(push, 3, true, true) == (Slice{0, 1, 2, 3}));
+        {
+            Process none;
+            CpuRegisters r;
+            r.rip = 0x401000, r.rdi = 0x1234567807, r.rcx = 0x1FF;
+            CHECK(formatLogMessage(none, "a={address} t={thread} n={hits} rip={rip} edi={edi:d} cl={rcx:1} {rcx+1} {rcx:2d} x={nimporte}", 0x401000, 7, 3, r) ==
+                  "a=401000 t=7 n=3 rip=401000 edi=878082055 cl=FF 200 511 x={nimporte?}");
+            CHECK(formatLogMessage(none, "sans accolade {", 0, 1, 1, r) == "sans accolade {");
+        }
+        // read(0, buf, 16) : le noyau écrit les octets reçus (rax de l'entrée suivante), lus ensuite.
+        std::vector<TraceEntry> sys = {
+            entry({0x0F, 0x05}, 0x400000, 0, 0, false),                    // 0 syscall (read)
+            entry({0x8B, 0x11}, 0x400002, 0x6002, 4, false),               // 1 mov edx, [rcx]
+            entry({0x83, 0xFA, 0x07}, 0x400004, 0, 0, false),              // 2 cmp edx, 7
+            entry({0x8B, 0x11}, 0x400007, 0x6010, 4, false),               // 3 mov edx, [rcx] (au-delà des 5 octets reçus)
+        };
+        sys[0].regs.rax = 0, sys[0].regs.rsi = 0x6000, sys[0].regs.rdx = 16;
+        sys[1].regs.rax = 5;
+        CHECK(traceSlice(sys, 2, true, true) == (Slice{0, 1, 2}));
+        CHECK(traceSlice(sys, 0, true) == (Slice{0, 1, 2}));
+        sys[0].regs.rax = 1; // write : rien d'écrit en mémoire
+        CHECK(traceSlice(sys, 2, true, true) == (Slice{1, 2}));
+        // Dépendance de contrôle : « if (x != 5) { ecx = 1; [rdx] = ecx; } » non pris → bloc dépendant de x,
+        // et ce qu'il écrit en mémoire aussi ; la suite après la jonction ne l'est pas.
+        const std::vector<TraceEntry> branch = {
+            entry({0x8B, 0x03}, 0x400000, 0x1000, 4, false),               // 0 mov eax, [rbx]
+            entry({0x83, 0xF8, 0x05}, 0x400002, 0, 0, false),              // 1 cmp eax, 5
+            entry({0x75, 0x07}, 0x400005, 0, 0, false),                    // 2 jne 0x40000E (non pris)
+            entry({0xB9, 0x01, 0x00, 0x00, 0x00}, 0x400007, 0, 0, false),  // 3 mov ecx, 1
+            entry({0x89, 0x0A}, 0x40000C, 0x2000, 4, true),                // 4 mov [rdx], ecx
+            entry({0xBE, 0x02, 0x00, 0x00, 0x00}, 0x40000E, 0, 0, false),  // 5 mov esi, 2 (jonction)
+            entry({0x8B, 0x3A}, 0x400013, 0x2000, 4, false),               // 6 mov edi, [rdx]
+        };
+        CHECK(traceSlice(branch, 0, true) == (Slice{0, 1, 2}));
+        CHECK(traceSlice(branch, 0, true, false, 0, 0, true, true) == (Slice{0, 1, 2, 3, 4, 6}));
+        // Sens arrière : ce qu'écrit le bloc dépend aussi du saut qui l'a laissé s'exécuter, et de x.
+        CHECK(traceSlice(branch, 4, true, true) == (Slice{3, 4}));
+        CHECK(traceSlice(branch, 4, true, true, 0, 0, true, true) == (Slice{0, 1, 2, 3, 4}));
+        // Saut pris (bloc sauté) : rien ne dépend de lui.
+        std::vector<TraceEntry> taken;
+        for (size_t k : {0, 1, 2, 5}) taken.push_back(branch[k]);
+        taken.push_back(branch[6]);
+        CHECK(traceSlice(taken, 0, true, false, 0, 0, true, true) == (Slice{0, 1, 2}));
+        // if / else sur deux passages : « then » d'abord (je non pris, jmp vers la fin), puis « else » (je pris) :
+        // le jmp vu au premier passage borne le « else » du second.
+        const std::vector<TraceEntry> pass1 = {
+            entry({0x8B, 0x03}, 0x400000, 0x1000, 4, false),               // mov eax, [rbx]
+            entry({0x83, 0xF8, 0x05}, 0x400002, 0, 0, false),              // cmp eax, 5
+            entry({0x74, 0x07}, 0x400005, 0, 0, false),                    // je 0x40000E
+            entry({0xB9, 0x01, 0x00, 0x00, 0x00}, 0x400007, 0, 0, false),  // mov ecx, 1
+            entry({0xEB, 0x05}, 0x40000C, 0, 0, false),                    // jmp 0x400013
+            entry({0x89, 0xCE}, 0x400013, 0, 0, false),                    // mov esi, ecx
+        };
+        std::vector<TraceEntry> ifElse = pass1;
+        for (size_t k : {0, 1, 2}) ifElse.push_back(pass1[k]);
+        ifElse.push_back(entry({0xB9, 0x02, 0x00, 0x00, 0x00}, 0x40000E, 0, 0, false)); // mov ecx, 2 (else)
+        ifElse.push_back(pass1[5]);
+        CHECK(traceSlice(ifElse, 0, true, false, 0x1000, 4) == (Slice{0, 1, 2, 6, 7, 8}));
+        CHECK(traceSlice(ifElse, 0, true, false, 0x1000, 4, true, true) == (Slice{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10}));
+        // Boucle : « do { esi = 1; } while (eax != 5) » parcourue deux fois ; le second tour dépend de eax, pas la
+        // suite après la sortie.
+        const std::vector<TraceEntry> loop = {
+            entry({0x8B, 0x03}, 0x400000, 0x1000, 4, false),               // 0 mov eax, [rbx]
+            entry({0xBE, 0x01, 0x00, 0x00, 0x00}, 0x400002, 0, 0, false),  // 1 mov esi, 1
+            entry({0x83, 0xF8, 0x05}, 0x400007, 0, 0, false),              // 2 cmp eax, 5
+            entry({0x75, 0xF6}, 0x40000A, 0, 0, false),                    // 3 jne 0x400002 (pris)
+            entry({0xBE, 0x01, 0x00, 0x00, 0x00}, 0x400002, 0, 0, false),  // 4 mov esi, 1
+            entry({0x83, 0xF8, 0x05}, 0x400007, 0, 0, false),              // 5 cmp eax, 5
+            entry({0x75, 0xF6}, 0x40000A, 0, 0, false),                    // 6 jne (non pris)
+            entry({0xBF, 0x02, 0x00, 0x00, 0x00}, 0x40000C, 0, 0, false),  // 7 mov edi, 2
+        };
+        CHECK(traceSlice(loop, 0, true) == (Slice{0, 2, 3, 5, 6}));
+        CHECK(traceSlice(loop, 0, true, false, 0, 0, true, true) == (Slice{0, 2, 3, 4, 5, 6}));
+        // Sens arrière depuis le second tour : le saut pris qui y a mené, sa condition, eax.
+        CHECK(traceSlice(loop, 4, true, true, 0, 0, true, true) == (Slice{0, 2, 3, 4}));
+        // La suite après la boucle ne dépend pas du saut de sortie.
+        CHECK(traceSlice(loop, 7, true, true, 0, 0, true, true) == (Slice{7}));
+        // movdqu [rdi], xmm0 écrit 16 octets : une lecture de l'octet 12 en dépend.
+        std::vector<TraceEntry> sse = {
+            entry({0xF3, 0x0F, 0x7F, 0x07}, 0x400000, 0x7000, 8, true),    // 0 movdqu [rdi], xmm0
+            entry({0x8B, 0x51, 0x0C}, 0x400004, 0x700C, 4, false),         // 1 mov edx, [rcx+0xC]
+            entry({0x83, 0xFA, 0x07}, 0x400007, 0, 0, false),              // 2 cmp edx, 7
+        };
+        sse[0].memSpan = 16;
+        CHECK(traceSlice(sse, 0, true) == (Slice{0, 1, 2}));
+        CHECK(traceSlice(sse, 2, true, true) == (Slice{0, 1, 2}));
+    }
+
     std::cout << "== Débogueur : qu'est-ce qui écrit la vie ?\n";
     Watcher w;
     // Le reste de ce test nécessite un vrai accès ptrace. Dans les conteneurs,
@@ -532,6 +808,9 @@ int main(int argc, char** argv)
     std::cout << "== Analyse statique du module\n";
     if (disassemblerAvailable()) {
         SymbolTable syms(proc);
+        // Variable globale désignée par son nom : dans les données du module, pas dans son code.
+        const auto gWorld = syms.addressOf("g_world");
+        CHECK(gWorld && *gWorld > mod->base && *gWorld < mod->end() && syms.addressOf("main") && *gWorld != *syms.addressOf("main"));
         auto an = analyzeModule(proc, &syms, *mod);
         CHECK(an && an->instructions > 100 && !an->functions.empty());
         auto wi = disassembleOne(proc, writer);
@@ -559,7 +838,7 @@ int main(int argc, char** argv)
             const JumpTable* jt = nullptr;
             for (auto& t : an->jumpTables)
                 if (tally && tally->contains(t.jump)) jt = &t;
-            CHECK(jt && jt->targets.size() == 7 && jt->bounded);
+            CHECK(jt && jt->targets.size() == 7 && jt->bounded && jt->indexReg < 16);
             if (jt) {
                 bool inside = true;
                 for (auto t : jt->targets) inside &= tally->contains(t);
@@ -593,6 +872,21 @@ int main(int argc, char** argv)
                     auto a = evaluateAddress(&proc, "tally+2");
                     CHECK(a && *a == tally->start + 2);
                     setNameResolver({});
+                    // « +décalage » : module de la position affichée, sinon module principal.
+                    const auto mainMod = proc.mainModule();
+                    CHECK(mainMod && evaluateAddressNear(proc, " +1F0", tally->start) == mainMod->base + 0x1F0);
+                    CHECK(mainMod && evaluateAddressNear(proc, "+1F0+#16", 0) == mainMod->base + 0x200);
+                    for (const auto& m : proc.modules())
+                        if (mainMod && m.base != mainMod->base) {
+                            CHECK(evaluateAddressNear(proc, "+10", m.base) == m.base + 0x10);
+                            break;
+                        }
+                    CHECK(evaluateAddressNear(proc, "1F00", tally->start) == 0x1F00);
+                    CHECK(!evaluateAddressNear(proc, "+", tally->start));
+                    // Nom automatique de Ghidra : testgame est PIE, Ghidra le place à 0x100000.
+                    CHECK(mainMod && evaluateAddress(&proc, "FUN_00101000") == mainMod->base + 0x1000);
+                    CHECK(mainMod && evaluateAddressNear(proc, "DAT_00101000+4", 0) == mainMod->base + 0x1004);
+                    CHECK(!evaluateAddress(&proc, "DAT_7f0000000000") && !evaluateAddress(nullptr, "DAT_00101000"));
                 }
                 if (SourceLines::available()) {
                     SourceLines src(proc);
@@ -610,6 +904,49 @@ int main(int argc, char** argv)
             bool fmt = false;
             for (auto& st : an->strings) fmt |= st.text.find("Vie: %d") != std::string::npos && an->refCount(st.address) > 0;
             CHECK(fmt);
+        }
+        // Saut pris ou non d'après les drapeaux et rcx.
+        {
+            auto one = [](std::initializer_list<uint8_t> b) {
+                std::vector<uint8_t> v(b);
+                return disassemble(v.data(), v.size(), 0x1000, true, 1).at(0);
+            };
+            CpuRegisters rg{};
+            rg.rflags = 0x40; // ZF
+            CHECK(branchTaken(one({0x74, 0x10}), rg, true) == true);   // je
+            CHECK(branchTaken(one({0x75, 0x10}), rg, true) == false);  // jne
+            CHECK(branchTaken(one({0x7E, 0x10}), rg, true) == true);   // jle
+            CHECK(branchTaken(one({0x7F, 0x10}), rg, true) == false);  // jg
+            rg.rflags = 0x880; // SF et OF
+            CHECK(branchTaken(one({0x7D, 0x10}), rg, true) == true);   // jge
+            CHECK(branchTaken(one({0x7C, 0x10}), rg, true) == false);  // jl
+            rg.rflags = 0x1;   // CF
+            CHECK(branchTaken(one({0x72, 0x10}), rg, true) == true);   // jb
+            CHECK(branchTaken(one({0x77, 0x10}), rg, true) == false);  // ja
+            CHECK(branchTaken(one({0x76, 0x10}), rg, true) == true);   // jbe
+            rg.rcx = 1;
+            CHECK(branchTaken(one({0xE2, 0x10}), rg, true) == false);  // loop (rcx devient 0)
+            CHECK(branchTaken(one({0xE3, 0x10}), rg, true) == false);  // jrcxz
+            rg.rcx = 0x100000000ull;
+            CHECK(branchTaken(one({0x67, 0xE3, 0x10}), rg, true) == true); // jecxz
+            rg.rcx = 2;
+            CHECK(branchTaken(one({0xE2, 0x10}), rg, true) == true);   // loop
+            CHECK(branchTaken(one({0xE1, 0x10}), rg, true) == false);  // loope (ZF à 0)
+            CHECK(!branchTaken(one({0xEB, 0x10}), rg, true));          // jmp : pas de condition
+            // fs: / gs: : base du segment ajoutée quand elle est connue (canari de pile fs:[0x28]).
+            {
+                CpuRegisters sr{};
+                const auto canary = one({0x64, 0x48, 0x8B, 0x04, 0x25, 0x28, 0, 0, 0}); // mov rax, fs:[0x28]
+                CHECK(!effectiveAddress(canary, sr, true));
+                sr.fsBase = 0x7f0000001000;
+                CHECK(effectiveAddress(canary, sr, true) == 0x7f0000001028ull);
+                sr.gsBase = 0x500000;
+                CHECK(effectiveAddress(one({0x65, 0x48, 0x8B, 0x04, 0x25, 0x30, 0, 0, 0}), sr, true) == 0x500030ull); // gs:[0x30]
+            }
+            // Texte dans une valeur immédiate (« OpenSesa »), pas dans une petite constante.
+            CHECK(immediateAscii(one({0x48, 0xBA, 0x4F, 0x70, 0x65, 0x6E, 0x53, 0x65, 0x73, 0x61})) == "OpenSesa");
+            CHECK(immediateAscii(one({0xB8, 0x6B, 0x65, 0x79, 0x21})) == "key!");          // mov eax, "key!"
+            CHECK(!immediateAscii(one({0xB8, 0x10, 0x00, 0x00, 0x00})));                    // mov eax, 0x10
         }
         // Patchs de saut conditionnel (rel8 et rel32).
         const uint8_t jz8[] = {0x74, 0x10}, jz32[] = {0x0F, 0x84, 0x00, 0x01, 0x00, 0x00};
@@ -865,10 +1202,528 @@ int main(int argc, char** argv)
                 if (le) std::cout << "     arrêt à " << std::hex << le->address - lm->base << std::dec << " : " << le->message << "\n";
                 auto ins = le ? disassembleOne(lp, le->address) : std::nullopt;
                 CHECK(ins && ins->bytes.size() && ins->bytes[0] != 0xCC); // int3 temporaire retiré / masqué
+                // Pas à pas sur une instruction syscall (getpid de la libc : mov eax, 0x27 ; syscall) : le noyau signale
+                // la fin du pas sans le bit BS de DR6 ; le SIGTRAP ne doit pas être transmis au programme (il en mourait).
+                {
+                    std::optional<uint64_t> sys;
+                    const uint8_t pat[] = {0xB8, 0x27, 0x00, 0x00, 0x00, 0x0F, 0x05};
+                    for (const auto& r : lp.regions()) {
+                        if (!r.executable || r.size > (64u << 20) || sys) continue;
+                        std::vector<uint8_t> code(r.size);
+                        code.resize(lp.read(r.base, code.data(), code.size()));
+                        auto it = std::search(code.begin(), code.end(), std::begin(pat), std::end(pat));
+                        if (it != code.end()) sys = r.base + static_cast<uint64_t>(it - code.begin()) + 5;
+                    }
+                    CHECK(sys.has_value());
+                    auto regs = ld.registers(ld.currentThread());
+                    if (sys && regs) {
+                        CpuRegisters moved = *regs;
+                        moved.rip = *sys;
+                        moved.rax = 0x27;
+                        CHECK(ld.setRegisters(ld.currentThread(), moved, &err));
+                        lock.lock();
+                        lev.clear();
+                        lock.unlock();
+                        ld.stepInto();
+                        lock.lock();
+                        cv.wait_for(lock, std::chrono::seconds(4), [&] { return !lev.empty(); });
+                        auto se = lev.empty() ? std::nullopt : std::optional(lev.front());
+                        lock.unlock();
+                        CHECK(se && se->reason == StopReason::Step && se->address == *sys + 2);
+                        auto after = ld.registers(ld.currentThread());
+                        CHECK(after && after->rax == lpid); // getpid() exécuté
+                    }
+                }
                 ld.detach();
                 ::kill(static_cast<pid_t>(lpid), SIGKILL);
                 int st = 0;
                 CHECK(::waitpid(static_cast<pid_t>(lpid), &st, 0) == static_cast<pid_t>(lpid)); // pas de zombie
+            }
+        }
+
+        std::cout << "  -- mode furtif (ptrace(TRACEME), TracerPid)\n";
+        if (argc < 3) {
+            std::cout << "  SAUTÉ : chemin de stealthprobe absent\n";
+        } else {
+            // Lance la sonde et renvoie ce qu'elle a constaté ; 'traced' : arrêt sur SIGUSR1 puis trace pas à pas.
+            auto probe = [&](bool stealth, bool traced) -> std::string {
+                const std::string out = "/tmp/dollydbg_stealthprobe_" + std::to_string(getpid()) + ".txt";
+                ::unlink(out.c_str());
+                ::setenv("STEALTHPROBE_OUT", out.c_str(), 1);
+                if (traced) ::setenv("STEALTHPROBE_SIGNAL", "1", 1);
+                else ::unsetenv("STEALTHPROBE_SIGNAL");
+                std::mutex m; // déclarés avant la session : ses rappels s'en servent jusqu'à sa destruction
+                std::condition_variable cv;
+                std::vector<StopEvent> sev;
+                std::vector<std::string> logs;
+                Process sp;
+                DebugSession sd(sp);
+                sd.setListener([&](const StopEvent& ev) {
+                    std::lock_guard lock(m);
+                    sev.push_back(ev);
+                    cv.notify_all();
+                });
+                sd.setLogListener([&](const std::string& s) {
+                    std::lock_guard lock(m);
+                    logs.push_back(s);
+                });
+                sd.setStealth(stealth);
+                sd.setSignalPolicy(SIGUSR1, {true, false});
+                std::string serr;
+                const uint32_t spid = sd.launch(argv[2], {}, &serr);
+                CHECK(spid != 0);
+                if (!spid) return {};
+                CHECK(sp.open(spid));
+                auto waitFor = [&](StopReason r) {
+                    std::unique_lock lock(m);
+                    const bool ok = cv.wait_for(lock, std::chrono::seconds(20), [&] { return !sev.empty(); });
+                    const bool match = ok && sev.front().reason == r;
+                    if (ok) sev.erase(sev.begin());
+                    return match;
+                };
+                sd.runToEntry();
+                CHECK(waitFor(StopReason::Step));
+                sd.resume();
+                if (traced) {
+                    CHECK(waitFor(StopReason::Signal));
+                    sd.trace(1'000'000, false); // toute la suite pas à pas, appels système compris, jusqu'à la fin
+                }
+                const bool exited = waitFor(StopReason::Exited);
+                CHECK(exited);
+                if (!exited) {
+                    sd.detach();
+                    ::kill(static_cast<pid_t>(spid), SIGKILL);
+                }
+                int st = 0;
+                ::waitpid(static_cast<pid_t>(spid), &st, exited ? WNOHANG : 0);
+                std::ifstream f(out);
+                std::string line;
+                std::getline(f, line);
+                ::unlink(out.c_str());
+                std::lock_guard lock(m);
+                std::cout << "     " << (stealth ? "furtif" : "normal") << (traced ? ", tracé" : "") << " : " << line << " ("
+                          << logs.size() << " corrections)\n";
+                return line;
+            };
+            // Trace limitée au module : de main à son ret, les appels à la libc sont franchis d'un coup.
+            {
+                std::mutex m;
+                std::condition_variable cv;
+                std::vector<StopEvent> tev;
+                Process tp;
+                DebugSession td(tp);
+                td.setListener([&](const StopEvent& ev) {
+                    std::lock_guard lock(m);
+                    tev.push_back(ev);
+                    cv.notify_all();
+                });
+                auto next = [&]() -> std::optional<StopEvent> {
+                    std::unique_lock lock(m);
+                    if (!cv.wait_for(lock, std::chrono::seconds(20), [&] { return !tev.empty(); })) return std::nullopt;
+                    StopEvent ev = tev.front();
+                    tev.erase(tev.begin());
+                    return ev;
+                };
+                ::unsetenv("STEALTHPROBE_SIGNAL");
+                ::setenv("STEALTHPROBE_OUT", "/dev/null", 1);
+                std::string terr;
+                const uint32_t tpid = td.launch(argv[2], {}, &terr);
+                CHECK(tpid != 0 && tp.open(tpid));
+                td.runToEntry();
+                CHECK(next().has_value());
+                SymbolTable tsyms(tp);
+                const auto mainAt = tsyms.addressOf("main");
+                const auto mod = tp.mainModule();
+                CHECK(mainAt && mod);
+                if (mainAt && mod) {
+                    CHECK(td.addBreakpoint(*mainAt, WatchKind::Execute, 1, false, &terr) != 0);
+                    td.resume();
+                    auto hit = next();
+                    CHECK(hit && hit->reason == StopReason::Breakpoint);
+                    td.trace(1'000'000, false, mod->base, mod->end());
+                    auto done = next();
+                    CHECK(done && done->reason == StopReason::Trace && !done->message.empty()); // sortie du module par le ret de main
+                    const auto tlog = td.traceLog();
+                    bool inside = !tlog.empty();
+                    for (const TraceEntry& e : tlog) inside = inside && e.address >= mod->base && e.address < mod->end();
+                    CHECK(inside && tlog.size() > 20 && tlog.size() < 5000 && tlog.back().length == 1 && tlog.back().bytes[0] == 0xC3);
+                    std::cout << "     trace dans le module : " << tlog.size() << " instructions, aucune hors de " << mod->name << "\n";
+                    td.resume();
+                    auto end = next();
+                    CHECK(end && end->reason == StopReason::Exited);
+                    if (!end || end->reason != StopReason::Exited) {
+                        td.detach();
+                        ::kill(static_cast<pid_t>(tpid), SIGKILL);
+                    }
+                }
+                int st = 0;
+                ::waitpid(static_cast<pid_t>(tpid), &st, 0);
+            }
+            // Parent vu par le programme : core_test sans le mode furtif, l'interpréteur de commandes avec.
+            const char* shellEnv = std::getenv("SHELL");
+            const std::string shellPath = shellEnv && *shellEnv == '/' ? shellEnv : "/usr/bin/bash";
+            const std::string shellName = shellPath.substr(shellPath.rfind('/') + 1);
+            const std::string ppid = " ppid=" + std::to_string(getpid()) + " parent=" + shellName + " exe=" + shellName;
+            const std::string seen = probe(false, false); // débogueur visible : TracerPid est le fil qui trace
+            CHECK(seen.find("tracerpid=") == 0 && seen.find("tracerpid=0 ") != 0 && seen.find(" traceme=-1 traceme2=-1") != std::string::npos);
+            CHECK(seen.find(" parent=core_test exe=core_test") != std::string::npos);
+            const std::string hidden = "tracerpid=0 traceme=0 traceme2=-1 tracerpid2=" + std::to_string(getpid()) + ppid;
+            CHECK(probe(true, false) == hidden);
+            CHECK(probe(true, true) == hidden); // pas à pas sur les appels système : mêmes corrections
+
+            // Arrêt sur appel système : openat arrête à l'entrée puis à la sortie, ptrace et exit_group vont au journal.
+            {
+                CHECK(syscallNumber("openat") == 257 && syscallName(257) == "openat" && syscallNumber("0x101") == 257);
+                CHECK(syscallNumber("pas_un_appel") == -1 && syscallName(99999) == "syscall_99999");
+                // Programmes 32 bits : table i386, équivalents x86-64 d'après le nom.
+                CHECK(syscallNameI386(5) == "open" && syscallI386ToX64(5) == 2 && syscallI386ToX64(3) == 0);
+                CHECK(syscallNameI386(192) == "mmap2" && syscallI386ToX64(192) == -1);
+                CHECK(syscallI386ToX64(90) == -1 && syscallI386ToX64(295) == 257); // mmap à structure ; openat
+                CHECK(syscallNameI386(99999) == "syscall_99999" && syscallI386ToX64(99999) == -1);
+                CHECK(formatSyscall(syscallNumber("openat"), {static_cast<uint64_t>(-100), 0, 0x80000, 0, 0, 0}) ==
+                      "openat(AT_FDCWD, NULL, O_RDONLY|O_CLOEXEC, 0)");
+                CHECK(formatSyscall(syscallNumber("openat"), {3, 0, 0x241, 0644, 0, 0}) == "openat(3, NULL, O_WRONLY|O_CREAT|O_TRUNC, 0644)");
+                CHECK(formatSyscall(syscallNumber("mmap"), {0, 4096, 3, 0x22, static_cast<uint64_t>(-1), 0}) ==
+                      "mmap(NULL, 4096, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0)");
+                CHECK(formatSyscall(syscallNumber("mprotect"), {0x1000, 4096, 0, 0, 0, 0}) == "mprotect(0x1000, 4096, PROT_NONE)");
+                CHECK(formatSyscall(syscallNumber("mprotect"), {0x1000, 4096, 0x1000005, 0, 0, 0}) ==
+                      "mprotect(0x1000, 4096, PROT_READ|PROT_EXEC|0x1000000)");
+                CHECK(formatSyscall(syscallNumber("ptrace"), {0, 0, 0, 0, 0, 0}) == "ptrace(PTRACE_TRACEME, 0, NULL, NULL)");
+                CHECK(formatSyscallResult(static_cast<uint64_t>(-2)) == "-2 (ENOENT)" && formatSyscallResult(3) == "3");
+                std::mutex m;
+                std::condition_variable cv;
+                std::vector<StopEvent> cev;
+                std::vector<std::string> logs;
+                Process cp;
+                DebugSession cd(cp);
+                cd.setListener([&](const StopEvent& ev) {
+                    std::lock_guard lock(m);
+                    cev.push_back(ev);
+                    cv.notify_all();
+                });
+                cd.setLogListener([&](const std::string& l) {
+                    std::lock_guard lock(m);
+                    logs.push_back(l);
+                });
+                auto next = [&]() -> std::optional<StopEvent> {
+                    std::unique_lock lock(m);
+                    if (!cv.wait_for(lock, std::chrono::seconds(20), [&] { return !cev.empty(); })) return std::nullopt;
+                    StopEvent ev = cev.front();
+                    cev.erase(cev.begin());
+                    return ev;
+                };
+                ::unsetenv("STEALTHPROBE_SIGNAL");
+                ::setenv("STEALTHPROBE_OUT", "/dev/null", 1);
+                std::string cerr2;
+                const uint32_t cpid = cd.launch(argv[2], {}, &cerr2);
+                CHECK(cpid != 0 && cp.open(cpid));
+                cd.runToEntry();
+                CHECK(next().has_value());
+                const long openat = syscallNumber("openat");
+                cd.setSyscallCatches({{openat, true}, {syscallNumber("ptrace"), false}, {syscallNumber("exit_group"), false}});
+                CHECK(cd.syscallCatches().size() == 3);
+                cd.resume();
+                // Les premiers openat sont ceux de la libc ; celui de la sonde lit /proc/self/status.
+                std::optional<StopEvent> entry;
+                for (int i = 0; i < 200; ++i) {
+                    auto ev = next();
+                    if (!ev || ev->reason != StopReason::Syscall) break;
+                    if (!ev->syscallExit && ev->message.find("\"/proc/self/status\"") != std::string::npos) {
+                        entry = ev;
+                        break;
+                    }
+                    cd.resume();
+                }
+                CHECK(entry && entry->syscall == openat);
+                if (entry) {
+                    std::cout << "     " << entry->message << "\n";
+                    const auto regs = cd.registers(entry->threadId);
+                    char path[32] = {};
+                    CHECK(regs && cp.read(regs->rsi, path, 17) == 17 && std::string(path) == "/proc/self/status");
+                    cd.resume();
+                    auto ret = next();
+                    CHECK(ret && ret->reason == StopReason::Syscall && ret->syscallExit && ret->syscall == openat);
+                    if (ret) {
+                        const auto after = cd.registers(ret->threadId);
+                        CHECK(after && static_cast<int64_t>(after->rax) >= 3 &&
+                              ret->message.find("\"/proc/self/status\", ") != std::string::npos &&
+                              ret->message.find(") = " + std::to_string(after->rax)) != std::string::npos);
+                        std::cout << "     " << ret->message << "\n";
+                        // Pas à pas depuis la sortie de l'appel, puis plus aucun arrêt : seulement le journal.
+                        cd.stepInto();
+                        auto st = next();
+                        CHECK(st && st->reason == StopReason::Step);
+                    }
+                }
+                cd.setSyscallCatches({{syscallNumber("ptrace"), false}, {syscallNumber("exit_group"), false}});
+                cd.resume();
+                auto end = next();
+                CHECK(end && end->reason == StopReason::Exited);
+                if (!end || end->reason != StopReason::Exited) {
+                    cd.detach();
+                    ::kill(static_cast<pid_t>(cpid), SIGKILL);
+                }
+                int st = 0;
+                ::waitpid(static_cast<pid_t>(cpid), &st, 0);
+                std::lock_guard lock(m);
+                int traceme = 0, exits = 0;
+                for (const std::string& l : logs) {
+                    if (l.find("ptrace(PTRACE_TRACEME, 0, NULL, NULL) = -1 (EPERM)") != std::string::npos) ++traceme;
+                    if (l.find("exit_group(0)") != std::string::npos) ++exits;
+                }
+                CHECK(traceme == 2 && exits == 1);
+                std::cout << "     journal : " << logs.size() << " lignes, dont " << traceme << " ptrace(TRACEME) et " << exits
+                          << " exit_group\n";
+            }
+        }
+
+        std::cout << "  -- temps caché (vDSO retiré, horloges corrigées, rdtsc émulée)\n";
+        if (argc < 4) {
+            std::cout << "  SAUTÉ : chemin de timeprobe absent\n";
+        } else {
+            struct Probe {
+                long long vdso = -1, loopUs = -1, loopTsc = -1, threadTsc = -1, sleepUs = -1, waitUs = -1, untilUs = -1;
+                long long traceMs = 0; // durée réelle de la trace de la boucle
+                bool hidden = false;   // DebugSession::timeHidden()
+            };
+            // Lance la sonde ; 'traced' : la boucle chronométrée est exécutée pas à pas (de SIGUSR1 à SIGUSR2).
+            auto probe = [&](bool hide, bool traced) -> Probe {
+                Probe pr;
+                const std::string out = "/tmp/dollydbg_timeprobe_" + std::to_string(getpid()) + ".txt";
+                ::unlink(out.c_str());
+                ::setenv("TIMEPROBE_OUT", out.c_str(), 1);
+                if (traced) ::setenv("TIMEPROBE_SIGNAL", "1", 1);
+                else ::unsetenv("TIMEPROBE_SIGNAL");
+                std::mutex m;
+                std::condition_variable cv;
+                std::vector<StopEvent> sev;
+                Process sp;
+                DebugSession sd(sp);
+                sd.setListener([&](const StopEvent& ev) {
+                    std::lock_guard lock(m);
+                    sev.push_back(ev);
+                    cv.notify_all();
+                });
+                sd.setHideTime(hide);
+                sd.setSignalPolicy(SIGUSR1, {true, false});
+                sd.setSignalPolicy(SIGUSR2, {true, false});
+                std::string serr;
+                const uint32_t spid = sd.launch(argv[3], {}, &serr);
+                CHECK(spid != 0);
+                if (!spid) return pr;
+                CHECK(sp.open(spid));
+                pr.hidden = sd.timeHidden();
+                auto waitFor = [&](StopReason r, int seconds = 20) {
+                    std::unique_lock lock(m);
+                    const bool ok = cv.wait_for(lock, std::chrono::seconds(seconds), [&] { return !sev.empty(); });
+                    const bool match = ok && sev.front().reason == r;
+                    if (ok) sev.erase(sev.begin());
+                    return match;
+                };
+                sd.runToEntry();
+                CHECK(waitFor(StopReason::Step));
+                sd.resume();
+                if (traced) {
+                    CHECK(waitFor(StopReason::Signal));
+                    std::this_thread::sleep_for(std::chrono::milliseconds(300)); // un arrêt, comme devant un point d'arrêt
+                    const auto t0 = std::chrono::steady_clock::now();
+                    sd.trace(5'000'000, true); // sans entrer dans les appels (Clock::now, raise)
+                    CHECK(waitFor(StopReason::Signal, 60)); // SIGUSR2, après la boucle : la trace s'arrête
+                    pr.traceMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+                    sd.resume();
+                }
+                const bool exited = waitFor(StopReason::Exited);
+                CHECK(exited);
+                if (!exited) {
+                    sd.detach();
+                    ::kill(static_cast<pid_t>(spid), SIGKILL);
+                }
+                int st = 0;
+                ::waitpid(static_cast<pid_t>(spid), &st, exited ? WNOHANG : 0);
+                std::ifstream f(out);
+                std::string line;
+                std::getline(f, line);
+                ::unlink(out.c_str());
+                std::sscanf(line.c_str(), "vdso=%lld loop_us=%lld loop_tsc=%lld thread_tsc=%lld sleep_us=%lld wait_us=%lld until_us=%lld",
+                            &pr.vdso, &pr.loopUs, &pr.loopTsc, &pr.threadTsc, &pr.sleepUs, &pr.waitUs, &pr.untilUs);
+                std::cout << "     " << (hide ? "caché" : "normal") << (traced ? ", tracé (" + std::to_string(pr.traceMs) + " ms réelles)" : "")
+                          << " : " << line << "\n";
+                return pr;
+            };
+            // Constantes connues : FNV-1a, djb2 et la table CRC32 de la sonde, vues par l'analyse.
+            {
+                CHECK(std::string(knownImmediate(0x811C9DC5, "mov")) == "FNV-1a : base (32 bits)");
+                CHECK(knownImmediate(0xFFFFFFFF811C9DC5ull, "xor") && !knownImmediate(0x1505, "add") && !knownImmediate(42, "mov"));
+                Process kp;
+                DebugSession kd(kp);
+                std::string kerr;
+                ::setenv("TIMEPROBE_OUT", "/dev/null", 1);
+                const uint32_t kpid = kd.launch(argv[3], {}, &kerr);
+                CHECK(kpid != 0 && kp.open(kpid));
+                if (kpid && kp.isOpen()) {
+                    SymbolTable ksyms(kp);
+                    const auto kmod = kp.mainModule();
+                    const auto kan = kmod ? analyzeModule(kp, &ksyms, *kmod) : nullptr;
+                    CHECK(kan != nullptr);
+                    std::set<std::string> found;
+                    bool crcData = false;
+                    int crcTables = 0; // une seule : la page de fichier projetée deux fois ne compte pas double
+                    if (kan)
+                        for (const KnownConstant& c : kan->constants) {
+                            found.insert(c.name);
+                            if (c.name == "CRC32 : table") {
+                                ++crcTables;
+                                crcData = c.data && ksyms.addressOf("kCrcTable") == std::optional<uint64_t>(c.address);
+                            }
+                        }
+                    CHECK(found.count("FNV-1a : base (32 bits)") && found.count("FNV-1a : nombre premier (32 bits)") &&
+                          found.count("djb2 : valeur initiale 5381") && crcData && crcTables == 1);
+                    std::cout << "     constantes connues de timeprobe : " << found.size() << "\n";
+                    kd.detach();
+                    ::kill(static_cast<pid_t>(kpid), SIGKILL);
+                    int st = 0;
+                    ::waitpid(static_cast<pid_t>(kpid), &st, 0);
+                }
+            }
+            auto about50ms = [](long long us) { return us >= 45'000 && us < 150'000; };
+            const Probe plain = probe(false, false);
+            CHECK(!plain.hidden && plain.vdso == 1 && plain.loopUs >= 0 && about50ms(plain.sleepUs));
+            // Sans trace : le programme ne voit pas le coût des arrêts internes, et ses attentes durent ce qu'elles doivent.
+            const Probe free = probe(true, false);
+            CHECK(free.hidden && free.vdso == 0);
+            CHECK(free.loopUs >= 0 && free.loopUs < 5'000 && free.loopTsc > 0 && free.loopTsc < 20'000'000 && free.threadTsc < 1'000'000);
+            CHECK(about50ms(free.sleepUs) && about50ms(free.waitUs) && about50ms(free.untilUs));
+            // Boucle tracée pas à pas : visible sans le temps caché, invisible avec.
+            const Probe slow = probe(false, true);
+            CHECK(slow.traceMs > 100 && slow.loopUs > slow.traceMs * 500);
+            const Probe traced = probe(true, true);
+            CHECK(traced.hidden && traced.traceMs > 100 && traced.loopUs >= 0 && traced.loopUs < 5'000 && traced.loopTsc < 20'000'000);
+            CHECK(about50ms(traced.sleepUs) && about50ms(traced.waitUs) && about50ms(traced.untilUs));
+        }
+
+        std::cout << "  -- programme compressé (UPX) : image en mémoire, point d'entrée d'origine, dump ELF\n";
+        if (argc < 5) {
+            std::cout << "  SAUTÉ : testgame.upx absent (upx non installé)\n";
+        } else {
+            std::mutex m;
+            std::condition_variable cv;
+            std::vector<StopEvent> uev;
+            Process up;
+            DebugSession ud(up);
+            ud.setListener([&](const StopEvent& ev) {
+                std::lock_guard lock(m);
+                uev.push_back(ev);
+                cv.notify_all();
+            });
+            auto next = [&]() -> std::optional<StopEvent> {
+                std::unique_lock lock(m);
+                if (!cv.wait_for(lock, std::chrono::seconds(20), [&] { return !uev.empty(); })) return std::nullopt;
+                StopEvent ev = uev.front();
+                uev.erase(uev.begin());
+                return ev;
+            };
+            std::string uerr;
+            const uint32_t upid = ud.launch(argv[4], {}, &uerr);
+            CHECK(upid != 0);
+            if (upid) {
+                CHECK(up.open(upid));
+                ud.runToEntry();
+                auto atStub = next();
+                CHECK(atStub && atStub->reason == StopReason::Step);
+                auto before = up.mainModule();
+                CHECK(before && !before->path.empty()); // encore le fichier compressé
+                ud.runToUnpacked();
+                auto atEntry = next();
+                CHECK(atEntry && atEntry->reason == StopReason::Step && !atEntry->message.empty());
+                auto image = up.mainModule();
+                CHECK(image && image->path.empty() && image->name.find(".mem") != std::string::npos);
+                // Point d'entrée et code : ceux du fichier d'origine (argv[1], non compressé).
+                std::ifstream orig(argv[1], std::ios::binary);
+                std::vector<char> ob((std::istreambuf_iterator<char>(orig)), std::istreambuf_iterator<char>());
+                uint64_t entry = 0;
+                if (ob.size() > 64) std::memcpy(&entry, ob.data() + 24, 8);
+                CHECK(image && atEntry && entry && atEntry->address == image->base + entry);
+                CHECK(ud.breakpoints().empty()); // le point d'arrêt interne a disparu
+                // Analyse de l'image : son point d'entrée est une fonction nommée _start.
+                if (image && atEntry) {
+                    SymbolTable usyms(up);
+                    const auto uan = analyzeModule(up, &usyms, *image);
+                    const AnalyzedFunction* start = uan ? uan->functionAt(atEntry->address) : nullptr;
+                    CHECK(start && start->start == atEntry->address && start->shortName == "_start");
+                    // Sans symboles, les fonctions jamais appelées directement sont découpées aux débuts probables :
+                    // register_tm_clones (atteinte par le « jmp » de frame_dummy) et frame_dummy (.init_array).
+                    // Leurs adresses viennent des symboles du fichier d'origine (nm), relatives à _start.
+                    std::map<std::string, uint64_t> nm;
+                    if (FILE* p = ::popen((std::string("nm '") + argv[1] + "' 2>/dev/null").c_str(), "r")) {
+                        char line[512], name[256], type;
+                        unsigned long long value;
+                        while (std::fgets(line, sizeof line, p))
+                            if (std::sscanf(line, "%llx %c %255s", &value, &type, name) == 3) nm[name] = value;
+                        ::pclose(p);
+                    }
+                    if (uan && nm.count("_start") && nm.count("register_tm_clones") && nm.count("frame_dummy")) {
+                        for (const char* name : {"register_tm_clones", "frame_dummy"}) {
+                            const uint64_t at = atEntry->address + (nm[name] - nm["_start"]);
+                            const AnalyzedFunction* f = uan->functionAt(at);
+                            CHECK(f && f->start == at && f->size < 0x80);
+                        }
+                        // main reste entière : aucun de ses blocs n'est pris pour une fonction.
+                        const AnalyzedFunction* m = uan->functionAt(atEntry->address + (nm["main"] - nm["_start"]));
+                        CHECK(m && m->start == atEntry->address + (nm["main"] - nm["_start"]) && m->size >= 400);
+                    }
+                }
+                // Trace depuis _start : octets de chaque instruction et accès mémoire (pop rsi lit argc, push rax écrit rax).
+                ud.trace(12, false);
+                auto traced = next();
+                CHECK(traced && traced->reason == StopReason::Trace);
+                bool popOk = false, pushOk = false;
+                const auto tlog = ud.traceLog();
+                for (const TraceEntry& e : tlog) {
+                    if (e.length == 1 && e.bytes[0] == 0x5E) popOk = e.memSize == 8 && !e.memWrite && e.memBefore == 1 && e.memAddress == e.regs.rsp;
+                    if (e.length == 1 && e.bytes[0] == 0x50)
+                        pushOk = e.memSize == 8 && e.memWrite && e.memDone && e.memAfter == e.regs.rax && e.memAddress == e.regs.rsp - 8;
+                }
+                CHECK(tlog.size() == 12 && popOk && pushOk);
+                const std::string dump = "/tmp/dollydbg_dump_" + std::to_string(getpid()) + ".elf";
+                std::string derr;
+                const uint64_t n = image ? dumpElfImage(up, *image, dump, &derr) : 0;
+                CHECK(n > 0);
+                std::ifstream df(dump, std::ios::binary);
+                std::vector<char> db((std::istreambuf_iterator<char>(df)), std::istreambuf_iterator<char>());
+                // Segment exécutable identique à l'original.
+                bool sameCode = false;
+                uint64_t phoff = 0;
+                uint16_t phnum = 0;
+                if (ob.size() > 64) std::memcpy(&phoff, ob.data() + 32, 8), std::memcpy(&phnum, ob.data() + 56, 2);
+                for (uint16_t i = 0; i < phnum && phoff + (i + 1) * 56ull <= ob.size(); ++i) {
+                    uint32_t type = 0, flags = 0;
+                    uint64_t off = 0, filesz = 0;
+                    const char* p = ob.data() + phoff + i * 56ull;
+                    std::memcpy(&type, p, 4), std::memcpy(&flags, p + 4, 4), std::memcpy(&off, p + 8, 8), std::memcpy(&filesz, p + 32, 8);
+                    if (type == 1 && (flags & 1) && off + filesz <= ob.size() && off + filesz <= db.size())
+                        sameCode = filesz > 0 && std::memcmp(ob.data() + off, db.data() + off, filesz) == 0;
+                }
+                CHECK(sameCode);
+                std::cout << "     " << (image ? image->name : "?") << " : dump de " << n << " octets, code identique à l'original\n";
+                ud.detach();
+                ::kill(static_cast<pid_t>(upid), SIGKILL);
+                int st = 0;
+                ::waitpid(static_cast<pid_t>(upid), &st, 0);
+                // Le dump se relance comme le programme d'origine.
+                ::chmod(dump.c_str(), 0700);
+                const pid_t c = ::fork();
+                if (c == 0) {
+                    ::close(1);
+                    ::execl(dump.c_str(), dump.c_str(), "--fast", nullptr);
+                    ::_exit(127);
+                }
+                sleepMs(700);
+                CHECK(c > 0 && ::waitpid(c, &st, WNOHANG) == 0); // toujours en vie
+                if (c > 0) {
+                    ::kill(c, SIGKILL);
+                    ::waitpid(c, &st, 0);
+                }
+                ::unlink(dump.c_str());
             }
         }
     } else {

@@ -1,4 +1,6 @@
+#include "accessibility.h"
 #include "i18n.hpp"
+#include "luaengine.h"
 #include "mainwindow.h"
 #include "pluginloader.h"
 #include "theme.h"
@@ -6,19 +8,24 @@
 #include <QApplication>
 #include <QCommandLineParser>
 #include <QDir>
+#include <QFile>
 #include <QIcon>
 #include <QFileInfo>
+#include <QHash>
 #include <QLibraryInfo>
 #include <QLocale>
 #include <QSettings>
 #include <QStandardPaths>
+#include <QTemporaryDir>
 #include <QTimer>
 #include <QTranslator>
 
 #include <cstdlib>
+#include <cstring>
+#include <memory>
 
 #ifdef DOLLYDBG_UI_TESTS
-int runUiAppearanceTest(QApplication& app);
+int runUiAppearanceTest(QApplication& app, const QString& elfPath);
 #endif
 
 namespace {
@@ -32,6 +39,44 @@ public:
     {
         const char* en = sourceText ? cm::englishFor(sourceText) : nullptr;
         return en ? QString::fromUtf8(en) : QString();
+    }
+    bool isEmpty() const override { return false; }
+};
+
+// Libellés anglais des panneaux ancrables (Qt Advanced Docking System) quand l'interface est en français :
+// infobulles et menus des onglets, lus aussi par les lecteurs d'écran.
+class AdsFrench : public QTranslator {
+public:
+    using QTranslator::QTranslator;
+    QString translate(const char* context, const char* sourceText, const char*, int) const override
+    {
+        // Contextes d'ADS (ads::CDockAreaTitleBar…) et QObject (QObject::tr d'ADS : textes anglais, sans
+        // collision avec ceux du programme, écrits en français).
+        if (!context || !sourceText || (std::strncmp(context, "ads::", 5) != 0 && std::strcmp(context, "QObject") != 0)) return {};
+        static const QHash<QByteArray, QString> fr{
+            {"Bottom", QStringLiteral("Bas")},
+            {"Close", QStringLiteral("Fermer")},
+            {"Close Active Tab", QStringLiteral("Fermer l'onglet actif")},
+            {"Close Group", QStringLiteral("Fermer le groupe")},
+            {"Close Other Groups", QStringLiteral("Fermer les autres groupes")},
+            {"Close Others", QStringLiteral("Fermer les autres")},
+            {"Close Tab", QStringLiteral("Fermer l'onglet")},
+            {"Detach", QStringLiteral("Détacher")},
+            {"Detach Group", QStringLiteral("Détacher le groupe")},
+            {"Left", QStringLiteral("Gauche")},
+            {"List All Tabs", QStringLiteral("Liste des onglets")},
+            {"Minimize", QStringLiteral("Réduire")},
+            {"Pin", QStringLiteral("Épingler")},
+            {"Pin Active Tab (Press Ctrl to Pin Group)", QStringLiteral("Épingler l'onglet actif (Ctrl : tout le groupe)")},
+            {"Pin Group", QStringLiteral("Épingler le groupe")},
+            {"Pin Group To...", QStringLiteral("Épingler le groupe sur…")},
+            {"Pin To...", QStringLiteral("Épingler sur…")},
+            {"Right", QStringLiteral("Droite")},
+            {"Show View", QStringLiteral("Afficher le panneau")},
+            {"Top", QStringLiteral("Haut")},
+            {"Unpin (Dock)", QStringLiteral("Détacher de la bordure (ancrer)")},
+        };
+        return fr.value(QByteArray(sourceText));
     }
     bool isEmpty() const override { return false; }
 };
@@ -68,17 +113,36 @@ void migrateOldName()
 
 int main(int argc, char** argv)
 {
+    // Sans interface : la fenêtre est construite hors écran, les scripts pilotent tout et finissent par quit().
+    bool headless = false;
+    for (int i = 1; i < argc; ++i) headless = headless || std::strcmp(argv[i], "--headless") == 0;
+    if (headless) qputenv("QT_QPA_PLATFORM", "offscreen");
+    // Sans interface, les réglages de l'utilisateur sont lus (serveur et modèle de l'assistant…) mais ce que le
+    // script change (journal, disposition, sessions avec leurs points d'arrêt) part dans un dossier temporaire.
+    static std::unique_ptr<QTemporaryDir> scratch; // statique : supprimé aussi par std::exit (quit() du script)
+    if (headless) {
+        const QByteArray xdg = qgetenv("XDG_CONFIG_HOME");
+        const QString config = xdg.isEmpty() ? QDir::homePath() + QStringLiteral("/.config") : QString::fromLocal8Bit(xdg);
+        scratch = std::make_unique<QTemporaryDir>(QDir::tempPath() + QStringLiteral("/dollydbg-headless-XXXXXX"));
+        if (scratch->isValid()) {
+            QDir().mkpath(scratch->filePath(QStringLiteral("config/DollyDbg")));
+            QFile::copy(config + QStringLiteral("/DollyDbg/DollyDbg.conf"), scratch->filePath(QStringLiteral("config/DollyDbg/DollyDbg.conf")));
+            qputenv("XDG_CONFIG_HOME", scratch->filePath(QStringLiteral("config")).toLocal8Bit());
+        }
+    }
     QApplication app(argc, argv);
+    if (scratch && scratch->isValid()) app.setProperty("dollydbg.sessionsDir", scratch->filePath(QStringLiteral("sessions")));
     QApplication::setApplicationName(QStringLiteral("DollyDbg"));
     QApplication::setOrganizationName(QStringLiteral("DollyDbg"));
     QApplication::setApplicationVersion(QStringLiteral(DOLLYDBG_VERSION));
-    migrateOldName();
+    if (!headless) migrateOldName();
     QApplication::setWindowIcon(QIcon(QStringLiteral(":/icons/dollydbg.svg")));
     QGuiApplication::setDesktopFileName(QStringLiteral("io.github.antidote1911.dollydbg")); // icône sous Wayland
 
     const cm::Lang lang = pickLanguage(argc, argv);
     cm::setLanguage(lang);
     TableTranslator english;
+    AdsFrench adsFrench;
     QTranslator qtFrench;
     if (lang == cm::Lang::English) {
         QLocale::setDefault(QLocale(QLocale::English));
@@ -87,6 +151,7 @@ int main(int argc, char** argv)
         // Boutons et dialogues standard de Qt (Annuler, sélecteur de fichiers…) en français aussi.
         QLocale::setDefault(QLocale(QLocale::French, QLocale::France));
         if (qtFrench.load(QStringLiteral("qtbase_fr"), QLibraryInfo::path(QLibraryInfo::TranslationsPath))) app.installTranslator(&qtFrench);
+        app.installTranslator(&adsFrench);
     }
 
     QCommandLineParser cli;
@@ -106,19 +171,28 @@ int main(int argc, char** argv)
     cli.addOption(langOpt);
     QCommandLineOption hexOpt(QStringLiteral("hex"), QString::fromUtf8(cm::T("Ouvre <fichier> dans l'éditeur hexa (option répétable).")), QStringLiteral("fichier"));
     cli.addOption(hexOpt);
+    QCommandLineOption elfOpt(QStringLiteral("elf"), QString::fromUtf8(cm::T("Explore un ELF hors ligne.")), QStringLiteral("fichier"));
+    cli.addOption(elfOpt);
     cli.addPositionalArgument(QStringLiteral("fichiers"), QString::fromUtf8(cm::T("Fichiers à ouvrir dans l'éditeur hexa.")));
     QCommandLineOption noPlugins(QStringLiteral("no-plugins"), QString::fromUtf8(cm::T("Ne charge aucun greffon.")));
     cli.addOption(noPlugins);
     QCommandLineOption selfTest(QStringLiteral("self-test"), QString::fromUtf8(cm::T("Construit l'interface et quitte après le test.")));
     cli.addOption(selfTest);
+    QCommandLineOption headlessOpt(QStringLiteral("headless"),
+                                   QString::fromUtf8(cm::T("Sans fenêtre : exécute les scripts (--script), écrit print() et le journal sur la sortie "
+                                                           "standard ; le script termine par quit().")));
+    cli.addOption(headlessOpt);
     cli.process(app);
 
     plugins::setEnabled(!cli.isSet(noPlugins));
+    accessibility::install(app);
 #ifdef DOLLYDBG_UI_TESTS
-    if (cli.isSet(selfTest)) return runUiAppearanceTest(app);
+    if (cli.isSet(selfTest)) return runUiAppearanceTest(app, cli.value(elfOpt));
 #endif
     theme::apply(app);
+    LuaEngine::setConsoleEcho(headless);
     MainWindow w;
+    w.setHeadless(headless);
     w.show();
     if (cli.isSet(selfTest)) {
         // Smoke test : les conteneurs ADS flottants peuvent être détruits deux fois par certaines
@@ -134,6 +208,7 @@ int main(int argc, char** argv)
         w.runStartupScripts(cli.values(scriptOpt));
         // Fichiers à éditer : la page Hexa s'ouvre sur le dernier.
         for (const QString& f : cli.values(hexOpt) + cli.positionalArguments()) w.openHexFile(f);
+        for (const QString& f : cli.values(elfOpt)) w.openHexFile(f, true);
     });
     return app.exec();
 }

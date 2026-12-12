@@ -1,3 +1,5 @@
+#include "analysis.hpp"
+#include "i18n.hpp"
 #include "mainwindow.h"
 
 #include "cheattable.h"
@@ -12,6 +14,7 @@
 #include "process.hpp"
 #include "processdialog.h"
 #include "signalsdialog.h"
+#include "syscallsdialog.h"
 #include "symbols.hpp"
 #include "pdb.hpp"
 #include "pluginloader.h"
@@ -21,6 +24,7 @@
 #include "hexeditor.h"
 #include "hextools.h"
 
+#include <cstdio>
 #include <DockAreaWidget.h>
 #include <DockManager.h>
 #include <DockSplitter.h>
@@ -38,6 +42,7 @@
 #include <QDesktopServices>
 #include <QDir>
 #include <QFileDialog>
+#include <QFormLayout>
 #include <QFileInfo>
 #include <QFile>
 #include <QHBoxLayout>
@@ -48,6 +53,8 @@
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QPointer>
+#include <QProcess>
+#include <QPushButton>
 #include <QSet>
 #include <QSettings>
 #include <QSplitter>
@@ -147,6 +154,11 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), ws_(new Workspace
     connect(ws_, &Workspace::debugStateChanged, this, &MainWindow::updateActions);
     connect(ws_, &Workspace::codeRequested, this, [this] { showDock("cpu"); });
     connect(ws_, &Workspace::dataRequested, this, [this] { showDock("hex"); });
+    // Le modèle va sur la page Hexa : le panneau Modèles, puis la mémoire devant les fichiers.
+    connect(ws_, &Workspace::templateRequested, this, [this] {
+        showDock("templates");
+        showDock("hex");
+    });
     connect(ws_, &Workspace::resultsReady, this, [this] { showDock("results"); });
     connect(ws_, &Workspace::historyRequested, this, [this] { showDock("history"); });
     connect(ws_, &Workspace::graphRequested, this, [this] { showDock("graph"); });
@@ -161,7 +173,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), ws_(new Workspace
             dlg->show();
         }
         if (e.reason == StopReason::Breakpoint || e.reason == StopReason::Step || e.reason == StopReason::Pause ||
-            e.reason == StopReason::Signal) {
+            e.reason == StopReason::Signal || e.reason == StopReason::Syscall) {
             // Graphe affiché : il reste devant (il suit l'instruction courante), sinon le CPU est montré.
             ads::CDockWidget* graph = dock("graph");
             if (!(graph && !graph->isClosed() && graph->isCurrentTab() && graph->widget()->isVisible())) showDock("cpu");
@@ -185,8 +197,12 @@ MainWindow::~MainWindow()
 {
     qApp->removeEventFilter(this);
     // Les panneaux sont détruits après la fenêtre et l'annoncent : plus rien de la fenêtre ne doit être appelé.
-    if (const auto* manager = findChild<ads::CDockManager*>())
+    if (auto* manager = findChild<ads::CDockManager*>()) {
         for (ads::CDockWidget* d : manager->dockWidgetsMap()) disconnect(d, nullptr, this, nullptr);
+        // Les panneaux tiennent une référence sur l'espace de travail (LuaEngine s'y désinscrit
+        // à sa destruction) : ils doivent disparaître avant lui, qui est un enfant créé plus tôt.
+        delete manager;
+    }
 }
 
 void MainWindow::createDocks()
@@ -214,9 +230,16 @@ void MainWindow::createActions()
     auto* fileMenu = menuBar()->addMenu(tr("&Fichier"));
     openAct_ = fileMenu->addAction(theme::icon("process"), tr("Ouvrir un processus…"), QKeySequence(tr("Ctrl+O")), this, &MainWindow::chooseProcess);
     launchAct_ = fileMenu->addAction(theme::icon("launch"), tr("Lancer un programme…"), QKeySequence(tr("Ctrl+L")), this, &MainWindow::launchProgram);
+    fileMenu->addAction(tr("Lancer avec des arguments…"), QKeySequence(tr("Ctrl+Shift+L")), this, &MainWindow::launchWithArguments);
     launchAct_->setToolTip(tr("Démarre un programme sous le débogueur, arrêté à son point d'entrée."));
     closeAct_ = fileMenu->addAction(theme::icon("close"), tr("Fermer le processus"), this, [this] { ws_->closeProcess(); });
     fileMenu->addSeparator();
+    fileMenu->addAction(theme::icon("file"), tr("Explorer un ELF hors ligne…"), this, [this] {
+        const auto path = QFileDialog::getOpenFileName(this, tr("Explorer un ELF hors ligne"), QSettings().value("hex/lastDir").toString());
+        if (path.isEmpty()) return;
+        QSettings().setValue("hex/lastDir", QFileInfo(path).absolutePath());
+        openHexFile(path, true);
+    });
     fileMenu->addAction(theme::icon("file"), tr("Ouvrir dans l'éditeur hexa…"), QKeySequence(tr("Ctrl+Shift+H")), this, [this] {
         const QStringList paths = QFileDialog::getOpenFileNames(this, tr("Ouvrir dans l'éditeur hexa"), QSettings().value("hex/lastDir").toString());
         for (const QString& p : paths) openHexFile(p);
@@ -270,6 +293,14 @@ void MainWindow::createActions()
                  [this] { ws_->toggleBreakpoint(ws_->codeCursor()); });
     traceAct_ = add(breakpointMenu, "trace", tr("Tracer…"), QKeySequence(), tr("Exécute N instructions pas à pas en enregistrant les registres de chacune."),
                     &MainWindow::startTrace);
+#ifndef _WIN32
+    unpackedAct_ = steppingMenu->addAction(tr("Exécuter jusqu'au programme décompressé"));
+    unpackedAct_->setStatusTip(tr("Programme compressé (UPX…) : continue et s'arrête au point d'entrée du programme d'origine, une fois décompressé en mémoire."));
+    unpackedAct_->setToolTip(unpackedAct_->statusTip());
+    connect(unpackedAct_, &QAction::triggered, this, [this] {
+        if (ws_->stopped()) ws_->debugger()->runToUnpacked();
+    });
+#endif
     dbgMenu->addSeparator();
 #ifdef _WIN32
     const QString sigTitle = tr("Exceptions…");
@@ -280,12 +311,58 @@ void MainWindow::createActions()
         SignalsDialog dlg(this);
         if (dlg.exec() == QDialog::Accepted) ws_->applySignalPolicies();
     });
+#ifndef _WIN32
+    auto* stealth = dbgMenu->addAction(tr("Cacher le débogueur"));
+    stealth->setCheckable(true);
+    stealth->setChecked(ws_->stealth());
+    stealth->setStatusTip(tr("Mode furtif : ptrace(PTRACE_TRACEME) réussit et TracerPid vaut 0 pour le programme débogué."));
+    stealth->setToolTip(stealth->statusTip());
+    connect(stealth, &QAction::toggled, this, [this](bool on) { ws_->setStealth(on); });
+    auto* hideTime = dbgMenu->addAction(tr("Cacher le temps passé à l'arrêt"));
+    hideTime->setCheckable(true);
+    hideTime->setChecked(ws_->hideTime());
+    hideTime->setStatusTip(tr("Au prochain lancement d'un programme : le temps passé à l'arrêt, en pas à pas et en trace est retranché "
+                              "de ses horloges (clock_gettime, rdtsc). Ses appels à l'horloge sont plus lents."));
+    hideTime->setToolTip(hideTime->statusTip());
+    connect(hideTime, &QAction::toggled, this, [this](bool on) { ws_->setHideTime(on); });
+    auto* hwBp = dbgMenu->addAction(tr("Points d'arrêt matériels par défaut"));
+    hwBp->setCheckable(true);
+    hwBp->setChecked(ws_->hardwareBreakpointsByDefault());
+    hwBp->setStatusTip(tr("F5 et le clic dans la marge posent un point d'arrêt matériel (registres de débogage) au lieu d'un int3 : "
+                          "le code n'est pas modifié, un programme qui vérifie son code ne le voit pas. Quatre au plus, int3 ensuite."));
+    hwBp->setToolTip(hwBp->statusTip());
+    connect(hwBp, &QAction::toggled, this, [this](bool on) { ws_->setHardwareBreakpointsByDefault(on); });
+    auto* sysAct = dbgMenu->addAction(tr("Appels système…"));
+    sysAct->setStatusTip(tr("Arrêter le programme ou écrire au journal quand il fait certains appels système (open, ptrace, mprotect…)."));
+    sysAct->setToolTip(sysAct->statusTip());
+    connect(sysAct, &QAction::triggered, this, [this] {
+        SyscallsDialog dlg(ws_->syscallCatches(), this);
+        if (dlg.exec() == QDialog::Accepted) ws_->setSyscallCatches(dlg.catches());
+    });
+#endif
 
     auto* anMenu = menuBar()->addMenu(tr("A&nalyse"));
     anMenu->addAction(theme::icon("analyze"), tr("Analyser le module du CPU"), QKeySequence(tr("Ctrl+Shift+A")), this, [this] {
         if (!requireProcess()) return;
         ws_->analyze(ws_->codeCursor() ? ws_->codeCursor() : ws_->defaultCodeAddress());
     });
+#ifndef _WIN32
+    anMenu->addAction(theme::icon("save"), tr("Enregistrer le module du CPU en ELF…"), this, [this] {
+        if (!requireProcess()) return;
+        const uint64_t at = ws_->codeCursor() ? ws_->codeCursor() : ws_->defaultCodeAddress();
+        const auto mod = ws_->process().moduleAt(at);
+        if (!mod) return;
+        const QString name = QString::fromStdString(mod->name);
+        const QString path = QFileDialog::getSaveFileName(this, tr("Enregistrer le module en ELF"),
+                                                          QSettings().value("lastDumpDir").toString() + "/" + name + ".elf");
+        if (path.isEmpty()) return;
+        QSettings().setValue("lastDumpDir", QFileInfo(path).absolutePath());
+        std::string err;
+        const uint64_t n = cm::dumpElfImage(ws_->process(), *mod, path.toStdString(), &err);
+        ws_->log(n ? tr("Module %1 enregistré en ELF : %2 (%3 octets)").arg(name, QDir::toNativeSeparators(path)).arg(n)
+                   : tr("Enregistrement de %1 impossible : %2").arg(name, QString::fromStdString(err)));
+    });
+#endif
     anMenu->addAction(theme::icon("refresh"), tr("Réanalyser (code modifié, module rechargé)"), this, [this] {
         if (!requireProcess()) return;
         ws_->analyze(ws_->codeCursor() ? ws_->codeCursor() : ws_->defaultCodeAddress(), true);
@@ -298,6 +375,39 @@ void MainWindow::createActions()
     });
     anMenu->addAction(theme::icon("string"), tr("Chaînes"), this, [this] { showDock("strings"); });
     anMenu->addAction(theme::icon("results"), tr("Résultats"), this, [this] { showDock("results"); });
+    auto* constants = anMenu->addAction(theme::icon("search"), tr("Constantes connues"), this, [this] {
+        if (!requireProcess()) return;
+        const auto an = ws_->analysis(ws_->codeCursor() ? ws_->codeCursor() : ws_->defaultCodeAddress());
+        if (!an) {
+            statusBar()->showMessage(tr("Module non analysé : Analyse › Analyser le module du CPU."), 6000);
+            return;
+        }
+        QList<Workspace::ResultRow> rows;
+        for (const KnownConstant& c : an->constants)
+            rows.push_back({c.address, (c.data ? tr("table") + QStringLiteral(" — ") : QString()) + QString::fromUtf8(T(c.name.c_str()))});
+        ws_->showResults(tr("Constantes connues de %1").arg(QString::fromStdString(an->module.name)), rows);
+    });
+    constants->setStatusTip(tr("Constantes d'algorithmes reconnus dans le module : FNV-1a, djb2, CRC32, TEA, MD5, SHA, AES, générateurs aléatoires…"));
+    constants->setToolTip(constants->statusTip());
+    auto* tables = anMenu->addAction(theme::icon("search"), tr("Tables de données"), this, [this] {
+        if (!requireProcess()) return;
+        const auto an = ws_->analysis(ws_->codeCursor() ? ws_->codeCursor() : ws_->defaultCodeAddress());
+        if (!an) {
+            statusBar()->showMessage(tr("Module non analysé : Analyse › Analyser le module du CPU."), 6000);
+            return;
+        }
+        QList<Workspace::ResultRow> rows;
+        for (const DataTable& t : an->dataTables) {
+            const AnalyzedFunction* f = t.users.empty() ? nullptr : an->functionAt(t.users.front());
+            rows.push_back({t.address, tr("%1 × %2 o, indexée par %n instruction(s)%3", nullptr, static_cast<int>(t.users.size()))
+                                           .arg(t.count)
+                                           .arg(t.elementSize)
+                                           .arg(f ? tr(" (%1)").arg(QString::fromStdString(f->displayName())) : QString())});
+        }
+        ws_->showResults(tr("Tables de données de %1").arg(QString::fromStdString(an->module.name)), rows);
+    });
+    tables->setStatusTip(tr("Tableaux indexés par le code : bytecode d'une machine virtuelle, tables de clés ou de substitution…"));
+    tables->setToolTip(tables->statusTip());
     anMenu->addSeparator();
     auto* gotoSymbol = anMenu->addAction(theme::icon("search"), tr("Aller au symbole ou à l'adresse…"), this, [this] {
         if (!requireProcess()) return;
@@ -711,6 +821,7 @@ QWidget* MainWindow::createPageBar()
     for (const auto& [page, icon, label, key] : pages) {
         auto* btn = new QToolButton;
         btn->setCheckable(true);
+        btn->setFocusPolicy(Qt::NoFocus); // sinon le cadre de focus reste sur la première page : un clic ne le déplace pas
         btn->setIcon(theme::icon(icon));
         btn->setIconSize(QSize(22, 22));
         btn->setText(label);
@@ -757,12 +868,12 @@ void MainWindow::applyDefaultLayout(Page page)
         ads::CDockAreaWidget* cpu = dm_->addDockWidget(ads::LeftDockWidgetArea, dock("cpu"));
         ads::CDockAreaWidget* regs = dm_->addDockWidget(ads::RightDockWidgetArea, dock("registers"));
         ads::CDockAreaWidget* stack = dm_->addDockWidget(ads::BottomDockWidgetArea, dock("stack"), regs);
-        tabs(stack, {"callstack", "notes"});
+        tabs(stack, {"callstack", "locals", "notes"});
         ads::CDockAreaWidget* hex = dm_->addDockWidget(ads::BottomDockWidgetArea, dock("hex"), cpu);
         ads::CDockAreaWidget* bps = dm_->addDockWidget(ads::RightDockWidgetArea, dock("breakpoints"), hex);
-        tabs(bps, {"threads", "log", "console"});
+        tabs(bps, {"threads", "log", "console", "assistant"});
         tabs(hex, {"memorymap", "modules", "patches"});
-        visible = {"cpu", "registers", "stack", "callstack", "hex", "breakpoints", "threads", "notes", "patches", "log", "console"};
+        visible = {"cpu", "registers", "stack", "callstack", "locals", "hex", "breakpoints", "threads", "notes", "patches", "log", "console", "assistant"};
         break;
     }
     case PageMemory: {
@@ -810,8 +921,8 @@ void MainWindow::applyDefaultLayout(Page page)
         ads::CDockAreaWidget* cpu = dm_->addDockWidget(ads::RightDockWidgetArea, dock("cpu"), fns);
         tabs(cpu, {"graph"});
         ads::CDockAreaWidget* res = dm_->addDockWidget(ads::BottomDockWidgetArea, dock("results"), cpu);
-        tabs(res, {"hex", "log", "console", "notes"});
-        visible = {"functions", "strings", "cpu", "graph", "results", "hex", "log", "console", "notes"};
+        tabs(res, {"hex", "log", "console", "assistant", "notes"});
+        visible = {"functions", "strings", "cpu", "graph", "results", "hex", "log", "console", "assistant", "notes"};
         break;
     }
     default: break;
@@ -922,6 +1033,7 @@ void MainWindow::updateActions()
     attachAct_->setIcon(theme::icon(attached ? "detach" : "bug"));
     pauseAct_->setEnabled(attached && !stopped);
     for (QAction* a : {runAct_, stepIntoAct_, stepOverAct_, stepOutAct_, runToAct_, traceAct_}) a->setEnabled(stopped);
+    if (unpackedAct_) unpackedAct_->setEnabled(stopped);
     passSigAct_->setEnabled(stopped && ws_->debugger()->signalPending());
     bpAct_->setEnabled(open);
 
@@ -934,6 +1046,7 @@ void MainWindow::updateActions()
         if (auto e = ws_->debugger()->lastStop())
             why = e->reason == StopReason::Breakpoint ? tr("point d'arrêt") : e->reason == StopReason::Step ? tr("pas")
                 : e->reason == StopReason::Trace      ? tr("trace terminée")
+                : e->reason == StopReason::Syscall    ? (e->syscallExit ? tr("retour d'appel système") : tr("appel système"))
                 : e->reason == StopReason::Signal
                     ? QStringLiteral("<span style='color:%1'>%2</span>")
                           .arg(theme::Bad.name(), QString::fromStdString(DebugSession::signalName(e->signal)).section(QStringLiteral(" — "), 0, 0))
@@ -969,7 +1082,24 @@ void MainWindow::attachTo(uint32_t pid)
 void MainWindow::run(const QString& path)
 {
     QString err;
-    if (!ws_->launch(path, &err)) QMessageBox::warning(this, tr("Lancer un programme"), err);
+    if (ws_->launch(path, &err)) return;
+    if (headless_) { // pas de dialogue : personne ne le fermerait
+        std::fprintf(stderr, "%s\n", err.toUtf8().constData());
+        QCoreApplication::exit(1);
+        return;
+    }
+    QMessageBox::warning(this, tr("Lancer un programme"), err);
+}
+
+void MainWindow::setHeadless(bool on)
+{
+    headless_ = on;
+    if (!on) return;
+    // Le journal va sur la sortie standard.
+    connect(ws_, &Workspace::logMessage, this, [](const QString& line) {
+        std::fprintf(stdout, "%s\n", line.toUtf8().constData());
+        std::fflush(stdout);
+    });
 }
 
 void MainWindow::launchProgram()
@@ -980,6 +1110,56 @@ void MainWindow::launchProgram()
     QSettings().setValue("lastLaunchDir", QFileInfo(path).absolutePath());
     QString err;
     if (!ws_->launch(path, &err)) QMessageBox::warning(this, tr("Lancer un programme"), err);
+}
+
+void MainWindow::launchWithArguments()
+{
+    QSettings s;
+    QDialog dlg(this);
+    dlg.setWindowTitle(tr("Lancer avec des arguments"));
+    auto* form = new QFormLayout(&dlg);
+    auto field = [&](const QString& value, bool browse, const QString& title) {
+        auto* row = new QWidget;
+        auto* h = new QHBoxLayout(row);
+        h->setContentsMargins(0, 0, 0, 0);
+        auto* edit = new QLineEdit(value);
+        edit->setMinimumWidth(420);
+        h->addWidget(edit, 1);
+        if (browse) {
+            auto* b = new QPushButton(tr("Parcourir…"));
+            h->addWidget(b);
+            connect(b, &QPushButton::clicked, &dlg, [&dlg, edit, title] {
+                const QString f = QFileDialog::getOpenFileName(&dlg, title, QFileInfo(edit->text()).absolutePath());
+                if (!f.isEmpty()) edit->setText(f);
+            });
+        }
+        return std::pair{row, edit};
+    };
+    auto [progRow, prog] = field(s.value("launch/program").toString(), true, tr("Programme à lancer"));
+    auto [argsRow, args] = field(s.value("launch/arguments").toString(), false, {});
+    auto [inRow, input] = field(s.value("launch/stdin").toString(), true, tr("Fichier lu comme entrée standard"));
+    args->setPlaceholderText(tr("ex. : --niveau 3 \"nom avec espaces\""));
+    input->setPlaceholderText(tr("facultatif : fichier lu par le programme sur son entrée standard"));
+    form->addRow(tr("Programme :"), progRow);
+    form->addRow(tr("Arguments :"), argsRow);
+    form->addRow(tr("Entrée standard :"), inRow);
+    prog->setAccessibleName(tr("Programme"));
+    args->setAccessibleName(tr("Arguments"));
+    input->setAccessibleName(tr("Entrée standard"));
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+    buttons->button(QDialogButtonBox::Ok)->setText(tr("Lancer"));
+    form->addRow(buttons);
+    connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    if (dlg.exec() != QDialog::Accepted || prog->text().trimmed().isEmpty()) return;
+    s.setValue("launch/program", prog->text().trimmed());
+    s.setValue("launch/arguments", args->text());
+    s.setValue("launch/stdin", input->text().trimmed());
+    cm::LaunchOptions options;
+    for (const QString& a : QProcess::splitCommand(args->text())) options.args.push_back(a.toStdString());
+    options.stdinPath = input->text().trimmed().toStdString();
+    QString err;
+    if (!ws_->launch(prog->text().trimmed(), &err, options)) QMessageBox::warning(this, tr("Lancer un programme"), err);
 }
 
 void MainWindow::toggleAttach()
@@ -996,12 +1176,16 @@ void MainWindow::startTrace()
 {
     if (!ws_->stopped()) return;
     bool ok = false;
-    const int count = QInputDialog::getInt(this, tr("Tracer"), tr("Nombre d'instructions à enregistrer :"), 1000, 1, 100000, 100, &ok);
+    const int count = QInputDialog::getInt(this, tr("Tracer"), tr("Nombre d'instructions à enregistrer :"), 1000, 1, 2000000, 100, &ok);
     if (!ok) return;
-    const QStringList modes = {tr("Passer par-dessus les appels (call)"), tr("Entrer dans les appels")};
-    const QString mode = QInputDialog::getItem(this, tr("Tracer"), tr("Appels :"), modes, 0, false, &ok);
+    const QStringList modes = {tr("Passer par-dessus les appels (call)"), tr("Entrer dans les appels du module, franchir les bibliothèques"),
+                               tr("Entrer dans tous les appels")};
+    const QString mode = QInputDialog::getItem(this, tr("Tracer"), tr("Appels :"), modes, QSettings().value("trace/mode", 0).toInt(), false, &ok);
     if (!ok) return;
-    ws_->debugger()->trace(count, mode == modes.front());
+    QSettings().setValue("trace/mode", modes.indexOf(mode));
+    // Module de l'instruction courante : la trace n'en sort pas dans le deuxième mode.
+    const auto mod = mode == modes.at(1) ? ws_->process().moduleAt(ws_->defaultCodeAddress()) : std::nullopt;
+    ws_->debugger()->trace(count, mode == modes.front(), mod ? mod->base : 0, mod ? mod->end() : 0);
     updateActions();
 }
 
@@ -1024,10 +1208,13 @@ void MainWindow::closeEvent(QCloseEvent* e)
 
 // ------------------------------------------------------------------ triche
 
-void MainWindow::openHexFile(const QString& path)
+void MainWindow::openHexFile(const QString& path, bool exploreElf)
 {
     QString err;
-    if (!HexHub::of(*ws_)->openFile(path, &err)) QMessageBox::warning(this, tr("Ouvrir dans l'éditeur hexa"), QStringLiteral("%1\n\n%2").arg(path, err));
+    auto* hub = HexHub::of(*ws_);
+    if (auto* doc = hub->openFile(path, &err)) {
+        if (exploreElf) emit hub->exploreElfRequested(doc);
+    } else QMessageBox::warning(this, tr("Ouvrir dans l'éditeur hexa"), QStringLiteral("%1\n\n%2").arg(path, err));
 }
 
 bool MainWindow::requireProcess()

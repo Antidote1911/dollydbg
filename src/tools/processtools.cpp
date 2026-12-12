@@ -5,13 +5,20 @@
 #include "types.hpp"
 #include "workspace.h"
 
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QHeaderView>
+#include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
 #include <QPlainTextEdit>
+#include <QRegularExpression>
 #include <QTableWidget>
 #include <QToolButton>
 #include <QVBoxLayout>
+
+#include <map>
+#include <memory>
 
 using namespace cm;
 
@@ -158,6 +165,77 @@ QWidget* createMemoryMapTool(Workspace& ws)
     return withFilter(t, QObject::tr("Filtrer : adresse, droits (rwx), fichier…"));
 }
 
+// Lignes du journal identiques une fois l'heure retirée, comptées (points d'arrêt journal : « cas 3 » passé
+// 120 fois, première fois à 02:04:18). 'lines' : texte brut du journal, une entrée par ligne.
+static void showLogGroups(QWidget* parent, Workspace& ws, const QStringList& lines)
+{
+    struct Group {
+        int count = 0;
+        QString first;
+    };
+    std::map<QString, Group> groups;
+    static const QRegularExpression time(QStringLiteral("^(\\d\\d:\\d\\d:\\d\\d)\\s+"));
+    int total = 0;
+    for (const QString& line : lines) {
+        if (line.trimmed().isEmpty()) continue;
+        ++total;
+        const auto m = time.match(line);
+        const QString text = m.hasMatch() ? line.mid(m.capturedLength()) : line;
+        Group& g = groups[text];
+        if (!g.count++) g.first = m.hasMatch() ? m.captured(1) : QString();
+    }
+    QDialog dlg(parent);
+    dlg.setWindowTitle(QObject::tr("Lignes du journal regroupées"));
+    dlg.resize(720, 480);
+    auto* lay = new QVBoxLayout(&dlg);
+    lay->addWidget(new QLabel(QObject::tr("%1 ligne(s) distincte(s) sur %2.").arg(groups.size()).arg(total)));
+    auto* table = makeTable({QObject::tr("Nombre"), QObject::tr("Première fois"), QObject::tr("Ligne")});
+    table->setAccessibleName(QObject::tr("Lignes du journal regroupées"));
+    table->setFont(theme::monospaceFont());
+    table->setSortingEnabled(false); // trié pendant le remplissage, une ligne changerait de place en cours de route
+    table->setRowCount(static_cast<int>(groups.size()));
+    int row = 0;
+    for (const auto& [text, g] : groups) {
+        auto* count = new QTableWidgetItem;
+        count->setData(Qt::DisplayRole, g.count);
+        count->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        table->setItem(row, 0, count);
+        table->setItem(row, 1, new QTableWidgetItem(g.first));
+        table->setItem(row, 2, new QTableWidgetItem(text));
+        ++row;
+    }
+    table->setSortingEnabled(true);
+    table->sortByColumn(0, Qt::DescendingOrder);
+    table->resizeColumnToContents(0);
+    table->resizeColumnToContents(1);
+    // Ligne « cas 3 → 55C4341E4960 » (point d'arrêt journal d'un répartiteur) : double-clic, graphe à ce bloc.
+    auto destination = [table](int row) -> std::optional<uint64_t> {
+        static const QRegularExpression arrow(QStringLiteral("\u2192\\s*(?:0x)?([0-9A-Fa-f]{4,16})\\b"));
+        const auto* it = table->item(row, 2);
+        const auto m = it ? arrow.match(it->text()) : QRegularExpressionMatch();
+        if (!m.hasMatch()) return std::nullopt;
+        return m.captured(1).toULongLong(nullptr, 16);
+    };
+    QObject::connect(table, &QTableWidget::cellDoubleClicked, &dlg, [&ws, destination](int row, int) {
+        if (auto a = destination(row)) emit ws.graphRequested(*a);
+    });
+    table->setContextMenuPolicy(Qt::CustomContextMenu);
+    QObject::connect(table, &QWidget::customContextMenuRequested, &dlg, [&ws, table, destination](const QPoint& pos) {
+        const auto a = destination(table->rowAt(pos.y()));
+        if (!a) return;
+        QMenu m(table);
+        m.addAction(QObject::tr("Afficher le bloc dans le graphe"), table, [&ws, a] { emit ws.graphRequested(*a); });
+        m.addAction(QObject::tr("Afficher dans le CPU"), table, [&ws, a] { emit ws.codeRequested(*a); });
+        m.exec(table->viewport()->mapToGlobal(pos));
+    });
+    lay->addWidget(new QLabel(QObject::tr("Double-clic sur une ligne « … → adresse » : le graphe à ce bloc.")));
+    lay->addWidget(table, 1);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close);
+    QObject::connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    lay->addWidget(buttons);
+    dlg.exec();
+}
+
 QWidget* createLogTool(Workspace& ws)
 {
     auto* log = new QPlainTextEdit;
@@ -169,5 +247,20 @@ QWidget* createLogTool(Workspace& ws)
     cursor.movePosition(QTextCursor::End);
     log->setTextCursor(cursor);
     QObject::connect(&ws, &Workspace::logMessage, log, &QPlainTextEdit::appendPlainText);
+    // Menu : celui du texte, plus le regroupement des lignes (de la sélection, ou de tout le journal).
+    log->setContextMenuPolicy(Qt::CustomContextMenu);
+    QObject::connect(log, &QWidget::customContextMenuRequested, log, [log, &ws](const QPoint& pos) {
+        std::unique_ptr<QMenu> menu(log->createStandardContextMenu(pos));
+        menu->addSeparator();
+        const bool selection = log->textCursor().hasSelection();
+        menu->addAction(selection ? QObject::tr("Regrouper les lignes identiques de la sélection…") : QObject::tr("Regrouper les lignes identiques…"),
+                        log, [log, selection, &ws] {
+                            QString text = selection ? log->textCursor().selectedText() : log->toPlainText();
+                            text.replace(QChar::ParagraphSeparator, QLatin1Char('\n'));
+                            showLogGroups(log, ws, text.split(QLatin1Char('\n')));
+                        });
+        menu->addAction(QObject::tr("Effacer le journal"), log, &QPlainTextEdit::clear);
+        menu->exec(log->viewport()->mapToGlobal(pos));
+    });
     return log;
 }

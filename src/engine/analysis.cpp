@@ -5,6 +5,8 @@
 #include "types.hpp"
 
 #include <algorithm>
+#include <cctype>
+#include <array>
 #include <charconv>
 #include <cmath>
 #include <cstdio>
@@ -290,6 +292,7 @@ struct TableCandidate {
     uint8_t entrySize = 4;
     bool relative = true;
     int bound = 0; // 0 : inconnu
+    uint8_t indexReg = kNoReg;
 };
 
 // Reconnaît le « jmp » indirect d'un switch à partir des instructions qui le précèdent.
@@ -354,6 +357,7 @@ std::optional<TableCandidate> matchJumpTable(const std::deque<Instruction>& prev
             if (!c.table) return std::nullopt;
         }
     }
+    c.indexReg = static_cast<uint8_t>(indexReg);
     // Nombre de cas : « cmp index, N » suivi de « ja » (N + 1 cas) ou « jae » (N cas).
     for (size_t k = prev.size(); k-- > 1;) {
         const auto& j = prev[k];
@@ -369,6 +373,115 @@ std::optional<TableCandidate> matchJumpTable(const std::deque<Instruction>& prev
 }
 
 } // namespace
+
+namespace {
+
+struct ImmConstant {
+    uint64_t value;
+    const char* name;
+    bool movOnly = false; // petite valeur : seulement comme opérande d'un mov
+};
+
+const ImmConstant kImmConstants[] = {
+    {0x811C9DC5, "FNV-1a : base (32 bits)"},
+    {0x01000193, "FNV-1a : nombre premier (32 bits)"},
+    {0xCBF29CE484222325, "FNV-1a : base (64 bits)"},
+    {0x100000001B3, "FNV-1a : nombre premier (64 bits)"},
+    {0x1505, "djb2 : valeur initiale 5381", true},
+    {0xEDB88320, "CRC32 : polynôme (réfléchi)"},
+    {0x04C11DB7, "CRC32 : polynôme"},
+    {0x82F63B78, "CRC32C : polynôme (réfléchi)"},
+    {0x9E3779B9, "TEA / nombre d'or : delta"},
+    {0x61C88647, "TEA / nombre d'or : delta (opposé)"},
+    {0x9E3779B1, "hachage multiplicatif de Knuth / xxHash32"},
+    {0x85EBCA77, "xxHash32 : nombre premier"},
+    {0xC2B2AE3D, "xxHash32 : nombre premier"},
+    {0x67452301, "MD5 / SHA-1 : état initial A"},
+    {0xEFCDAB89, "MD5 / SHA-1 : état initial B"},
+    {0x98BADCFE, "MD5 / SHA-1 : état initial C"},
+    {0x10325476, "MD5 / SHA-1 : état initial D"},
+    {0xC3D2E1F0, "SHA-1 : état initial E"},
+    {0xD76AA478, "MD5 : première constante de tour"},
+    {0x5A827999, "SHA-1 : constante de tour"},
+    {0x6A09E667, "SHA-256 : état initial"},
+    {0x428A2F98, "SHA-256 : première constante de tour"},
+    {0xCC9E2D51, "MurmurHash3 : c1"},
+    {0x1B873593, "MurmurHash3 : c2"},
+    {0x85EBCA6B, "MurmurHash3 : mélange final"},
+    {0xC2B2AE35, "MurmurHash3 : mélange final"},
+    {0x5BD1E995, "MurmurHash2 : multiplicateur"},
+    {0x41C64E6D, "générateur congruentiel (rand de la libc) : multiplicateur"},
+    {0x343FD, "générateur congruentiel (rand de MSVC) : multiplicateur"},
+    {0x269EC3, "générateur congruentiel (rand de MSVC) : incrément"},
+    {0x19660D, "générateur congruentiel (Numerical Recipes) : multiplicateur"},
+    {0x3C6EF35F, "générateur congruentiel (Numerical Recipes) : incrément"},
+    {0x6C078965, "Mersenne Twister : initialisation"},
+    {0x9908B0DF, "Mersenne Twister : matrice"},
+    {0x61707865, "ChaCha / Salsa20 : « expa »"},
+    {0x3320646E, "ChaCha / Salsa20 : « nd 3 »"},
+    {0x243F6A88, "Blowfish : première sous-clé (pi)"},
+    {0x736F6D6570736575, "SipHash : « somepseu »"},
+    {0x5F3759DF, "inverse de racine carrée rapide"},
+};
+
+struct DataConstant {
+    const char* name;
+    size_t size;
+    uint8_t bytes[16];
+};
+
+const DataConstant kDataConstants[] = {
+    {"CRC32 : table", 16, {0x00, 0x00, 0x00, 0x00, 0x96, 0x30, 0x07, 0x77, 0x2C, 0x61, 0x0E, 0xEE, 0xBA, 0x51, 0x09, 0x99}},
+    {"CRC32C : table", 16, {0x00, 0x00, 0x00, 0x00, 0x03, 0x83, 0x6B, 0xF2, 0xF7, 0x70, 0x3B, 0xE1, 0xF4, 0xF3, 0x50, 0x13}},
+    {"AES : S-box", 16, {0x63, 0x7C, 0x77, 0x7B, 0xF2, 0x6B, 0x6F, 0xC5, 0x30, 0x01, 0x67, 0x2B, 0xFE, 0xD7, 0xAB, 0x76}},
+    {"AES : S-box inverse", 16, {0x52, 0x09, 0x6A, 0xD5, 0x30, 0x36, 0xA5, 0x38, 0xBF, 0x40, 0xA3, 0x9E, 0x81, 0xF3, 0xD7, 0xFB}},
+    {"SHA-256 : constantes de tour", 16, {0x98, 0x2F, 0x8A, 0x42, 0x91, 0x44, 0x37, 0x71, 0xCF, 0xFB, 0xC0, 0xB5, 0xA5, 0xDB, 0xB5, 0xE9}},
+    {"MD5 : constantes de tour", 16, {0x78, 0xA4, 0x6A, 0xD7, 0x56, 0xB7, 0xC7, 0xE8, 0xDB, 0x70, 0x20, 0x24, 0xEE, 0xCE, 0xBD, 0xC1}},
+    {"Base64 : alphabet", 16, {'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P'}},
+};
+
+} // namespace
+
+const char* knownImmediate(uint64_t value, const std::string& mnemonic)
+{
+    // Une constante de 32 bits peut arriver étendue en signe (imul rax, rax, -0x7EE3623B).
+    const uint64_t low = value & 0xFFFFFFFFull;
+    const bool narrow = (value >> 32) == 0 || (value >> 32) == 0xFFFFFFFFull;
+    for (const ImmConstant& c : kImmConstants) {
+        if (c.movOnly && mnemonic != "mov") continue;
+        if (value == c.value || (narrow && c.value <= 0xFFFFFFFFull && low == c.value && c.value > 0xFFFF)) return c.name;
+    }
+    return nullptr;
+}
+
+const KnownConstant* ModuleAnalysis::constantAt(uint64_t address) const
+{
+    auto it = std::lower_bound(constants.begin(), constants.end(), address,
+                               [](const KnownConstant& c, uint64_t a) { return c.address < a; });
+    return it != constants.end() && it->address == address ? &*it : nullptr;
+}
+
+const DataTable* ModuleAnalysis::dataTableUsedBy(uint64_t user) const
+{
+    for (const DataTable& t : dataTables)
+        if (std::binary_search(t.users.begin(), t.users.end(), user)) return &t;
+    return nullptr;
+}
+
+const DataTable* ModuleAnalysis::dataTableAt(uint64_t address) const
+{
+    auto it = std::lower_bound(dataTables.begin(), dataTables.end(), address, [](const DataTable& t, uint64_t a) { return t.address < a; });
+    return it != dataTables.end() && it->address == address ? &*it : nullptr;
+}
+
+std::string dataTableTemplate(const DataTable& t, const std::string& name)
+{
+    const char* type = t.elementSize == 1 ? "u8" : t.elementSize == 2 ? "u16" : t.elementSize == 4 ? "u32" : "u64";
+    std::string id;
+    for (char c : name) id += std::isalnum(static_cast<unsigned char>(c)) || c == '_' ? c : '_';
+    if (id.empty() || std::isdigit(static_cast<unsigned char>(id[0]))) id = "table" + id;
+    return std::string(type) + " " + id + "[" + std::to_string(t.count) + "] @ 0;\n";
+}
 
 std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* symbols, const ModuleInfo& module,
                                               const SweepOptions& options)
@@ -392,7 +505,35 @@ std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* 
     };
 
     std::vector<TableCandidate> tables;
+    std::map<uint64_t, DataTable> dataTables; // adresse → table indexée
+    // Registres chargés par « lea reg, [rip + X] » et pas réécrits depuis (ordre du balayage) : X.
+    std::array<std::optional<uint64_t>, 16> leaBase;
+    // Parcours par pointeur : lectures « [reg + k] » d'un registre chargé par lea, et « add reg, n » (avant ou
+    // après, l'ordre du balayage n'est pas celui de la boucle). Table à la plus petite adresse lue.
+    struct Walk {
+        uint64_t lo = ~0ull;
+        uint8_t size = 8;
+        bool walked = false;
+        std::vector<uint64_t> users;
+        std::vector<uint64_t> related; // adresses chargées par lea pour ce parcours (bornes à ne pas compter)
+    };
+    std::array<Walk, 16> walks;
+    std::map<uint64_t, std::set<uint64_t>> tableRelated;
+    auto finishWalk = [&](size_t r) {
+        Walk& w = walks[r];
+        if (w.walked && !w.users.empty() && inData(w.lo)) {
+            DataTable& t = dataTables[w.lo];
+            if (t.users.empty() || w.size < t.elementSize) t.elementSize = w.size;
+            t.address = w.lo;
+            t.users.insert(t.users.end(), w.users.begin(), w.users.end());
+            tableRelated[w.lo].insert(w.related.begin(), w.related.end());
+        }
+        w = Walk{};
+    };
+    std::set<uint64_t> guessed; // fonctions dont la taille est déduite du début de la suivante
     std::set<uint64_t> callTargets;
+    std::set<uint64_t> codePointers; // adresses de code prises par « lea » (rappels, main, lambdas)
+    uint64_t mainAddress = 0;        // premier argument de __libc_start_main
     struct StringHint {
         uint64_t address = 0;
         uint64_t lea = 0;
@@ -403,6 +544,10 @@ std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* 
     std::vector<StringHint> hints, pendingHints;
     std::deque<Instruction> prev;
     bool cancelled = false;
+    // Débuts de fonction probables : adresse alignée sur 16 octets, après un ret ou un saut inconditionnel
+    // suivi de remplissage (nop, int3). Servent à découper les fonctions dont la taille n'est pas connue.
+    std::vector<uint64_t> alignedStarts;
+    bool afterEnd = false, padded = false;
 
     sweepCode(proc, module.name, options, [&](const Instruction& i) {
         if (options.cancel && *options.cancel) {
@@ -426,6 +571,18 @@ std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* 
             hints.push_back(pendingHints.front());
             pendingHints.erase(pendingHints.begin());
         }
+        {
+            const bool padding = i.mnemonic == "nop" || i.mnemonic == "int3" || (i.mnemonic == "xchg" && i.operands == "ax, ax");
+            if (padding) padded = afterEnd;
+            else {
+                if (afterEnd && padded && (i.address & 0xF) == 0) alignedStarts.push_back(i.address);
+                afterEnd = i.isRet || (i.isJump && !i.isCall && !i.conditional) || i.mnemonic == "ud2" || i.mnemonic == "hlt";
+                padded = false;
+            }
+        }
+        if (i.imm && !i.target)
+            if (const char* name = knownImmediate(static_cast<uint64_t>(*i.imm), i.mnemonic))
+                a->constants.push_back({i.address, name, false});
         if (i.target) {
             RefKind k = i.isCall ? RefKind::Call : i.conditional ? RefKind::Branch : RefKind::Jump;
             a->refs.push_back({i.address, *i.target, k});
@@ -434,6 +591,13 @@ std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* 
         if (auto t = i.ripTarget()) {
             const RefKind k = i.mnemonic == "lea" ? RefKind::Address : i.mem.write ? RefKind::Write : RefKind::Read;
             a->refs.push_back({i.address, *t, k});
+            if (k == RefKind::Address && inCode(*t)) codePointers.insert(*t);
+            // « lea rdi, [rip+main] » … « call [rip+__libc_start_main] » : la fonction main.
+            if (i.isCall && symbols && !mainAddress)
+                if (auto name = symbols->importAt(*t); name && *name == "__libc_start_main")
+                    for (auto it = prev.rbegin(); it != prev.rend() && !mainAddress; ++it)
+                        if (it->mnemonic == "lea" && it->ripTarget() && registerFamily(splitOperands(it->operands).first) == registerFamily("rdi"))
+                            mainAddress = *it->ripTarget();
             if (k == RefKind::Address && inData(*t)) {
                 auto [dst, src] = splitOperands(i.operands);
                 pendingHints.push_back({*t, i.address, 0, 3, static_cast<uint8_t>(std::max(0, registerFamily(dst)))});
@@ -448,11 +612,62 @@ std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* 
         }
         if (i.isJump && !i.target && !i.isCall)
             if (auto c = matchJumpTable(prev, i, is64)) tables.push_back(*c);
+        // Accès indexé à un tableau de données : base fixe (adresse absolue, ou registre chargé par
+        // « lea reg, [rip + T] » plus haut ; à -O0, l'adresse est parfois dans le registre d'indice, « [rax + rdx] »).
+        if (i.mem.present && i.mem.index != kNoReg && !i.mem.segment && !i.isJump && !i.isCall && i.mem.base != kRegRip &&
+            i.mem.base != 7 /* rsp */ && i.mnemonic != "nop") {
+            std::optional<uint64_t> base;
+            if (i.mem.base == kNoReg) base = static_cast<uint64_t>(i.mem.disp);
+            else if (i.mem.base < 16 && leaBase[i.mem.base]) base = *leaBase[i.mem.base] + static_cast<uint64_t>(i.mem.disp);
+            else if (i.mem.scale == 1 && i.mem.index < 16 && leaBase[i.mem.index]) base = *leaBase[i.mem.index] + static_cast<uint64_t>(i.mem.disp);
+            if (base && inData(*base)) {
+                DataTable& t = dataTables[*base];
+                const uint8_t size = i.mem.scale > 1 ? i.mem.scale : i.mem.size ? std::min<uint8_t>(i.mem.size, 8) : 1;
+                if (t.users.empty() || size < t.elementSize) t.elementSize = size;
+                t.address = *base;
+                t.users.push_back(i.address);
+            }
+        }
+        // Lecture ou écriture « [reg + k] » sans indice, reg chargé par lea : candidat au parcours par pointeur.
+        if (i.mem.present && i.mem.index == kNoReg && !i.mem.segment && i.mem.base < 16 && i.mem.base != 7 && leaBase[i.mem.base] &&
+            i.mnemonic != "lea" && i.mnemonic != "nop") {
+            Walk& w = walks[i.mem.base];
+            w.lo = std::min(w.lo, *leaBase[i.mem.base] + static_cast<uint64_t>(i.mem.disp));
+            w.size = std::min<uint8_t>(w.size, i.mem.size ? std::min<uint8_t>(i.mem.size, 8) : 1);
+            w.users.push_back(i.address);
+        }
+        {
+            const int dst = registerFamily(splitOperands(i.operands).first);
+            const auto d = static_cast<size_t>(dst);
+            // Avance du pointeur : « add reg, n », « sub reg, n », « inc reg », « lea reg, [reg + n] ».
+            const bool step = dst >= 0 && dst < 16 && leaBase[d] &&
+                              (((i.mnemonic == "add" || i.mnemonic == "sub") && i.imm) || i.mnemonic == "inc" || i.mnemonic == "dec" ||
+                               (i.mnemonic == "lea" && i.mem.base == dst && i.mem.index == kNoReg));
+            if (i.isRet) {
+                for (size_t r = 0; r < 16; ++r) finishWalk(r);
+                leaBase.fill(std::nullopt);
+            } else if (i.isCall) {
+                for (size_t r : {0, 2, 3, 4, 5, 8, 9, 10, 11}) { // registres volatils
+                    finishWalk(r);
+                    leaBase[r].reset();
+                }
+            } else if (step) {
+                walks[d].walked = true;
+            } else if (i.mnemonic == "lea" && i.ripTarget() && dst >= 0 && dst < 16) {
+                finishWalk(d);
+                leaBase[d] = *i.ripTarget();
+                walks[d].related.push_back(*i.ripTarget());
+            } else if (dst >= 0 && dst < 16 && i.mnemonic != "cmp" && i.mnemonic != "test" && i.mnemonic != "push" && i.mnemonic != "bt") {
+                finishWalk(d);
+                leaBase[d].reset();
+            }
+        }
         prev.push_back(i);
         if (prev.size() > 12) prev.pop_front();
         return true;
     });
     if (cancelled) return nullptr;
+    for (size_t r = 0; r < 16; ++r) finishWalk(r);
     for (auto& h : pendingHints) hints.push_back(h);
 
     // Fonctions : symboles du module, puis destinations d'appels qui n'en ont pas.
@@ -467,7 +682,62 @@ std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* 
         for (uint64_t t : callTargets) {
             auto f = a->functionAt(t);
             if (f && (f->start == t || f->size)) continue; // déjà connue, ou à l'intérieur d'une fonction de taille connue
-            extra.push_back({t, 0, {}, {}, 0});
+            // Souche PLT (« jmp [rip+X] », parfois après endbr64) vers une case de la GOT nommée : fonction@plt.
+            std::string import;
+            uint64_t at = t;
+            for (int i = 0; symbols && i < 2; ++i) {
+                auto stub = disassembleOne(proc, at);
+                if (!stub) break;
+                if (stub->isJump) {
+                    if (auto slot = stub->ripTarget())
+                        if (auto name = symbols->importAt(*slot)) import = *name + "@plt";
+                    break;
+                }
+                if (stub->mnemonic != "endbr64" && stub->mnemonic != "bnd") break;
+                at = stub->end();
+            }
+            extra.push_back({t, 0, import, import, 0});
+        }
+        // Fonctions désignées par leur adresse : cibles de « lea » et pointeurs rangés dans les données (tables
+        // virtuelles, .init_array), si elles ressemblent à un début de fonction (alignées sur 16 octets, ou
+        // précédées d'un ret, d'un int3 ou d'un nop).
+        if (is64)
+            for (auto& [from, to] : data)
+                for (uint64_t at = (from + 7) & ~7ull; at + 8 <= to; at += 0x1000) {
+                    uint64_t page[512];
+                    const size_t got = proc.read(at, page, std::min<uint64_t>(sizeof page, to - at)) / 8;
+                    for (size_t k = 0; k < got; ++k)
+                        if (inCode(page[k])) codePointers.insert(page[k]);
+                }
+        for (uint64_t t : codePointers) {
+            if (callTargets.count(t)) continue;
+            auto f = a->functionAt(t);
+            if (f && (f->start == t || f->size)) continue;
+            uint8_t before = 0;
+            const bool boundary = (t & 0xF) == 0 || (proc.read(t - 1, &before, 1) == 1 && (before == 0xC3 || before == 0xCC || before == 0x90));
+            if (boundary || t == mainAddress) extra.push_back({t, 0, {}, {}, 0});
+        }
+        if (mainAddress)
+            for (auto* list : {&a->functions, &extra})
+                for (auto& f : *list)
+                    if (f.start == mainAddress && !f.named()) f.name = f.shortName = "main";
+        // Point d'entrée d'un ELF (e_entry, relatif à la base pour une image déplaçable) : « _start », souvent sans
+        // symbole (programme sans table des symboles, image décompressée en mémoire).
+        uint8_t eh[64] = {};
+        if (proc.read(module.base, eh, sizeof eh) == sizeof eh && std::memcmp(eh, "\x7f" "ELF", 4) == 0) {
+            uint64_t entry = 0;
+            std::memcpy(&entry, eh + 24, eh[4] == 2 ? 8 : 4);
+            if (entry && eh[16] == 3 /* ET_DYN */) entry += module.base;
+            if (inCode(entry)) {
+                bool known = false;
+                for (auto* list : {&a->functions, &extra})
+                    for (auto& f : *list)
+                        if (f.start == entry) {
+                            known = true;
+                            if (!f.named()) f.name = f.shortName = "_start";
+                        }
+                if (!known) extra.push_back({entry, 0, "_start", "_start", 0});
+            }
         }
         a->functions.insert(a->functions.end(), extra.begin(), extra.end());
         std::sort(a->functions.begin(), a->functions.end(), [](auto& x, auto& y) { return x.start < y.start; });
@@ -478,6 +748,7 @@ std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* 
         for (size_t k = 0; k < a->functions.size(); ++k) {
             auto& f = a->functions[k];
             if (f.size) continue;
+            guessed.insert(f.start);
             uint64_t next = k + 1 < a->functions.size() ? a->functions[k + 1].start : module.end();
             for (auto& s : code)
                 if (f.start >= s.first && f.start < s.second) next = std::min(next, s.second);
@@ -497,6 +768,7 @@ std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* 
         t.table = c.table;
         t.entrySize = c.entrySize;
         t.bounded = c.bound > 0;
+        t.indexReg = c.indexReg;
         for (size_t n = 0; (n + 1) * c.entrySize <= got; ++n) {
             uint64_t target;
             if (c.relative) {
@@ -530,6 +802,40 @@ std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* 
     a->jumpTables.erase(std::unique(a->jumpTables.begin(), a->jumpTables.end(), [](auto& x, auto& y) { return x.jump == y.jump; }),
                         a->jumpTables.end());
 
+    // Fonctions jamais appelées directement (rappels, lambdas, code de démarrage d'un programme sans symboles) :
+    // une fonction de taille déduite est coupée à chaque début probable qu'aucun de ses sauts n'enjambe.
+    {
+        std::vector<AnalyzedFunction> split;
+        for (auto& f : a->functions) {
+            if (!guessed.count(f.start)) continue;
+            const uint64_t end = f.start + f.size;
+            auto first = std::upper_bound(alignedStarts.begin(), alignedStarts.end(), f.start);
+            if (first == alignedStarts.end() || *first >= end) continue;
+            std::vector<std::pair<uint64_t, uint64_t>> jumps; // sauts internes (origine, destination)
+            for (const CodeRef& r : a->refs)
+                if ((r.kind == RefKind::Jump || r.kind == RefKind::Branch || r.kind == RefKind::Case) && r.from >= f.start && r.from < end &&
+                    r.to >= f.start && r.to < end)
+                    jumps.emplace_back(r.from, r.to);
+            uint64_t start = f.start;
+            for (auto it = first; it != alignedStarts.end() && *it < end; ++it) {
+                const uint64_t x = *it;
+                // Un saut vers le début du morceau courant est un appel terminal (« jmp fonction »), pas une boucle.
+                const bool crossed = std::any_of(jumps.begin(), jumps.end(), [&](auto& j) {
+                    return (j.first >= start && j.first < x && j.second >= x) || (j.first >= x && j.second > start && j.second < x);
+                });
+                if (crossed) continue;
+                if (start == f.start) f.size = x - f.start;
+                else split.back().size = x - start;
+                split.push_back({x, end - x, {}, {}, 0});
+                start = x;
+            }
+        }
+        if (!split.empty()) {
+            a->functions.insert(a->functions.end(), split.begin(), split.end());
+            std::sort(a->functions.begin(), a->functions.end(), [](auto& x, auto& y) { return x.start < y.start; });
+        }
+    }
+
     std::sort(a->refs.begin(), a->refs.end(), [](const CodeRef& x, const CodeRef& y) {
         return x.to != y.to ? x.to < y.to : x.from < y.from;
     });
@@ -540,6 +846,35 @@ std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* 
     for (auto& f : a->functions) {
         for (auto& r : a->refsTo(f.start))
             if (r.kind == RefKind::Call) ++f.callers;
+    }
+    // Tableaux de données : les tables de sauts en sont retirées ; taille jusqu'à la donnée désignée suivante
+    // (référence du code ou autre table), la fin de la zone de données, 4 Kio au plus.
+    {
+        std::set<uint64_t> jumpTableAddresses;
+        for (const JumpTable& j : a->jumpTables) jumpTableAddresses.insert(j.table);
+        std::set<uint64_t> marks;
+        for (const CodeRef& r : a->refs)
+            if (r.kind == RefKind::Read || r.kind == RefKind::Write || r.kind == RefKind::Address) marks.insert(r.to);
+        for (const auto& [address, t] : dataTables) marks.insert(address);
+        for (auto& [address, t] : dataTables) {
+            if (jumpTableAddresses.count(address)) continue;
+            uint64_t end = address + 4096;
+            const auto rel = tableRelated.find(address);
+            for (auto next = marks.upper_bound(address); next != marks.end(); ++next)
+                if (rel == tableRelated.end() || !rel->second.count(*next)) { // pas une adresse du même parcours
+                    end = std::min(end, *next);
+                    break;
+                }
+            for (auto [lo, hi] : data)
+                if (address >= lo && address < hi) end = std::min(end, hi);
+            // Variable du programme (symbole de données avec sa taille) : sa taille fait foi.
+            if (symbols)
+                if (auto v = symbols->variableAt(address); v && v->offset == 0 && v->size) end = address + v->size;
+            t.count = static_cast<uint32_t>(std::max<uint64_t>(1, (end - address) / t.elementSize));
+            std::sort(t.users.begin(), t.users.end());
+            t.users.erase(std::unique(t.users.begin(), t.users.end()), t.users.end());
+            a->dataTables.push_back(std::move(t));
+        }
     }
     std::sort(a->fields.begin(), a->fields.end(), [](const FieldUse& x, const FieldUse& y) {
         return x.disp != y.disp ? x.disp < y.disp : x.at < y.at;
@@ -620,6 +955,39 @@ std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* 
     }
     a->strings.reserve(strings.size());
     for (auto& [at, s] : strings) a->strings.push_back(std::move(s));
+
+    // Tables d'algorithmes connus, dans les données comme dans le code (anciens éditeurs de liens).
+    for (auto* spans : {&data, &code})
+        for (auto& [from, to] : *spans) {
+            std::vector<uint8_t> buf(1 << 16);
+            for (uint64_t at = from; at < to; at += buf.size() - 16) { // recouvrement : une table à cheval est vue
+                const size_t got = proc.read(at, buf.data(), std::min<uint64_t>(buf.size(), to - at));
+                if (got < 16) break;
+                for (const DataConstant& c : kDataConstants) {
+                    const uint8_t* end = buf.data() + got;
+                    for (const uint8_t* p = buf.data(); (p = std::search(p, end, c.bytes, c.bytes + c.size)) != end; ++p) {
+                        const uint64_t hit = at + static_cast<uint64_t>(p - buf.data());
+                        // Deux segments ELF qui se partagent une page de fichier la projettent chacun : la même
+                        // table apparaît alors une page plus loin, au même décalage. Seule la première compte.
+                        bool twin = false;
+                        for (const KnownConstant& k : a->constants) {
+                            if (!k.data || k.name != c.name || k.address == hit || ((k.address ^ hit) & 0xFFF)) continue;
+                            uint8_t x[64], y[64];
+                            twin = twin || (proc.read(k.address, x, sizeof x) == sizeof x && proc.read(hit, y, sizeof y) == sizeof y &&
+                                            std::memcmp(x, y, sizeof x) == 0);
+                        }
+                        if (!twin) a->constants.push_back({hit, c.name, true});
+                    }
+                }
+                if (got < buf.size()) break;
+            }
+        }
+    std::sort(a->constants.begin(), a->constants.end(), [](const KnownConstant& x, const KnownConstant& y) {
+        return x.address != y.address ? x.address < y.address : x.name < y.name;
+    });
+    a->constants.erase(std::unique(a->constants.begin(), a->constants.end(),
+                                   [](const KnownConstant& x, const KnownConstant& y) { return x.address == y.address; }),
+                       a->constants.end());
     return a;
 }
 

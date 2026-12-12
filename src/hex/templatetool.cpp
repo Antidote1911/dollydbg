@@ -655,6 +655,18 @@ public:
         });
         connect(tree_, &QTreeWidget::itemDoubleClicked, this, &TemplatesTool::editValue);
         connect(hub_, &HexHub::activeChanged, this, &TemplatesTool::showResult);
+        // Table de données (Analyse) : vue hexa sur la table, modèle appliqué avec elle pour base.
+        connect(&ws_, &Workspace::templateRequested, this, [this](uint64_t address, const QString& text) {
+            emit ws_.dataRequested(address);
+            QTimer::singleShot(0, this, [this, address, text] {
+                templatePath_.clear();
+                base_->setText(QStringLiteral("0x%1").arg(address, 0, 16).toUpper().replace(QLatin1String("0X"), QLatin1String("0x")));
+                const QSignalBlocker block(code_);
+                code_->setPlainText(text);
+                QSettings().setValue("hex/templateText", text);
+                run();
+            });
+        });
         connect(hub_, &HexHub::dataChanged, this, [this] {
             if (auto_->isChecked()) textTimer_->start(300);
         });

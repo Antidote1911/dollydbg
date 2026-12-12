@@ -5,6 +5,7 @@
 #include "i18n.hpp"
 #include "process.hpp"
 #include "process_impl.hpp"
+#include "syscalls.hpp"
 #include "types.hpp"
 
 #include <algorithm>
@@ -20,8 +21,11 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include <span>
 #include <fstream>
 #include <thread>
+#include <unordered_map>
+#include <unordered_set>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -31,13 +35,19 @@
 #include <windows.h>
 #else
 #include <dirent.h>
+#include <fcntl.h>
+#include <time.h>
+#include <linux/audit.h>
 #include <signal.h>
+#include <sys/mman.h>
+#include <elf.h>
 #include <sys/prctl.h>
 #include <sys/ptrace.h>
 #include <sys/syscall.h>
 #include <sys/user.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <x86intrin.h>
 
 #include <cerrno>
 #include <cstddef>
@@ -109,6 +119,23 @@ std::vector<std::string> splitTop(const std::string& s, std::string_view sep)
 
 } // namespace
 
+const char* StopEvent::reasonName() const
+{
+    static constexpr const char* names[] = {"breakpoint", "step", "pause", "trace", "exited", "detached", "signal", "newprocess", "syscall"};
+    static_assert(std::size(names) == static_cast<size_t>(StopReason::Syscall) + 1);
+    return names[static_cast<size_t>(reason)];
+}
+
+bool StopEvent::hasMemoryFaultAddress() const
+{
+    if (!hasFaultAddress || reason != StopReason::Signal) return false;
+#ifdef _WIN32
+    return signal == EXCEPTION_ACCESS_VIOLATION;
+#else
+    return signal == SIGSEGV || signal == SIGBUS;
+#endif
+}
+
 SymbolMap registerSymbols(const CpuRegisters& r)
 {
     SymbolMap m;
@@ -138,6 +165,62 @@ SymbolMap registerSymbols(const CpuRegisters& r)
     m["rflags"] = m["eflags"] = r.rflags;
     return m;
 }
+
+// Texte d'un point d'arrêt journal : {thread} et {hits} en décimal ; {address}, {rip} et toute autre expression
+// entre accolades, évaluée avec les registres de l'arrêt, en hexadécimal : {rax}, {[rbp-8]},
+// {[rsi]:1} (octet), {ecx:d} (décimal), {[rdi]:s} (chaîne, 64 caractères au plus). Échec : {expression?}.
+// Suffixes après « : » : 1, 2 ou 4 (taille), d (décimal), s (chaîne).
+std::string formatLogMessage(const Process& proc, std::string message, uint64_t address, uint32_t tid, uint64_t hits, const CpuRegisters& regs)
+{
+    replaceAll(message, "{thread}", std::to_string(tid));
+    replaceAll(message, "{hits}", std::to_string(hits));
+    SymbolMap syms = registerSymbols(regs);
+    syms["address"] = address;
+    syms["rip"] = regs.rip;
+    std::string out;
+    for (size_t at = 0; at < message.size();) {
+        const size_t open = message.find('{', at);
+        const size_t close = open == std::string::npos ? std::string::npos : message.find('}', open);
+        if (close == std::string::npos) {
+            out += message.substr(at);
+            break;
+        }
+        out += message.substr(at, open - at);
+        std::string expr = trim(message.substr(open + 1, close - open - 1)), format;
+        if (const size_t colon = expr.rfind(':'); colon != std::string::npos && expr.find(']', colon) == std::string::npos) {
+            format = trim(expr.substr(colon + 1));
+            expr = trim(expr.substr(0, colon));
+        }
+        std::string lower = expr;
+        std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        const auto v = lower.empty() ? std::nullopt : evaluateAddress(&proc, lower, nullptr, &syms);
+        if (!v) {
+            out += '{' + expr + "?}";
+        } else if (format.find('s') != std::string::npos) {
+            char text[65] = {};
+            const size_t got = proc.read(*v, text, 64);
+            std::string str(text, strnlen(text, got));
+            for (char& c : str)
+                if (static_cast<unsigned char>(c) < 0x20 || static_cast<unsigned char>(c) >= 0x7F) c = '.';
+            out += '"' + str + '"';
+        } else {
+            uint64_t value = *v;
+            for (char c : format)
+                if (c == '1') value &= 0xFF;
+                else if (c == '2') value &= 0xFFFF;
+                else if (c == '4') value &= 0xFFFFFFFFull;
+            if (format.find('d') != std::string::npos) out += std::to_string(value);
+            else {
+                char hex[24];
+                std::snprintf(hex, sizeof hex, "%llX", static_cast<unsigned long long>(value));
+                out += hex;
+            }
+        }
+        at = close + 1;
+    }
+    return out;
+}
+
 
 // ====================================================================== état de la session
 
@@ -211,6 +294,62 @@ struct DebugSession::Impl {
     std::deque<std::function<void()>> queue;
     bool workerAlive = false; // sous qMtx
     std::atomic<bool> isAttached{false}, isStopped{false};
+    uint64_t nextSessionId = 0;
+    std::atomic<uint64_t> sessionId{0};
+    std::atomic<bool> stealth{false}; // mode furtif (setStealth)
+    std::atomic<bool> catching{false}; // des appels système sont surveillés (setSyscallCatches)
+    std::vector<SyscallCatch> catches; // sous mtx
+    // Les threads avancent d'appel système en appel système (PTRACE_SYSCALL).
+    bool followSyscalls() const { return stealth || catching || timeActive; }
+    // Temps caché (setHideTime). 'hiddenNs' : temps réel retranché des horloges du programme ; il grossit tant
+    // que 'hideFrom' est posé (programme arrêté, pas à pas, trace), et à chaque arrêt interne d'un thread.
+    std::atomic<bool> hideTime{false};
+    std::atomic<bool> timeActive{false}; // le programme en cours a été lancé avec le temps caché
+    int64_t hiddenNs = 0;
+    int64_t hideFrom = 0;    // début de la période cachée en cours (0 : le programme tourne librement)
+    int64_t hideEndedAt = 0; // fin de la dernière
+    static int64_t monoNs()
+    {
+        return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    }
+    static int64_t realNs()
+    {
+        timespec now{};
+        ::clock_gettime(CLOCK_REALTIME, &now);
+        return int64_t(now.tv_sec) * 1'000'000'000 + now.tv_nsec;
+    }
+    void hideBegin()
+    {
+        if (timeActive && !hideFrom) {
+            hideFrom = monoNs();
+            hideFromReal = realNs();
+        }
+    }
+    int64_t hideFromReal = 0; // heure réelle du début de la période cachée en cours
+    void hideEnd()
+    {
+        if (!hideFrom) return;
+        hideEndedAt = monoNs();
+        hiddenNs += hideEndedAt - hideFrom;
+        hideFrom = 0;
+        // Historique pour les dates des fichiers : ce qui est écrit après le début de cette période cachée l'est
+        // avec un retard de hiddenNs. Début plutôt que fin : les dates des fichiers viennent d'une horloge grossière
+        // du noyau (en retard de quelques ms), et le programme n'écrit rien pendant la période. Les petits arrêts
+        // internes qui suivent sont négligés (quelques microsecondes).
+        if (hideFromReal) hideHistory.emplace_back(std::exchange(hideFromReal, 0), hiddenNs);
+    }
+    std::vector<std::pair<int64_t, int64_t>> hideHistory; // (heure réelle en ns, temps caché cumulé depuis)
+    // Temps caché cumulé à l'heure réelle 't' (ns) : une date de fichier écrite à 't' est vue t - offsetAt(t).
+    int64_t offsetAt(int64_t t) const
+    {
+        auto it = std::upper_bound(hideHistory.begin(), hideHistory.end(), t,
+                                   [](int64_t v, const std::pair<int64_t, int64_t>& h) { return v < h.first; });
+        return it == hideHistory.begin() ? 0 : std::prev(it)->second;
+    }
+    // Dates aux décalages 'offsets' de 'buf' : secondes sur secBytes (4 ou 8), nanosecondes sur nsecBytes, à la suite.
+    void fixStatTimes(uint64_t buf, std::initializer_list<uint32_t> offsets, int secBytes, int nsecBytes);
+    int64_t timeOffset() const { return hiddenNs + (hideFrom ? monoNs() - hideFrom : 0); }
+    int unpackBp = 0;                 // point d'arrêt interne de runToUnpacked() (0 : aucun), sous mtx
 
     // Partagé avec les autres fils (lectures masquées, interface) : sous mtx.
     mutable std::mutex mtx;
@@ -219,6 +358,7 @@ struct DebugSession::Impl {
     std::map<uint64_t, uint8_t> swOrig; // octet d'origine sous chaque int3 posé
     std::map<uint64_t, int> swRefs;     // nombre de points d'arrêt (utilisateur + temporaires) par adresse
     std::optional<StopEvent> lastStop;
+    uint64_t stopSequence = 0;
     std::function<void(const StopEvent&)> listener;
     std::function<void(const std::string&)> logListener;
     std::map<uint32_t, CpuRegisters> regsCache; // registres de chaque thread au dernier arrêt
@@ -233,9 +373,20 @@ struct DebugSession::Impl {
     int stepCount = 0;
     int traceLeft = 0;
     bool traceOverCalls = false;
+    uint64_t traceLo = 0, traceHi = 0; // trace limitée à [traceLo, traceHi) : le reste est franchi d'un coup
+    uint64_t runUntil = 0;             // prochain issueStep : point d'arrêt temporaire ici au lieu d'un pas
     uint64_t dr[4] = {};
     uint64_t dr7 = 0;
     bool hwChanged = true;
+    std::array<uint64_t, 4> guard{};    // registre libre surveillant l'octet d'un int3 (0 : aucun)
+    bool guardCode = true;              // lectures du code sous les int3 signalées
+    std::set<uint64_t> guardReported;   // lectures déjà signalées (une fois par point d'arrêt)
+    // Pages de code sous un int3 rendues illisibles par une clé de protection (PKU) : une lecture par le programme
+    // fait une faute ; il lit alors les octets d'origine, le temps d'un pas (shieldRead).
+    int shieldKey = -1;                     // clé allouée dans le programme ; -1 : pas encore, -2 : indisponible
+    std::map<uint64_t, int> shieldPages;    // page → protection d'origine (PROT_*)
+    std::set<uint64_t> shieldReported;
+    bool shieldWanted = false;              // le programme a lu son code sous un int3 (registre de surveillance)
     uint64_t entryPoint = 0;  // point d'entrée d'un processus lancé (launch)
     // Programme Windows lancé sous Wine : nom du .exe attendu ; dès qu'il est chargé, point d'arrêt
     // temporaire à son point d'entrée PE (celui de Wine n'intéresse pas l'utilisateur).
@@ -250,9 +401,85 @@ struct DebugSession::Impl {
     bool namesProcess(pid_t tid) const; // arrêt en sortie de prctl(PR_SET_NAME)
     pid_t foreignHeld = 0;              // thread étranger déjà arrêté (sortie d'appel système)
     std::map<pid_t, int> foreignSig;    // signal reçu par un thread étranger pendant son arrêt
+    // Mode furtif : les threads avancent aussi d'appel système en appel système ; chaque arrêt passe par
+    // onSyscallStop(), qui corrige en sortie d'appel ce qui trahirait le débogueur.
+    bool traceMeDone = false;           // le programme a déjà appelé ptrace(PTRACE_TRACEME)
+    // runToUnpacked() : appels système suivis jusqu'à ce qu'une image ELF sans fichier apparaisse (programme
+    // qui se décompresse en mémoire) ; un point d'arrêt matériel est alors posé à son point d'entrée.
+    bool unpackWatch = false;
+    bool unpackCheck = false;           // un appel qui modifie les projections vient de se terminer
+    bool unpackLoaderSeen = false;      // le chargeur intermédiaire d'UPX a déjà été laissé passer
+    int unpackBudget = 0;               // appels système restants avant d'abandonner
+    // Code écrit puis rendu exécutable dans une zone anonyme (sans en-tête ELF) : la zone est gardée non
+    // exécutable ; sa première exécution (SIGSEGV) arrête le programme, les droits sont rendus.
+    struct ArmedExec {
+        uint64_t lo = 0, hi = 0;
+        int prot = 0;
+    };
+    std::vector<ArmedExec> armedExec;
+    bool protectRemote(pid_t tid, uint64_t lo, uint64_t len, int prot);
+    void armExec(pid_t tid, uint64_t lo, uint64_t len, int prot);
+    void disarmExec(pid_t tid); // droits rendus à toutes les zones gardées
+    bool readsOwnFile(uint64_t address);
+    bool firstExec(pid_t tid);  // SIGSEGV d'exécution dans une zone gardée : arrêt
+    bool armUnpackedEntry();            // vrai si l'image existe et que le point d'arrêt est posé
+    int idlePolls = 0;                  // tours de boucle sans événement (attente courte tant qu'il est petit)
+    bool onSyscallStop(pid_t tid);      // vrai en sortie d'appel système
+    void fixSyscallExit(pid_t tid, bool i386 = false); // mode furtif, décompression : corrections en sortie d'appel
+    // Programme 32 bits : les corrections travaillent sur une vue x86-64 des registres (numéro traduit, arguments
+    // ebx… ebp rangés dans rdi… r9) ; seul le résultat est réécrit, dans eax.
+    bool fixingI386 = false;
+    void setSyscallResult(pid_t tid, user_regs_struct& r);
+    // Appels surveillés : arrêt demandé par le dernier onSyscallStop() (message vide : aucun).
+    struct SysStop {
+        std::string message;
+        long nr = -1;
+        bool exit = false;
+    } sysStop;
+    const SyscallCatch* catchFor(long nr) const; // sous mtx
+    // nr : numéro x86-64 (-1 : appel i386 sans équivalent, alors nommé d'après nr32).
+    void catchSyscallEntry(pid_t tid, long nr, const std::array<uint64_t, 6>& args, long nr32 = -1);
+    void catchSyscallExit(pid_t tid, bool i386 = false);
+    void logSysStop();                  // l'arrêt demandé n'aura pas lieu : il va au journal
+    void followSyscallsChanged(bool was);
+    // Temps caché.
+    bool tscActive = false;   // rdtsc est fautive dans le programme : émulée par emulateTsc()
+    double tscPerNs = 0;      // fréquence du compteur
+    uint64_t lastTsc = 0;     // dernière valeur rendue (jamais décroissante)
+    int64_t lastVirtual = 0;  // dernière heure monotone rendue, en temps du programme
+    bool silentHid = false;   // silentStop() a ouvert une période cachée
+    void startTimeControl(pid_t tid);
+    // Processus auquel on s'attache (64 bits) : le vDSO est déjà utilisé ; ses fonctions d'horloge sont remplacées
+    // par de vrais appels système (corrigés ensuite comme les autres), remises au détachement.
+    void startTimeControlAttached();
+    void updateShield();
+    bool shieldRead(pid_t tid);
+    void dropShield();
+    std::optional<uint64_t> remoteCall(pid_t tid, long nr, const std::array<uint64_t, 6>& args);
+    std::vector<std::pair<uint64_t, std::vector<uint8_t>>> vdsoPatches;
+    int64_t clockOffset();    // décalage à retrancher d'une horloge lue maintenant
+    void fixTimeEntry(pid_t tid, long nr, const std::array<uint64_t, 6>& args);
+    void fixTimeEntryI386(pid_t tid, long nr, const std::array<uint64_t, 6>& args);
+    void shiftDeadline(pid_t tid, uint64_t at, int word);
+    void restoreDeadline(pid_t tid);
+    void fixTimeExit(pid_t tid);
+    void fixTimeExitI386(pid_t tid); // clock_gettime, clock_gettime64, gettimeofday, time d'un programme 32 bits
+    bool emulateTsc(pid_t tid); // vrai si le SIGSEGV venait de rdtsc / rdtscp : registres mis à jour
+    void noteStop(pid_t tid);
+    void noteResume(pid_t tid);
+    int64_t threadCpuNs(pid_t tid) const;
+    void hideTracerPid(pid_t tid, user_regs_struct& r);
+    void hideTracerPidVec(pid_t tid, user_regs_struct& r); // readv, preadv, preadv2 : tampons dispersés
+    std::string statusFileOf(pid_t tid, int fd) const;     // chemin si fd désigne /proc/<pid>/status, vide sinon
+    bool rewriteTracerPid(std::string& data) const;        // ligne TracerPid réécrite ; faux si rien à changer
+    void hideParentName(pid_t tid, user_regs_struct& r); // /proc/<débogueur>/comm, cmdline, status, exe
+    bool atSyscallInsn(uint64_t rip) const;
+    void finishSyscallStep(pid_t tid);  // sortie de l'appel système d'un pas (LThread::sysStep)
+    void stealthLog(const std::string& message) const;
 #endif
     std::string tempMessage;  // message du prochain arrêt sur point d'arrêt temporaire
     bool launching = false;   // launch() en cours : le processus reste arrêté au premier événement
+    LaunchOptions launchOptions; // arguments et entrée standard du programme lancé
     std::map<uint32_t, SignalPolicy> policies; // protégé par mtx
     SignalPolicy otherPolicy{false, true};
     SignalPolicy policyFor(uint32_t code) const
@@ -316,10 +543,20 @@ struct DebugSession::Impl {
 
     void workerLoop()
     {
+#ifndef _WIN32
+        auto nextExitCheck = std::chrono::steady_clock::now();
+#endif
         while (isAttached) {
             runCommands();
             if (!isAttached) break;
             if (isStopped) {
+#ifndef _WIN32
+                const auto now = std::chrono::steady_clock::now();
+                if (now >= nextExitCheck) {
+                    pollStoppedExits();
+                    nextExitCheck = now + std::chrono::milliseconds(100);
+                }
+#endif
                 waitForCommand(50);
             } else {
                 const bool busy = pollEvent();
@@ -327,7 +564,15 @@ struct DebugSession::Impl {
                 if (!peWatch.empty() && !isStopped) checkPeWatch();
                 // Lancement d'un .exe : un arrêt par appel système ; attendre 1 ms entre deux rendrait le démarrage
                 // de Wine (polices, registre…) des dizaines de fois plus lent.
-                if (!busy) waitForCommandFor(std::chrono::microseconds(peWatch.empty() ? 1000 : 20));
+                // Appels système suivis, trace : même cadence tant que les événements s'enchaînent, puis attente normale
+                // (une trace à 1 ms par instruction serait cinquante fois plus lente).
+#ifndef _WIN32
+                idlePolls = busy ? 0 : std::min(idlePolls + 1, 1000);
+                const bool quick = !peWatch.empty() || unpackWatch || ((followSyscalls() || mode == Mode::Trace) && idlePolls < 200);
+#else
+                const bool quick = !peWatch.empty();
+#endif
+                if (!busy) waitForCommandFor(std::chrono::microseconds(quick ? 20 : 1000));
             }
         }
         {
@@ -402,12 +647,14 @@ struct DebugSession::Impl {
             if (b.slot >= 0 && b.info.kind == WatchKind::Execute && b.info.address == a) return true;
         return false;
     }
-    // Répartit les points d'arrêt matériels actifs sur DR0-DR3.
+    // Répartit les points d'arrêt matériels actifs sur DR0-DR3. Registres restants (Linux) : l'octet d'un int3
+    // est surveillé en lecture, pour signaler un programme qui relit son code (somme de contrôle).
     void assignSlots()
     {
         std::lock_guard lock(mtx);
         int slot = 0;
         dr7 = 0;
+        guard.fill(0);
         for (auto& [id, b] : bps) {
             b.slot = -1;
             if (!b.info.hardware || !b.info.enabled || slot >= 4) continue;
@@ -416,9 +663,40 @@ struct DebugSession::Impl {
             dr7 |= dr7Bits(slot, b.info.kind, b.info.length);
             ++slot;
         }
+#ifndef _WIN32
+        if (guardCode)
+            for (auto& [id, b] : bps) {
+                if (slot >= 4) break;
+                if (b.info.hardware || !b.info.enabled || b.info.kind != WatchKind::Execute || id == unpackBp) continue;
+                if (std::find(guard.begin(), guard.end(), b.info.address) != guard.end()) continue;
+                guard[static_cast<size_t>(slot)] = b.info.address;
+                dr[slot] = b.info.address;
+                dr7 |= dr7Bits(slot, WatchKind::Access, 1);
+                ++slot;
+            }
+#endif
         for (int s = slot; s < 4; ++s) dr[s] = 0;
         hwChanged = true;
     }
+#ifndef _WIN32
+    // Registre 'slot' surveillant l'octet d'un int3 : lecture du code par le programme, signalée une fois.
+    bool guardHit(int slot, uint64_t rip)
+    {
+        uint64_t a = 0;
+        {
+            std::lock_guard lock(mtx);
+            a = guard[static_cast<size_t>(slot)];
+            if (!a || !guardReported.insert(a).second) return a != 0;
+            shieldWanted = true; // désormais, toutes les pages sous un int3 sont gardées par une clé
+        }
+        char text[320];
+        std::snprintf(text, sizeof text, T("Le programme lit le code sous le point d'arrêt %s (lecture juste avant %s) : "
+                                           "il vérifie peut-être son code, préférez un point d'arrêt matériel."),
+                      proc.describeAddress(a).c_str(), proc.describeAddress(rip).c_str());
+        stealthLog(text);
+        return true;
+    }
+#endif
     int hardwareInUse(int except) const
     {
         std::lock_guard lock(mtx);
@@ -430,33 +708,46 @@ struct DebugSession::Impl {
     bool conditionHolds(const Breakpoint& b, const CpuRegisters& regs) const
     {
         if (b.condition.empty()) return true;
+        if (b.condition.rfind("lua:", 0) == 0) return true; // condition Lua : décidée par la console Lua (Workspace)
         auto r = evaluateCondition(&proc, b.condition, regs, nullptr);
         return !r || *r; // condition invalide : on s'arrête, l'utilisateur verra pourquoi
     }
 
     // ---------------------------------------------------------------- arrêts
 
-    void report(StopReason reason, uint32_t tid, int bp, std::string message = {}, uint32_t signal = 0, uint64_t fault = 0)
+    void report(StopReason reason, uint32_t tid, int bp, std::string message = {}, uint32_t signal = 0, std::optional<uint64_t> fault = {},
+                int64_t sysNr = -1, bool sysExit = false)
     {
-        clearTemps();
+        const bool targeting = mode == Mode::StepOver || mode == Mode::RunTo;
         mode = Mode::None;
-        isStopped = true;
+        hideBegin(); // le temps d'arrêt, puis celui des pas et des traces, n'existe pas pour le programme
         std::map<uint32_t, CpuRegisters> regs = readAllRegisters();
         StopEvent e;
         e.reason = reason;
         if (!regs.count(tid) && !regs.empty()) tid = regs.begin()->first;
         e.threadId = tid;
         e.address = regs.count(tid) ? regs[tid].rip : 0;
+        e.reachedRunTarget = targeting && (reason == StopReason::Breakpoint || reason == StopReason::Step) && isTemp(e.address, tid);
+        if (e.reachedRunTarget && message.empty()) message = tempMessage;
+        clearTemps();
+        tempMessage.clear();
         e.breakpoint = bp;
         e.signal = signal;
-        e.faultAddress = fault;
+        e.faultAddress = fault.value_or(0);
+        e.hasFaultAddress = fault.has_value();
+        e.syscall = sysNr;
+        e.syscallExit = sysExit;
         e.message = std::move(message);
         std::function<void(const StopEvent&)> l;
         {
             std::lock_guard lock(mtx);
             regsCache = std::move(regs);
             current = tid;
+            if (bp)
+                if (auto it = bps.find(bp); it != bps.end()) e.breakpointHits = it->second.info.hits;
+            e.sequence = ++stopSequence;
             lastStop = e;
+            isStopped = true; // l'arrêt et ses registres sont maintenant consultables
             l = listener;
         }
         if (l) l(e);
@@ -464,6 +755,8 @@ struct DebugSession::Impl {
     void notifyEnd(StopReason reason)
     {
         isAttached = false;
+        timeActive = false;
+        hideFrom = 0;
         isStopped = false;
         registerDebugHooks(pid, nullptr);
         {
@@ -482,10 +775,16 @@ struct DebugSession::Impl {
             swOrig.clear();
             swRefs.clear();
             regsCache.clear();
+            shieldKey = -1;
+            shieldPages.clear();
+            shieldReported.clear();
+            shieldWanted = false;
+            e.sequence = ++stopSequence;
             lastStop = e;
             l = listener;
         }
         temps.clear();
+        tempMessage.clear();
         for (auto& f : removed) f();
         if (l) l(e);
     }
@@ -507,15 +806,25 @@ struct DebugSession::Impl {
             logListener = this->logListener;
         }
         if (!conditionHolds(info, regs)) return false;
+        bool unpacked = false;
+        {
+            std::lock_guard lock(mtx);
+            if ((unpacked = id == unpackBp)) {
+                bps.erase(id);
+                unpackBp = 0;
+            }
+        }
+        if (unpacked) {
+            assignSlots();
+            mode = Mode::None;
+            stopAll();
+            report(StopReason::Step, tid, 0, T("Arrêté au point d'entrée du programme décompressé."));
+            return true;
+        }
         if (info.action == BreakpointAction::Log) {
             if (onHit) onHit(regs, tid);
             if (logListener && !info.logMessage.empty()) {
-                std::string message = info.logMessage;
-                replaceAll(message, "{address}", std::to_string(info.address));
-                replaceAll(message, "{thread}", std::to_string(tid));
-                replaceAll(message, "{hits}", std::to_string(info.hits));
-                replaceAll(message, "{rip}", std::to_string(regs.rip));
-                logListener(message);
+                logListener(formatLogMessage(proc, info.logMessage, info.address, tid, info.hits, regs));
             }
             return false;
         }
@@ -524,7 +833,6 @@ struct DebugSession::Impl {
             if (applyAssignments(&proc, info.assignments, nr, nullptr)) writeRegisters(tid, nr, nullptr);
             return false;
         }
-        mode = Mode::None;
         stopAll();
         report(StopReason::Breakpoint, tid, id);
         return true;
@@ -536,12 +844,103 @@ struct DebugSession::Impl {
             if (!b.info.hardware && b.info.enabled && b.info.address == a && b.info.kind == WatchKind::Execute) return id;
         return 0;
     }
+    // Un retour d'appel peut partager son int3 temporaire avec un point d'arrêt de l'utilisateur.
+    bool handleSoftwareStop(uint32_t tid, const CpuRegisters& regs)
+    {
+        const bool temporary = isTemp(regs.rip, tid);
+        if (temporary && (mode == Mode::StepOut || mode == Mode::Trace)) {
+            clearTemps();
+            lastWasRet = false;
+            stepped(tid, regs);
+            return true;
+        }
+        if (const int id = softwareBreakpointAt(regs.rip); id && breakpointHit(id, tid, regs)) return true;
+        if (!temporary) return false;
+        stopAll();
+        report(StopReason::Step, tid, 0, std::exchange(tempMessage, {}));
+        return true;
+    }
     int breakpointForSlot(int slot) const
     {
         std::lock_guard lock(mtx);
         for (auto& [id, b] : bps)
             if (b.slot == slot) return id;
         return 0;
+    }
+
+    // Trace : relève ce que l'instruction précédente a écrit, puis enregistre celle qui va s'exécuter avec ses
+    // octets et son accès mémoire. Les lectures se font hors de mtx (elles passent par maskRead).
+    void traceRecord(uint32_t tid, const CpuRegisters& regs)
+    {
+        uint64_t prevAddress = 0, prev2Address = 0;
+        uint8_t prevSize = 0, prev2Size = 0, prevSpan = 0;
+        {
+            std::lock_guard lock(mtx);
+            if (!traceLog.empty() && !traceLog.back().memDone && traceLog.back().threadId == tid) {
+                const TraceEntry& p = traceLog.back();
+                if (p.memSize) prevAddress = p.memAddress, prevSize = p.memSize;
+                if (p.memSpan && p.memWrite && p.wide) prevSpan = p.memSpan;
+                if (p.mem2Size && p.mem2Write) prev2Address = p.mem2Address, prev2Size = p.mem2Size;
+            }
+        }
+        uint64_t after = 0, after2 = 0;
+        const bool gotAfter = prevSize && proc.read(prevAddress, &after, prevSize) == prevSize;
+        const bool gotAfter2 = prev2Size && proc.read(prev2Address, &after2, prev2Size) == prev2Size;
+        uint8_t wideAfter[64];
+        const bool gotWide = prevSpan && proc.read(prevAddress, wideAfter, prevSpan) == prevSpan;
+        TraceEntry e;
+        e.address = regs.rip;
+        e.threadId = tid;
+        e.regs = regs;
+        if (auto ins = disassembleOne(proc, regs.rip)) {
+            e.length = static_cast<uint8_t>(std::min<size_t>(ins->bytes.size(), e.bytes.size()));
+            std::copy_n(ins->bytes.begin(), e.length, e.bytes.begin());
+            const uint8_t word = is64 ? 8 : 4;
+            const uint64_t mask = is64 ? ~0ull : 0xFFFFFFFFull;
+            const bool pushes = ins->mnemonic == "push" || ins->isCall, pops = ins->mnemonic == "pop" || ins->isRet;
+            if (auto ea = effectiveAddress(*ins, regs, is64); ea && ins->mem.size && ins->mnemonic != "lea" && ins->mnemonic != "nop") {
+                e.memAddress = *ea;
+                e.memSize = std::min<uint8_t>(ins->mem.size, 8);
+                if (ins->mem.size > 8) e.memSpan = ins->mem.size;
+                e.memWrite = ins->mem.write;
+                // Second accès : autre opérande mémoire (movs, cmps), ou la pile (push [mem], pop [mem], call [mem]).
+                if (auto ea2 = effectiveAddress(*ins, ins->mem2, regs, is64); ea2 && ins->mem2.size) {
+                    e.mem2Address = *ea2;
+                    e.mem2Size = std::min<uint8_t>(ins->mem2.size, 8);
+                    if (ins->mem2.size > 8) e.mem2Span = ins->mem2.size;
+                    e.mem2Write = ins->mem2.write;
+                } else if (pushes) {
+                    e.mem2Address = (regs.rsp - word) & mask;
+                    e.mem2Size = word;
+                    e.mem2Write = true;
+                } else if (pops) {
+                    e.mem2Address = regs.rsp & mask;
+                    e.mem2Size = word;
+                }
+            } else if (pushes) {
+                e.memAddress = (regs.rsp - word) & mask;
+                e.memSize = word;
+                e.memWrite = true;
+            } else if (pops) {
+                e.memAddress = regs.rsp & mask;
+                e.memSize = word;
+            }
+            if (e.memSize && proc.read(e.memAddress, &e.memBefore, e.memSize) != e.memSize) e.memSize = 0;
+            if (e.memSize && e.memSpan && e.memSpan <= 64) {
+                auto wide = std::make_shared<std::vector<uint8_t>>(e.memSpan * 2u);
+                if (proc.read(e.memAddress, wide->data(), e.memSpan) == e.memSpan) e.wide = std::move(wide);
+            }
+            if (e.mem2Size && proc.read(e.mem2Address, &e.mem2Before, e.mem2Size) != e.mem2Size) e.mem2Size = 0;
+        }
+        std::lock_guard lock(mtx);
+        if ((gotAfter || gotAfter2) && !traceLog.empty()) {
+            if (gotAfter) traceLog.back().memAfter = after;
+            if (gotWide && traceLog.back().wide && traceLog.back().wide->size() == prevSpan * 2u)
+                std::memcpy(traceLog.back().wide->data() + prevSpan, wideAfter, prevSpan);
+            if (gotAfter2) traceLog.back().mem2After = after2;
+            traceLog.back().memDone = true;
+        }
+        traceLog.push_back(e);
     }
 
     // Pas terminé pour 'tid' : décide de la suite selon le mode.
@@ -562,10 +961,30 @@ struct DebugSession::Impl {
             issueStep(tid, true);
             return;
         case Mode::Trace: {
-            {
-                std::lock_guard lock(mtx);
-                traceLog.push_back({regs.rip, tid, regs});
+            if (traceHi && (regs.rip < traceLo || regs.rip >= traceHi)) {
+                // Hors du module (appel ou saut vers une bibliothèque) : l'exécution reprend jusqu'à l'adresse de
+                // retour, au sommet de la pile. Sortie par un ret, ou retour ailleurs : la trace s'arrête.
+                // Liaison paresseuse : la souche PLT commune empile deux mots avant de sauter au chargeur, l'adresse
+                // de retour est alors le troisième.
+                uint64_t ret = 0;
+                const size_t word = is64 ? 8 : 4;
+                for (int slot = 0; slot < 3 && !lastWasRet; ++slot) {
+                    uint64_t v = 0;
+                    if (proc.read(regs.rsp + slot * word, &v, word) == word && v >= traceLo && v < traceHi) {
+                        ret = v;
+                        break;
+                    }
+                }
+                if (!ret) {
+                    stopAll();
+                    report(StopReason::Trace, tid, 0, T("Trace arrêtée : l'exécution a quitté le module."));
+                    return;
+                }
+                runUntil = ret;
+                issueStep(tid, true);
+                return;
             }
+            traceRecord(tid, regs);
             if (--traceLeft <= 0) {
                 stopAll();
                 report(StopReason::Trace, tid, 0);
@@ -593,9 +1012,13 @@ struct DebugSession::Impl {
         stepTid = tid;
         stepCount = 0;
         if (m == Mode::Trace) {
-            std::lock_guard lock(mtx);
-            traceLog.clear();
-            traceLog.push_back({regsCache[tid].rip, tid, regsCache[tid]});
+            CpuRegisters first;
+            {
+                std::lock_guard lock(mtx);
+                traceLog.clear();
+                first = regsCache[tid];
+            }
+            traceRecord(tid, first);
         }
         if (m == Mode::Trace && traceLeft <= 0) {
             report(StopReason::Trace, tid, 0);
@@ -610,6 +1033,7 @@ struct DebugSession::Impl {
         if (!isStopped) return;
         mode = Mode::None;
         isStopped = false;
+        hideEnd();
         resumeAll(0);
     }
     void runToCmd(uint64_t address)
@@ -618,6 +1042,7 @@ struct DebugSession::Impl {
         insertTemp(address, 0);
         mode = Mode::RunTo;
         isStopped = false;
+        hideEnd();
         resumeAll(0);
     }
     void pauseCmd()
@@ -665,6 +1090,16 @@ struct DebugSession::Impl {
         bool rfOnResume = false;   // repartir sans redéclencher le point d'arrêt matériel d'exécution
         uint64_t reinsertAt = 0;   // int3 retiré le temps d'un pas
         bool pendingStep = false;  // pas terminé pendant un arrêt général : à traiter à la reprise
+        bool inSyscall = false;    // appels suivis : arrêté ou reparti depuis une entrée d'appel système
+        bool sysStep = false;      // appels suivis : pas sur un appel système, mené par PTRACE_SYSCALL
+        long sysNr = -1;           // appel surveillé en cours (catchSyscallEntry)
+        std::string sysText;       // « nom(arguments) » relevé à son entrée
+        // Temps caché : arrêt interne en cours, dernière reprise, temps processeur à cette reprise.
+        int64_t stopAt = 0, resumedAt = 0, cpuAt = -1;
+        bool userRun = false;      // reparti en mode utilisateur : jusqu'au prochain arrêt, il ne dort pas
+        uint64_t timeFixAddr = 0;  // échéance absolue décalée à l'entrée d'un appel système : à remettre
+        uint64_t timeFixOrig[2] = {};
+        uint8_t timeFixWord = 8;   // taille des deux champs de l'échéance (4 : timespec d'un programme 32 bits)
     };
     std::map<pid_t, LThread> threads;
     bool silentWasStopped = false;
@@ -679,7 +1114,9 @@ struct DebugSession::Impl {
     void switchToForeign(pid_t tgid);
 
     void applyDr(pid_t tid);
+    void pollStoppedExits();
     pid_t waitThread(int* status, bool block);
+    void discardReplacedImage(pid_t tid);
     void onStoppedWhileStopping(pid_t tid, int status);
     void handleTrap(pid_t tid);
     void stepOverSoftware(pid_t tid);
@@ -796,8 +1233,9 @@ bool DebugSession::attach(std::string* error)
     return d->start([this](std::string* err) { return d->platformAttach(err); }, error);
 }
 
-uint32_t DebugSession::launch(const std::string& path, const std::string& workingDir, std::string* error)
+uint32_t DebugSession::launch(const std::string& path, const std::string& workingDir, std::string* error, const LaunchOptions& options)
 {
+    d->launchOptions = options;
     if (attached()) detach();
     if (d->worker.joinable()) d->worker.join();
     d->pid = 0;
@@ -843,12 +1281,17 @@ void DebugSession::runToEntry()
 
 bool DebugSession::Impl::start(const std::function<bool(std::string*)>& platform, std::string* error)
 {
+    sessionId = ++nextSessionId;
     {
         std::lock_guard lock(mtx);
         bps.clear();
         swOrig.clear();
         swRefs.clear();
         regsCache.clear();
+        shieldKey = -1;
+        shieldPages.clear();
+        shieldReported.clear();
+        shieldWanted = false;
         lastStop.reset();
         traceLog.clear();
     }
@@ -867,6 +1310,7 @@ bool DebugSession::Impl::start(const std::function<bool(std::string*)>& platform
         std::string err;
         const bool ok = platform(&err);
         if (!ok) {
+            sessionId = 0;
             isAttached = false;
             isStopped = false;
             {
@@ -903,6 +1347,7 @@ void DebugSession::detach()
 }
 
 bool DebugSession::attached() const { return d->isAttached; }
+uint64_t DebugSession::sessionId() const { return d->sessionId; }
 bool DebugSession::stopped() const { return d->isAttached && d->isStopped; }
 
 void DebugSession::setListener(std::function<void(const StopEvent&)> listener)
@@ -923,6 +1368,30 @@ std::optional<StopEvent> DebugSession::lastStop() const
     return d->lastStop;
 }
 
+std::optional<StopEvent> DebugSession::dismissBreakpointAtRunTarget(uint64_t sequence)
+{
+    return d->call([&]() -> std::optional<StopEvent> {
+        std::lock_guard lock(d->mtx);
+        auto& e = d->lastStop;
+        if (!d->isStopped || !e || e->sequence != sequence || !e->reachedRunTarget || e->reason != StopReason::Breakpoint) return {};
+        e->reason = StopReason::Step;
+        e->breakpoint = 0;
+        e->breakpointHits = 0;
+        return e;
+    });
+}
+
+bool DebugSession::matchesStop(uint64_t sequence, uint32_t thread, std::optional<uint64_t> pc) const
+{
+    return d->call([&] {
+        std::lock_guard lock(d->mtx);
+        if (!d->isAttached || !d->isStopped || !d->lastStop || d->lastStop->sequence != sequence || d->current != thread)
+            return false;
+        const auto regs = d->regsCache.find(thread);
+        return !pc || (regs != d->regsCache.end() && regs->second.rip == *pc);
+    });
+}
+
 void DebugSession::pause() { d->post([this] { d->pauseCmd(); }); }
 void DebugSession::resume() { d->post([this] { d->resumeCmd(); }); }
 void DebugSession::stepInto() { d->post([this] { d->startStep(Mode::StepInto); }); }
@@ -930,11 +1399,14 @@ void DebugSession::stepOver() { d->post([this] { d->startStep(Mode::StepOver); }
 void DebugSession::stepOut() { d->post([this] { d->startStep(Mode::StepOut); }); }
 void DebugSession::runTo(uint64_t address) { d->post([this, address] { d->runToCmd(address); }); }
 
-void DebugSession::trace(int count, bool overCalls)
+void DebugSession::trace(int count, bool overCalls, uint64_t rangeStart, uint64_t rangeEnd)
 {
-    d->post([this, count, overCalls] {
+    d->post([this, count, overCalls, rangeStart, rangeEnd] {
         d->traceLeft = std::clamp(count, 1, 1'000'000) - 1;
         d->traceOverCalls = overCalls;
+        d->traceLo = rangeStart;
+        d->traceHi = rangeEnd > rangeStart ? rangeEnd : 0;
+        d->runUntil = 0;
         d->startStep(Mode::Trace);
     });
 }
@@ -1034,6 +1506,73 @@ void DebugSession::setOtherSignalsPolicy(SignalPolicy policy)
 
 SignalPolicy DebugSession::signalPolicy(uint32_t code) const { return d->policyFor(code); }
 
+void DebugSession::setStealth(bool on)
+{
+    const bool was = d->followSyscalls();
+    if (d->stealth.exchange(on) == on) return;
+#ifndef _WIN32
+    d->post([this, was] { d->followSyscallsChanged(was); });
+#else
+    (void)was;
+#endif
+}
+
+void DebugSession::setSyscallCatches(std::vector<SyscallCatch> catches)
+{
+    const bool was = d->followSyscalls();
+    {
+        std::lock_guard lock(d->mtx);
+        d->catching = !catches.empty();
+        d->catches = std::move(catches);
+    }
+#ifndef _WIN32
+    d->post([this, was] { d->followSyscallsChanged(was); });
+#else
+    (void)was;
+#endif
+}
+
+std::vector<SyscallCatch> DebugSession::syscallCatches() const
+{
+    std::lock_guard lock(d->mtx);
+    return d->catches;
+}
+
+bool DebugSession::stealth() const { return d->stealth; }
+
+void DebugSession::setHideTime(bool on)
+{
+    d->hideTime = on;
+#ifndef _WIN32
+    // Activé pendant une session (programme arrêté) : effet immédiat, par le vDSO comme après attachement.
+    if (on && d->isAttached && !d->timeActive)
+        d->post([this] {
+            if (d->isStopped && !d->timeActive && d->vdsoPatches.empty() && d->peWatch.empty()) {
+                d->startTimeControlAttached();
+                if (d->timeActive) d->hideBegin(); // arrêté maintenant : ce temps-là est déjà caché
+            }
+        });
+#endif
+}
+bool DebugSession::hideTime() const { return d->hideTime; }
+bool DebugSession::timeHidden() const { return d->timeActive; }
+
+void DebugSession::runToUnpacked()
+{
+#ifndef _WIN32
+    d->post([this] {
+        if (!d->isStopped) return;
+        if (!d->armUnpackedEntry()) {
+            d->unpackWatch = true;
+            d->unpackCheck = false;
+            d->unpackLoaderSeen = false;
+            d->unpackBudget = 200000;
+        }
+        d->resumeCmd();
+    });
+#endif
+}
+
 bool DebugSession::signalPending() const
 {
     if (!stopped()) return false;
@@ -1086,6 +1625,14 @@ XmmRegisters DebugSession::xmm(uint32_t tid) const
 {
     if (!stopped()) return {};
     return d->call([this, tid] { return d->isStopped ? d->readXmm(tid) : XmmRegisters{}; });
+}
+
+std::optional<CpuRegisters> DebugSession::registersAtStop(uint64_t sequence, uint32_t tid) const
+{
+    std::lock_guard lock(d->mtx);
+    if (!d->isStopped || !d->lastStop || d->lastStop->sequence != sequence) return std::nullopt;
+    auto it = d->regsCache.find(tid);
+    return it == d->regsCache.end() ? std::nullopt : std::optional<CpuRegisters>(it->second);
 }
 
 bool DebugSession::setRegisters(uint32_t tid, const CpuRegisters& regs, std::string* error)
@@ -1143,7 +1690,7 @@ int DebugSession::addBreakpoint(uint64_t address, WatchKind kind, int length, bo
             b.onRemoved = std::move(onRemoved);
             d->bps[id] = std::move(b);
         }
-        if (hardware) d->applyHardwareNow();
+        if (hardware || d->guardCode) d->applyHardwareNow();
         return id;
     });
 }
@@ -1159,8 +1706,8 @@ bool DebugSession::removeBreakpoint(int id)
             b = std::move(it->second);
             d->bps.erase(it);
         }
-        if (b.info.hardware) d->applyHardwareNow();
-        else if (b.info.enabled) d->removeSw(b.info.address);
+        if (!b.info.hardware && b.info.enabled) d->removeSw(b.info.address);
+        if (b.info.hardware || d->guardCode) d->applyHardwareNow();
         return true;
     });
 }
@@ -1188,7 +1735,7 @@ bool DebugSession::setBreakpointEnabled(int id, bool enabled, std::string* error
             std::lock_guard lock(d->mtx);
             d->bps[id].info.enabled = enabled;
         }
-        if (info.hardware) d->applyHardwareNow();
+        if (info.hardware || d->guardCode) d->applyHardwareNow();
         return true;
     });
 }
@@ -1198,7 +1745,8 @@ bool DebugSession::setBreakpointCondition(int id, const std::string& condition, 
     // Vérifie avec des registres nuls. Une condition qui lit la mémoire ([rdi+10]) ne peut pas être
     // vérifiée ainsi (adresse invalide) : elle est acceptée telle quelle.
     std::string err;
-    if (!evaluateCondition(&d->proc, condition, CpuRegisters{}, &err) && condition.find('[') == std::string::npos) {
+    const bool lua = trim(condition).rfind("lua:", 0) == 0; // évaluée en Lua à chaque arrêt
+    if (!lua && !evaluateCondition(&d->proc, condition, CpuRegisters{}, &err) && condition.find('[') == std::string::npos) {
         if (error) *error = err;
         return false;
     }
@@ -1245,7 +1793,7 @@ std::vector<Breakpoint> DebugSession::breakpoints() const
     std::lock_guard lock(d->mtx);
     std::vector<Breakpoint> out;
     for (auto& [id, b] : d->bps)
-        if (b.info.action != BreakpointAction::Log || !b.info.logMessage.empty()) out.push_back(b.info);
+        if (id != d->unpackBp && (b.info.action != BreakpointAction::Log || !b.info.logMessage.empty())) out.push_back(b.info);
     return out;
 }
 
@@ -1271,11 +1819,14 @@ bool DebugSession::writeThrough(uint64_t address, const void* buffer, size_t siz
 {
     std::vector<uint8_t> data(static_cast<const uint8_t*>(buffer), static_cast<const uint8_t*>(buffer) + size);
     std::lock_guard lock(d->mtx);
-    for (auto it = d->swOrig.lower_bound(address); it != d->swOrig.end() && it->first < address + size; ++it) {
-        it->second = data[it->first - address]; // nouvel octet « d'origine » sous le point d'arrêt
+    const auto first = d->swOrig.lower_bound(address);
+    const auto end = size > UINT64_MAX - address ? d->swOrig.end() : d->swOrig.lower_bound(address + size);
+    for (auto it = first; it != end; ++it)
         data[it->first - address] = 0xCC;
-    }
-    return d->proc.writeRaw(address, data.data(), data.size());
+    if (!d->proc.writeRaw(address, data.data(), data.size())) return false;
+    for (auto it = first; it != end; ++it)
+        it->second = static_cast<const uint8_t*>(buffer)[it->first - address];
+    return true;
 }
 
 std::optional<uint64_t> DebugSession::remoteSyscall(long nr, const std::array<uint64_t, 6>& args, std::string* error)
@@ -1345,17 +1896,148 @@ bool DebugSession::Impl::platformAttach(std::string* error)
 {
     threads.clear();
     for (pid_t tid : taskList(pid))
-        if (::ptrace(PTRACE_SEIZE, tid, nullptr, reinterpret_cast<void*>(PTRACE_O_TRACECLONE)) == 0) threads[tid] = {};
+        if (::ptrace(PTRACE_SEIZE, tid, nullptr, reinterpret_cast<void*>(PTRACE_O_TRACECLONE | PTRACE_O_TRACEEXEC | PTRACE_O_TRACESYSGOOD)) == 0)
+            threads[tid] = {};
     if (threads.empty()) {
         *error = std::string(T("ptrace impossible : ")) + std::strerror(errno) + "\n\n" +
                  T("Une surveillance « Qu'est-ce qui écrit » ou un autre débogueur est peut-être déjà attaché.") +
                  "\n\n" + permissionHint();
         return false;
     }
+    traceMeDone = false;
     assignSlots();
     stopAll();
+    if (hideTime) startTimeControlAttached();
     resumeAll(0);
     return true;
+}
+
+namespace {
+struct ElfSymbol {
+    std::string name;
+    uint64_t value; // relatif au début de l'image en mémoire
+    uint64_t size;
+};
+
+// Symboles dynamiques d'une image ELF en mémoire (le vDSO), par les en-têtes de sections.
+template <class Ehdr, class Phdr, class Shdr, class Sym>
+std::vector<ElfSymbol> elfDynamicSymbols(const std::vector<uint8_t>& img)
+{
+    std::vector<ElfSymbol> out;
+    Ehdr eh{};
+    if (img.size() < sizeof eh) return out;
+    std::memcpy(&eh, img.data(), sizeof eh);
+    auto section = [&](size_t i) {
+        Shdr sh{};
+        const size_t at = eh.e_shoff + i * sizeof(Shdr);
+        if (at + sizeof sh <= img.size()) std::memcpy(&sh, img.data() + at, sizeof sh);
+        return sh;
+    };
+    uint64_t loadVaddr = 0;
+    for (size_t i = 0; i < eh.e_phnum; ++i) {
+        Phdr ph{};
+        const size_t at = eh.e_phoff + i * sizeof(Phdr);
+        if (at + sizeof ph > img.size()) break;
+        std::memcpy(&ph, img.data() + at, sizeof ph);
+        if (ph.p_type == PT_LOAD) {
+            loadVaddr = ph.p_vaddr;
+            break;
+        }
+    }
+    for (size_t i = 0; i < eh.e_shnum; ++i) {
+        const Shdr sym = section(i);
+        if (sym.sh_type != SHT_DYNSYM || !sym.sh_entsize) continue;
+        const Shdr str = section(sym.sh_link);
+        for (size_t k = 0; k < sym.sh_size / sym.sh_entsize; ++k) {
+            Sym e{};
+            const size_t at = sym.sh_offset + k * sym.sh_entsize;
+            if (at + sizeof e > img.size()) break;
+            std::memcpy(&e, img.data() + at, sizeof e);
+            if (!e.st_value || e.st_name >= str.sh_size || str.sh_offset + e.st_name >= img.size()) continue;
+            const char* p = reinterpret_cast<const char*>(img.data() + str.sh_offset + e.st_name);
+            out.push_back({std::string(p, strnlen(p, img.size() - (str.sh_offset + e.st_name))), e.st_value - loadVaddr, e.st_size});
+        }
+    }
+    return out;
+}
+} // namespace
+
+void DebugSession::Impl::startTimeControlAttached()
+{
+    // [vdso] : petite image ELF en mémoire ; symboles dynamiques par les en-têtes de sections.
+    std::optional<MemoryRegion> vdso;
+    for (const MemoryRegion& r : proc.regions())
+        if (r.file == "[vdso]") vdso = r;
+    if (!vdso || vdso->size > (1u << 16)) {
+        stealthLog(T("Temps caché : vDSO introuvable, les horloges ne seront pas corrigées."));
+        return;
+    }
+    std::vector<uint8_t> img(vdso->size);
+    if (proc.readRaw(vdso->base, img.data(), img.size()) != img.size() || img.size() < sizeof(Elf64_Ehdr) ||
+        std::memcmp(img.data(), ELFMAG, SELFMAG) != 0)
+        return;
+    const bool i386 = img[EI_CLASS] == ELFCLASS32;
+    const auto syms = i386 ? elfDynamicSymbols<Elf32_Ehdr, Elf32_Phdr, Elf32_Shdr, Elf32_Sym>(img)
+                           : elfDynamicSymbols<Elf64_Ehdr, Elf64_Phdr, Elf64_Shdr, Elf64_Sym>(img);
+    // Nom → numéro de l'appel système qui fait la même chose.
+    static const std::pair<const char*, int> wanted64[] = {
+        {"clock_gettime", SYS_clock_gettime}, {"__vdso_clock_gettime", SYS_clock_gettime}, {"gettimeofday", SYS_gettimeofday},
+        {"__vdso_gettimeofday", SYS_gettimeofday}, {"time", SYS_time}, {"__vdso_time", SYS_time}};
+    static const std::pair<const char*, int> wanted32[] = {
+        {"__vdso_clock_gettime", 265}, {"__vdso_clock_gettime64", 403}, {"__vdso_gettimeofday", 78}, {"__vdso_time", 13}};
+    std::set<uint64_t> done;
+    for (const auto& [name, value, size] : syms) {
+        int nr = -1;
+        for (const auto& [n, k] : i386 ? std::span<const std::pair<const char*, int>>(wanted32) : std::span<const std::pair<const char*, int>>(wanted64))
+            if (name == n) nr = k;
+        if (nr < 0) continue;
+        std::vector<uint8_t> stub;
+        if (i386) // push ebx ; mov ebx, [esp+8] ; mov ecx, [esp+12] ; mov eax, nr ; int 0x80 ; pop ebx ; ret
+            stub = {0x53, 0x8B, 0x5C, 0x24, 0x08, 0x8B, 0x4C, 0x24, 0x0C, 0xB8, uint8_t(nr), uint8_t(nr >> 8), 0, 0, 0xCD, 0x80, 0x5B, 0xC3};
+        else // mov eax, nr ; syscall ; ret — arguments déjà dans rdi, rsi (même convention)
+            stub = {0xB8, uint8_t(nr), uint8_t(nr >> 8), 0, 0, 0x0F, 0x05, 0xC3};
+        const uint64_t addr = vdso->base + value;
+        if ((size && size < stub.size()) || !done.insert(addr).second) continue;
+        // Un thread arrêté au début de la fonction exécuterait un mélange des deux codes.
+        bool inside = false;
+        for (auto& [tid, t] : threads) {
+            user_regs_struct r{};
+            if (::ptrace(PTRACE_GETREGS, tid, nullptr, &r) == 0 && r.rip >= addr && r.rip < addr + stub.size()) inside = true;
+        }
+        if (inside) continue;
+        std::vector<uint8_t> orig(stub.size());
+        if (proc.readRaw(addr, orig.data(), orig.size()) != orig.size() || !proc.writeRaw(addr, stub.data(), stub.size())) continue;
+        vdsoPatches.emplace_back(addr, std::move(orig));
+    }
+    if (vdsoPatches.empty()) {
+        stealthLog(T("Temps caché : fonctions d'horloge du vDSO introuvables, les horloges ne seront pas corrigées."));
+        return;
+    }
+    // rdtsc : fautive dans chaque thread (réglage propre à chaque thread).
+    tscActive = false;
+    if (const uint64_t gadget = ptraceutil::findSyscallGadget(static_cast<uint32_t>(pid))) {
+        tscActive = true;
+        for (auto& [tid, t] : threads) {
+            long pending = 0;
+            const auto res = ptraceutil::syscallOnStoppedThread(tid, gadget, SYS_prctl, {PR_SET_TSC, PR_TSC_SIGSEGV, 0, 0, 0, 0}, &pending);
+            if (pending && !t.pendingSig) t.pendingSig = static_cast<int>(pending);
+            tscActive = tscActive && res && *res == 0;
+        }
+    }
+    const int64_t t0 = monoNs();
+    const uint64_t c0 = __rdtsc();
+    ::usleep(5000);
+    const int64_t t1 = monoNs();
+    tscPerNs = t1 > t0 ? static_cast<double>(__rdtsc() - c0) / static_cast<double>(t1 - t0) : 0;
+    hiddenNs = 0;
+    hideHistory.clear();
+    hideEndedAt = 0;
+    lastVirtual = 0;
+    lastTsc = 0;
+    timeActive = true;
+    hideFrom = 0;
+    stealthLog(std::string(T("Temps caché : fonctions d'horloge du vDSO remplacées par des appels système (")) +
+               std::to_string(vdsoPatches.size()) + ")" + (tscActive ? T(", rdtsc émulée.") : T(" ; rdtsc n'a pas pu être interceptée.")));
 }
 
 namespace {
@@ -1438,7 +2120,1049 @@ bool DebugSession::Impl::armPeEntry()
     return true;
 }
 
-__ptrace_request DebugSession::Impl::resumeRequest() const { return peWatch.empty() ? PTRACE_CONT : PTRACE_SYSCALL; }
+__ptrace_request DebugSession::Impl::resumeRequest() const
+{
+    return peWatch.empty() && !followSyscalls() && !unpackWatch ? PTRACE_CONT : PTRACE_SYSCALL;
+}
+
+// ---------------------------------------------------------------- mode furtif
+
+void DebugSession::Impl::stealthLog(const std::string& message) const
+{
+    std::function<void(const std::string&)> l;
+    {
+        std::lock_guard lock(mtx);
+        l = logListener;
+    }
+    if (l) l(message);
+}
+
+bool DebugSession::Impl::atSyscallInsn(uint64_t rip) const
+{
+    uint8_t b[2] = {};
+    return proc.read(rip, b, 2) == 2 && b[0] == 0x0F && b[1] == 0x05; // lecture masquée : sous un int3 aussi
+}
+
+bool DebugSession::Impl::onSyscallStop(pid_t tid)
+{
+    __ptrace_syscall_info info{};
+    if (::ptrace(PTRACE_GET_SYSCALL_INFO, tid, reinterpret_cast<void*>(sizeof info), &info) <= 0) return false;
+    auto it = threads.find(tid);
+    sysStop = {};
+    if (info.op == PTRACE_SYSCALL_INFO_ENTRY) {
+        if (it != threads.end()) {
+            it->second.inSyscall = true;
+            it->second.sysNr = -1;
+            it->second.sysText.clear();
+        }
+        if ((catching || timeActive) && info.arch == AUDIT_ARCH_X86_64) {
+            std::array<uint64_t, 6> args{};
+            for (size_t i = 0; i < 6; ++i) args[i] = info.entry.args[i];
+            if (timeActive) fixTimeEntry(tid, static_cast<long>(info.entry.nr), args);
+            if (catching) catchSyscallEntry(tid, static_cast<long>(info.entry.nr), args);
+        } else if ((catching || timeActive) && info.arch == AUDIT_ARCH_I386) {
+            // Programme 32 bits : arguments ebx, ecx, edx, esi, edi, ebp ; numéro traduit par le nom.
+            std::array<uint64_t, 6> args{};
+            for (size_t i = 0; i < 6; ++i) args[i] = info.entry.args[i] & 0xFFFFFFFFull;
+            const long nr32 = static_cast<long>(info.entry.nr);
+            if (timeActive) fixTimeEntryI386(tid, nr32, args);
+            if (catching) catchSyscallEntry(tid, syscallI386ToX64(nr32), args, nr32);
+        }
+        return false;
+    }
+    if (info.op != PTRACE_SYSCALL_INFO_EXIT) return false;
+    if (it != threads.end()) it->second.inSyscall = false;
+    if (info.arch == AUDIT_ARCH_I386) {
+        if (stealth || unpackWatch) fixSyscallExit(tid, true);
+        if (timeActive) fixTimeExitI386(tid);
+        if (catching) catchSyscallExit(tid, true);
+    }
+    if (info.arch != AUDIT_ARCH_X86_64) return true;
+    if (stealth || unpackWatch) fixSyscallExit(tid);
+    if (timeActive) fixTimeExit(tid);
+    if (catching) catchSyscallExit(tid);
+    return true;
+}
+
+// Changement de la façon dont les threads repartent (PTRACE_CONT ou PTRACE_SYSCALL). En cours d'exécution : arrêt
+// invisible, pour qu'ils repartent avec la bonne requête ptrace.
+void DebugSession::Impl::followSyscallsChanged(bool was)
+{
+    if (!isAttached || followSyscalls() == was) return;
+    if (!followSyscalls())
+        for (auto& [tid, t] : threads) t.inSyscall = false; // plus d'arrêt en sortie d'appel pour le remettre à zéro
+    if (!isStopped) {
+        silentStop();
+        silentResume();
+    }
+}
+
+const SyscallCatch* DebugSession::Impl::catchFor(long nr) const
+{
+    const SyscallCatch* all = nullptr;
+    for (const SyscallCatch& c : catches) {
+        if (c.nr == nr) return &c;
+        if (c.nr < 0) all = &c;
+    }
+    return all;
+}
+
+void DebugSession::Impl::logSysStop()
+{
+    if (!sysStop.message.empty()) stealthLog(sysStop.message);
+    sysStop = {};
+}
+
+// Appel i386 sans équivalent x86-64 : nom et six arguments bruts ; mmap2 mis en forme comme mmap (même ordre,
+// décalage compté en pages).
+static std::string formatI386Raw(long nr32, const std::array<uint64_t, 6>& args)
+{
+    if (syscallNameI386(nr32) == "mmap2") {
+        std::string text = formatSyscall(syscallNumber("mmap"), args);
+        if (text.rfind("mmap(", 0) == 0) return "mmap2(" + text.substr(5);
+    }
+    std::string text = syscallNameI386(nr32) + "(";
+    for (size_t i = 0; i < args.size(); ++i) {
+        char hex[24];
+        std::snprintf(hex, sizeof hex, "%s0x%llx", i ? ", " : "", static_cast<unsigned long long>(args[i]));
+        text += hex;
+    }
+    return text + ")";
+}
+
+void DebugSession::Impl::catchSyscallEntry(pid_t tid, long nr, const std::array<uint64_t, 6>& args, long nr32)
+{
+    bool stop = false;
+    {
+        std::lock_guard lock(mtx);
+        const SyscallCatch* c = catchFor(nr);
+        if (!c) return;
+        stop = c->stop;
+    }
+    const std::string text = nr < 0 && nr32 >= 0 ? formatI386Raw(nr32, args) : formatSyscall(nr, args, [this](uint64_t a, size_t max, std::string& out) {
+        out.assign(max, '\0');
+        // Lecture par morceaux : la chaîne peut finir juste avant une page illisible.
+        size_t got = 0;
+        while (got < max) {
+            const size_t n = std::min<size_t>(max - got, 0x1000 - ((a + got) & 0xFFF));
+            const size_t r = proc.readRaw(a + got, out.data() + got, n);
+            got += r;
+            if (r != n || std::memchr(out.data() + got - r, 0, r)) break;
+        }
+        out.resize(got);
+        if (const size_t z = out.find('\0'); z != std::string::npos) out.resize(z);
+        return got != 0;
+    });
+    if (auto it = threads.find(tid); it != threads.end()) {
+        it->second.sysNr = nr;
+        it->second.sysText = text;
+    }
+    const std::string where = " (thread " + std::to_string(tid) + ")";
+    if (stop) sysStop = {std::string(T("Appel système : ")) + text + where, nr, false};
+    else if (nr == SYS_exit || nr == SYS_exit_group) stealthLog(std::string(T("Appel système : ")) + text + where);
+}
+
+void DebugSession::Impl::catchSyscallExit(pid_t tid, bool i386)
+{
+    user_regs_struct r{};
+    if (::ptrace(PTRACE_GETREGS, tid, nullptr, &r) != 0) return;
+    const long nr32 = i386 ? static_cast<long>(static_cast<int32_t>(r.orig_rax)) : -1;
+    const long nr = i386 ? syscallI386ToX64(nr32) : static_cast<long>(r.orig_rax);
+    if (i386) {
+        // Résultat sur 32 bits : erreur (-4095 à -1) étendue avec son signe, adresse ou nombre sans.
+        const int32_t v = static_cast<int32_t>(r.rax);
+        r.rax = v < 0 && v >= -4095 ? static_cast<uint64_t>(static_cast<int64_t>(v)) : static_cast<uint32_t>(v);
+    }
+    bool stop = false;
+    {
+        std::lock_guard lock(mtx);
+        const SyscallCatch* c = catchFor(nr);
+        if (!c) return;
+        stop = c->stop;
+    }
+    std::string text;
+    if (auto it = threads.find(tid); it != threads.end() && it->second.sysNr == nr) text = std::exchange(it->second.sysText, {});
+    // Surveillance posée pendant l'appel : arguments relus dans les registres, que le noyau conserve.
+    if (text.empty())
+        text = !i386  ? formatSyscall(nr, {r.rdi, r.rsi, r.rdx, r.r10, r.r8, r.r9})
+               : nr >= 0 ? formatSyscall(nr, {r.rbx, r.rcx, r.rdx, r.rsi, r.rdi, r.rbp})
+                         : formatI386Raw(nr32, {r.rbx, r.rcx, r.rdx, r.rsi, r.rdi, r.rbp});
+    text += " = " + formatSyscallResult(r.rax) + " (thread " + std::to_string(tid) + ")";
+    if (stop) sysStop = {std::string(T("Retour de l'appel système : ")) + text, nr, true};
+    else stealthLog(std::string(T("Appel système : ")) + text);
+}
+
+// ---------------------------------------------------------------- temps caché
+
+namespace {
+
+// Horloges dont l'heure avance pendant que le programme est arrêté (les horloges de temps processeur, non).
+bool wallClock(uint64_t id)
+{
+    switch (static_cast<int32_t>(id)) {
+    case CLOCK_REALTIME: case CLOCK_MONOTONIC: case CLOCK_MONOTONIC_RAW: case CLOCK_REALTIME_COARSE:
+    case CLOCK_MONOTONIC_COARSE: case CLOCK_BOOTTIME: case CLOCK_REALTIME_ALARM: case CLOCK_BOOTTIME_ALARM: case CLOCK_TAI:
+        return true;
+    default: return false;
+    }
+}
+
+// { secondes, fraction } ± décalage en nanosecondes ; 'unit' : nanosecondes par unité de la fraction.
+void shiftTime(uint64_t v[2], int64_t deltaNs, int64_t unit)
+{
+    const __int128 total = static_cast<__int128>(static_cast<int64_t>(v[0])) * 1'000'000'000 +
+                           static_cast<int64_t>(v[1]) * unit + deltaNs;
+    int64_t sec = static_cast<int64_t>(total / 1'000'000'000), rem = static_cast<int64_t>(total % 1'000'000'000);
+    if (rem < 0) rem += 1'000'000'000, --sec;
+    v[0] = static_cast<uint64_t>(sec);
+    v[1] = static_cast<uint64_t>(rem / unit);
+}
+
+} // namespace
+
+// Au lancement, programme arrêté avant sa première instruction : le vDSO est retiré du vecteur auxiliaire (la
+// libc lit alors l'heure par de vrais appels système, que l'on peut corriger) et rdtsc est rendue fautive.
+void DebugSession::Impl::startTimeControl(pid_t tid)
+{
+    user_regs_struct r{};
+    if (::ptrace(PTRACE_GETREGS, tid, nullptr, &r) != 0 || (r.cs != 0x33 && r.cs != 0x23)) return;
+    // Programme 32 bits : mots de 4 octets ; le vDSO y sert aussi d'entrée des appels système (AT_SYSINFO),
+    // la libc revient alors à int 0x80.
+    const bool i386 = r.cs == 0x23;
+    const uint64_t word = i386 ? 4 : 8, mask = i386 ? 0xFFFFFFFFull : ~0ull;
+    auto peek = [tid, mask](uint64_t a, uint64_t& v) {
+        errno = 0;
+        const long x = ::ptrace(PTRACE_PEEKDATA, tid, reinterpret_cast<void*>(a), nullptr);
+        v = static_cast<uint64_t>(x) & mask;
+        return errno == 0;
+    };
+    // Type d'une entrée remplacé par AT_IGNORE (1) ; en 32 bits, la valeur qui suit est gardée.
+    auto ignore = [tid, i386](uint64_t a) {
+        errno = 0;
+        uint64_t x = static_cast<uint64_t>(::ptrace(PTRACE_PEEKDATA, tid, reinterpret_cast<void*>(a), nullptr));
+        if (errno) return false;
+        x = i386 ? (x & 0xFFFFFFFF00000000ull) | 1 : 1;
+        return ::ptrace(PTRACE_POKEDATA, tid, reinterpret_cast<void*>(a), reinterpret_cast<void*>(x)) == 0;
+    };
+    // Pile initiale : argc, argv…, 0, envp…, 0, puis le vecteur auxiliaire (type, valeur).
+    uint64_t p = r.rsp & mask, v = 0;
+    if (!peek(p, v) || v > 4096) return;
+    p += word * (v + 2);
+    for (int n = 0; n < 65536; ++n) {
+        if (!peek(p, v)) return;
+        p += word;
+        if (!v) break;
+    }
+    bool hidden = false;
+    for (int n = 0; n < 256; ++n, p += 2 * word) {
+        if (!peek(p, v) || v == 0 /* AT_NULL */) break;
+        if (v == 33 /* AT_SYSINFO_EHDR */) hidden = ignore(p);
+        else if (v == 32 /* AT_SYSINFO */ && i386) ignore(p);
+    }
+    if (!hidden) {
+        stealthLog(T("Temps caché : vDSO introuvable dans le vecteur auxiliaire, les horloges ne seront pas corrigées."));
+        return;
+    }
+    // L'arrêt EXEC a lieu dans execve : un appel injecté là verrait son numéro écrasé par le résultat d'execve.
+    // On avance jusqu'à la sortie de l'appel (avant la première instruction du programme).
+    int st = 0;
+    if (::ptrace(PTRACE_SYSCALL, tid, nullptr, nullptr) == 0 && ::waitpid(tid, &st, __WALL) == tid && WIFSTOPPED(st) &&
+        WSTOPSIG(st) == (SIGTRAP | 0x80)) {
+        if (const uint64_t gadget = ptraceutil::findSyscallGadget(static_cast<uint32_t>(tid))) {
+            long pending = 0;
+            const auto res = ptraceutil::syscallOnStoppedThread(tid, gadget, SYS_prctl, {PR_SET_TSC, PR_TSC_SIGSEGV, 0, 0, 0, 0}, &pending);
+            tscActive = res && *res == 0;
+        }
+    }
+    // Fréquence du compteur, pour convertir le temps caché en tops.
+    const int64_t t0 = monoNs();
+    const uint64_t c0 = __rdtsc();
+    ::usleep(5000);
+    const int64_t t1 = monoNs();
+    tscPerNs = t1 > t0 ? static_cast<double>(__rdtsc() - c0) / static_cast<double>(t1 - t0) : 0;
+    hiddenNs = 0;
+    hideHistory.clear();
+    hideEndedAt = 0;
+    lastVirtual = 0;
+    lastTsc = 0;
+    timeActive = true;
+    hideFrom = monoNs(); // arrêté jusqu'à runToEntry()
+    hideFromReal = realNs();
+    stealthLog(tscActive ? T("Temps caché : horloges du programme corrigées (vDSO retiré), rdtsc émulée.")
+                         : T("Temps caché : horloges du programme corrigées (vDSO retiré) ; rdtsc n'a pas pu être interceptée."));
+}
+
+// Temps processeur consommé par un thread, en nanosecondes (-1 : inconnu).
+int64_t DebugSession::Impl::threadCpuNs(pid_t tid) const
+{
+    char path[64], buf[64] = {};
+    std::snprintf(path, sizeof path, "/proc/%u/task/%d/schedstat", pid, tid);
+    const int fd = ::open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    const ssize_t n = ::read(fd, buf, sizeof buf - 1);
+    ::close(fd);
+    return n > 0 ? static_cast<int64_t>(std::strtoll(buf, nullptr, 10)) : -1;
+}
+
+// Arrêt interne d'un thread (appel système suivi, rdtsc…) pendant que le programme tourne : ce qu'il coûte est
+// caché. Reparti en mode utilisateur, le thread ne peut pas dormir : le temps écoulé depuis qu'il n'a pas passé
+// sur le processeur est l'attente de cet arrêt.
+void DebugSession::Impl::noteStop(pid_t tid)
+{
+    if (!timeActive || hideFrom) return;
+    auto& t = threads[tid];
+    const int64_t now = monoNs();
+    if (t.userRun && t.cpuAt >= 0 && t.resumedAt >= hideEndedAt) {
+        const int64_t cpu = threadCpuNs(tid);
+        const int64_t wait = cpu >= 0 ? (now - t.resumedAt) - (cpu - t.cpuAt) : 0;
+        if (wait > 0) hiddenNs += wait;
+    }
+    t.userRun = false;
+    t.stopAt = now;
+}
+
+void DebugSession::Impl::noteResume(pid_t tid)
+{
+    if (!timeActive) return;
+    auto& t = threads[tid];
+    const int64_t stopAt = std::exchange(t.stopAt, 0);
+    t.userRun = false;
+    if (hideFrom) return; // période cachée en cours : tout y passe déjà
+    const int64_t now = monoNs();
+    if (stopAt && stopAt >= hideEndedAt) hiddenNs += now - stopAt;
+    t.resumedAt = now;
+    t.userRun = !t.inSyscall && !t.groupStop && !t.stepping;
+    t.cpuAt = t.userRun ? threadCpuNs(tid) : -1;
+}
+
+int64_t DebugSession::Impl::clockOffset()
+{
+    const int64_t now = monoNs();
+    int64_t off = timeOffset();
+    // Les arrêts de plusieurs threads peuvent se recouvrir : l'heure rendue ne recule jamais.
+    if (now - off < lastVirtual) off = now - lastVirtual;
+    else lastVirtual = now - off;
+    return off;
+}
+
+// Entrée d'un appel système qui attend jusqu'à une heure absolue, donnée dans le temps du programme : elle est
+// avancée du temps caché (le noyau compte en temps réel), puis remise à la sortie de l'appel.
+void DebugSession::Impl::fixTimeEntry(pid_t tid, long nr, const std::array<uint64_t, 6>& args)
+{
+    auto it = threads.find(tid);
+    if (it == threads.end()) return;
+    it->second.timeFixAddr = 0;
+    uint64_t at = 0;
+    switch (nr) {
+    case SYS_clock_nanosleep:
+        if ((args[1] & TIMER_ABSTIME) && wallClock(args[0])) at = args[2];
+        break;
+    case SYS_futex: {
+        const uint64_t op = args[1] & 0x7F;
+        if (op == 9 /* WAIT_BITSET */ || op == 6 /* LOCK_PI */ || op == 11 /* WAIT_REQUEUE_PI */ || op == 13 /* LOCK_PI2 */)
+            at = args[3];
+        break;
+    }
+    case SYS_timerfd_settime:
+    case SYS_timer_settime:
+        if ((args[1] & 1 /* …_ABSTIME */) && args[2]) at = args[2] + 16; // it_value, après it_interval
+        break;
+    case SYS_mq_timedsend:
+    case SYS_mq_timedreceive: at = args[4]; break;
+    case 449: // futex_waitv(waiters, nr, flags, échéance absolue, horloge)
+        if (args[3] && wallClock(args[4])) at = args[3];
+        break;
+    default: break;
+    }
+    shiftDeadline(tid, at, 8);
+}
+
+// Programme 32 bits : mêmes appels, numéros i386 ; les anciennes formes ont des timespec de deux mots de 4 octets,
+// les formes « time64 » de 8.
+void DebugSession::Impl::fixTimeEntryI386(pid_t tid, long nr, const std::array<uint64_t, 6>& args)
+{
+    auto it = threads.find(tid);
+    if (it == threads.end()) return;
+    it->second.timeFixAddr = 0;
+    uint64_t at = 0;
+    int word = 4;
+    switch (nr) {
+    case 407: word = 8; [[fallthrough]]; // clock_nanosleep_time64
+    case 267:                            // clock_nanosleep
+        if ((args[1] & TIMER_ABSTIME) && wallClock(args[0])) at = args[2];
+        break;
+    case 422: word = 8; [[fallthrough]]; // futex_time64
+    case 240: {                          // futex
+        const uint64_t op = args[1] & 0x7F;
+        if (op == 9 || op == 6 || op == 11 || op == 13) at = args[3];
+        break;
+    }
+    case 411: case 409: word = 8; [[fallthrough]]; // timerfd_settime64, timer_settime64
+    case 325: case 260:                             // timerfd_settime, timer_settime
+        if ((args[1] & 1) && args[2]) at = args[2] + 2 * uint64_t(word); // it_value, après it_interval
+        break;
+    case 418: case 419: word = 8; [[fallthrough]]; // mq_timedsend_time64, mq_timedreceive_time64
+    case 279: case 280: at = args[4]; break;
+    case 449: // futex_waitv : __kernel_timespec (8 octets) même en 32 bits
+        word = 8;
+        if (args[3] && wallClock(args[4])) at = args[3];
+        break;
+    default: break;
+    }
+    shiftDeadline(tid, at, word);
+}
+
+// Échéance absolue (timespec de deux mots de 'word' octets) avancée du temps caché ; remise à la sortie.
+void DebugSession::Impl::shiftDeadline(pid_t tid, uint64_t at, int word)
+{
+    auto it = threads.find(tid);
+    if (it == threads.end() || !at) return;
+    const int64_t off = timeOffset();
+    uint64_t v[2] = {};
+    if (word == 8) {
+        if (!off || proc.readRaw(at, v, sizeof v) != sizeof v || (!v[0] && !v[1])) return;
+    } else {
+        int32_t w[2] = {};
+        if (!off || proc.readRaw(at, w, sizeof w) != sizeof w || (!w[0] && !w[1])) return;
+        v[0] = static_cast<uint64_t>(static_cast<int64_t>(w[0]));
+        v[1] = static_cast<uint64_t>(static_cast<int64_t>(w[1]));
+    }
+    it->second.timeFixOrig[0] = v[0];
+    it->second.timeFixOrig[1] = v[1];
+    it->second.timeFixWord = static_cast<uint8_t>(word);
+    shiftTime(v, off, 1);
+    bool ok;
+    if (word == 8) ok = proc.writeRaw(at, v, sizeof v);
+    else {
+        const uint32_t w[2] = {static_cast<uint32_t>(v[0]), static_cast<uint32_t>(v[1])};
+        ok = proc.writeRaw(at, w, sizeof w);
+    }
+    if (ok) it->second.timeFixAddr = at;
+}
+
+void DebugSession::Impl::restoreDeadline(pid_t tid)
+{
+    auto it = threads.find(tid);
+    if (it == threads.end() || !it->second.timeFixAddr) return;
+    const uint64_t at = std::exchange(it->second.timeFixAddr, 0);
+    if (it->second.timeFixWord == 8) proc.writeRaw(at, it->second.timeFixOrig, sizeof it->second.timeFixOrig);
+    else {
+        const uint32_t w[2] = {static_cast<uint32_t>(it->second.timeFixOrig[0]), static_cast<uint32_t>(it->second.timeFixOrig[1])};
+        proc.writeRaw(at, w, sizeof w);
+    }
+}
+
+// struct stat : timespec (sec, nsec sur 8 octets chacun) ; struct statx : statx_timestamp (sec sur 8, nsec sur 4) ;
+// struct stat64 des programmes 32 bits : sec et nsec sur 4.
+void DebugSession::Impl::fixStatTimes(uint64_t buf, std::initializer_list<uint32_t> offsets, int secBytes, int nsecBytes)
+{
+    if (!buf || hideHistory.empty()) return;
+    auto readInt = [&](uint64_t at, int bytes, int64_t& out) {
+        if (bytes == 8) return proc.readRaw(at, &out, 8) == 8;
+        int32_t v = 0;
+        if (proc.readRaw(at, &v, 4) != 4) return false;
+        out = int64_t(uint32_t(v)); // 32 bits non signé : st_atime de stat64, nanosecondes
+        return true;
+    };
+    auto writeInt = [&](uint64_t at, int bytes, int64_t v) {
+        if (bytes == 8) proc.writeRaw(at, &v, 8);
+        else {
+            const uint32_t w = static_cast<uint32_t>(v);
+            proc.writeRaw(at, &w, 4);
+        }
+    };
+    for (uint32_t off : offsets) {
+        int64_t sec = 0, nsec = 0;
+        if (!readInt(buf + off, secBytes, sec) || !readInt(buf + off + uint32_t(secBytes), nsecBytes, nsec)) return;
+        if (sec == 0 && nsec == 0) continue; // date absente (stx_btime non fournie)
+        const int64_t t = sec * 1'000'000'000 + nsec;
+        const int64_t shifted = t - offsetAt(t);
+        if (shifted == t) continue;
+        writeInt(buf + off, secBytes, shifted / 1'000'000'000);
+        writeInt(buf + off + uint32_t(secBytes), nsecBytes, shifted % 1'000'000'000);
+    }
+}
+
+// Sortie d'un appel système : l'heure lue est ramenée dans le temps du programme.
+void DebugSession::Impl::fixTimeExit(pid_t tid)
+{
+    restoreDeadline(tid);
+    user_regs_struct r{};
+    if (::ptrace(PTRACE_GETREGS, tid, nullptr, &r) != 0) return;
+    const long long nr = static_cast<long long>(r.orig_rax), ret = static_cast<long long>(r.rax);
+    uint64_t v[2] = {};
+    // Dates des fichiers (stat, fstat, lstat, newfstatat, statx) : ramenées à l'horloge du programme.
+    if (ret == 0) {
+        switch (nr) {
+        case SYS_stat:
+        case SYS_fstat:
+        case SYS_lstat: fixStatTimes(r.rsi, {72, 88, 104}, 8, 8); return;
+        case SYS_newfstatat: fixStatTimes(r.rdx, {72, 88, 104}, 8, 8); return;
+        case SYS_statx: fixStatTimes(r.r8, {0x40, 0x50, 0x60, 0x70}, 8, 4); return;
+        default: break;
+        }
+    }
+    // /proc/uptime lu par read / pread64 : la durée depuis le démarrage (premier nombre) perd le temps caché.
+    if ((nr == SYS_read || nr == SYS_pread64) && ret > 0 && ret < 256) {
+        char link[64] = {};
+        const std::string fd = "/proc/" + std::to_string(tid) + "/fd/" + std::to_string(static_cast<int>(r.rdi));
+        if (::readlink(fd.c_str(), link, sizeof link - 1) > 0 && std::string_view(link) == "/proc/uptime") {
+            std::string data(static_cast<size_t>(ret), '\0');
+            if (proc.readRaw(r.rsi, data.data(), data.size()) != data.size()) return;
+            // « 12345.67 23456.78 » : lu et réécrit sans la locale (le débogueur peut être en français).
+            const size_t sp = data.find(' '), dot = data.find('.');
+            if (sp == std::string::npos || dot == std::string::npos || dot > sp || sp - dot != 3) return;
+            int64_t cs = 0; // centièmes de seconde
+            for (size_t i = 0; i < sp; ++i)
+                if (i != dot) {
+                    if (data[i] < '0' || data[i] > '9') return;
+                    cs = cs * 10 + (data[i] - '0');
+                }
+            cs = std::max<int64_t>(0, cs - clockOffset() / 10'000'000);
+            char first[32];
+            std::snprintf(first, sizeof first, "%lld.%02lld", static_cast<long long>(cs / 100), static_cast<long long>(cs % 100));
+            data.replace(0, sp, first);
+            if (data.size() > r.rdx) data.resize(r.rdx);
+            if (!proc.writeRaw(r.rsi, data.data(), data.size())) return;
+            r.rax = data.size();
+            ::ptrace(PTRACE_SETREGS, tid, nullptr, &r);
+        }
+        return;
+    }
+    if (nr == SYS_clock_gettime && ret == 0 && wallClock(r.rdi) && r.rsi) {
+        if (proc.readRaw(r.rsi, v, sizeof v) != sizeof v) return;
+        shiftTime(v, -clockOffset(), 1);
+        proc.writeRaw(r.rsi, v, sizeof v);
+    } else if (nr == SYS_gettimeofday && ret == 0 && r.rdi) {
+        if (proc.readRaw(r.rdi, v, sizeof v) != sizeof v) return;
+        shiftTime(v, -clockOffset(), 1000);
+        proc.writeRaw(r.rdi, v, sizeof v);
+    } else if (nr == SYS_time && ret > 0) {
+        const uint64_t now = static_cast<uint64_t>(ret - clockOffset() / 1'000'000'000);
+        if (r.rdi) proc.writeRaw(r.rdi, &now, sizeof now);
+        r.rax = now;
+        ::ptrace(PTRACE_SETREGS, tid, nullptr, &r);
+    }
+}
+
+// Programme 32 bits : timespec et timeval de deux mots de 4 octets (clock_gettime64 : de 8), time() sur 4.
+void DebugSession::Impl::fixTimeExitI386(pid_t tid)
+{
+    restoreDeadline(tid);
+    user_regs_struct r{};
+    if (::ptrace(PTRACE_GETREGS, tid, nullptr, &r) != 0) return;
+    const long nr = static_cast<long>(r.orig_rax);
+    const auto ret = static_cast<int32_t>(r.rax);
+    const uint64_t a1 = r.rbx & 0xFFFFFFFFull, a2 = r.rcx & 0xFFFFFFFFull;
+    auto shift32 = [&](uint64_t at, int64_t unit) {
+        int32_t w[2] = {};
+        if (!at || proc.readRaw(at, w, sizeof w) != sizeof w) return;
+        uint64_t v[2] = {static_cast<uint64_t>(static_cast<int64_t>(w[0])), static_cast<uint64_t>(static_cast<int64_t>(w[1]))};
+        shiftTime(v, -clockOffset(), unit);
+        w[0] = static_cast<int32_t>(v[0]), w[1] = static_cast<int32_t>(v[1]);
+        proc.writeRaw(at, w, sizeof w);
+    };
+    // Dates des fichiers : stat64 (195), lstat64 (196), fstat64 (197) → tampon en 2e argument ; fstatat64 (300) en
+    // 3e ; statx (383) en 5e (même disposition qu'en 64 bits).
+    if (ret == 0 && (nr == 195 || nr == 196 || nr == 197)) return fixStatTimes(a2, {64, 72, 80}, 4, 4);
+    if (ret == 0 && nr == 300) return fixStatTimes(r.rdx & 0xFFFFFFFFull, {64, 72, 80}, 4, 4);
+    if (ret == 0 && nr == 383) return fixStatTimes(r.rdi & 0xFFFFFFFFull, {0x40, 0x50, 0x60, 0x70}, 8, 4);
+    if (nr == 265 /* clock_gettime */ && ret == 0 && wallClock(a1)) {
+        shift32(a2, 1);
+    } else if (nr == 403 /* clock_gettime64 */ && ret == 0 && wallClock(a1) && a2) {
+        uint64_t v[2] = {};
+        if (proc.readRaw(a2, v, sizeof v) != sizeof v) return;
+        shiftTime(v, -clockOffset(), 1);
+        proc.writeRaw(a2, v, sizeof v);
+    } else if (nr == 78 /* gettimeofday */ && ret == 0) {
+        shift32(a1, 1000);
+    } else if (nr == 13 /* time */ && ret > 0) {
+        const auto now = static_cast<uint32_t>(ret - clockOffset() / 1'000'000'000);
+        if (a1) proc.writeRaw(a1, &now, sizeof now);
+        r.rax = now;
+        ::ptrace(PTRACE_SETREGS, tid, nullptr, &r);
+    }
+}
+
+// SIGSEGV sur rdtsc (0F 31) ou rdtscp (0F 01 F9), rendues fautives par startTimeControl() : le compteur est
+// rendu sans le temps caché, et l'instruction franchie.
+std::optional<uint64_t> DebugSession::Impl::remoteCall(pid_t tid, long nr, const std::array<uint64_t, 6>& args)
+{
+    const uint64_t gadget = ptraceutil::findSyscallGadget(static_cast<uint32_t>(pid));
+    if (!gadget) return std::nullopt;
+    long pending = 0;
+    auto res = ptraceutil::syscallOnStoppedThread(tid, gadget, nr, args, &pending);
+    if (pending) {
+        auto it = threads.find(tid);
+        if (it != threads.end() && !it->second.pendingSig) it->second.pendingSig = static_cast<int>(pending);
+    }
+    return res;
+}
+
+// Pages qui portent un int3 : protégées par la clé avant chaque reprise ; celles qui n'en portent plus, rendues.
+void DebugSession::Impl::updateShield()
+{
+#ifndef _WIN32
+    // Pas pour Wine (il lit l'image du .exe) ; seulement si le programme a été pris à lire son code, ou si des int3
+    // échappent aux registres de surveillance : sinon un programme qui lit beaucoup ces pages (amorce d'UPX)
+    // ferait une faute à chaque lecture.
+    if (shieldKey == -2 || !peWatch.empty() || followForks) return;
+    std::set<uint64_t> wanted;
+    if (guardCode) {
+        std::lock_guard lock(mtx);
+        // Points d'arrêt logiciels de l'utilisateur seulement (pas les int3 temporaires d'un « exécuter jusqu'à »).
+        std::set<uint64_t> user;
+        for (auto& [id, b] : bps)
+            if (!b.info.hardware && b.info.enabled && b.info.kind == WatchKind::Execute && id != unpackBp) user.insert(b.info.address);
+        size_t guarded = 0;
+        for (uint64_t g : guard) guarded += g != 0;
+        if (!user.empty() && (shieldWanted || user.size() > guarded))
+            for (uint64_t a : user) wanted.insert(a & ~0xFFFull);
+    }
+    bool same = wanted.size() == shieldPages.size();
+    for (auto it = shieldPages.begin(); same && it != shieldPages.end(); ++it) same = wanted.count(it->first) != 0;
+    if (same) return;
+    pid_t tid = 0;
+    for (auto& [t, th] : threads)
+        if (th.stopped) {
+            tid = t;
+            break;
+        }
+    if (!tid) return;
+    if (shieldKey == -1 && !wanted.empty()) {
+        // pkey_alloc(0, PKEY_DISABLE_ACCESS) : lecture et écriture refusées, l'exécution permise.
+        const auto k = remoteCall(tid, 330, {0, 1, 0, 0, 0, 0});
+        // 0 : appel injecté pendant l'arrêt dans execve, son résultat écrasé par celui d'execve ; réessayé plus tard.
+        if (k && *k == 0) return;
+        if (!k || static_cast<int64_t>(*k) < 0) {
+            shieldKey = -2;
+            return;
+        }
+        shieldKey = static_cast<int>(*k);
+    }
+    for (auto it = shieldPages.begin(); it != shieldPages.end();) {
+        if (wanted.count(it->first)) {
+            ++it;
+            continue;
+        }
+        remoteCall(tid, 329, {it->first, 4096, static_cast<uint64_t>(it->second), 0, 0, 0}); // pkey_mprotect, clé 0
+        it = shieldPages.erase(it);
+    }
+    std::vector<MemoryRegion> regions;
+    for (uint64_t page : wanted) {
+        if (shieldPages.count(page)) continue;
+        if (regions.empty()) regions = proc.regions();
+        int prot = -1;
+        for (const MemoryRegion& m : regions)
+            if (page >= m.base && page < m.end())
+                prot = (m.readable ? PROT_READ : 0) | (m.writable ? PROT_WRITE : 0) | (m.executable ? PROT_EXEC : 0);
+        if (prot < 0 || !(prot & PROT_EXEC)) continue;
+        const auto r = remoteCall(tid, 329, {page, 4096, static_cast<uint64_t>(prot), static_cast<uint64_t>(shieldKey), 0, 0});
+        if (r && *r == 0) shieldPages[page] = prot;
+    }
+#endif
+}
+
+void DebugSession::Impl::dropShield()
+{
+#ifndef _WIN32
+    pid_t tid = 0;
+    for (auto& [t, th] : threads)
+        if (th.stopped) tid = t;
+    if (tid)
+        for (auto& [page, prot] : shieldPages) remoteCall(tid, 329, {page, 4096, static_cast<uint64_t>(prot), 0, 0, 0});
+    shieldPages.clear();
+#endif
+}
+
+// Faute de clé de protection sur une page gardée : le programme lit son code. La page redevient lisible, ses int3
+// sont retirés, l'instruction est exécutée d'un pas (elle lit les octets d'origine), puis tout est remis.
+bool DebugSession::Impl::shieldRead(pid_t tid)
+{
+#ifndef _WIN32
+    if (shieldPages.empty()) return false;
+    siginfo_t si{};
+    if (::ptrace(PTRACE_GETSIGINFO, tid, nullptr, &si) != 0 || si.si_code != 4 /* SEGV_PKUERR */) return false;
+    const uint64_t addr = reinterpret_cast<uint64_t>(si.si_addr);
+    const auto page = shieldPages.find(addr & ~0xFFFull);
+    if (page == shieldPages.end()) return false;
+    user_regs_struct r{};
+    ::ptrace(PTRACE_GETREGS, tid, nullptr, &r);
+    // Protection actuelle : le programme a pu la changer (mprotect garde la clé).
+    for (const MemoryRegion& m : proc.regions())
+        if (page->first >= m.base && page->first < m.end())
+            page->second = (m.readable ? PROT_READ : 0) | (m.writable ? PROT_WRITE : 0) | (m.executable ? PROT_EXEC : 0);
+    remoteCall(tid, 329, {page->first, 4096, static_cast<uint64_t>(page->second), 0, 0, 0});
+    std::vector<std::pair<uint64_t, uint8_t>> here;
+    {
+        std::lock_guard lock(mtx);
+        for (auto it = swOrig.lower_bound(page->first); it != swOrig.end() && it->first < page->first + 4096; ++it)
+            here.emplace_back(it->first, it->second);
+    }
+    for (auto& [a, b] : here) proc.writeRaw(a, &b, 1);
+    int st = 0;
+    if (::ptrace(PTRACE_SINGLESTEP, tid, nullptr, nullptr) == 0)
+        while (::waitpid(tid, &st, __WALL) == tid && WIFSTOPPED(st)) {
+            const int sg = WSTOPSIG(st);
+            if (sg == SIGTRAP || (st >> 16) != 0) break;
+            if (sg == (SIGTRAP | 0x80)) continue;
+            threads[tid].pendingSig = sg;
+            break;
+        }
+    clearDr6(tid);
+    const uint8_t cc = 0xCC;
+    for (auto& [a, b] : here) {
+        // Écriture du programme par-dessus l'int3 pendant le pas : son octet devient l'octet d'origine.
+        uint8_t now = b;
+        if (proc.readRaw(a, &now, 1) == 1 && now != b) {
+            std::lock_guard lock(mtx);
+            if (auto it = swOrig.find(a); it != swOrig.end()) it->second = now;
+        }
+        proc.writeRaw(a, &cc, 1);
+    }
+    remoteCall(tid, 329, {page->first, 4096, static_cast<uint64_t>(page->second), static_cast<uint64_t>(shieldKey), 0, 0});
+    if (!here.empty() && shieldReported.insert(page->first).second) {
+        char text[320];
+        std::snprintf(text, sizeof text, T("Le programme lit le code près du point d'arrêt %s (instruction %s) : il lit les "
+                                           "octets d'origine."),
+                      proc.describeAddress(here.front().first).c_str(), proc.describeAddress(r.rip).c_str());
+        stealthLog(text);
+    }
+    return true;
+#else
+    (void)tid;
+    return false;
+#endif
+}
+
+bool DebugSession::Impl::emulateTsc(pid_t tid)
+{
+    user_regs_struct r{};
+    if (::ptrace(PTRACE_GETREGS, tid, nullptr, &r) != 0) return false;
+    uint8_t b[3] = {};
+    const size_t got = proc.read(r.rip, b, sizeof b); // lecture masquée : sous un int3 aussi
+    const bool rdtsc = got >= 2 && b[0] == 0x0F && b[1] == 0x31;
+    const bool rdtscp = got == 3 && b[0] == 0x0F && b[1] == 0x01 && b[2] == 0xF9;
+    if (!rdtsc && !rdtscp) return false;
+    unsigned aux = 0;
+    const uint64_t real = rdtscp ? __rdtscp(&aux) : __rdtsc();
+    uint64_t v = real - static_cast<uint64_t>(static_cast<double>(timeOffset()) * tscPerNs);
+    if (v <= lastTsc) v = lastTsc + 1;
+    lastTsc = v;
+    r.rax = v & 0xFFFFFFFFu;
+    r.rdx = v >> 32;
+    if (rdtscp) r.rcx = aux;
+    r.rip += rdtscp ? 3 : 2;
+    return ::ptrace(PTRACE_SETREGS, tid, nullptr, &r) == 0;
+}
+
+void DebugSession::Impl::setSyscallResult(pid_t tid, user_regs_struct& r)
+{
+    if (!fixingI386) {
+        ::ptrace(PTRACE_SETREGS, tid, nullptr, &r);
+        return;
+    }
+    user_regs_struct real{};
+    if (::ptrace(PTRACE_GETREGS, tid, nullptr, &real) != 0) return;
+    real.rax = r.rax & 0xFFFFFFFFull;
+    ::ptrace(PTRACE_SETREGS, tid, nullptr, &real);
+}
+
+void DebugSession::Impl::fixSyscallExit(pid_t tid, bool i386)
+{
+    user_regs_struct r{};
+    if (::ptrace(PTRACE_GETREGS, tid, nullptr, &r) != 0) return;
+    fixingI386 = i386;
+    if (i386) {
+        const uint64_t m = 0xFFFFFFFFull;
+        const int32_t v = static_cast<int32_t>(r.rax);
+        user_regs_struct x = r;
+        // mmap2 (192) : mêmes arguments que mmap en 64 bits, le décalage compté en pages (sans effet ici).
+        const int32_t nr32 = static_cast<int32_t>(r.orig_rax);
+        x.orig_rax = static_cast<unsigned long long>(nr32 == 192 ? SYS_mmap : syscallI386ToX64(nr32));
+        x.rdi = r.rbx & m, x.rsi = r.rcx & m, x.rdx = r.rdx & m, x.r10 = r.rsi & m, x.r8 = r.rdi & m, x.r9 = r.rbp & m;
+        x.rax = v < 0 && v >= -4095 ? static_cast<unsigned long long>(static_cast<int64_t>(v)) : static_cast<uint32_t>(v);
+        r = x;
+    }
+    const long long nr = static_cast<long long>(r.orig_rax), ret = static_cast<long long>(r.rax);
+    if (unpackWatch) {
+        if (nr == SYS_mmap || nr == SYS_mprotect || nr == SYS_munmap) unpackCheck = true;
+        // Zone anonyme rendue exécutable (mprotect), ou projetée exécutable sans fichier (mmap anonyme).
+        if (nr == SYS_mprotect && ret == 0) {
+            if (r.rdx & PROT_EXEC) armExec(tid, r.rdi, r.rsi, static_cast<int>(r.rdx));
+            else std::erase_if(armedExec, [&](const ArmedExec& z) { return z.lo >= r.rdi && z.hi <= r.rdi + r.rsi; });
+        } else if (nr == SYS_mmap && ret > 0 && (r.rdx & PROT_EXEC) && (r.r10 & MAP_ANONYMOUS)) {
+            armExec(tid, static_cast<uint64_t>(ret), r.rsi, static_cast<int>(r.rdx));
+        }
+        if (--unpackBudget <= 0) {
+            unpackWatch = unpackCheck = false;
+            disarmExec(tid);
+            stealthLog(T("Aucun programme décompressé en mémoire n'a été trouvé : le programme continue."));
+        }
+    }
+    if (!stealth) return;
+    if (nr == SYS_ptrace && r.rdi == PTRACE_TRACEME) {
+        // Sans débogueur, le premier appel réussit et les suivants échouent (déjà suivi par le parent).
+        const long long want = traceMeDone ? -EPERM : 0;
+        traceMeDone = true;
+        if (ret != want) {
+            r.rax = static_cast<unsigned long long>(want);
+            setSyscallResult(tid, r);
+        }
+        stealthLog(std::string(T("Mode furtif : ptrace(PTRACE_TRACEME) intercepté, résultat rendu au programme : ")) +
+                   std::to_string(want));
+    } else if ((nr == SYS_readv || nr == SYS_preadv || nr == SYS_preadv2) && ret > 0 && ret <= (1 << 16)) {
+        hideTracerPidVec(tid, r);
+    } else if ((nr == SYS_read || nr == SYS_pread64) && ret > 0 && ret <= (1 << 16)) {
+        hideTracerPid(tid, r);
+        hideParentName(tid, r);
+    } else if ((nr == SYS_readlink || nr == SYS_readlinkat) && ret > 0) {
+        hideParentName(tid, r);
+    }
+}
+
+// Le parent d'un programme lancé est le débogueur : son nom le trahit. Ce que le programme lit de
+// /proc/<débogueur>/comm, cmdline, status (ligne Name) et exe devient ce qu'il lirait lancé depuis un terminal :
+// l'interpréteur de commandes de l'utilisateur ($SHELL, sinon bash).
+void DebugSession::Impl::hideParentName(pid_t tid, user_regs_struct& r)
+{
+    const char* env = std::getenv("SHELL");
+    const std::string shell = env && *env == '/' ? env : "/usr/bin/bash";
+    const std::string name = shell.substr(shell.rfind('/') + 1).substr(0, 15);
+    const std::string me = "/proc/" + std::to_string(::getpid()) + "/";
+    const long long nr = static_cast<long long>(r.orig_rax);
+    auto give = [&](uint64_t buffer, uint64_t capacity, std::string data, const std::string& what) {
+        if (data.size() > capacity) data.resize(capacity);
+        if (!proc.writeRaw(buffer, data.data(), data.size())) return;
+        r.rax = data.size();
+        setSyscallResult(tid, r);
+        stealthLog(std::string(T("Mode furtif : nom du débogueur masqué dans ")) + what);
+    };
+    if (nr == SYS_readlink || nr == SYS_readlinkat) {
+        // readlink(chemin, tampon, taille) ; readlinkat(dossier, chemin, tampon, taille).
+        const bool at = nr == SYS_readlinkat;
+        char path[64] = {};
+        if (proc.readRaw(at ? r.rsi : r.rdi, path, sizeof path - 1) == 0) return;
+        if (std::string(path) != me + "exe") return;
+        give(at ? r.rdx : r.rsi, at ? r.r10 : r.rdx, shell, path);
+        return;
+    }
+    char link[96] = {};
+    const std::string fd = "/proc/" + std::to_string(tid) + "/fd/" + std::to_string(static_cast<int>(r.rdi));
+    const ssize_t ln = ::readlink(fd.c_str(), link, sizeof link - 1);
+    if (ln <= 0) return;
+    const std::string target(link, static_cast<size_t>(ln));
+    if (target.rfind(me, 0) != 0) return;
+    const std::string file = target.substr(me.size());
+    std::string data(static_cast<size_t>(r.rax), '\0');
+    if (proc.readRaw(r.rsi, data.data(), data.size()) != data.size()) return;
+    if (file == "comm") {
+        if (data != name + "\n") give(r.rsi, r.rdx, name + "\n", target);
+    } else if (file == "cmdline") {
+        if (data != name + std::string(1, '\0')) give(r.rsi, r.rdx, name + std::string(1, '\0'), target);
+    } else if (file == "status" && data.rfind("Name:\t", 0) == 0) {
+        const size_t eol = data.find('\n');
+        if (eol == std::string::npos || data.compare(6, eol - 6, name) == 0) return;
+        data.replace(6, eol - 6, name);
+        give(r.rsi, r.rdx, data, target);
+    }
+}
+
+// Sortie de read() : si le fichier lu est /proc/<pid>/status, la ligne TracerPid est réécrite. Elle vaut 0,
+// ou le PID du parent si le programme a lui-même appelé PTRACE_TRACEME (c'est ce qu'il lirait sans débogueur).
+std::string DebugSession::Impl::statusFileOf(pid_t tid, int fd) const
+{
+    char link[96] = {};
+    const std::string path = "/proc/" + std::to_string(tid) + "/fd/" + std::to_string(fd);
+    const ssize_t ln = ::readlink(path.c_str(), link, sizeof link - 1);
+    if (ln <= 0) return {};
+    const std::string target(link, static_cast<size_t>(ln));
+    if (target.rfind("/proc/", 0) != 0 || target.size() < 8 || target.compare(target.size() - 7, 7, "/status") != 0) return {};
+    return target;
+}
+
+bool DebugSession::Impl::rewriteTracerPid(std::string& data) const
+{
+    auto field = [&data](std::string_view name, size_t* from, size_t* to) {
+        size_t p = data.find(name);
+        if (p == std::string::npos || (p != 0 && data[p - 1] != '\n')) return false;
+        p += name.size();
+        while (p < data.size() && (data[p] == ' ' || data[p] == '\t')) ++p;
+        size_t e = p;
+        while (e < data.size() && data[e] >= '0' && data[e] <= '9') ++e;
+        *from = p, *to = e;
+        return e > p;
+    };
+    size_t a = 0, b = 0, pa = 0, pb = 0;
+    if (!field("TracerPid:", &a, &b)) return false;
+    std::string shown = "0";
+    if (traceMeDone && field("PPid:", &pa, &pb)) shown = data.substr(pa, pb - pa);
+    if (data.compare(a, b - a, shown) == 0) return false;
+    data.replace(a, b - a, shown);
+    return true;
+}
+
+void DebugSession::Impl::hideTracerPid(pid_t tid, user_regs_struct& r)
+{
+    const std::string target = statusFileOf(tid, static_cast<int>(r.rdi));
+    if (target.empty()) return;
+    std::string data(static_cast<size_t>(r.rax), '\0');
+    if (proc.readRaw(r.rsi, data.data(), data.size()) != data.size()) return;
+    if (!rewriteTracerPid(data)) return;
+    if (data.size() > r.rdx) data.resize(r.rdx); // jamais plus que le tampon du programme
+    if (!proc.writeRaw(r.rsi, data.data(), data.size())) return;
+    r.rax = data.size();
+    setSyscallResult(tid, r);
+    stealthLog(std::string(T("Mode furtif : TracerPid masqué dans ")) + target);
+}
+
+// readv(fd, iov, n) : les octets lus sont répartis dans les tampons ; ils sont rassemblés, corrigés, puis
+// répartis de nouveau (structures iovec de 32 bits pour un programme 32 bits).
+void DebugSession::Impl::hideTracerPidVec(pid_t tid, user_regs_struct& r)
+{
+    const std::string target = statusFileOf(tid, static_cast<int>(r.rdi));
+    if (target.empty()) return;
+    const size_t count = std::min<size_t>(r.rdx, 64), word = fixingI386 ? 4 : 8;
+    std::vector<std::pair<uint64_t, uint64_t>> iov; // (adresse, taille)
+    for (size_t i = 0; i < count; ++i) {
+        uint64_t base = 0, len = 0;
+        if (proc.readRaw(r.rsi + i * 2 * word, &base, word) != word || proc.readRaw(r.rsi + i * 2 * word + word, &len, word) != word) return;
+        iov.emplace_back(base, len);
+    }
+    std::string data;
+    uint64_t left = r.rax, capacity = 0;
+    for (auto [base, len] : iov) {
+        capacity += len;
+        const size_t n = static_cast<size_t>(std::min(left, len));
+        if (!n) continue;
+        std::string part(n, '\0');
+        if (proc.readRaw(base, part.data(), n) != n) return;
+        data += part;
+        left -= n;
+    }
+    if (!rewriteTracerPid(data)) return;
+    if (data.size() > capacity) data.resize(static_cast<size_t>(capacity));
+    size_t at = 0;
+    for (auto [base, len] : iov) {
+        const size_t n = std::min<size_t>(data.size() - at, static_cast<size_t>(len));
+        if (n && !proc.writeRaw(base, data.data() + at, n)) return;
+        at += n;
+    }
+    r.rax = data.size();
+    setSyscallResult(tid, r);
+    stealthLog(std::string(T("Mode furtif : TracerPid masqué dans ")) + target + " (readv)");
+}
+
+bool DebugSession::Impl::protectRemote(pid_t tid, uint64_t lo, uint64_t len, int prot)
+{
+    // Recherchée à chaque fois, et hors de la zone : celle-ci va perdre le droit d'exécution, et le chargeur d'un
+    // programme compressé libère ses propres zones.
+    const uint64_t gadget = ptraceutil::findSyscallGadget(static_cast<uint32_t>(pid), {{lo, lo + len}});
+    if (!gadget) return false;
+    long pending = 0;
+    const auto res = ptraceutil::syscallOnStoppedThread(tid, gadget, SYS_mprotect,
+                                                        {lo, len, static_cast<uint64_t>(prot), 0, 0, 0}, &pending);
+    return res && *res == 0;
+}
+
+void DebugSession::Impl::armExec(pid_t tid, uint64_t lo, uint64_t len, int prot)
+{
+    if (!len) return;
+    const uint64_t page = 4096, hi = (lo + len + page - 1) & ~(page - 1);
+    lo &= ~(page - 1);
+    // Seulement la mémoire anonyme : pas une bibliothèque, ni l'image décompressée (memfd « …mem »), que
+    // armUnpackedEntry() traite par son point d'entrée.
+    for (const auto& reg : proc.regions())
+        if (reg.base < hi && reg.end() > lo && !reg.file.empty() && reg.file.front() != '[') return;
+    if (!protectRemote(tid, lo, hi - lo, prot & ~PROT_EXEC)) return;
+    std::erase_if(armedExec, [&](const ArmedExec& z) { return z.lo >= lo && z.hi <= hi; });
+    armedExec.push_back({lo, hi, prot});
+}
+
+void DebugSession::Impl::disarmExec(pid_t tid)
+{
+    for (const ArmedExec& z : std::exchange(armedExec, {})) protectRemote(tid, z.lo, z.hi - z.lo, z.prot);
+}
+
+// Vrai si la zone de 'address', ou le fichier du programme en mémoire, contient « /proc/self/exe ».
+bool DebugSession::Impl::readsOwnFile(uint64_t address)
+{
+    static constexpr std::string_view needle = "/proc/self/exe";
+    const auto module = proc.mainModule();
+    for (const auto& reg : proc.regions()) {
+        const bool own = module && !module->path.empty() && reg.file == module->path;
+        if (!reg.readable || !(own || (address >= reg.base && address < reg.end()))) continue;
+        std::string data(static_cast<size_t>(std::min<uint64_t>(reg.size, 1 << 20)), '\0');
+        if (proc.readRaw(reg.base, data.data(), data.size()) == data.size() && data.find(needle) != std::string::npos) return true;
+    }
+    return false;
+}
+
+bool DebugSession::Impl::firstExec(pid_t tid)
+{
+    user_regs_struct r{};
+    siginfo_t si{};
+    if (::ptrace(PTRACE_GETREGS, tid, nullptr, &r) != 0 || ::ptrace(PTRACE_GETSIGINFO, tid, nullptr, &si) != 0) return false;
+    const auto fault = reinterpret_cast<uint64_t>(si.si_addr);
+    if (fault != r.rip) return false; // lecture ou écriture : pas une exécution
+    bool armed = false;
+    for (const ArmedExec& z : armedExec) armed = armed || (r.rip >= z.lo && r.rip < z.hi);
+    if (!armed) return false;
+    disarmExec(tid);
+    // Chargeur d'UPX (4.x) : copié en mémoire anonyme, il relit /proc/self/exe pour reconstruire l'image d'origine.
+    // Ce n'est pas encore le programme : il continue, une seule fois, jusqu'à l'apparition de l'image.
+    if (!std::exchange(unpackLoaderSeen, true) && readsOwnFile(r.rip)) {
+        threads[tid].pendingSig = 0;
+        continueThread(static_cast<uint32_t>(tid));
+        return true;
+    }
+    unpackWatch = unpackCheck = false;
+    threads[tid].pendingSig = 0;
+    mode = Mode::None;
+    stopAll();
+    char text[200];
+    std::snprintf(text, sizeof text, T("Arrêté à la première exécution du code écrit puis rendu exécutable en %s."),
+                  proc.describeAddress(r.rip).c_str());
+    report(StopReason::Step, static_cast<uint32_t>(tid), 0, text);
+    return true;
+}
+
+bool DebugSession::Impl::armUnpackedEntry()
+{
+    std::optional<ModuleInfo> image;
+    for (const auto& m : proc.modules(true))
+        if (m.path.empty() && m.name.size() > 4 && m.name.find(".mem", m.name.size() - 5) != std::string::npos) image = image ? image : m;
+    if (!image) return false;
+    // Point d'entrée : e_entry, relatif à la base pour une image déplaçable (ET_DYN).
+    uint8_t eh[64] = {};
+    if (!proc.readExact(image->base, eh, sizeof eh)) return false;
+    const bool elf64 = eh[4] == 2;
+    uint64_t entry = 0;
+    std::memcpy(&entry, eh + 24, elf64 ? 8 : 4);
+    if (!entry) return false;
+    if (eh[16] == 3) entry += image->base;
+    unpackWatch = unpackCheck = false;
+    std::string err;
+    const int id = self.addBreakpoint(entry, WatchKind::Execute, 1, true, &err);
+    if (!id) {
+        stealthLog(std::string(T("Programme décompressé trouvé, mais point d'arrêt impossible à son point d'entrée : ")) + err);
+        return true;
+    }
+    std::lock_guard lock(mtx);
+    unpackBp = id;
+    return true;
+}
+
+void DebugSession::Impl::finishSyscallStep(pid_t tid)
+{
+    auto it = threads.find(tid);
+    if (it == threads.end()) return;
+    it->second.sysStep = false;
+    if (it->second.reinsertAt) {
+        dropSw(it->second.reinsertAt);
+        it->second.reinsertAt = 0;
+    }
+}
 
 bool DebugSession::Impl::namesProcess(pid_t tid) const
 {
@@ -1650,25 +3374,33 @@ bool DebugSession::Impl::platformLaunch(const std::string& path, const std::stri
         exePath = abs;
         std::free(abs);
     }
+    // Ligne de commande et entrée standard préparées avant fork (l'enfant n'alloue rien).
+    std::vector<char*> argv;
+    if (!wine.empty()) argv.push_back(const_cast<char*>(wine.c_str()));
+    argv.push_back(const_cast<char*>(exePath.c_str()));
+    for (const std::string& a : launchOptions.args) argv.push_back(const_cast<char*>(a.c_str()));
+    argv.push_back(nullptr);
+    int input = -1;
+    if (!launchOptions.stdinPath.empty() && (input = ::open(launchOptions.stdinPath.c_str(), O_RDONLY | O_CLOEXEC)) < 0) {
+        *error = T("Entrée standard illisible : ") + launchOptions.stdinPath + " (" + std::strerror(errno) + ")";
+        return false;
+    }
     // L'enfant s'arrête avant execve : on s'y attache (PTRACE_SEIZE), puis on le laisse exécuter le programme
     // jusqu'à l'événement EXEC, avant la première instruction de celui-ci.
     const pid_t c = ::fork();
     if (c < 0) {
         *error = std::string("fork : ") + std::strerror(errno);
+        if (input >= 0) ::close(input);
         return false;
     }
     if (c == 0) {
         if (!cwd.empty() && ::chdir(cwd.c_str()) != 0) ::_exit(126);
+        if (input >= 0 && ::dup2(input, 0) < 0) ::_exit(126); // dup2 retire O_CLOEXEC de la copie
         ::raise(SIGSTOP);
-        if (!wine.empty()) {
-            char* argv[] = {const_cast<char*>(wine.c_str()), const_cast<char*>(exePath.c_str()), nullptr};
-            ::execv(wine.c_str(), argv);
-        } else {
-            char* argv[] = {const_cast<char*>(exePath.c_str()), nullptr};
-            ::execv(exePath.c_str(), argv);
-        }
+        ::execv(argv[0], argv.data());
         ::_exit(127);
     }
+    if (input >= 0) ::close(input);
     int st = 0;
     if (::waitpid(c, &st, WUNTRACED) != c || !WIFSTOPPED(st)) {
         *error = T("Impossible de lancer le programme.");
@@ -1678,8 +3410,12 @@ bool DebugSession::Impl::platformLaunch(const std::string& path, const std::stri
     followForks = !wine.empty();
     foreign.clear();
     foreignSig.clear();
-    const long opts = PTRACE_O_TRACECLONE | PTRACE_O_TRACEEXEC |
-                      (followForks ? PTRACE_O_TRACEFORK | PTRACE_O_TRACEVFORK | PTRACE_O_TRACESYSGOOD : 0);
+    traceMeDone = false;
+    timeActive = false;
+    tscActive = false;
+    hideFrom = 0;
+    const long opts = PTRACE_O_TRACECLONE | PTRACE_O_TRACEEXEC | PTRACE_O_TRACESYSGOOD |
+                      (followForks ? PTRACE_O_TRACEFORK | PTRACE_O_TRACEVFORK : 0);
     if (::ptrace(PTRACE_SEIZE, c, nullptr, reinterpret_cast<void*>(opts)) != 0) {
         *error = std::string(T("ptrace impossible : ")) + std::strerror(errno) + "\n\n" + permissionHint();
         ::kill(c, SIGKILL);
@@ -1702,15 +3438,29 @@ bool DebugSession::Impl::platformLaunch(const std::string& path, const std::stri
         if (ev == PTRACE_EVENT_EXEC) {
             pid = static_cast<uint32_t>(c);
             threads[c].stopped = true;
-            // Point d'entrée : AT_ENTRY du vecteur auxiliaire.
+            // Point d'entrée : AT_ENTRY du vecteur auxiliaire, fait de paires de mots de la taille du programme
+            // (32 bits pour un ELF de classe 1, lu dans l'exécutable).
+            bool elf32 = false;
+            if (FILE* f = std::fopen(("/proc/" + std::to_string(c) + "/exe").c_str(), "rb")) {
+                unsigned char ident[5] = {};
+                elf32 = std::fread(ident, 1, 5, f) == 5 && std::memcmp(ident, "\x7f" "ELF", 4) == 0 && ident[4] == 1;
+                std::fclose(f);
+            }
             if (FILE* f = std::fopen(("/proc/" + std::to_string(c) + "/auxv").c_str(), "rb")) {
-                uint64_t kv[2];
-                while (std::fread(kv, sizeof kv, 1, f) == 1 && kv[0] != 0)
-                    if (kv[0] == 9 /* AT_ENTRY */) entryPoint = kv[1];
+                if (elf32) {
+                    uint32_t kv[2];
+                    while (std::fread(kv, sizeof kv, 1, f) == 1 && kv[0] != 0)
+                        if (kv[0] == 9 /* AT_ENTRY */) entryPoint = kv[1];
+                } else {
+                    uint64_t kv[2];
+                    while (std::fread(kv, sizeof kv, 1, f) == 1 && kv[0] != 0)
+                        if (kv[0] == 9 /* AT_ENTRY */) entryPoint = kv[1];
+                }
                 std::fclose(f);
             }
             assignSlots();
             isStopped = true; // arrêt silencieux : runToEntry() repart
+            if (hideTime && wine.empty()) startTimeControl(c);
             return true;
         }
         const long pass = (ev == 0 && sig != SIGSTOP && sig != SIGCONT && sig != SIGTRAP) ? sig : 0;
@@ -1725,13 +3475,24 @@ void DebugSession::Impl::platformDetach()
 {
     stopAll();
     clearTemps();
+    dropShield();
     {
         std::lock_guard lock(mtx);
         for (auto& [a, b] : swOrig) proc.writeRaw(a, &b, 1);
         swOrig.clear();
         swRefs.clear();
     }
+    // Temps caché après attachement : fonctions du vDSO remises.
+    for (const auto& [addr, orig] : vdsoPatches) proc.writeRaw(addr, orig.data(), orig.size());
+    vdsoPatches.clear();
+    // Temps caché : rdtsc redevient permise dans chaque thread, sinon le programme relâché mourrait dessus.
+    const uint64_t gadget = tscActive ? ptraceutil::findSyscallGadget(pid) : 0;
     for (auto& [tid, t] : threads) {
+        if (gadget && t.stopped) {
+            long pending = 0;
+            ptraceutil::syscallOnStoppedThread(tid, gadget, SYS_prctl, {PR_SET_TSC, PR_TSC_ENABLE, 0, 0, 0, 0}, &pending);
+            if (pending && !t.pendingSig) t.pendingSig = static_cast<int>(pending);
+        }
         ::ptrace(PTRACE_POKEUSER, tid, drAddr(7), nullptr);
         clearDr6(tid);
         if (t.reinsertAt) t.reinsertAt = 0;
@@ -1756,6 +3517,49 @@ uint32_t DebugSession::Impl::mainThread() const
     return threads.empty() ? 0 : static_cast<uint32_t>(threads.begin()->first);
 }
 
+// Le noyau a déjà remplacé la mémoire. Retirer un int3 de l'ancienne image
+// en écrivant son octet d'origine modifierait le nouvel exécutable.
+void DebugSession::Impl::discardReplacedImage(pid_t tid)
+{
+    std::map<int, Bp> retired;
+    {
+        std::lock_guard lock(mtx);
+        retired.swap(bps);
+        swOrig.clear();
+        swRefs.clear();
+        regsCache.clear();
+        traceLog.clear();
+        lastStop.reset();
+        current = static_cast<uint32_t>(tid);
+        unpackBp = 0;
+        guardReported.clear();
+        shieldKey = -1;
+        shieldPages.clear();
+        shieldReported.clear();
+        shieldWanted = false;
+    }
+    temps.clear();
+    tempMessage.clear();
+    vdsoPatches.clear();
+    armedExec.clear();
+    entryPoint = runUntil = 0;
+    unpackWatch = unpackCheck = false;
+    sysStop = {};
+    mode = Mode::None;
+    stepTid = 0;
+    is64 = linuxElfIs64(static_cast<uint32_t>(tid)).value_or(is64);
+    // exec ne conserve que le thread qui l'a appelé, sous le TID du chef.
+    for (auto it = threads.begin(); it != threads.end();) {
+        if (it->first != tid) it = threads.erase(it);
+        else ++it;
+    }
+    threads[tid] = {};
+    threads[tid].stopped = true;
+    assignSlots();
+    for (auto& [id, bp] : retired)
+        if (bp.onRemoved) bp.onRemoved();
+}
+
 void DebugSession::Impl::onStoppedWhileStopping(pid_t tid, int st)
 {
     if (WIFEXITED(st) || WIFSIGNALED(st)) {
@@ -1766,6 +3570,10 @@ void DebugSession::Impl::onStoppedWhileStopping(pid_t tid, int st)
     auto& t = threads[tid];
     t.stopped = true;
     const int sig = WSTOPSIG(st), ev = st >> 16;
+    if (ev == PTRACE_EVENT_EXEC) {
+        discardReplacedImage(tid);
+        return;
+    }
     if (ev == PTRACE_EVENT_CLONE) {
         unsigned long nt = 0;
         ::ptrace(PTRACE_GETEVENTMSG, tid, nullptr, &nt);
@@ -1776,8 +3584,28 @@ void DebugSession::Impl::onStoppedWhileStopping(pid_t tid, int st)
         if (isGroupStopSignal(sig)) t.groupStop = true;
         return;
     }
-    if (ev != 0 || sig == (SIGTRAP | 0x80)) return; // événement ou sortie d'appel système : pas de signal
+    if (sig == (SIGTRAP | 0x80)) {
+        // Appel système : corrigé comme d'habitude ; le pas qui s'y terminait sera traité à la reprise.
+        if (onSyscallStop(tid) && t.sysStep) {
+            finishSyscallStep(tid);
+            t.pendingStep = mode != Mode::None && static_cast<uint32_t>(tid) == stepTid;
+        }
+        logSysStop(); // un autre arrêt est en cours : l'appel surveillé est seulement noté
+        return;
+    }
+    if (ev != 0) return; // événement : pas de signal
     if (sig != SIGTRAP) {
+        if (sig == SIGSEGV && (shieldRead(tid) || (tscActive && emulateTsc(tid)))) {
+            if (t.stepping) { // le pas portait sur rdtsc : il est fait
+                if (t.reinsertAt) {
+                    dropSw(t.reinsertAt);
+                    t.reinsertAt = 0;
+                }
+                t.pendingStep = true;
+                t.stepping = false;
+            }
+            return;
+        }
         t.pendingSig = sig;
         return;
     }
@@ -1790,6 +3618,7 @@ void DebugSession::Impl::onStoppedWhileStopping(pid_t tid, int st)
         for (int slot = 0; slot < 4; ++slot) {
             if (!(dr6 & (1ull << slot))) continue;
             int id = breakpointForSlot(slot);
+            if (!id && guardHit(slot, r.rip)) continue;
             std::function<void(const CpuRegisters&, uint32_t)> onHit;
             bool exec = false;
             {
@@ -1848,6 +3677,35 @@ pid_t DebugSession::Impl::waitThread(int* status, bool block)
     }
 }
 
+// SIGKILL peut terminer un programme même en arrêt ptrace. N'attendre que les TID
+// suivis et laisser tout événement de débogage non terminal disponible pour la reprise.
+void DebugSession::Impl::pollStoppedExits()
+{
+    for (auto it = threads.begin(); it != threads.end();) {
+        const auto tid = it->first;
+        siginfo_t info{};
+        const int result = ::waitid(P_PID, tid, &info, WEXITED | WNOHANG | WNOWAIT | __WALL);
+        bool gone = result < 0 && errno == ECHILD;
+        if (result == 0 && info.si_pid == tid &&
+            (info.si_code == CLD_EXITED || info.si_code == CLD_KILLED || info.si_code == CLD_DUMPED)) {
+            int status = 0;
+            const auto reaped = ::waitpid(tid, &status, __WALL | WNOHANG);
+            gone = reaped == tid || (reaped < 0 && errno == ECHILD);
+        }
+        if (!gone) {
+            ++it;
+            continue;
+        }
+        it = threads.erase(it);
+        std::lock_guard lock(mtx);
+        regsCache.erase(tid);
+        if (current == static_cast<uint32_t>(tid)) current = mainThread();
+    }
+    if (!threads.empty()) return;
+    if (foreign.empty() || peWatch.empty()) notifyEnd(StopReason::Exited);
+    else isStopped = false; // le processus qui charge le .exe est encore suivi
+}
+
 void DebugSession::Impl::stopAll()
 {
     for (auto& [tid, t] : threads)
@@ -1882,8 +3740,10 @@ void DebugSession::Impl::stepOverSoftware(pid_t tid)
     const uint64_t at = r.rip;
     auto& t = threads[tid];
     liftSw(at);
+    // Appels suivis, int3 posé sur un syscall : l'appel est suivi jusqu'à sa sortie pour être corrigé ou noté.
+    const bool viaSyscall = followSyscalls() && atSyscallInsn(at);
     for (int tries = 0; tries < 100; ++tries) {
-        if (::ptrace(PTRACE_SINGLESTEP, tid, nullptr, nullptr) != 0) break;
+        if (::ptrace(viaSyscall ? PTRACE_SYSCALL : PTRACE_SINGLESTEP, tid, nullptr, nullptr) != 0) break;
         int st = 0;
         if (::waitpid(tid, &st, __WALL) != tid) break;
         if (WIFEXITED(st) || WIFSIGNALED(st)) {
@@ -1893,7 +3753,19 @@ void DebugSession::Impl::stepOverSoftware(pid_t tid)
         }
         if (!WIFSTOPPED(st)) break;
         const int sig = WSTOPSIG(st), ev = st >> 16;
+        if (ev == PTRACE_EVENT_EXEC) {
+            discardReplacedImage(tid);
+            return;
+        }
+        if (sig == (SIGTRAP | 0x80)) {
+            const bool done = onSyscallStop(tid);
+            logSysStop();
+            if (done) break; // sortie de l'appel : pas fait
+            continue;
+        }
         if (ev == 0 && sig == SIGTRAP) break; // pas fait
+        if (ev == 0 && sig == SIGSEGV && tscActive && emulateTsc(tid)) break; // rdtsc émulée : pas fait
+        if (ev == 0 && sig == SIGSEGV && shieldRead(tid)) break;               // lecture du code : pas fait
         if (ev == 0 && sig != SIGTRAP) t.pendingSig = sig;
     }
     clearDr6(tid);
@@ -1906,6 +3778,7 @@ void DebugSession::Impl::continueThread(uint32_t utid)
     auto it = threads.find(tid);
     if (it == threads.end()) return;
     auto& t = it->second;
+    noteResume(tid);
     if (t.stepping) {
         ::ptrace(PTRACE_SINGLESTEP, tid, nullptr, reinterpret_cast<void*>(static_cast<long>(t.pendingSig)));
     } else if (t.groupStop) {
@@ -1921,6 +3794,7 @@ void DebugSession::Impl::continueThread(uint32_t utid)
 
 void DebugSession::Impl::resumeAll(uint32_t except)
 {
+    updateShield();
     if (hwChanged) {
         for (auto& [tid, t] : threads) t.drApplied = false;
         hwChanged = false;
@@ -1934,7 +3808,9 @@ void DebugSession::Impl::resumeAll(uint32_t except)
         if (static_cast<uint32_t>(tid) == except || it->second.stepping) continue;
         user_regs_struct r{};
         ::ptrace(PTRACE_GETREGS, tid, nullptr, &r);
-        if (swAt(r.rip)) {
+        if (it->second.inSyscall && followSyscalls()) {
+            // Arrêté à l'entrée d'un appel système : il repart pour en sortir (l'instruction à rip suit l'appel).
+        } else if (swAt(r.rip)) {
             stepOverSoftware(tid); // les autres threads sont encore arrêtés : rien ne passe à côté
         } else if (it->second.rfOnResume || hwExecAt(r.rip)) {
             r.eflags |= kRF;
@@ -1959,11 +3835,14 @@ void DebugSession::Impl::resumeAll(uint32_t except)
 void DebugSession::Impl::silentStop()
 {
     silentWasStopped = isStopped;
+    silentHid = !silentWasStopped && timeActive && !hideFrom;
+    if (silentHid) hideBegin();
     if (!silentWasStopped) stopAll();
 }
 
 void DebugSession::Impl::silentResume()
 {
+    if (std::exchange(silentHid, false)) hideEnd();
     if (!silentWasStopped) resumeAll(0);
 }
 
@@ -1980,9 +3859,11 @@ void DebugSession::Impl::issueStep(uint32_t utid, bool overCalls)
     ::ptrace(PTRACE_GETREGS, tid, nullptr, &r);
     auto ins = disassembleOne(proc, r.rip); // lecture masquée : l'instruction réelle
     lastWasRet = ins && ins->isRet;
-    if (overCalls && ins && ins->isCall) {
-        // Par-dessus l'appel : point d'arrêt temporaire après le call, pour ce thread.
-        insertTemp(ins->end(), utid);
+    if (hideFrom) --hiddenNs; // temps caché : chaque pas compte pour 1 ns, une horloge figée se remarquerait
+    const uint64_t until = std::exchange(runUntil, 0);
+    if (until || (overCalls && ins && ins->isCall)) {
+        // Par-dessus l'appel : point d'arrêt temporaire après le call (ou à l'adresse demandée), pour ce thread.
+        insertTemp(until ? until : ins->end(), utid);
         if (swAt(r.rip)) stepOverSoftware(tid);
         else if (hwExecAt(r.rip)) {
             r.eflags |= kRF;
@@ -1993,7 +3874,10 @@ void DebugSession::Impl::issueStep(uint32_t utid, bool overCalls)
         continueThread(utid);
         return;
     }
-    if (swAt(r.rip)) {
+    // Appels suivis : un pas sur un appel système (ou depuis son entrée) est mené par PTRACE_SYSCALL jusqu'à la
+    // sortie de l'appel ; PTRACE_SINGLESTEP ne passerait pas par onSyscallStop().
+    const bool viaSyscall = followSyscalls() && (t.inSyscall || atSyscallInsn(r.rip));
+    if (swAt(r.rip) && !(viaSyscall && t.inSyscall)) {
         liftSw(r.rip);
         t.reinsertAt = r.rip;
     }
@@ -2001,7 +3885,8 @@ void DebugSession::Impl::issueStep(uint32_t utid, bool overCalls)
         r.eflags |= kRF;
         ::ptrace(PTRACE_SETREGS, tid, nullptr, &r);
     }
-    t.stepping = true;
+    t.stepping = !viaSyscall;
+    t.sysStep = viaSyscall;
     t.stopped = true;
     continueThread(utid);
 }
@@ -2012,7 +3897,16 @@ void DebugSession::Impl::handleTrap(pid_t tid)
     user_regs_struct r{};
     ::ptrace(PTRACE_GETREGS, tid, nullptr, &r);
     const uint64_t dr6 = peekDr6(tid);
-    const bool stepDone = (dr6 & 0x4000) && t.stepping;
+    // Fin d'un pas : bit BS de DR6. Après une instruction syscall, le noyau signale le pas au retour de l'appel
+    // (SIGTRAP de code TRAP_BRKPT) sans toucher à DR6 : sans ce cas, le SIGTRAP était transmis au programme, qui
+    // en mourait (pas à pas ou trace sur getpid, write…). int3 donne SI_KERNEL, un registre matériel TRAP_HWBKPT.
+    bool stepTrap = (dr6 & 0x4000) != 0;
+    if (!stepTrap && t.stepping && !(dr6 & 0xF)) {
+        siginfo_t si{};
+        stepTrap = ::ptrace(PTRACE_GETSIGINFO, tid, nullptr, &si) == 0 && si.si_signo == SIGTRAP &&
+                   (si.si_code == TRAP_BRKPT || si.si_code == TRAP_TRACE);
+    }
+    const bool stepDone = stepTrap && t.stepping;
     if (dr6 & 0x400F) clearDr6(tid);
     if (stepDone) {
         t.stepping = false;
@@ -2027,7 +3921,10 @@ void DebugSession::Impl::handleTrap(pid_t tid)
         for (int slot = 0; slot < 4; ++slot) {
             if (!(dr6 & (1ull << slot))) continue;
             const int id = breakpointForSlot(slot);
-            if (!id) continue;
+            if (!id) {
+                guardHit(slot, r.rip);
+                continue;
+            }
             {
                 std::lock_guard lock(mtx);
                 auto bit = bps.find(id);
@@ -2057,22 +3954,7 @@ void DebugSession::Impl::handleTrap(pid_t tid)
     if (swAt(r.rip - 1)) {
         r.rip -= 1;
         ::ptrace(PTRACE_SETREGS, tid, nullptr, &r);
-        const uint64_t a = r.rip;
-        const CpuRegisters regs = toRegs(r);
-        if (isTemp(a, static_cast<uint32_t>(tid))) {
-            clearTemps();
-            if (mode == Mode::StepOut || mode == Mode::Trace) {
-                lastWasRet = false;
-                stepped(static_cast<uint32_t>(tid), regs);
-            } else {
-                stopAll();
-                report(StopReason::Step, static_cast<uint32_t>(tid), 0, std::exchange(tempMessage, {}));
-            }
-            return;
-        }
-        if (int id = softwareBreakpointAt(a)) {
-            if (breakpointHit(id, static_cast<uint32_t>(tid), regs)) return;
-        }
+        if (handleSoftwareStop(static_cast<uint32_t>(tid), toRegs(r))) return;
         // Condition fausse ou point d'arrêt temporaire d'un autre thread : on le franchit.
         stepOverSoftware(tid);
         continueThread(static_cast<uint32_t>(tid));
@@ -2106,7 +3988,13 @@ bool DebugSession::Impl::pollEvent()
     if (!WIFSTOPPED(st)) return true;
     auto& t = threads[w];
     t.stopped = true;
+    noteStop(w);
     const int sig = WSTOPSIG(st), ev = st >> 16;
+    if (ev == PTRACE_EVENT_EXEC) {
+        discardReplacedImage(w);
+        continueThread(static_cast<uint32_t>(w));
+        return true;
+    }
     if (ev == PTRACE_EVENT_CLONE) {
         unsigned long nt = 0;
         ::ptrace(PTRACE_GETEVENTMSG, w, nullptr, &nt);
@@ -2138,19 +4026,71 @@ bool DebugSession::Impl::pollEvent()
         // Lancement d'un .exe : Wine vient de nommer le processus, avant d'appeler le point d'entrée.
         if (!peWatch.empty() && !isStopped && namesProcess(w)) checkPeWatch(true);
         auto it = threads.find(w);
-        if (it != threads.end() && it->second.stopped && !isStopped) continueThread(static_cast<uint32_t>(w));
+        if (it == threads.end() || !it->second.stopped || isStopped) return true;
+        const bool sysExit = onSyscallStop(w);
+        const SysStop caught = std::exchange(sysStop, {}); // relevé tout de suite : d'autres arrêts peuvent suivre
+        if (unpackCheck) {
+            unpackCheck = false;
+            armUnpackedEntry();
+            if (!unpackWatch && !armedExec.empty()) disarmExec(w); // image ELF trouvée : son point d'entrée suffit
+            it = threads.find(w);
+            // L'arrêt invisible qui applique le point d'arrêt matériel a déjà relancé ce thread.
+            if (it == threads.end() || isStopped || !it->second.stopped) return true;
+        }
+        if (sysExit && it->second.sysStep) {
+            finishSyscallStep(w);
+            if (mode != Mode::None && static_cast<uint32_t>(w) == stepTid) { // sinon : pas abandonné entre-temps
+                // Le pas s'arrête de toute façon ici (ou la trace continue) : l'appel surveillé est noté.
+                if (!caught.message.empty()) stealthLog(caught.message);
+                user_regs_struct r{};
+                ::ptrace(PTRACE_GETREGS, w, nullptr, &r);
+                stepped(static_cast<uint32_t>(w), toRegs(r));
+                return true;
+            }
+        }
+        if (!caught.message.empty()) {
+            if (mode == Mode::Trace) {
+                stealthLog(caught.message); // une trace n'est pas interrompue
+            } else {
+                mode = Mode::None;
+                stopAll();
+                report(StopReason::Syscall, static_cast<uint32_t>(w), 0, caught.message, 0, {}, caught.nr, caught.exit);
+                return true;
+            }
+        }
+        continueThread(static_cast<uint32_t>(w));
         return true;
     }
     if (sig == SIGTRAP) {
         handleTrap(w);
         return true;
     }
+    if (sig == SIGSEGV && !armedExec.empty() && firstExec(w)) return true;
+    if (sig == SIGSEGV && (shieldRead(w) || (tscActive && emulateTsc(w)))) {
+        // rdtsc émulée, ou lecture du code faite d'un pas ; si un pas portait dessus, il est fait.
+        if (threads[w].stepping) {
+            auto& st2 = threads[w];
+            st2.stepping = false;
+            if (st2.reinsertAt) {
+                dropSw(st2.reinsertAt);
+                st2.reinsertAt = 0;
+            }
+            if (mode != Mode::None && static_cast<uint32_t>(w) == stepTid) {
+                user_regs_struct r{};
+                ::ptrace(PTRACE_GETREGS, w, nullptr, &r);
+                stepped(static_cast<uint32_t>(w), toRegs(r));
+                return true;
+            }
+        }
+        continueThread(static_cast<uint32_t>(w));
+        return true;
+    }
     t.pendingSig = sig; // signal du programme : transmis à la reprise
     const SignalPolicy pol = policyFor(static_cast<uint32_t>(sig));
     if (pol.stop) {
         siginfo_t si{};
-        uint64_t fault = 0;
-        if (::ptrace(PTRACE_GETSIGINFO, w, nullptr, &si) == 0 &&
+        std::optional<uint64_t> fault;
+        if (::ptrace(PTRACE_GETSIGINFO, w, nullptr, &si) == 0 && si.si_code > 0 && si.si_code != SI_KERNEL &&
             (sig == SIGSEGV || sig == SIGBUS || sig == SIGILL || sig == SIGFPE))
             fault = reinterpret_cast<uint64_t>(si.si_addr);
         if (!pol.pass) t.pendingSig = 0;
@@ -2385,6 +4325,15 @@ bool DebugSession::Impl::platformLaunch(const std::string& path, const std::stri
     };
     std::wstring app = wide(path), dir = wide(cwd);
     std::wstring cmd = L"\"" + app + L"\"";
+    // Arguments : entre guillemets s'ils contiennent un espace (règles simples de CommandLineToArgvW).
+    for (const std::string& a : launchOptions.args) {
+        std::wstring w = wide(a);
+        cmd += w.empty() || w.find_first_of(L" \t\"") != std::wstring::npos ? L" \"" + w + L"\"" : L" " + w;
+    }
+    if (!launchOptions.stdinPath.empty()) {
+        *error = T("Entrée standard depuis un fichier : pas encore prise en charge sous Windows.");
+        return false;
+    }
     STARTUPINFOW si{};
     si.cb = sizeof si;
     PROCESS_INFORMATION pi{};
@@ -2470,8 +4419,9 @@ void DebugSession::Impl::issueStep(uint32_t utid, bool overCalls)
     }
     auto ins = disassembleOne(proc, r.rip);
     lastWasRet = ins && ins->isRet;
-    if (overCalls && ins && ins->isCall) {
-        insertTemp(ins->end(), utid);
+    const uint64_t until = std::exchange(runUntil, 0);
+    if (until || (overCalls && ins && ins->isCall)) {
+        insertTemp(until ? until : ins->end(), utid);
         if (swAt(r.rip)) {
             liftSw(r.rip);
             reinsert[tid] = r.rip;
@@ -2515,18 +4465,7 @@ void DebugSession::Impl::handleException(const DEBUG_EVENT& ev)
         if (swAt(a)) {
             setIp(tid, a);
             r.rip = a;
-            if (isTemp(a, tid)) {
-                clearTemps();
-                if (mode == Mode::StepOut || mode == Mode::Trace) {
-                    lastWasRet = false;
-                    stepped(tid, r);
-                } else {
-                    report(StopReason::Step, tid, 0, std::exchange(tempMessage, {}));
-                }
-                return;
-            }
-            if (int id = softwareBreakpointAt(a))
-                if (breakpointHit(id, tid, r)) return;
+            if (handleSoftwareStop(tid, r)) return;
             resumeAll(0); // franchit l'int3 sans s'arrêter
             return;
         }
@@ -2596,7 +4535,7 @@ void DebugSession::Impl::handleException(const DEBUG_EVENT& ev)
     // (aucun gestionnaire) arrête toujours si le code est surveillé.
     const SignalPolicy pol = policyFor(code);
     if (pol.stop) {
-        uint64_t fault = 0;
+        std::optional<uint64_t> fault;
         const auto& rec = ev.u.Exception.ExceptionRecord;
         if (code == EXCEPTION_ACCESS_VIOLATION && rec.NumberParameters >= 2) fault = rec.ExceptionInformation[1];
         exceptionStatus = pol.pass ? DBG_EXCEPTION_NOT_HANDLED : DBG_CONTINUE;
@@ -2719,5 +4658,273 @@ std::optional<uint64_t> DebugSession::Impl::syscall(long, const std::array<uint6
 }
 
 #endif
+
+std::string wideHex(const TraceEntry& e, bool after)
+{
+    if (!e.wide || !e.memSpan || e.wide->size() < e.memSpan * 2u || (after && (!e.memWrite || !e.memDone))) return {};
+    static const char digits[] = "0123456789ABCDEF";
+    std::string out;
+    const uint8_t* b = e.wide->data() + (after ? e.memSpan : 0);
+    for (unsigned i = 0; i < e.memSpan; ++i) {
+        if (i && i % 4 == 0) out += ' ';
+        out += digits[b[i] >> 4];
+        out += digits[b[i] & 15];
+    }
+    return out;
+}
+
+std::vector<size_t> traceSlice(const std::vector<TraceEntry>& log, size_t seed, bool is64, bool backward, uint64_t seedAddress,
+                               size_t seedSize, bool throughAddresses, bool control, const Process* code)
+{
+    std::vector<size_t> out;
+    if (seed >= log.size()) return out;
+    const uint64_t kStack = 1ull << 4; // rsp : jamais suivi (toute la pile en dépendrait)
+    struct Access {
+        RegAccess reg;
+        // Octets lus et écrits : au plus deux zones de chaque (opérande explicite, second opérande ou pile).
+        struct Span {
+            uint64_t address = 0;
+            uint32_t size = 0;
+        };
+        Span reads[2], writes[2];
+        int nReads = 0, nWrites = 0;
+        bool memRead() const { return nReads > 0; }
+        bool memWritten() const { return nWrites > 0; }
+    };
+    auto accessOf = [&](size_t index) {
+        const TraceEntry& e = log[index];
+        Access a;
+        a.reg = registerAccess(e.bytes.data(), e.length, e.address, is64);
+        a.reg.read &= ~kStack;
+        a.reg.written &= ~kStack;
+        if (!throughAddresses) a.reg.read &= ~a.reg.addressing;
+        if (e.memSize) {
+            // Opérande explicite : accès donné par le désassembleur (add [x], 1 lit et écrit) ; sinon pile (push /
+            // call écrivent, pop / ret lisent).
+            // Deux accès : les drapeaux du désassembleur mêlent les deux, le premier garde son propre sens.
+            bool r = !e.memWrite, w = e.memWrite;
+            if (!e.mem2Size && (a.reg.memRead || a.reg.memWritten)) r = a.reg.memRead, w = a.reg.memWritten;
+            const uint32_t span = e.memSpan ? e.memSpan : e.memSize;
+            if (r) a.reads[a.nReads++] = {e.memAddress, span};
+            if (w) a.writes[a.nWrites++] = {e.memAddress, span};
+        }
+        if (e.mem2Size) {
+            const uint32_t span = e.mem2Span ? e.mem2Span : e.mem2Size;
+            if (e.mem2Write) a.writes[a.nWrites++] = {e.mem2Address, span};
+            else a.reads[a.nReads++] = {e.mem2Address, span};
+        }
+        // Appel système qui remplit un tampon (read, pread64, recvfrom : rsi, rdx) : le noyau écrit les octets
+        // reçus, d'après le résultat lu dans rax à l'entrée suivante du même thread (4 Kio au plus).
+        if (is64 && e.length == 2 && e.bytes[0] == 0x0F && e.bytes[1] == 0x05 && a.nWrites < 2 &&
+            (e.regs.rax == 0 || e.regs.rax == 17 || e.regs.rax == 45)) {
+            for (size_t k = index + 1; k < log.size(); ++k)
+                if (log[k].threadId == e.threadId) {
+                    const auto got = static_cast<int64_t>(log[k].regs.rax);
+                    if (got > 0)
+                        a.writes[a.nWrites++] = {e.regs.rsi, static_cast<uint32_t>(std::min<int64_t>({got, static_cast<int64_t>(e.regs.rdx), 4096}))};
+                    break;
+                }
+        }
+        return a;
+    };
+    std::unordered_map<uint32_t, uint64_t> regs; // thread → registres suivis
+    std::unordered_set<uint64_t> bytes;          // octets de mémoire suivis
+    auto memHit = [&](const Access::Span* spans, int n) {
+        for (int s = 0; s < n; ++s)
+            for (uint32_t k = 0; k < spans[s].size; ++k)
+                if (bytes.count(spans[s].address + k)) return true;
+        return false;
+    };
+    auto memSet = [&](const Access::Span* spans, int n, bool on) {
+        for (int s = 0; s < n; ++s)
+            for (uint32_t k = 0; k < spans[s].size; ++k)
+                if (on) bytes.insert(spans[s].address + k);
+                else bytes.erase(spans[s].address + k);
+    };
+    if (!backward) {
+        size_t first = seed;
+        if (seedSize) {
+            for (size_t k = 0; k < seedSize; ++k) bytes.insert(seedAddress + k);
+        } else {
+            const Access a = accessOf(seed);
+            regs[log[seed].threadId] |= a.reg.written;
+            memSet(a.writes, a.nWrites, true);
+            out.push_back(seed);
+            first = seed + 1;
+        }
+        // Dépendances de contrôle : nature des instructions (décodées une fois par adresse), « jmp » vers l'avant
+        // rangés par leur adresse de fin (fin d'un « then » qui saute le « else »), régions ouvertes par thread.
+        struct Flow {
+            bool call = false, ret = false, cond = false;
+            uint64_t target = 0; // destination directe d'un saut ou d'un appel
+            uint8_t length = 0;
+        };
+        std::unordered_map<uint64_t, Flow> flows;
+        auto flowOf = [&](const TraceEntry& e) -> const Flow& {
+            auto [it, fresh] = flows.try_emplace(e.address);
+            if (fresh) {
+                const auto v = disassemble(e.bytes.data(), e.length, e.address, is64, 1);
+                if (!v.empty())
+                    it->second = {v[0].isCall, v[0].isRet, v[0].isJump && v[0].conditional, v[0].target.value_or(0),
+                                  static_cast<uint8_t>(v[0].bytes.size())};
+            }
+            return it->second;
+        };
+        std::unordered_map<uint64_t, uint64_t> jumpEndingAt; // fin d'un jmp vers l'avant → sa cible
+        if (control)
+            for (const TraceEntry& e : log)
+                if (const Flow& f = flowOf(e); !f.cond && !f.call && !f.ret && f.target > e.address) jumpEndingAt[e.address + f.length] = f.target;
+        struct Region {
+            uint64_t origin = 0, join = 0;
+            int depth = 0;
+        };
+        struct ThreadFlow {
+            int depth = 0;
+            std::vector<Region> regions;
+        };
+        std::unordered_map<uint32_t, ThreadFlow> flowState;
+        auto nextOfThread = [&](size_t i) -> const TraceEntry* {
+            for (size_t k = i + 1; k < log.size(); ++k)
+                if (log[k].threadId == log[i].threadId) return &log[k];
+            return nullptr;
+        };
+        for (size_t i = first; i < log.size(); ++i) {
+            const TraceEntry& e = log[i];
+            const Access a = accessOf(i);
+            uint64_t& r = regs[e.threadId];
+            bool controlled = false;
+            if (control) {
+                ThreadFlow& t = flowState[e.threadId];
+                std::erase_if(t.regions, [&](const Region& g) {
+                    return t.depth < g.depth || (t.depth == g.depth && (e.address >= g.join || e.address < g.origin));
+                });
+                controlled = !t.regions.empty();
+            }
+            const bool depends = !a.reg.clears && ((a.reg.read & r) || memHit(a.reads, a.nReads));
+            if (control) {
+                ThreadFlow& t = flowState[e.threadId];
+                const Flow& f = flowOf(e);
+                const TraceEntry* next = nextOfThread(i);
+                if (depends && f.cond && f.target > e.address && next) {
+                    if (next->address != f.target) t.regions.push_back({e.address, f.target, t.depth});
+                    else if (auto j = jumpEndingAt.find(f.target); j != jumpEndingAt.end() && j->second > f.target)
+                        t.regions.push_back({f.target, j->second, t.depth});
+                    else if (code) {
+                        // « then » jamais exécuté dans la trace : le « jmp » qui saute le « else » est lu dans le code,
+                        // juste avant la cible (jmp court EB xx ou proche E9 xx xx xx xx).
+                        for (size_t len : {size_t(2), size_t(5)}) {
+                            uint8_t b[5] = {};
+                            if (f.target < e.address + f.length + len || code->read(f.target - len, b, len) != len) continue;
+                            const auto v = disassemble(b, len, f.target - len, is64, 1);
+                            if (v.empty() || v[0].bytes.size() != len || !v[0].isJump || v[0].conditional || !v[0].target ||
+                                *v[0].target <= f.target)
+                                continue;
+                            jumpEndingAt[f.target] = *v[0].target;
+                            t.regions.push_back({f.target, *v[0].target, t.depth});
+                            break;
+                        }
+                    }
+                }
+                // Boucle : saut vers l'arrière pris, le tour suivant (de la cible jusqu'après le saut) en dépend.
+                if (depends && f.cond && f.target && f.target <= e.address && next && next->address == f.target) {
+                    const Region loop{f.target, e.address + f.length, t.depth};
+                    if (std::none_of(t.regions.begin(), t.regions.end(), [&](const Region& g) {
+                            return g.origin == loop.origin && g.join == loop.join && g.depth == loop.depth;
+                        }))
+                        t.regions.push_back(loop);
+                }
+                if (f.call && next && next->address != e.address + f.length) ++t.depth;
+                if (f.ret) --t.depth;
+            }
+            if (depends || controlled) {
+                r |= a.reg.written;
+                memSet(a.writes, a.nWrites, true);
+                out.push_back(i);
+            } else {
+                r &= ~(a.reg.written & ~a.reg.partial);
+                memSet(a.writes, a.nWrites, false);
+            }
+        }
+        return out;
+    }
+    // Vers l'arrière : ce qui est lu par l'entrée de départ, puis par chaque instruction qui l'a produit.
+    auto want = [&](const TraceEntry& e, const Access& a) {
+        if (a.reg.clears) return;
+        regs[e.threadId] |= a.reg.read;
+        memSet(a.reads, a.nReads, true);
+    };
+    want(log[seed], accessOf(seed));
+    out.push_back(seed);
+    // Dépendances de contrôle : un saut conditionnel qui a décidé de l'exécution d'une entrée déjà retenue
+    // (corps d'un if sauté ou non, tour de boucle suivant) est retenu, avec ce qui a fait sa condition.
+    std::unordered_set<size_t> kept{seed};
+    std::unordered_map<uint64_t, std::array<uint64_t, 3>> flowCache; // adresse → (conditionnel, cible, longueur)
+    auto branchOf = [&](const TraceEntry& e) -> const std::array<uint64_t, 3>& {
+        auto [it, fresh] = flowCache.try_emplace(e.address, std::array<uint64_t, 3>{0, 0, 0});
+        if (fresh) {
+            const auto v = disassemble(e.bytes.data(), e.length, e.address, is64, 1);
+            if (!v.empty() && v[0].isJump && v[0].conditional && v[0].target)
+                it->second = {1, *v[0].target, static_cast<uint64_t>(v[0].bytes.size())};
+        }
+        return it->second;
+    };
+    std::unordered_map<uint64_t, uint8_t> callRet; // adresse → 1 call, 2 ret, 0 autre
+    auto governs = [&](size_t j) {
+        const TraceEntry& b = log[j];
+        const auto& f = branchOf(b);
+        if (!f[0]) return false;
+        const uint64_t end = b.address + f[2];
+        // Région décidée par le saut : « then » sauté ou non [fin du saut, cible) pour un saut vers l'avant ;
+        // tour suivant [cible, fin du saut) pour un saut vers l'arrière pris.
+        uint64_t lo = 0, hi = 0;
+        size_t k = j + 1;
+        while (k < log.size() && log[k].threadId != b.threadId) ++k;
+        if (k >= log.size()) return false;
+        if (f[1] > b.address) {
+            if (log[k].address != end) return false; // pris : le bloc sauté n'a rien exécuté
+            lo = end, hi = f[1];
+        } else {
+            if (log[k].address != f[1]) return false; // non pris : sortie de boucle
+            lo = f[1], hi = end;
+        }
+        // Borné (boucles de milliers de tours) : au-delà, le saut n'est pas retenu.
+        int depth = 0;
+        for (size_t n = 0; k < log.size() && n < 20000; ++k) {
+            const TraceEntry& x = log[k];
+            if (x.threadId != b.threadId) continue;
+            ++n;
+            if (depth == 0 && (x.address < lo || x.address >= hi)) return false;
+            if (kept.count(k)) return true;
+            auto [it, fresh] = callRet.try_emplace(x.address, 0);
+            if (fresh) {
+                const auto v = disassemble(x.bytes.data(), x.length, x.address, is64, 1);
+                it->second = v.empty() ? 0 : v[0].isCall ? 1 : v[0].isRet ? 2 : 0;
+            }
+            if (it->second == 1) ++depth;
+            else if (it->second == 2 && depth > 0) --depth;
+        }
+        return false;
+    };
+    for (size_t i = seed; i-- > 0;) {
+        const TraceEntry& e = log[i];
+        const Access a = accessOf(i);
+        uint64_t& r = regs[e.threadId];
+        if (control && governs(i)) {
+            want(e, a);
+            kept.insert(i);
+            out.push_back(i);
+            continue;
+        }
+        const bool produces = (a.reg.written & r) || memHit(a.writes, a.nWrites);
+        if (!produces) continue;
+        r &= ~(a.reg.written & ~a.reg.partial);
+        memSet(a.writes, a.nWrites, false);
+        want(e, a);
+        kept.insert(i);
+        out.push_back(i);
+    }
+    std::reverse(out.begin(), out.end());
+    return out;
+}
 
 } // namespace cm

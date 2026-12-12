@@ -4,6 +4,7 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -66,7 +67,8 @@ public:
     int addressDigits() const;
     // Relit le nom et le programme exécuté (après un execve : script qui lance le programme, wine…).
     // Vrai si le processus exécute désormais un autre programme.
-    bool refreshIdentity();
+    // beforeChange permet aux lecteurs en arrière-plan de terminer avant le remplacement des descripteurs.
+    bool refreshIdentity(const std::function<void()>& beforeChange = {});
     size_t pointerSize() const { return is64Bit() ? 8 : 4; }
 
     // Retourne le nombre d'octets effectivement lus (lecture partielle possible).
@@ -87,9 +89,15 @@ public:
     bool write(uint64_t address, const std::vector<uint8_t>& data) { return write(address, data.data(), data.size()); }
 
     std::vector<MemoryRegion> regions() const;
+#ifdef __linux__
+    std::optional<uint64_t> codeFileOffset(uint64_t address, const std::string& path) const;
+#endif
     // Liste des modules (mise en cache ~1 s).
     std::vector<ModuleInfo> modules(bool forceRefresh = false) const;
     std::optional<ModuleInfo> findModule(std::string_view name) const;
+    // Module du programme lui-même : son image décompressée en mémoire (« nom.mem », Linux) si elle existe,
+    // sinon le module qui porte le nom du processus.
+    std::optional<ModuleInfo> mainModule() const;
     std::optional<ModuleInfo> moduleAt(uint64_t address) const;
     // "module+offset" si l'adresse est dans un module, sinon hexadécimal.
     std::string describeAddress(uint64_t address) const;

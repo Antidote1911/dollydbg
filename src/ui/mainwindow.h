@@ -32,9 +32,11 @@ public:
     // Ligne de commande : --attach <pid>, --run <programme>, --table <fichier>.
     void attachTo(uint32_t pid);
     void run(const QString& path);
+    // Mode sans interface (--headless) : journal sur la sortie standard, aucun dialogue bloquant au lancement.
+    void setHeadless(bool on);
     bool openTable(const QString& path);
     // Ouvre un fichier dans l'éditeur hexa (--hex).
-    void openHexFile(const QString& path);
+    void openHexFile(const QString& path, bool exploreElf = false);
     // Scripts Lua de démarrage : ceux du dossier autorun, puis 'files' (--script).
     void runStartupScripts(const QStringList& files);
 
@@ -65,8 +67,10 @@ private:
 
     void chooseProcess();
     void launchProgram();
+    void launchWithArguments(); // programme, arguments, entrée standard
     void toggleAttach();
     void startTrace();
+    QAction* unpackedAct_ = nullptr; // « Exécuter jusqu'au programme décompressé » (Linux)
 
     // Triche.
     void newTable();
@@ -81,6 +85,7 @@ private:
     bool requireProcess();
 
     Workspace* ws_;
+    bool headless_ = false;
     ads::CDockManager* dm_ = nullptr;
     QHash<QString, ads::CDockWidget*> docks_;
     QButtonGroup* pageButtons_ = nullptr;

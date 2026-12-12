@@ -15,6 +15,7 @@ class SymbolTable;
 class QComboBox;
 class QLabel;
 class QPlainTextEdit;
+class QTableView;
 class QTableWidget;
 
 // Description courte d'une valeur : fonction, module+décalage ou chaîne pointée.
@@ -99,6 +100,7 @@ signals:
 private:
     cm::Process& proc_;
     std::vector<cm::TraceEntry> log_;
-    QTableWidget* table_;
+    std::vector<bool> slice_; // suivi de données en cours : lignes retenues (vide : aucun)
+    QTableView* table_;       // modèle paresseux : le texte d'une ligne n'est calculé qu'à son affichage
     QPlainTextEdit* regs_;
 };

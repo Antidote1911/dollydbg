@@ -67,6 +67,7 @@ public:
     bool insert(uint64_t offset, const uint8_t* data, size_t n, std::string* error) override;
     bool erase(uint64_t offset, size_t n, std::string* error) override;
     bool readOnly() const override { return readOnly_; }
+    bool streamed() const { return streamed_; }
     int addressDigits() const override;
     std::string name() const override;
     const std::string& path() const { return path_; }
@@ -125,6 +126,7 @@ public:
     void markSaved();
     void clear(); // oublie tout (autre processus ouvert)
     size_t modifiedCount() const { return modified_.size(); }
+    uint64_t contentRevision() const { return contentRevision_; }
     ByteSource& source() { return src_; }
     // Appelé après chaque modification (y compris annulation).
     std::function<void()> changed;
@@ -143,6 +145,7 @@ private:
     void mark(const Step& s, bool forward);
     void push(Step s);
     ByteSource& src_;
+    uint64_t contentRevision_ = 0;
     std::vector<Entry> undo_, redo_;
     int group_ = 0;
     size_t savedDepth_ = 0;      // taille de la pile d'annulation au dernier enregistrement

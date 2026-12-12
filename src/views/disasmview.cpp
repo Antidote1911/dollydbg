@@ -1,4 +1,5 @@
 // Désassembleur (repris de CheatMagic, licence MIT).
+#include "i18n.hpp"
 #include "disasmview.h"
 
 #include "analysis.hpp"
@@ -289,11 +290,20 @@ QString DisasmView::autoComment(const Instruction& ins) const
                 parts << (v.isEmpty() ? QStringLiteral("[%1]").arg(where) : QStringLiteral("[%1] = %2").arg(where, v));
             }
     }
+    // Constante faite de caractères imprimables : morceau de texte (« OpenSesa »), dans l'ordre de la mémoire.
+    const auto ascii = immediateAscii(ins);
+    if (ascii) parts << QStringLiteral("\"%1\"").arg(QString::fromStdString(*ascii));
     // Constante qui ressemble à un flottant (mov dword ptr [x], 0x40200000 → 2.5).
-    if (ins.imm && (ins.immOperandSize == 4 || ins.immOperandSize == 8) && ins.immSize >= 4)
+    if (!ascii && ins.imm && (ins.immOperandSize == 4 || ins.immOperandSize == 8) && ins.immSize >= 4)
         if (auto f = plausibleFloat(static_cast<uint64_t>(*ins.imm), ins.immOperandSize))
             parts << QStringLiteral("%1 = %2%3").arg(QString::number(static_cast<uint64_t>(*ins.imm) & (ins.immOperandSize == 4 ? 0xFFFFFFFFull : ~0ull), 16).toUpper(),
                                                      QString::fromStdString(*f), ins.immOperandSize == 4 ? QStringLiteral("f") : QString());
+    // Constante d'un algorithme connu (base FNV-1a, polynôme CRC32…).
+    if (an)
+        if (const KnownConstant* c = an->constantAt(ins.address)) parts << QString::fromUtf8(T(c->name.c_str()));
+    if (an)
+        if (const cm::DataTable* t = an->dataTableUsedBy(ins.address))
+            parts << tr("table %1 : %2 × %3 o").arg(QString::fromStdString(proc_.describeAddress(t->address))).arg(t->count).arg(t->elementSize);
     // Références vers cette instruction (sauts, appels, cas) : point d'arrivée visible.
     if (an)
         if (size_t n = an->refCount(ins.address)) parts << tr("← %n réf.", nullptr, static_cast<int>(n));
@@ -318,11 +328,13 @@ std::map<uint64_t, QString> DisasmView::resolveNotes(bool bookmarks) const
 
 void DisasmView::drawArrows(QPainter& p, int left, int right)
 {
-    // Sauts dont la source est visible : vers une ligne visible, ou vers le haut / le bas.
+    // Sauts dont la source est visible : vers une ligne visible, ou vers le haut / le bas. Le saut sélectionné
+    // garde sa flèche quand on fait défiler la vue vers sa destination : elle part alors du bord.
     struct Arrow {
-        int from, to; // lignes ; to = -1 (au-dessus) ou rows (au-dessous)
+        int from, to; // lignes ; -1 (au-dessus) ou rows (au-dessous)
         bool selected;
         int lane = 0;
+        int ipState = 0; // saut de l'instruction courante : 1 pris, 2 non pris
     };
     std::vector<Arrow> arrows;
     const int rows = static_cast<int>(lines_.size());
@@ -334,8 +346,22 @@ void DisasmView::drawArrows(QPainter& p, int left, int right)
         auto it = rowOf.find(*ins.target);
         int to = it != rowOf.end() ? it->second : (*ins.target < ins.address ? -1 : rows);
         if (to == r) continue;
-        arrows.push_back({r, to, ins.address == sel_ || *ins.target == sel_});
+        Arrow a{r, to, ins.address == sel_ || *ins.target == sel_};
+        if (ipBranch_ && ipBranch_->first == ins.address) {
+            a.ipState = ipBranch_->second ? 1 : 2;
+            a.selected = true; // dessinée par-dessus les autres
+        }
+        arrows.push_back(a);
     }
+    if (rows > 0 && !rowOf.count(sel_))
+        if (auto ins = disassembleOne(proc_, sel_); ins && ins->isJump && ins->target) {
+            const uint64_t first = lines_.front().address, last = lines_.back().address;
+            const int from = sel_ < first ? -1 : rows;
+            auto it = rowOf.find(*ins->target);
+            const int to = it != rowOf.end() ? it->second : (*ins->target < first ? -1 : *ins->target > last ? rows : -2);
+            // Destination hors de la vue, du même côté que le saut : rien ne traverse la vue.
+            if (to != -2 && to != from) arrows.push_back({from, to, true});
+        }
     // Voies : les sauts courts au plus près du code, les longs à gauche.
     std::sort(arrows.begin(), arrows.end(), [](const Arrow& a, const Arrow& b) {
         return std::abs(a.to - a.from) < std::abs(b.to - b.from);
@@ -361,13 +387,14 @@ void DisasmView::drawArrows(QPainter& p, int left, int right)
     for (int pass = 0; pass < 2; ++pass) // les flèches sélectionnées par-dessus
         for (auto& a : arrows) {
             if (a.selected != (pass == 1)) continue;
-            QColor c = Colors::Jump;
+            QColor c = a.ipState == 1 ? theme::Good : a.ipState == 2 ? Colors::Dim : Colors::Jump;
             if (!a.selected) c.setAlpha(110);
-            p.setPen(QPen(c, a.selected ? 2 : 1));
+            p.setPen(QPen(c, a.selected ? 2 : 1, a.ipState == 2 ? Qt::DashLine : Qt::SolidLine));
             const int x = right - (a.lane + 1) * step;
-            const int y0 = a.from * lineH_ + lineH_ / 2;
+            const bool fromVisible = a.from >= 0 && a.from < rows;
+            const int y0 = a.from < 0 ? 0 : a.from >= rows ? viewport()->height() : a.from * lineH_ + lineH_ / 2;
             const int y1 = a.to < 0 ? 0 : a.to >= static_cast<int>(lines_.size()) ? viewport()->height() : a.to * lineH_ + lineH_ / 2;
-            p.drawLine(right, y0, x, y0);
+            if (fromVisible) p.drawLine(right, y0, x, y0);
             p.drawLine(x, y0, x, y1);
             if (a.to >= 0 && a.to < static_cast<int>(lines_.size())) {
                 p.drawLine(x, y1, right, y1);
@@ -432,12 +459,24 @@ void DisasmView::paintEvent(QPaintEvent*)
     ipHl.setAlpha(80);
     std::map<uint64_t, Breakpoint> bpMarks;
     std::optional<uint64_t> ip;
+    std::optional<CpuRegisters> ipRegs;
     if (debugger_ && debugger_->attached()) {
         for (auto& b : debugger_->breakpoints())
             if (b.kind == WatchKind::Execute) bpMarks[b.address] = b;
         if (debugger_->stopped())
-            if (auto r = debugger_->registers(debugger_->currentThread())) ip = r->rip;
+            if (auto r = debugger_->registers(debugger_->currentThread())) {
+                ip = r->rip;
+                ipRegs = *r;
+            }
     }
+    // Saut conditionnel sur l'instruction courante : sera-t-il pris ?
+    ipBranch_.reset();
+    if (ip)
+        for (auto& ins : lines_)
+            if (ins.address == *ip) {
+                if (auto t = branchTaken(ins, *ipRegs, proc_.codeIs64(ins.address))) ipBranch_ = {ins.address, *t};
+                break;
+            }
     for (int r = 0; r < static_cast<int>(lines_.size()); ++r) {
         const auto& ins = lines_[static_cast<size_t>(r)];
         const int y = r * lineH_ + fm.ascent();
@@ -513,6 +552,18 @@ void DisasmView::paintEvent(QPaintEvent*)
         auto user = comments.find(ins.address);
         QString note = user != comments.end() ? user->second : autoComment(ins);
         int noteX = commentX;
+        if (redirectFrom_ && *redirectFrom_ == ins.address) {
+            const QString tag = tr("↷ destination : clic droit sur la ligne voulue (Échap pour annuler)  ");
+            p.setPen(Colors::Accent);
+            p.drawText(noteX, y, tag);
+            noteX += fm.horizontalAdvance(tag);
+        }
+        if (ipBranch_ && ipBranch_->first == ins.address) {
+            const QString tag = ipBranch_->second ? tr("▶ saut pris  ") : tr("✕ saut non pris  ");
+            p.setPen(ipBranch_->second ? theme::Good : theme::Bad);
+            p.drawText(noteX, y, tag);
+            noteX += fm.horizontalAdvance(tag);
+        }
         if (patched) {
             // Origine du patch, avant le commentaire.
             const QString tag = QStringLiteral("; [%1] ").arg(scriptRow >= 0 ? table_->entry(scriptRow).description : tr("modifié"));
@@ -568,6 +619,7 @@ void DisasmView::keyPressEvent(QKeyEvent* e)
         return;
     case Qt::Key_Escape:
         highlightReg_ = -1;
+        redirectFrom_.reset();
         viewport()->update();
         return;
     default: QAbstractScrollArea::keyPressEvent(e);
@@ -657,17 +709,24 @@ void DisasmView::makeInjection(const QString& captureRegister)
     if (ed.exec() == QDialog::Accepted) emit addScript(ed.description(), ed.script());
 }
 
-void DisasmView::patchJump(int kind, bool asScript)
+void DisasmView::patchJump(int kind, bool asScript, std::optional<uint64_t> from, std::optional<uint64_t> dest)
 {
-    auto ins = disassembleOne(proc_, sel_);
+    const uint64_t at = from.value_or(sel_);
+    auto ins = disassembleOne(proc_, at);
     if (!ins) return;
     std::string err;
-    uint64_t to = 0;
-    if (kind == int(JumpPatch::Redirect)) {
+    uint64_t to = dest.value_or(0);
+    if (kind == int(JumpPatch::Redirect) && !dest) {
         bool ok = false;
+        // Destination actuelle écrite comme dans la marge, si l'expression se relit telle quelle.
+        QString current;
+        if (ins->target) {
+            current = addressLabelText(*ins->target);
+            if (evaluateAddress(&proc_, current.toStdString()) != ins->target) current = QString::number(*ins->target, 16).toUpper();
+        }
         const QString expr = QInputDialog::getText(this, tr("Rediriger le saut"),
-                                                   tr("Nouvelle destination (adresse, symbole, module+décalage) :"), QLineEdit::Normal,
-                                                   ins->target ? QString::number(*ins->target, 16).toUpper() : QString(), &ok);
+                                                   tr("Nouvelle destination (adresse, symbole, fonction+décalage comme dans la marge) :"), QLineEdit::Normal,
+                                                   current, &ok);
         if (!ok || expr.trimmed().isEmpty()) return;
         auto a = evaluateAddress(&proc_, expr.trimmed().toStdString(), &err);
         if (!a) {
@@ -682,19 +741,19 @@ void DisasmView::patchJump(int kind, bool asScript)
         return;
     }
     if (!asScript) {
-        writePatch(sel_, *bytes);
+        writePatch(at, *bytes);
         return;
     }
     static const char* what[] = {QT_TR_NOOP("Saut inversé"), QT_TR_NOOP("Saut toujours pris"), QT_TR_NOOP("Saut jamais pris"),
                                  QT_TR_NOOP("Saut redirigé")};
     QString desc = tr(what[kind]);
     if (kind == int(JumpPatch::Redirect)) desc += QStringLiteral(" → %1").arg(addressLabelText(to));
-    auto script = replaceScript(proc_, sel_, *bytes, desc.toStdString(), &err);
+    auto script = replaceScript(proc_, at, *bytes, desc.toStdString(), &err);
     if (!script) {
         QMessageBox::warning(this, tr("Patch du saut"), QString::fromStdString(err));
         return;
     }
-    ScriptEditor ed(proc_, QStringLiteral("%1 : %2").arg(desc, addressLabelText(sel_)), QString::fromStdString(*script), this);
+    ScriptEditor ed(proc_, QStringLiteral("%1 : %2").arg(desc, addressLabelText(at)), QString::fromStdString(*script), this);
     if (ed.exec() == QDialog::Accepted) emit addScript(ed.description(), ed.script());
 }
 
@@ -721,7 +780,9 @@ void DisasmView::nopSelected()
 
 void DisasmView::restoreSelected()
 {
-    if (restoreCodePatch(proc_, *patched_, sel_)) emit patchesChanged();
+    QString error;
+    if (restoreCodePatch(proc_, *patched_, sel_, &error)) emit patchesChanged();
+    else if (!error.isEmpty()) QMessageBox::warning(this, tr("Restaurer le code d'origine"), error);
     viewport()->update();
 }
 
@@ -801,6 +862,26 @@ void DisasmView::contextMenuEvent(QContextMenuEvent* e)
     std::optional<Instruction> cur;
     for (auto& i : lines_)
         if (i.address == a) cur = i;
+    // Destination d'un saut en cours de choix : cette ligne.
+    if (redirectFrom_) {
+        const uint64_t from = *redirectFrom_;
+        const QString src = addressLabelText(from);
+        if (a != from) {
+            m.addAction(tr("Rediriger le saut de %1 ici").arg(src), this, [this, from, a] {
+                redirectFrom_.reset();
+                patchJump(int(JumpPatch::Redirect), false, from, a);
+            });
+            m.addAction(icon("script"), tr("Rediriger le saut de %1 ici (script pour la table)").arg(src), this, [this, from, a] {
+                redirectFrom_.reset();
+                patchJump(int(JumpPatch::Redirect), true, from, a);
+            });
+        }
+        m.addAction(tr("Annuler le choix de la destination"), this, [this] {
+            redirectFrom_.reset();
+            viewport()->update();
+        });
+        m.addSeparator();
+    }
     if (cur)
         if (auto t = branchTarget(*cur)) m.addAction(tr("Suivre le saut / l'appel"), this, [this, t] { follow(*t); });
     auto* edit = m.addAction(tr("Modifier l'instruction…"), this, &DisasmView::editSelected);
@@ -815,6 +896,10 @@ void DisasmView::contextMenuEvent(QContextMenuEvent* e)
             jp->addAction(tr("Ne jamais sauter"), this, [this] { patchJump(int(JumpPatch::Never), false); });
         }
         jp->addAction(tr("Rediriger vers…"), this, [this] { patchJump(int(JumpPatch::Redirect), false); });
+        jp->addAction(tr("Choisir la destination dans le code"), this, [this, a] {
+            redirectFrom_ = a;
+            viewport()->update();
+        });
     }
     m.addAction(tr("Créer une signature AOB…"), this, &DisasmView::makeSignature);
     {
@@ -857,6 +942,22 @@ void DisasmView::contextMenuEvent(QContextMenuEvent* e)
         m.addAction(tr("Point d'arrêt conditionnel…"), this, [this, a] { emit conditionalBreakpoint(a); });
         m.addAction(tr("Point d'arrêt matériel (exécution)"), this, [this, a] { emit hardwareBreakpoint(a); });
         m.addAction(tr("Modifier les registres à cet endroit…"), this, [this, a] { emit changeRegisters(a); });
+        // Point d'arrêt journal ; sur le jmp d'un switch (répartiteur de machine virtuelle), le cas pris.
+        QString suggestion = tr("passage {hits}");
+        QString label = tr("Point d'arrêt journal…");
+        if (auto an = analysisAt(a))
+            if (const cm::JumpTable* t = an->jumpTableAt(a); t && t->indexReg < 16) {
+                static const char* const names[16] = {"rax", "rbx", "rcx", "rdx", "rsi", "rdi", "rbp", "rsp",
+                                                       "r8",  "r9",  "r10", "r11", "r12", "r13", "r14", "r15"};
+                suggestion = tr("cas {%1:d}").arg(QString::fromLatin1(names[t->indexReg]));
+                // « jmp rax » : la destination du cas (bloc du graphe, double-clic dans le journal regroupé).
+                if (cur && cur->mem.present == false) {
+                    const int dest = cm::registerFamily(cur->operands);
+                    if (dest >= 0 && dest < 16) suggestion += QStringLiteral(" \u2192 {%1}").arg(QString::fromLatin1(names[dest]));
+                }
+                label = tr("Journaliser le cas pris à chaque passage…");
+            }
+        m.addAction(label, this, [this, a, suggestion] { emit logBreakpoint(a, suggestion); });
         if (debugger_ && debugger_->stopped()) {
             auto* run = m.addAction(icon("runToCursor"), tr("Exécuter jusqu'ici"), this, [this, a] { emit runToCursor(a); });
             run->setShortcut(Qt::Key_F4);
@@ -866,6 +967,10 @@ void DisasmView::contextMenuEvent(QContextMenuEvent* e)
     m.addSeparator();
     m.addAction(tr("Compter les exécutions de cette instruction"), this,
                 [this, a] { emit watch(a, 1, WatchKind::Execute); });
+    // Lecture du code par le programme (somme de contrôle, recherche d'int3) : surveillance matérielle en lecture
+    // sur les 8 octets alignés qui contiennent l'instruction ; l'exécution elle-même ne la déclenche pas.
+    m.addAction(tr("Qu'est-ce qui lit ce code ?"), this, [this, a] { emit watch(a & ~7ull, 8, WatchKind::Access); })
+        ->setToolTip(tr("Instructions du programme qui lisent ou modifient ces octets de code (vérification d'intégrité)."));
     if (cur && cur->mem.present && !cur->ripTarget()) {
         const Instruction ins = *cur;
         m.addAction(tr("Quelles adresses cette instruction accède-t-elle ?"), this, [this, ins] { emit accessList(ins); });

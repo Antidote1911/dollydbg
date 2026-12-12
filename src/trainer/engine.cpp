@@ -18,6 +18,24 @@ void Engine::start(bool terminalKeys)
     hk_.init(keys, terminalKeys);
 }
 
+Engine::Labels Engine::labels() const
+{
+    Labels l;
+    l.subtitle = "· trainer +" + std::to_string(cfg_.cheats.size()) + " ·";
+    l.target = T("Jeu : ");
+    l.targetName = cfg_.processName;
+    l.ready = connected();
+    l.status = l.ready ? T("connecté · PID ") + std::to_string(pid()) : T("en attente du jeu…");
+    l.hint = T("Cliquez sur un cheat ou utilisez son raccourci en jeu");
+    l.credit = T("Trainer généré avec DollyDbg");
+#ifdef _WIN32
+    l.footer = T("Raccourcis globaux actifs");
+#else
+    l.footer = globalHotkeys() ? T("Raccourcis globaux actifs") : T("Raccourcis : fenêtre active (sudo = globaux)");
+#endif
+    return l;
+}
+
 bool Engine::isToggle(size_t i) const
 {
     auto a = cfg_.cheats[i].action;
@@ -86,6 +104,11 @@ void Engine::trigger(size_t i)
     lastTriggered_ = static_cast<int>(i);
     ++triggerCount_;
     ++revision_;
+    perform(i);
+}
+
+void Engine::perform(size_t i)
+{
     if (!proc_.isOpen()) {
         say(T("Jeu non détecté : lancez « ") + cfg_.processName + T(" »."));
         return;

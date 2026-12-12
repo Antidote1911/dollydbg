@@ -1,0 +1,62 @@
+// Panneau Assistant : questions posées à un modèle local (Ollama), qui interroge DollyDbg par des outils en
+// lecture seule. Entrée envoie, Maj+Entrée ajoute une ligne.
+#pragma once
+
+#include <QSet>
+#include <QWidget>
+
+class Assistant;
+class QColor;
+class QComboBox;
+class QLabel;
+class QPlainTextEdit;
+class QTextBrowser;
+class QTextCursor;
+class QToolButton;
+class Workspace;
+
+class AssistantTool : public QWidget {
+public:
+    explicit AssistantTool(Workspace& ws, QWidget* parent = nullptr);
+
+protected:
+    bool eventFilter(QObject* obj, QEvent* e) override;
+
+private:
+    void send(const QString& question, bool explainStop = false);
+    void activateLink(const QUrl& link);
+    void linkInstructions(int from);
+    void append(const QString& text, const QColor& color, bool newBlock = true, const QString& link = {});
+    void setBusy(bool busy);
+
+    Workspace& ws_;
+    Assistant* assistant_;
+    QMetaObject::Connection elfEdit_, elfClose_;
+    QComboBox* models_;
+    QTextBrowser* output_;
+    QTextBrowser* detail_;
+    struct ToolResult {
+        QString text;
+        bool disassembly;
+        int session;
+    };
+    QList<ToolResult> results_;
+    int visibleResult_ = -1;
+    int session_ = 0;
+    bool showSessionLabel_ = true;
+    QSet<quint64> instructions_; // instructions observées pour la question en cours
+    QPlainTextEdit* input_;
+    QLabel* status_;
+    QToolButton* coreBtn_;
+    QToolButton* whyBtn_;
+    QToolButton* sendBtn_;
+    QToolButton* stopBtn_;
+    bool answering_ = false; // la réponse en cours a déjà son bloc de texte
+    int answerStart_ = -1;   // position du début de la réponse en cours dans la conversation (-1 : aucune)
+};
+
+QWidget* createAssistantTool(Workspace& ws);
+
+// Écrit à 'cursor' la réponse du modèle mise en forme : le Markdown courant (titres, listes, **gras**, `code`,
+// blocs ```) devient des formats de caractères, sans ses marques. Le reste est écrit tel quel.
+void insertMarkdown(QTextCursor& cursor, const QString& markdown);

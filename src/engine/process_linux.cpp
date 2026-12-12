@@ -7,6 +7,7 @@
 #include "types.hpp"
 
 #include <dirent.h>
+#include <elf.h>
 #include <fcntl.h>
 #include <signal.h>
 #include <sys/ptrace.h>
@@ -75,6 +76,7 @@ void processName(uint32_t pid, std::string& name, std::string& path)
 
 struct MapLine {
     uint64_t start = 0, end = 0;
+    uint64_t fileOffset = 0;
     char perms[5] = {};
     std::string path;
 };
@@ -86,10 +88,11 @@ std::vector<MapLine> readMaps(uint32_t pid)
     std::string line;
     while (std::getline(f, line)) {
         MapLine m;
-        unsigned long long s = 0, e = 0;
+        unsigned long long s = 0, e = 0, offset = 0;
         char perms[5] = {};
         int pathPos = 0;
-        if (std::sscanf(line.c_str(), "%llx-%llx %4s %*s %*s %*s %n", &s, &e, perms, &pathPos) < 3) continue;
+        if (std::sscanf(line.c_str(), "%llx-%llx %4s %llx %*s %*s %n", &s, &e, perms, &offset, &pathPos) < 4) continue;
+        m.fileOffset = offset;
         m.start = s;
         m.end = e;
         std::memcpy(m.perms, perms, 5);
@@ -141,7 +144,18 @@ bool reopenMem(int& memfd, uint32_t pid)
     if (memfd < 0) memfd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
     return memfd >= 0;
 }
+
 } // namespace
+
+std::optional<bool> linuxElfIs64(uint32_t pid)
+{
+    std::ifstream f("/proc/" + std::to_string(pid) + "/exe", std::ios::binary);
+    char hdr[EI_NIDENT]{};
+    if (!f.read(hdr, sizeof(hdr)) || std::memcmp(hdr, ELFMAG, SELFMAG) != 0) return std::nullopt;
+    if (hdr[EI_CLASS] == ELFCLASS32) return false;
+    if (hdr[EI_CLASS] == ELFCLASS64) return true;
+    return std::nullopt;
+}
 
 bool Process::open(uint32_t pid)
 {
@@ -157,14 +171,9 @@ bool Process::open(uint32_t pid)
     if (d->memfd < 0) d->memfd = ::open((dir + "/mem").c_str(), O_RDONLY | O_CLOEXEC);
 
     // Architecture : classe ELF de l'exécutable.
-    d->is64 = true;
+    d->is64 = linuxElfIs64(pid).value_or(true);
     d->wineWow = false;
     d->codeModeCache.clear();
-    {
-        std::ifstream f(dir + "/exe", std::ios::binary);
-        char hdr[5] = {};
-        if (f.read(hdr, 5) && std::memcmp(hdr, "\x7f" "ELF", 4) == 0) d->is64 = (hdr[4] == 2);
-    }
     d->opened = true;
 
     // Test d'accès réel.
@@ -184,19 +193,37 @@ bool Process::open(uint32_t pid)
         return false;
     }
 
+    d->identityFd = ::open((dir + "/mem").c_str(), O_RDONLY | O_CLOEXEC);
     detectWineBitness();
     return true;
 }
 
-bool Process::refreshIdentity()
+bool Process::refreshIdentity(const std::function<void()>& beforeChange)
 {
     if (!d->opened) return false;
     std::string name, path;
     processName(d->pid, name, path);
-    if (name.empty() || (name == d->name && path == d->path)) return false;
+    if (name.empty()) return false;
+    if (name == d->name && path == d->path) {
+        // Une lecture non vide de l'ancien /proc/PID/mem renvoie EOF si son espace
+        // d'adressage a disparu. Une adresse non mappée dans l'image vivante renvoie EIO.
+        char probe;
+        if (d->identityFd < 0 || ::pread(d->identityFd, &probe, 1, 0) != 0) return false;
+    }
+    if (!isAlive()) return false;
+    if (beforeChange) beforeChange();
     d->name = name;
     d->path = path;
     reopenMem(d->memfd, d->pid);
+    if (d->identityFd >= 0) ::close(d->identityFd);
+    d->identityFd = ::open(("/proc/" + std::to_string(d->pid) + "/mem").c_str(), O_RDONLY | O_CLOEXEC);
+    d->is64 = linuxElfIs64(d->pid).value_or(true);
+    d->wineWow = false;
+    {
+        std::lock_guard lock(d->mtx);
+        d->codeModeCache.clear();
+        d->symbols.clear();
+    }
     modules(true);
     detectWineBitness();
     return true;
@@ -225,6 +252,8 @@ void Process::close()
     if (d->suspended) resume();
     if (d->memfd >= 0) ::close(d->memfd);
     d->memfd = -1;
+    if (d->identityFd >= 0) ::close(d->identityFd);
+    d->identityFd = -1;
     d->opened = false;
     d->pid = 0;
     std::lock_guard lock(d->mtx);
@@ -282,6 +311,14 @@ bool Process::writeRaw(uint64_t address, const void* buffer, size_t size)
     return false;
 }
 
+std::optional<uint64_t> Process::codeFileOffset(uint64_t address, const std::string& path) const
+{
+    for (const auto& map : readMaps(d->pid))
+        if (map.start <= address && address < map.end && map.perms[2] == 'x' && map.path == path)
+            return map.fileOffset + (address - map.start);
+    return std::nullopt;
+}
+
 std::vector<MemoryRegion> Process::regions() const
 {
     std::vector<MemoryRegion> out;
@@ -302,6 +339,61 @@ std::vector<MemoryRegion> Process::regions() const
     return out;
 }
 
+namespace {
+
+// Images ELF sans fichier : un programme décompressé en mémoire (UPX…) laisse son en-tête ELF d'origine au
+// début d'une zone anonyme ou memfd. Chacune devient un module « <processus>.mem », étendu à ses segments
+// PT_LOAD ; les modules qu'elle recouvre (la zone memfd du code) sont retirés.
+void addMemoryImages(uint32_t pid, const std::string& procName, const std::vector<MapLine>& maps, std::vector<ModuleInfo>& mods)
+{
+    auto peek = [pid](uint64_t address, void* buffer, size_t size) {
+        iovec local{buffer, size}, remote{reinterpret_cast<void*>(address), size};
+        return ::process_vm_readv(static_cast<pid_t>(pid), &local, 1, &remote, 1, 0) == static_cast<ssize_t>(size);
+    };
+    auto u16 = [](const uint8_t* p) { return static_cast<uint64_t>(p[0] | p[1] << 8); };
+    auto u32 = [](const uint8_t* p) { uint32_t v; std::memcpy(&v, p, 4); return static_cast<uint64_t>(v); };
+    auto u64 = [](const uint8_t* p) { uint64_t v; std::memcpy(&v, p, 8); return v; };
+    int count = 0;
+    for (auto& m : maps) {
+        if (m.perms[0] != 'r' || !(m.path.empty() || m.path.rfind("/memfd:", 0) == 0)) continue;
+        uint8_t eh[64];
+        if (!peek(m.start, eh, sizeof eh) || std::memcmp(eh, "\x7f" "ELF", 4) != 0 || eh[5] != 1) continue;
+        const bool is64 = eh[4] == 2;
+        const uint64_t type = u16(eh + 16);
+        const uint64_t phoff = is64 ? u64(eh + 32) : u32(eh + 28);
+        const uint64_t phentsize = u16(eh + (is64 ? 54 : 42)), phnum = u16(eh + (is64 ? 56 : 44));
+        if ((type != 2 && type != 3) || !phnum || phnum > 64 || phentsize != (is64 ? 56u : 32u) || phoff > 0x1000) continue;
+        std::vector<uint8_t> ph(phentsize * phnum);
+        if (!peek(m.start + phoff, ph.data(), ph.size())) continue;
+        uint64_t lo = ~0ull, hi = 0;
+        for (uint64_t i = 0; i < phnum; ++i) {
+            const uint8_t* p = ph.data() + i * phentsize;
+            if (u32(p) != 1) continue; // PT_LOAD
+            const uint64_t vaddr = is64 ? u64(p + 16) : u32(p + 8), memsz = is64 ? u64(p + 40) : u32(p + 20);
+            lo = std::min(lo, vaddr);
+            hi = std::max(hi, vaddr + memsz);
+        }
+        if (hi <= lo) continue;
+        lo &= ~0xFFFull;
+        const uint64_t bias = type == 3 ? m.start - lo : 0;
+        if (bias + lo != m.start) continue; // l'en-tête n'est pas au début de l'image
+        const uint64_t end = (bias + hi + 0xFFF) & ~0xFFFull;
+        bool mapped = false, clash = false;
+        for (auto& o : maps) mapped = mapped || (o.start < end && o.end >= end);
+        for (auto& o : mods) clash = clash || (o.base < end && o.end() > m.start && !(o.base >= m.start && o.end() <= end));
+        if (!mapped || clash) continue;
+        mods.erase(std::remove_if(mods.begin(), mods.end(), [&](const ModuleInfo& o) { return o.base >= m.start && o.end() <= end; }),
+                   mods.end());
+        ModuleInfo mi;
+        mi.name = procName + (count++ ? ".mem" + std::to_string(count) : ".mem");
+        mi.base = m.start;
+        mi.size = end - m.start;
+        mods.push_back(std::move(mi));
+    }
+}
+
+} // namespace
+
 std::vector<ModuleInfo> Process::platformModules() const
 {
     std::vector<ModuleInfo> mods;
@@ -309,7 +401,8 @@ std::vector<ModuleInfo> Process::platformModules() const
     std::unordered_map<std::string, size_t> index;
     long last = -1;
     bool lastWritable = false;
-    for (auto& m : readMaps(d->pid)) {
+    const std::vector<MapLine> maps = readMaps(d->pid);
+    for (auto& m : maps) {
         bool isFile = !m.path.empty() && m.path[0] == '/' && m.path.rfind("/dev/", 0) != 0;
         if (isFile) {
             auto it = index.find(m.path);
@@ -338,16 +431,18 @@ std::vector<ModuleInfo> Process::platformModules() const
         }
         lastWritable = isFile && m.perms[1] == 'w';
     }
+    addMemoryImages(d->pid, d->name, maps, mods);
     return mods;
 }
 
 namespace ptraceutil {
 
-uint64_t findSyscallGadget(uint32_t pid)
+uint64_t findSyscallGadget(uint32_t pid, const std::vector<std::pair<uint64_t, uint64_t>>& avoid)
 {
     std::vector<uint8_t> buf;
     for (auto& m : readMaps(pid)) {
         if (m.perms[0] != 'r' || m.perms[2] != 'x' || m.path == "[vsyscall]") continue;
+        if (std::any_of(avoid.begin(), avoid.end(), [&](const auto& z) { return z.first < m.end && z.second > m.start; })) continue;
         buf.resize(static_cast<size_t>(std::min<uint64_t>(m.end - m.start, 1 << 20)));
         iovec local{buf.data(), buf.size()}, remote{reinterpret_cast<void*>(m.start), buf.size()};
         ssize_t n = ::process_vm_readv(static_cast<pid_t>(pid), &local, 1, &remote, 1, 0);
@@ -385,6 +480,11 @@ std::optional<uint64_t> syscallOnStoppedThread(pid_t tid, uint64_t gadget, long 
                 result = after.rax;
                 break;
             }
+            // L'instruction syscall n'est plus exécutable : chaque nouvel essai échouerait de la même façon.
+            siginfo_t si{};
+            if (WSTOPSIG(st) == SIGSEGV && after.rip == gadget && ::ptrace(PTRACE_GETSIGINFO, tid, nullptr, &si) == 0 &&
+                si.si_code > 0 && reinterpret_cast<uint64_t>(si.si_addr) == gadget)
+                break;
             if (WSTOPSIG(st) != SIGTRAP && (st >> 16) == 0) *pending = WSTOPSIG(st);
             if (after.rip != gadget || ::ptrace(PTRACE_SINGLESTEP, tid, nullptr, nullptr) != 0) break;
         }
@@ -438,19 +538,12 @@ std::optional<uint64_t> syscallIn(uint32_t pid, long nr, const std::array<uint64
     return remoteSyscall(static_cast<pid_t>(pid), nr, args, error);
 }
 
-bool exeIs64(uint32_t pid)
-{
-    std::ifstream f("/proc/" + std::to_string(pid) + "/exe", std::ios::binary);
-    char hdr[5] = {};
-    return f.read(hdr, 5) && std::memcmp(hdr, "\x7f" "ELF", 4) == 0 && hdr[4] == 2;
-}
-
 } // namespace
 
 std::optional<uint64_t> Process::allocate(size_t size, uint64_t nearAddress)
 {
     if (!d->opened || size == 0) return std::nullopt;
-    if (!exeIs64(d->pid)) {
+    if (!linuxElfIs64(d->pid).value_or(false)) {
         d->setError(T("Allocation impossible : processus Linux 32 bits non pris en charge."));
         return std::nullopt;
     }

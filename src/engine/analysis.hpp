@@ -53,7 +53,21 @@ struct JumpTable {
     uint64_t table = 0;    // adresse de la table
     uint8_t entrySize = 4; // 4 : décalages signés relatifs à la table ; 8 (ou 4 en 32 bits) : adresses
     bool bounded = false;  // nombre de cas lu dans le « cmp index, N / ja » qui précède
+    uint8_t indexReg = kNoReg; // registre de l'indice (famille : 0 rax, 1 rbx… 15 r15), intact au jmp
     std::vector<uint64_t> targets;
+};
+
+struct DataTable;
+// Modèle de l'éditeur hexa pour une table (« u32 K[8] @ 0; »), à appliquer avec la table pour base.
+std::string dataTableTemplate(const DataTable& t, const std::string& name);
+
+// Tableau de données indexé par le code : « movzx eax, byte ptr [rdx + rax] » après « lea rdx, [rip + T] »,
+// « mov eax, [T + rcx*4] ». Bytecode d'une machine virtuelle, table de clés, S-box maison…
+struct DataTable {
+    uint64_t address = 0;
+    uint8_t elementSize = 1;     // octets par élément (échelle de l'indice, ou taille de l'accès)
+    uint32_t count = 0;          // éléments estimés : jusqu'à la donnée désignée suivante, 4 Kio au plus
+    std::vector<uint64_t> users; // instructions qui l'indexent, triées
 };
 
 struct FieldUse {
@@ -71,6 +85,18 @@ struct FoundString {
     uint32_t length = 0; // octets occupés dans le processus
 };
 
+// Constante d'un algorithme connu : valeur immédiate d'une instruction (base FNV-1a, polynôme CRC32, delta de
+// TEA…) ou début d'une table dans les données (table CRC32, S-box AES, constantes SHA-256…).
+struct KnownConstant {
+    uint64_t address = 0; // l'instruction, ou le début de la table
+    std::string name;     // « FNV-1a : base (32 bits) »
+    bool data = false;    // table dans les données
+};
+
+// Nom de l'algorithme auquel appartient une valeur immédiate (nul : aucune). 'mnemonic' écarte les petites
+// valeurs ambiguës (5381 de djb2 : seulement chargée par un mov).
+const char* knownImmediate(uint64_t value, const std::string& mnemonic);
+
 class ModuleAnalysis {
 public:
     ModuleInfo module;
@@ -80,6 +106,8 @@ public:
     std::vector<FieldUse> fields;            // triés par décalage puis adresse
     std::vector<JumpTable> jumpTables;       // triées par adresse du jmp
     std::vector<FoundString> strings;        // triées par adresse
+    std::vector<KnownConstant> constants;    // triées par adresse
+    std::vector<DataTable> dataTables;       // triées par adresse
 
     bool contains(uint64_t a) const { return a >= module.base && a < module.end(); }
     const AnalyzedFunction* functionAt(uint64_t address) const;
@@ -90,6 +118,10 @@ public:
     // Cas d'une table de sauts qui mènent à 'target' : (jmp, numéros des cas).
     std::vector<std::pair<uint64_t, std::vector<int>>> casesAt(uint64_t target) const;
     const FoundString* stringAt(uint64_t address) const;
+    const KnownConstant* constantAt(uint64_t address) const;
+    // Table indexée par l'instruction 'user', s'il y en a une.
+    const DataTable* dataTableUsedBy(uint64_t user) const;
+    const DataTable* dataTableAt(uint64_t address) const; // table qui commence à 'address'
 
 private:
     friend std::shared_ptr<ModuleAnalysis> analyzeModule(const Process&, SymbolTable*, const ModuleInfo&,
