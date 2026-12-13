@@ -1880,7 +1880,11 @@ int runUiAppearanceTest(QApplication& app, const QString& elfPath)
             : testOfflineElf(window, elfPath, qEnvironmentVariable("DOLLYDBG_TEST_ELF_FUNCTION"));
         settings.remove();
         // Comme le smoke test ADS, quitter avant la destruction des conteneurs flottants hors écran.
-        std::exit(ok ? 0 : 1);
+        // _Exit et non exit : les routines de sortie de Qt détruiraient les conteneurs ADS laissés en
+        // deleteLater par les changements de page, et Qt 6.8 vérifie toute la chaîne de focus à chaque
+        // widget détruit (coût quadratique, plus de 20 s sur la CI).
+        std::fflush(nullptr);
+        std::_Exit(ok ? 0 : 1);
     });
     return app.exec();
 }

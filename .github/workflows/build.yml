@@ -135,7 +135,7 @@ jobs:
       # Qt récent (celui d'Ubuntu 24.04 est en 6.4) ; il est embarqué dans l'AppImage.
       - uses: jurplel/install-qt-action@v4
         with:
-          version: '6.8.3'
+          version: '6.12.1'
           cache: true
 
       - name: Install dependencies
