@@ -8,6 +8,7 @@
 #include <string>
 
 class QComboBox;
+class QFormLayout;
 class QLineEdit;
 class QPlainTextEdit;
 class QPushButton;
@@ -25,6 +26,8 @@ public:
              const QString& fallbackName, const QString& folder, QWidget* parent = nullptr);
 
     void setTitle(const QString& title);
+    void setTargetLabel(const QString& label);
+    void setWindows(bool windows); // plateforme proposée
     // Textes, couleur, musique et images ; faux si un fichier est refusé (message déjà affiché).
     bool fill(cm::TrainerConfig& cfg);
     // Stub de la plateforme choisie ; vide s'il n'est pas construit (message déjà affiché).
@@ -37,6 +40,8 @@ private:
     void updateOutput();
     void updateAccentButton();
     QString caption_, fallbackName_;
+    QFormLayout* form_;
+    QWidget* target_;
     QLineEdit* title_;
     QPlainTextEdit* about_;
     QComboBox* platform_;

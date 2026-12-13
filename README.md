@@ -29,6 +29,9 @@
 - Signals and exceptions (SIGSEGV, access violation…) with the faulting address, configurable one by one.
 - Registers, stack, call stack rebuilt without debug information, threads, modules, memory map.
 - Per-program session: comments, labels, bookmarks, breakpoints and patches are saved and survive ASLR.
+- From the Patches tab, a **standalone patcher or loader** for Linux or Windows: the patcher writes the patches
+  into the module's file, the loader launches the program and writes them in memory (packed program, several
+  modules), only where the original bytes are found.
 
 **Analysis**
 - Static analysis of a module in a fraction of a second: functions, strings, cross-references.
@@ -37,6 +40,8 @@
 - "Accesses to the same field (+0x190)": every read and write of a structure field.
 - Function graph: basic blocks, taken and not-taken branches, loops.
 - ELF symbols, DWARF lines, **PDB** symbols and lines; readable Rust and C++ names.
+- **Delphi and C++Builder** programs without symbols: classes and methods recovered from RTTI (TClass.Method),
+  class of an object, Delphi exceptions passed on without stopping.
 
 ![Analysis page: function list and a function graph](docs/screenshot-analysis.webp)
 

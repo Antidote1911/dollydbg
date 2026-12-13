@@ -36,7 +36,8 @@ bool writeWithPayload(const std::string& stubPath, const std::string& outPath, c
         return false;
     }
     if (stub.size() > 16 && (std::memcmp(stub.data() + stub.size() - 8, kTrainerMagic, 8) == 0 ||
-                             std::memcmp(stub.data() + stub.size() - 8, kPatcherMagic, 8) == 0)) {
+                             std::memcmp(stub.data() + stub.size() - 8, kPatcherMagic, 8) == 0 ||
+                             std::memcmp(stub.data() + stub.size() - 8, kLoaderMagic, 8) == 0)) {
         uint64_t sz = 0;
         std::memcpy(&sz, stub.data() + stub.size() - 16, 8);
         if (sz <= stub.size() - 16) stub.resize(stub.size() - 16 - sz); // sans débordement si sz est énorme

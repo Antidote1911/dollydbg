@@ -13,6 +13,8 @@
 #include <string_view>
 #include <vector>
 
+#include "delphi.hpp"
+
 namespace cm {
 
 class Process;
@@ -74,6 +76,11 @@ public:
     std::optional<uint64_t> addressOf(std::string_view name);
     // Variable globale (symbole de données) qui contient 'address' : nom court et décalage dans la variable.
     std::optional<SymbolHit> variableAt(uint64_t address);
+    // Classes Delphi / C++Builder (RTTI) du module qui contient 'address', triées par VMT ; vide pour un
+    // autre module.
+    std::vector<DelphiClass> delphiClasses(uint64_t address);
+    // Classe dont la VMT est à 'vmt' (la valeur du premier pointeur d'un objet Delphi).
+    std::optional<DelphiClass> delphiClassAt(uint64_t vmt);
     // Oublie tout (processus changé, modules rechargés). Les étiquettes de l'utilisateur sont conservées.
     void clear();
     // Étiquettes de l'utilisateur (adresse -> nom) : prioritaires sur les symboles du module, elles

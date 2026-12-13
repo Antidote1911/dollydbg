@@ -7,7 +7,8 @@ else()
 endif()
 set(TRAINER_DIR ${CMAKE_CURRENT_SOURCE_DIR}/src/trainer)
 add_executable(trainer-stub
-    ${TRAINER_DIR}/main.cpp ${TRAINER_DIR}/engine.cpp ${TRAINER_DIR}/patchengine.cpp ${TRAINER_DIR}/hotkeys.cpp ${TRAINER_DIR}/gui.cpp
+    ${TRAINER_DIR}/main.cpp ${TRAINER_DIR}/engine.cpp ${TRAINER_DIR}/patchengine.cpp ${TRAINER_DIR}/loaderengine.cpp ${TRAINER_DIR}/filechooser.cpp
+    ${TRAINER_DIR}/hotkeys.cpp ${TRAINER_DIR}/gui.cpp
     ${TRAINER_DIR}/music.cpp ${TRAINER_DIR}/console.cpp ${TRAINER_DIR}/sysuser.cpp ${TRAINER_DIR}/window_x11.cpp
     ${TRAINER_DIR}/window_win.cpp ${TRAINER_DIR}/audio_linux.cpp ${TRAINER_DIR}/audio_win.cpp)
 target_include_directories(trainer-stub PRIVATE ${TRAINER_DIR})

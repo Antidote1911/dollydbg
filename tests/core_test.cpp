@@ -3,6 +3,7 @@
 #include "sourcelines.hpp"
 #include "assembler.hpp"
 #include "debugger.hpp"
+#include "delphi.hpp"
 #include "speedhack.hpp"
 #include "disasm.hpp"
 #include "expression.hpp"
@@ -220,6 +221,69 @@ static void patcherTests()
     CHECK(rmdir(dir.c_str()) == 0); // aucun fichier temporaire oublié
 }
 
+// Loader autonome : format, arguments, décalage dans le fichier, écriture en mémoire.
+static uint8_t g_loaderBytes[8] = {0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88}; // .data du test
+
+static void loaderTests()
+{
+    std::cout << "== Unitaires : loader autonome\n";
+    LoaderConfig cfg;
+    cfg.targetName = "prog.exe";
+    cfg.arguments = "-a \"b c\"";
+    cfg.patches.push_back({"prog.exe", 0x1234, {1, 2}, {3, 4}});
+    cfg.patches.push_back({"lib.dll", 0x10, {5}, {6}});
+    const auto good = serializeLoader(cfg);
+    const auto back = deserializeLoader(good);
+    CHECK(back && back->targetName == cfg.targetName && back->arguments == cfg.arguments && back->patches.size() == 2 &&
+          back->patches[1].module == "lib.dll" && back->patches[0].after == std::vector<uint8_t>({3, 4}));
+    bool rejected = true;
+    for (size_t n = 0; n < good.size(); ++n)
+        if (deserializeLoader({good.begin(), good.begin() + static_cast<std::ptrdiff_t>(n)})) rejected = false;
+    CHECK(rejected);
+    auto bad = cfg;
+    bad.patches[0].after.push_back(9); // longueurs différentes
+    CHECK(!deserializeLoader(serializeLoader(bad)));
+    CHECK(!deserializePatcher(good)); // pas un patcher
+    CHECK(splitArguments(" -a  \"b c\" d\"e f\" \"\" ") == std::vector<std::string>({"-a", "b c", "de f", ""}));
+
+    Process self;
+    CHECK(self.open(static_cast<uint32_t>(getpid())));
+    // Code de ce programme : mêmes octets en mémoire et dans le fichier au décalage calculé.
+    const auto code = reinterpret_cast<uint64_t>(&loaderTests);
+    const auto m = self.moduleAt(code);
+    CHECK(m.has_value());
+    if (!m) return;
+    const auto at = imageFileOffset(m->path, code - m->base);
+    CHECK(at.has_value());
+    if (at) {
+        std::vector<uint8_t> mem(32), disk(32);
+        std::ifstream f(m->path, std::ios::binary);
+        f.seekg(static_cast<std::streamoff>(*at));
+        f.read(reinterpret_cast<char*>(disk.data()), 32);
+        CHECK(self.readExact(code, mem.data(), 32) && mem == disk);
+    }
+    // Données initialisées, puis écriture par le loader (module repéré par son nom).
+    const auto data = reinterpret_cast<uint64_t>(g_loaderBytes);
+    const auto dm = self.moduleAt(data);
+    CHECK(dm && dm->name == m->name);
+    if (!dm) return;
+    const auto dataAt = imageFileOffset(dm->path, data - dm->base);
+    CHECK(dataAt.has_value());
+    LoaderConfig run;
+    run.targetName = "x";
+    run.patches.push_back({dm->name, data - dm->base, {0x11, 0x22, 0x33}, {0xAA, 0xBB, 0xCC}});
+    run.patches.push_back({dm->name, data - dm->base + 4, {0x00}, {0x01}}); // autre version : refusé
+    run.patches.push_back({"absent.so", 0, {1}, {2}});                       // module pas (encore) chargé
+    std::vector<LoaderPatchState> state;
+    applyLoaderPatches(self, run, state);
+    CHECK(state.size() == 3 && state[0] == LoaderPatchState::Applied && state[1] == LoaderPatchState::Different &&
+          state[2] == LoaderPatchState::Waiting);
+    CHECK(g_loaderBytes[0] == 0xAA && g_loaderBytes[2] == 0xCC && g_loaderBytes[3] == 0x44 && g_loaderBytes[4] == 0x55);
+    state.assign(3, LoaderPatchState::Waiting);
+    applyLoaderPatches(self, run, state); // déjà patché : reconnu sans réécrire
+    CHECK(state[0] == LoaderPatchState::Applied);
+}
+
 // Signe des entiers et raccourcis avec modificateurs.
 static void signAndHotkeyTests()
 {
@@ -386,14 +450,99 @@ static void assemblerTests()
     }
 }
 
+// RTTI Delphi : image PE synthétique avec deux classes (TObject et TFoo), pour chaque disposition de l'en-tête de VMT.
+static void delphiTests()
+{
+    std::cout << "== Unitaires : RTTI Delphi\n";
+    auto build = [](unsigned ps, unsigned slots) {
+        PeImageView v;
+        v.base = 0x400000;
+        v.pointerSize = ps;
+        v.bytes.assign(0x2000, 0);
+        v.code = {{v.base + 0x1000, v.base + 0x2000}};
+        auto put = [&](uint64_t off, uint64_t value, unsigned n) {
+            for (unsigned i = 0; i < n; ++i) v.bytes[off + i] = static_cast<uint8_t>(value >> (8 * i));
+        };
+        auto ptr = [&](uint64_t off, uint64_t va) { put(off, va, ps); };
+        auto sstr = [&](uint64_t off, const std::string& s) {
+            v.bytes[off] = static_cast<uint8_t>(s.size());
+            std::memcpy(v.bytes.data() + off + 1, s.data(), s.size());
+        };
+        const uint64_t B = v.base, tobj = 0x300, tfoo = 0x700, hdr = uint64_t(slots) * ps;
+        auto field = [&](uint64_t vmt, unsigned k) { return vmt - hdr + uint64_t(k) * ps; };
+        sstr(0x900, "TObject");
+        sstr(0x910, "TFoo");
+        ptr(0x920, B + tobj); // variable de classe : vmtParent pointe dessus
+        for (uint64_t vmt : {tobj, tfoo}) {
+            ptr(field(vmt, 0), B + vmt);                                // vmtSelfPtr
+            ptr(field(vmt, 8), B + (vmt == tobj ? 0x900 : 0x910));      // vmtClassName
+            put(field(vmt, 9), vmt == tobj ? 2 * ps : 32, 4);           // vmtInstanceSize
+            for (uint64_t off = field(vmt, 11); off < vmt; off += ps)   // virtuelles système : héritées
+                ptr(off, B + 0x1000 + (off - field(vmt, 11)) * 2);
+        }
+        ptr(field(tfoo, 10), B + 0x920);       // vmtParent
+        ptr(tfoo - ps, B + 0x1800);            // dernière virtuelle système redéfinie (Destroy ou CPP_ABI_3)
+        ptr(tfoo, B + 0x1900);                 // première virtuelle de TFoo
+        // Table des méthodes : une entrée publiée (Load), puis une étendue (Save) depuis Delphi 2010.
+        ptr(field(tfoo, 6), B + 0xA00);
+        put(0xA00, 1, 2);
+        put(0xA02, 2 + ps + 5, 2);
+        ptr(0xA04, B + 0x1A00);
+        sstr(0xA04 + ps, "Load");
+        const uint64_t ex = 0xA04 + ps + 5;
+        put(ex, 1, 2);
+        ptr(ex + 2, B + 0xA80);
+        put(0xA80, 2 + ps + 5, 2);
+        ptr(0xA82, B + 0x1B00);
+        sstr(0xA82 + ps, "Save");
+        // Méthodes dynamiques : WM_CLOSE (0x0010).
+        ptr(field(tfoo, 7), B + 0xB00);
+        put(0xB00, 1, 2);
+        put(0xB02, 0x10, 2);
+        ptr(0xB04, B + 0x1C00);
+        // TTypeInfo de TFoo : tkClass, nom, ClassType, ParentInfo, PropCount, UnitName.
+        ptr(field(tfoo, 4), B + 0xC00);
+        v.bytes[0xC00] = 7;
+        sstr(0xC01, "TFoo");
+        sstr(0xC06 + 2 * ps + 2, "UnitFoo");
+        return v;
+    };
+    for (auto [ps, slots] : {std::pair{8u, 25u}, std::pair{4u, 22u}, std::pair{4u, 19u}}) {
+        std::cout << "  -- " << ps * 8 << " bits, en-tête de " << slots << " pointeurs\n";
+        const auto d = delphiRtti(build(ps, slots));
+        CHECK(d && d->pointerSize == ps && d->headerSlots == slots && d->classes.size() == 2);
+        if (!d || d->classes.size() != 2) continue;
+        const auto& obj = d->classes[0];
+        const auto& foo = d->classes[1];
+        CHECK(obj.name == "TObject" && obj.parentVmt == 0 && obj.instanceSize == int32_t(2 * ps));
+        CHECK(foo.name == "TFoo" && foo.parentVmt == obj.vmt && foo.unit == "UnitFoo" && foo.instanceSize == 32);
+        std::map<uint64_t, std::string> names;
+        for (const auto& f : d->functions) names[f.address - 0x400000] = f.name;
+        const std::string last = slots == 25 ? "CPP_ABI_3" : "Destroy";
+        CHECK(names[0x1800] == "TFoo." + last);
+        CHECK(names[0x1000] == (slots == 19 ? "TObject.SafeCallException" : "TObject.Equals")); // hérité : nom du parent
+        CHECK(names[0x1900] == "TFoo.virt_0x0");
+        CHECK(names[0x1A00] == "TFoo.Load");
+        CHECK(names[0x1C00] == "TFoo.msg_0x0010");
+        if (slots >= 22) CHECK(names[0x1B00] == "TFoo.Save");
+        else CHECK(!names.count(0x1B00)); // pas de RTTI étendue avant Delphi 2010
+    }
+    // Sans TObject : pas un module Delphi (aucun faux positif sur une VMT isolée).
+    auto v = build(8, 25);
+    v.bytes[0x901] = 'X';
+    CHECK(!delphiRtti(v));
+}
+
 int main(int argc, char** argv)
 {
     std::cout << std::unitbuf; // un test interrompu montre où il en était
     setenv("DOLLYDBG_TMPDIR", "/var/tmp", 0); // ne pas écrire dans ~/.cache pendant les tests
     unitTests();
     patcherTests();
+    loaderTests();
     assemblerTests();
     signAndHotkeyTests();
+    delphiTests();
     if (argc < 2) {
         std::cerr << "usage: core_test <testgame>\n";
         return 2;

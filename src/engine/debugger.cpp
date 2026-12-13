@@ -1470,6 +1470,10 @@ const std::vector<SignalInfo>& DebugSession::knownSignals()
         {EXCEPTION_FLT_OVERFLOW, "EXCEPTION_FLT_OVERFLOW", "Dépassement flottant", {false, true}},
         {EXCEPTION_GUARD_PAGE, "EXCEPTION_GUARD_PAGE", "Page de garde atteinte", {false, true}},
         {0xE06D7363u, "C++ EH", "Exception C++ (throw)", {false, true}},
+        // Delphi et C++Builder lèvent leurs exceptions par RaiseException, très souvent en fonctionnement
+        // normal (conversions, VCL) : les arrêter rendrait le programme indébogable.
+        {0x0EEDFADEu, "Delphi EH", "Exception Delphi (raise)", {false, true}},
+        {0x0EEFFACEu, "C++Builder EH", "Exception C++Builder (throw)", {false, true}},
         {0x406D1388u, "SET_THREAD_NAME", "Nom de thread (MSVC)", {false, true}},
         {0x40010006u, "DBG_PRINTEXCEPTION_C", "OutputDebugString", {false, true}},
         {0x4001000Au, "DBG_PRINTEXCEPTION_WIDE_C", "OutputDebugStringW", {false, true}},

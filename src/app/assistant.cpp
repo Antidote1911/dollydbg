@@ -1711,6 +1711,12 @@ QJsonArray Assistant::toolSchemas()
         tool("list_functions", "Functions of the analyzed modules: address, size in bytes, number of callers, name. At most 200; use 'filter' to narrow.",
              {{"filter", filter}}),
         tool("list_strings", "Text strings found in the program, with their address. At most 200; use 'filter' to narrow.", {{"filter", filter}}),
+        tool("delphi_classes",
+             "Classes of a Delphi or C++Builder program, read from its RTTI: VMT address, class name, parent class, unit, instance size. "
+             "With 'object' (the address held by a register or variable): the class of that object and its parent chain. At the start "
+             "of a method, Self (the object) is in rcx on x64 and in eax on x86. Method names of these programs look like TClass.Method; list them with list_functions "
+             "and filter 'TClass.'. At most 200 classes; use 'filter' (class or unit name) to narrow.",
+             {{"filter", filter}, {"object", param("string", "Optional: address of an object instance (or of a VMT). Same forms as 'address'.")}}),
         tool("xrefs", "Code that refers to an address (calls, jumps, data reads and writes): where a function is called from, where a string or variable is used.",
              {{"address", address}}, {"address"}),
         tool("find_verdict",
@@ -2496,6 +2502,59 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
                     add(QStringLiteral("%1  %2  %3 (%4)").arg(hex(k.address), k.data ? "data" : "code", QString::fromStdString(k.name), where(k.address)));
         }
         if (!kept) return (packedNote.isEmpty() ? QString() : packedNote + QLatin1Char('\n')) + QStringLiteral("nothing found");
+        if (more) out << QStringLiteral("… %1 more not shown; use 'filter'").arg(more);
+        return finish();
+    }
+    // Classes Delphi / C++Builder (RTTI des VMT, lue par SymbolTable) : liste, ou classe d'un objet.
+    if (name == QLatin1String("delphi_classes")) {
+        if (!symbols) return QStringLiteral("error: symbols unavailable");
+        auto line = [&](const DelphiClass& c) {
+            QString parent = QStringLiteral("-");
+            if (c.parentVmt)
+                if (auto p = symbols->delphiClassAt(c.parentVmt)) parent = QString::fromStdString(p->name);
+            return QStringLiteral("%1  %2  parent=%3  unit=%4  instance_size=%5")
+                .arg(hex(c.vmt), QString::fromStdString(c.name), parent, c.unit.empty() ? QStringLiteral("?") : QString::fromStdString(c.unit))
+                .arg(c.instanceSize);
+        };
+        if (args.contains(QLatin1String("object"))) {
+            auto obj = address("object");
+            if (!obj) return error;
+            // Un objet Delphi commence par l'adresse de la VMT de sa classe ; on accepte aussi une VMT donnée directement.
+            // Lecture sur 8 octets, puis 4 : un programme 32 bits sous Wine tourne dans un processus 64 bits.
+            uint64_t vmt = 0;
+            const bool readable = proc.readExact(*obj, &vmt, 8) || proc.readExact(*obj, &vmt, 4);
+            auto c = readable ? symbols->delphiClassAt(vmt) : std::nullopt;
+            if (!c && readable) c = symbols->delphiClassAt(vmt & 0xFFFFFFFFu), vmt = c ? vmt & 0xFFFFFFFFu : vmt;
+            const bool isVmt = !c && (c = symbols->delphiClassAt(*obj)).has_value();
+            if (!c)
+                return readable ? QStringLiteral("not a Delphi object: the pointer at %1 (%2) is not the VMT of a known class").arg(hex(*obj), hex(vmt))
+                                : QStringLiteral("error: memory at %1 is not readable").arg(hex(*obj));
+            out << (isVmt ? QStringLiteral("%1 is the VMT of class %2").arg(hex(*obj), QString::fromStdString(c->name))
+                          : QStringLiteral("object at %1 is an instance of %2").arg(hex(*obj), QString::fromStdString(c->name)));
+            out << QStringLiteral("class and parents:");
+            for (int depth = 0; c && depth < 64; ++depth) {
+                out << QStringLiteral("  ") + line(*c);
+                c = c->parentVmt ? symbols->delphiClassAt(c->parentVmt) : std::nullopt;
+            }
+            return finish();
+        }
+        // Modules déjà analysés et programme principal (charger la RTTI de toutes les bibliothèques serait inutilement long).
+        std::vector<uint64_t> bases;
+        if (const auto mod = proc.mainModule()) bases.push_back(mod->base);
+        for (const auto& an : analyses)
+            if (std::find(bases.begin(), bases.end(), an->module.base) == bases.end()) bases.push_back(an->module.base);
+        int kept = 0, more = 0, total = 0;
+        for (uint64_t base : bases)
+            for (const DelphiClass& c : symbols->delphiClasses(base)) {
+                ++total;
+                if (!filter.isEmpty() && !QString::fromStdString(c.name).contains(filter, Qt::CaseInsensitive) &&
+                    !QString::fromStdString(c.unit).contains(filter, Qt::CaseInsensitive))
+                    continue;
+                if (kept < 200) out << line(c), ++kept;
+                else ++more;
+            }
+        if (!total) return QStringLiteral("no Delphi or C++Builder class found: the analyzed modules have no Delphi RTTI");
+        if (!kept) return QStringLiteral("no class matches '%1' (%2 classes in total)").arg(filter).arg(total);
         if (more) out << QStringLiteral("… %1 more not shown; use 'filter'").arg(more);
         return finish();
     }

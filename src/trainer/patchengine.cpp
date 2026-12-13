@@ -6,26 +6,6 @@
 #include <cstdio>
 #include <filesystem>
 
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-
-#include <commdlg.h>
-#else
-#include "sysuser.hpp"
-
-#include <cerrno>
-#include <csignal>
-#include <cstdlib>
-#include <fcntl.h>
-#include <grp.h>
-#include <sys/wait.h>
-#include <unistd.h>
-#endif
-
 using namespace cm;
 namespace fs = std::filesystem;
 
@@ -126,91 +106,21 @@ void PatchEngine::perform(size_t i)
     run(i == RowRestore);
 }
 
-#ifdef _WIN32
-
 void PatchEngine::choose()
 {
-    std::wstring buf(32768, L'\0');
-    OPENFILENAMEW ofn = {};
-    ofn.lStructSize = sizeof(ofn);
-    ofn.hwndOwner = GetActiveWindow();
-    ofn.lpstrFile = buf.data();
-    ofn.nMaxFile = static_cast<DWORD>(buf.size());
-    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR | OFN_EXPLORER;
-    if (GetOpenFileNameW(&ofn)) setTarget(pathToUtf8(fs::path(buf.c_str())));
-}
-
-void PatchEngine::tick() {}
-void PatchEngine::shutdown() {}
-
-#else
-
-// Le stub est statique, sans bibliothèque graphique : le sélecteur est celui du bureau (kdialog ou
-// zenity), lancé à côté pour que la fenêtre continue de s'animer.
-void PatchEngine::choose()
-{
-    if (dialogPid_ > 0) return; // déjà ouvert
-    int fds[2];
-    if (::pipe2(fds, O_CLOEXEC) != 0) return;
-    const SessionUser user = sessionUser();
-    const fs::path shown = target_.empty() ? pathFromUtf8(self_).parent_path() : pathFromUtf8(target_).parent_path();
-    std::error_code ec;
-    const std::string dir = pathToUtf8(fs::absolute(shown, ec)) + "/", zenityDir = "--filename=" + dir;
-    const char* desktop = std::getenv("XDG_CURRENT_DESKTOP");
-    const bool kde = desktop && std::string(desktop).find("KDE") != std::string::npos;
-    const pid_t pid = ::fork();
-    if (pid < 0) {
-        ::close(fds[0]);
-        ::close(fds[1]);
-        return;
-    }
-    if (pid == 0) {
-        ::dup2(fds[1], STDOUT_FILENO);
-        // Lancé avec sudo : la session graphique appartient à l'utilisateur.
-        if (::geteuid() == 0 && user.uid != 0) {
-            ::setenv("XDG_RUNTIME_DIR", ("/run/user/" + std::to_string(user.uid)).c_str(), 1);
-            if (!user.home.empty()) ::setenv("HOME", user.home.c_str(), 1);
-            if (::setgroups(0, nullptr) != 0 || ::setgid(user.gid) != 0 || ::setuid(user.uid) != 0) ::_exit(127);
-        }
-        for (int attempt = 0; attempt < 2; ++attempt) {
-            if ((attempt == 0) == kde) ::execlp("kdialog", "kdialog", "--getopenfilename", dir.c_str(), nullptr);
-            else ::execlp("zenity", "zenity", "--file-selection", zenityDir.c_str(), nullptr);
-        }
-        ::_exit(127);
-    }
-    ::close(fds[1]);
-    ::fcntl(fds[0], F_SETFL, O_NONBLOCK);
-    dialogFd_ = fds[0];
-    dialogPid_ = pid;
-    dialogOut_.clear();
+    chooser_.open(pathToUtf8((target_.empty() ? pathFromUtf8(self_) : pathFromUtf8(target_)).parent_path()));
 }
 
 void PatchEngine::tick()
 {
-    if (dialogPid_ <= 0) return;
-    char buf[4096];
-    ssize_t n;
-    while ((n = ::read(dialogFd_, buf, sizeof(buf))) > 0) dialogOut_.append(buf, static_cast<size_t>(n));
-    if (n < 0) return; // encore ouvert (EAGAIN) ou lecture interrompue
-    int status = 0;
-    ::waitpid(dialogPid_, &status, 0);
-    ::close(dialogFd_);
-    dialogPid_ = dialogFd_ = -1;
-    if (!dialogOut_.empty() && dialogOut_.back() == '\n') dialogOut_.pop_back();
-    if (WIFEXITED(status) && WEXITSTATUS(status) == 127)
-        say(T("Installez kdialog ou zenity, ou donnez le fichier en argument du patcher."));
-    else if (!dialogOut_.empty())
-        setTarget(dialogOut_);
+    bool missing = false;
+    if (auto path = chooser_.poll(&missing)) setTarget(*path);
+    else if (missing) say(T("Installez kdialog ou zenity, ou donnez le fichier en argument du patcher."));
 }
 
-void PatchEngine::shutdown()
-{
-    if (dialogPid_ <= 0) return;
-    ::kill(dialogPid_, SIGTERM);
-    ::waitpid(dialogPid_, nullptr, 0);
-    ::close(dialogFd_);
-    dialogPid_ = dialogFd_ = -1;
-}
+void PatchEngine::shutdown() { chooser_.cancel(); }
+
+#ifndef _WIN32
 
 int runPatchConsole(PatchEngine& e)
 {

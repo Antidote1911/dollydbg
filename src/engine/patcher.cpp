@@ -2,9 +2,11 @@
 
 #include "i18n.hpp"
 #include "payload.hpp"
+#include "process.hpp"
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -285,6 +287,179 @@ bool applyPatch(const PatcherConfig& cfg, const std::string& path, bool restore,
     fs::rename(tmp, target, ec);
     if (ec) return giveUp(T("Impossible de remplacer le fichier : fermez le programme s'il est lancé, puis réessayez."));
     return true;
+}
+
+namespace {
+
+uint64_t le(const std::vector<uint8_t>& b, size_t at, size_t n)
+{
+    uint64_t v = 0;
+    if (at > b.size() || b.size() - at < n) return 0;
+    for (size_t i = 0; i < n; ++i) v |= static_cast<uint64_t>(b[at + i]) << (8 * i);
+    return v;
+}
+
+} // namespace
+
+std::optional<uint64_t> imageFileOffset(const std::string& path, uint64_t rva)
+{
+    std::ifstream f(pathFromUtf8(path), std::ios::binary);
+    if (!f) return std::nullopt;
+    std::vector<uint8_t> h(0x10000);
+    f.read(reinterpret_cast<char*>(h.data()), static_cast<std::streamsize>(h.size()));
+    h.resize(static_cast<size_t>(f.gcount()));
+    if (h.size() >= 0x40 && h[0] == 'M' && h[1] == 'Z') {
+        const size_t pe = le(h, 0x3C, 4);
+        if (le(h, pe, 4) != 0x4550) return std::nullopt;
+        const size_t sections = le(h, pe + 6, 2), optSize = le(h, pe + 20, 2), opt = pe + 24;
+        const uint64_t headers = le(h, opt + 60, 4);
+        if (rva < headers) return rva;
+        for (size_t i = 0; i < sections; ++i) {
+            const size_t s = opt + optSize + i * 40;
+            if (s + 40 > h.size()) return std::nullopt;
+            const uint64_t va = le(h, s + 12, 4), raw = le(h, s + 16, 4), ptr = le(h, s + 20, 4) & ~0x1FFull;
+            if (rva >= va && rva - va < raw) return ptr + (rva - va);
+        }
+        return std::nullopt;
+    }
+    if (h.size() >= 0x34 && h[0] == 0x7F && h[1] == 'E' && h[2] == 'L' && h[3] == 'F' && h[5] == 1) {
+        const bool is64 = h[4] == 2;
+        const size_t phoff = le(h, is64 ? 0x20 : 0x1C, is64 ? 8 : 4), phentsize = le(h, is64 ? 0x36 : 0x2A, 2),
+                     phnum = le(h, is64 ? 0x38 : 0x2C, 2);
+        struct Load {
+            uint64_t offset, vaddr, filesz;
+        };
+        std::vector<Load> loads;
+        for (size_t i = 0; i < phnum; ++i) {
+            const size_t p = phoff + i * phentsize;
+            if (p + (is64 ? 56 : 32) > h.size()) return std::nullopt;
+            if (le(h, p, 4) != 1) continue; // PT_LOAD
+            loads.push_back(is64 ? Load{le(h, p + 8, 8), le(h, p + 16, 8), le(h, p + 32, 8)}
+                                 : Load{le(h, p + 4, 4), le(h, p + 8, 4), le(h, p + 16, 4)});
+        }
+        if (loads.empty()) return std::nullopt;
+        uint64_t lo = UINT64_MAX;
+        for (const auto& l : loads) lo = std::min(lo, l.vaddr);
+        const uint64_t vaddr = (lo & ~0xFFFull) + rva;
+        for (const auto& l : loads)
+            if (vaddr >= l.vaddr && vaddr - l.vaddr < l.filesz) return l.offset + (vaddr - l.vaddr);
+    }
+    return std::nullopt;
+}
+
+// ---------------------------------------------------------------- loader
+
+namespace {
+constexpr uint32_t kLoaderVersion = 1;
+
+bool sameName(const std::string& a, const std::string& b)
+{
+    return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) {
+               return std::tolower(static_cast<unsigned char>(x)) == std::tolower(static_cast<unsigned char>(y));
+           });
+}
+} // namespace
+
+std::vector<uint8_t> serializeLoader(const LoaderConfig& cfg)
+{
+    PayloadWriter w;
+    w.u32(kLoaderVersion);
+    w.blob(serializeTrainer(cfg.look));
+    w.str(cfg.targetName);
+    w.str(cfg.arguments);
+    w.u32(static_cast<uint32_t>(cfg.patches.size()));
+    for (const auto& p : cfg.patches) {
+        w.str(p.module);
+        w.u64(p.offset);
+        w.blob(p.before);
+        w.blob(p.after);
+    }
+    return w.out;
+}
+
+std::optional<LoaderConfig> deserializeLoader(const std::vector<uint8_t>& data)
+{
+    PayloadReader r{data};
+    if (r.u32() != kLoaderVersion) return std::nullopt;
+    LoaderConfig cfg;
+    auto look = deserializeTrainer(r.blob());
+    if (!look) return std::nullopt;
+    cfg.look = std::move(*look);
+    cfg.targetName = r.str();
+    cfg.arguments = r.str();
+    const uint32_t n = r.u32();
+    if (!r.ok || !validTargetName(cfg.targetName)) return std::nullopt;
+    for (uint32_t i = 0; i < n; ++i) {
+        LoaderPatch p;
+        p.module = r.str();
+        p.offset = r.u64();
+        p.before = r.blob();
+        p.after = r.blob();
+        if (!r.ok || !validTargetName(p.module) || p.before.empty() || p.before.size() != p.after.size()) return std::nullopt;
+        cfg.patches.push_back(std::move(p));
+    }
+    if (cfg.patches.empty() || r.p != data.size()) return std::nullopt;
+    return cfg;
+}
+
+bool buildLoader(const std::string& stubPath, const std::string& outPath, const LoaderConfig& cfg, std::string* error)
+{
+    return writeWithPayload(stubPath, outPath, serializeLoader(cfg), kLoaderMagic, cfg.look.icons, error);
+}
+
+std::optional<LoaderConfig> loadEmbeddedLoader(const std::string& exePath)
+{
+    const auto payload = readPayload(exePath, kLoaderMagic);
+    return payload ? deserializeLoader(*payload) : std::nullopt;
+}
+
+std::vector<std::string> splitArguments(const std::string& arguments)
+{
+    std::vector<std::string> out;
+    std::string cur;
+    bool quoted = false, any = false;
+    for (char c : arguments) {
+        if (c == '"') {
+            quoted = !quoted;
+            any = true;
+        } else if (!quoted && std::isspace(static_cast<unsigned char>(c))) {
+            if (any) out.push_back(std::move(cur));
+            cur.clear();
+            any = false;
+        } else {
+            cur += c;
+            any = true;
+        }
+    }
+    if (any) out.push_back(std::move(cur));
+    return out;
+}
+
+void applyLoaderPatches(Process& proc, const LoaderConfig& cfg, std::vector<LoaderPatchState>& state,
+                        const std::vector<ModuleInfo>* modules)
+{
+    state.resize(cfg.patches.size(), LoaderPatchState::Waiting);
+    if (!proc.isOpen()) return;
+    std::vector<ModuleInfo> mods;
+    bool listed = modules != nullptr;
+    if (modules) mods = *modules;
+    for (size_t i = 0; i < cfg.patches.size(); ++i) {
+        if (state[i] == LoaderPatchState::Applied || state[i] == LoaderPatchState::Failed) continue;
+        const auto& p = cfg.patches[i];
+        if (!listed) {
+            mods = proc.modules(true);
+            listed = true;
+        }
+        const auto m = std::find_if(mods.begin(), mods.end(), [&](const ModuleInfo& x) { return sameName(x.name, p.module); });
+        if (m == mods.end() || p.offset + p.before.size() > m->size) continue; // pas encore chargé
+        std::vector<uint8_t> cur(p.before.size());
+        if (!proc.readExact(m->base + p.offset, cur.data(), cur.size())) continue;
+        if (cur == p.after) state[i] = LoaderPatchState::Applied;
+        else if (cur != p.before) state[i] = LoaderPatchState::Different;
+        else if (proc.write(m->base + p.offset, p.after) && proc.readExact(m->base + p.offset, cur.data(), cur.size()) && cur == p.after)
+            state[i] = LoaderPatchState::Applied;
+        else state[i] = LoaderPatchState::Failed;
+    }
 }
 
 } // namespace cm

@@ -30,6 +30,9 @@
 - Registres, pile, pile d'appels reconstruite sans informations de débogage, threads, modules, carte mémoire.
 - Session par programme : commentaires, étiquettes, marque-pages, points d'arrêt et patchs enregistrés,
   valables malgré l'ASLR.
+- Depuis l'onglet Patchs, **patcher ou loader autonome** Linux ou Windows : le patcher reporte les patchs dans le
+  fichier du module, le loader lance le programme et les écrit en mémoire (programme compressé, plusieurs
+  modules), seulement si les octets d'origine y sont.
 
 **Analyse**
 - Analyse statique du module en une fraction de seconde : fonctions, chaînes, références croisées.
@@ -38,6 +41,8 @@
 - « Accès au même champ (+0x190) » : toutes les lectures et écritures d'un champ de structure.
 - Graphe de fonction : blocs de base, branches prises ou non, boucles.
 - Symboles ELF, lignes DWARF, symboles et lignes **PDB** ; noms Rust et C++ lisibles.
+- Programmes **Delphi et C++Builder** sans symboles : classes et méthodes retrouvées dans la RTTI (TClasse.Methode),
+  classe d'un objet, exceptions Delphi transmises sans arrêt.
 
 ![Page Analyse : liste des fonctions et graphe d'une fonction](docs/screenshot-analysis-fr.webp)
 

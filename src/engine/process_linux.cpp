@@ -392,6 +392,38 @@ void addMemoryImages(uint32_t pid, const std::string& procName, const std::vecto
     }
 }
 
+// Images PE sous Wine : quand les sections ne sont pas alignées sur des pages (FileAlignment 0x200, exe sans
+// relocations, fréquent avec Delphi), Wine les copie dans une mémoire anonyme ; seule la première page reste
+// rattachée au fichier dans /proc/PID/maps. Le module est alors étendu à SizeOfImage, si la suite de l'image
+// est couverte par des zones contiguës (anonymes ou du même fichier) et ne chevauche aucun autre module.
+void extendPeImages(uint32_t pid, const std::vector<MapLine>& maps, std::vector<ModuleInfo>& mods)
+{
+    auto peek = [pid](uint64_t address, void* buffer, size_t size) {
+        iovec local{buffer, size}, remote{reinterpret_cast<void*>(address), size};
+        return ::process_vm_readv(static_cast<pid_t>(pid), &local, 1, &remote, 1, 0) == static_cast<ssize_t>(size);
+    };
+    for (auto& mi : mods) {
+        uint8_t mz[0x40];
+        if (!peek(mi.base, mz, sizeof mz) || mz[0] != 'M' || mz[1] != 'Z') continue;
+        uint32_t lfanew = 0, sizeOfImage = 0, sig = 0;
+        std::memcpy(&lfanew, mz + 0x3C, 4);
+        if (lfanew > 0x1000 || !peek(mi.base + lfanew, &sig, 4) || sig != 0x4550) continue;
+        // SizeOfImage : à 56 octets du début de l'en-tête optionnel (24 octets après la signature), PE32 et PE32+.
+        if (!peek(mi.base + lfanew + 24 + 56, &sizeOfImage, 4) || sizeOfImage <= mi.size || sizeOfImage > (1u << 31)) continue;
+        const uint64_t target = (mi.base + sizeOfImage + 0xFFF) & ~0xFFFull;
+        uint64_t covered = mi.end();
+        for (const auto& m : maps) {
+            if (covered >= target) break;
+            if (m.end <= covered) continue;
+            if (m.start != covered || !(m.path.empty() || m.path == mi.path)) break;
+            covered = m.end;
+        }
+        if (covered < target) continue;
+        const bool clash = std::any_of(mods.begin(), mods.end(), [&](const ModuleInfo& o) { return &o != &mi && o.base > mi.base && o.base < target; });
+        if (!clash) mi.size = target - mi.base;
+    }
+}
+
 } // namespace
 
 std::vector<ModuleInfo> Process::platformModules() const
@@ -431,6 +463,7 @@ std::vector<ModuleInfo> Process::platformModules() const
         }
         lastWritable = isFile && m.perms[1] == 'w';
     }
+    extendPeImages(d->pid, maps, mods);
     addMemoryImages(d->pid, d->name, maps, mods);
     return mods;
 }

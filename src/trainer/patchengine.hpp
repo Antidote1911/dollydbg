@@ -2,6 +2,7 @@
 #pragma once
 
 #include "engine.hpp"
+#include "filechooser.hpp"
 #include "patcher.hpp"
 
 #include <string>
@@ -28,9 +29,7 @@ private:
     cm::PatcherConfig patch_;
     std::string target_, self_;
     cm::PatchState state_ = cm::PatchState::Missing;
-    int dialogFd_ = -1; // Linux : sortie du sélecteur de fichiers du bureau
-    int dialogPid_ = -1;
-    std::string dialogOut_;
+    FileChooser chooser_;
 
     void perform(size_t i) override;
     void choose();

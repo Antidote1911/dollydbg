@@ -59,4 +59,42 @@ PatchState patchState(const PatcherConfig& cfg, const std::string& path);
 // fichier : en cas d'échec, le fichier n'est pas touché. 'backupPath' : copie .bak, vide s'il n'y en a pas.
 bool applyPatch(const PatcherConfig& cfg, const std::string& path, bool restore, std::string* backupPath, std::string* error);
 
+// Décalage dans le fichier d'un module (PE ou ELF) d'un octet situé 'rva' octets après la base du module chargé
+// (premier octet de l'image : en-tête PE, ou premier segment ELF). nullopt : en-tête illisible, ou octet absent
+// du fichier (.bss, données ajoutées en mémoire).
+std::optional<uint64_t> imageFileOffset(const std::string& path, uint64_t rva);
+
+// ---------------------------------------------------------------- loader
+// Le loader lance le programme puis écrit les patchs en mémoire, sans toucher au fichier. Chaque patch est
+// repéré par son module et son décalage : il n'est écrit que si les octets d'origine y sont (programme
+// compressé : attendus jusqu'à ce qu'il se soit décompressé).
+struct LoaderPatch {
+    std::string module; // nom du module, sans dossier ; insensible à la casse
+    uint64_t offset = 0;
+    std::vector<uint8_t> before, after; // même longueur
+};
+
+struct LoaderConfig {
+    TrainerConfig look;
+    std::string targetName; // programme à lancer, à côté du loader
+    std::string arguments;  // ligne de commande ajoutée, séparée par des espaces ("…" pour grouper)
+    std::vector<LoaderPatch> patches;
+};
+
+std::vector<uint8_t> serializeLoader(const LoaderConfig& cfg);
+std::optional<LoaderConfig> deserializeLoader(const std::vector<uint8_t>& data);
+bool buildLoader(const std::string& stubPath, const std::string& outPath, const LoaderConfig& cfg, std::string* error);
+std::optional<LoaderConfig> loadEmbeddedLoader(const std::string& exePath);
+// Découpe 'arguments' (espaces, guillemets doubles pour grouper).
+std::vector<std::string> splitArguments(const std::string& arguments);
+
+class Process;
+struct ModuleInfo;
+enum class LoaderPatchState : uint8_t { Waiting, Applied, Different, Failed };
+// Écrit les patchs en attente dont le module est chargé et les octets d'origine présents ; 'state' (un par
+// patch) est mis à jour. Different : ni l'original ni le patch (version différente, ou pas encore décompressé).
+// 'modules' : à la place de la liste du processus (Windows : programme encore suspendu, liste pas encore lisible).
+void applyLoaderPatches(Process& proc, const LoaderConfig& cfg, std::vector<LoaderPatchState>& state,
+                        const std::vector<ModuleInfo>* modules = nullptr);
+
 } // namespace cm

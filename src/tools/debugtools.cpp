@@ -5,6 +5,7 @@
 #include "debugger.hpp"
 #include "debuggerpanels.h"
 #include "framevariables.h"
+#include "patchexportdialog.h"
 #include "process.hpp"
 #include "theme.h"
 #include "types.hpp"
@@ -369,8 +370,12 @@ QWidget* createPatchesTool(Workspace& ws)
     apply->setToolTip(QObject::tr("Réécrit un patch enregistré dans la session (le code doit être encore celui d'origine)."));
     restore->setToolTip(QObject::tr("Remet les octets d'origine d'un patch appliqué."));
     forget->setToolTip(QObject::tr("Retire de la session un patch non appliqué."));
+    auto* exportBtn = new QPushButton(QObject::tr("Générer un patcher…"));
+    exportBtn->setToolTip(QObject::tr("Exécutable autonome qui reproduit ces patchs : patcher (modifie le fichier) ou "
+                                      "loader (lance le programme et le patche en mémoire)."));
     for (auto* b : {apply, applyAll, restore, forget}) bar->addWidget(b);
     bar->addStretch();
+    bar->addWidget(exportBtn);
     auto* t = makeTable({QObject::tr("Adresse"), QObject::tr("État"), QObject::tr("Origine"), QObject::tr("Modifié")});
     t->horizontalHeader()->resizeSection(0, 200);
     t->horizontalHeader()->resizeSection(1, 120);
@@ -414,8 +419,9 @@ QWidget* createPatchesTool(Workspace& ws)
         if (row < 0 || !t->item(row, 0)) return {0, -1};
         return {t->item(row, 0)->data(Qt::UserRole).toULongLong(), t->item(row, 0)->data(Qt::UserRole + 1).toInt()};
     };
-    auto update = [t, apply, restore, forget, applyAll, current, &ws] {
+    auto update = [t, apply, restore, forget, applyAll, exportBtn, current, &ws] {
         const auto [a, saved] = current();
+        exportBtn->setEnabled(!ws.patches()->empty() || !ws.savedPatches().isEmpty());
         apply->setEnabled(saved >= 0 && ws.isOpen());
         forget->setEnabled(saved >= 0);
         restore->setEnabled(saved < 0 && a && t->currentRow() >= 0);
@@ -450,6 +456,7 @@ QWidget* createPatchesTool(Workspace& ws)
         if (!ws.restorePatch(current().first, &err) && !err.isEmpty()) QMessageBox::warning(w, QObject::tr("Patch"), err);
     });
     QObject::connect(forget, &QPushButton::clicked, w, [current, &ws] { ws.forgetSavedPatch(current().second); });
+    QObject::connect(exportBtn, &QPushButton::clicked, w, [w, &ws] { PatchExportDialog(ws, w).exec(); });
     fill();
     update();
     return w;

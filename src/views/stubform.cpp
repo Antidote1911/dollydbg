@@ -14,6 +14,7 @@
 #include <QHBoxLayout>
 #include <QImage>
 #include <QImageReader>
+#include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QPlainTextEdit>
@@ -32,9 +33,9 @@ QString StubForm::stubDirectory()
 
 StubForm::StubForm(const QString& caption, const QString& title, const QString& targetLabel, QWidget* target,
                    const QString& fallbackName, const QString& folder, QWidget* parent)
-    : QWidget(parent), caption_(caption), fallbackName_(fallbackName)
+    : QWidget(parent), caption_(caption), fallbackName_(fallbackName), target_(target)
 {
-    auto* form = new QFormLayout(this);
+    auto* form = form_ = new QFormLayout(this);
     form->setContentsMargins(0, 0, 0, 0);
     title_ = new QLineEdit(title);
     about_ = new QPlainTextEdit;
@@ -131,6 +132,13 @@ void StubForm::setTitle(const QString& title)
     title_->setText(title);
     updateOutput();
 }
+
+void StubForm::setTargetLabel(const QString& label)
+{
+    if (auto* l = qobject_cast<QLabel*>(form_->labelForField(target_))) l->setText(label);
+}
+
+void StubForm::setWindows(bool windows) { platform_->setCurrentIndex(windows ? 1 : 0); }
 
 QString StubForm::output() const { return output_->text().trimmed(); }
 

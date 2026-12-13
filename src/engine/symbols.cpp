@@ -1,5 +1,6 @@
 #include "symbols.hpp"
 
+#include "delphi.hpp"
 #include "demangle_msvc.hpp"
 #include "i18n.hpp"
 #include "pdb.hpp"
@@ -469,6 +470,7 @@ struct SymbolTable::Module {
     std::vector<Sym> syms;                     // triés par adresse
     std::vector<Sym> vars;                     // variables (symboles de données) : résolues par leur nom seulement
     std::map<uint64_t, std::string> imports;   // emplacement GOT / IAT → fonction
+    std::vector<DelphiClass> delphiClasses;    // RTTI Delphi / C++Builder, triées par VMT
 };
 
 namespace {
@@ -914,8 +916,21 @@ SymbolTable::Module* SymbolTable::moduleFor(uint64_t address)
     if (magic[0] == 'M' && magic[1] == 'Z') {
         loadPe(proc_, *m);
         // Fichier PDB : toutes les fonctions, avec leur taille (les exports n'en donnent qu'une partie).
-        if (auto pdb = pdbForModule(proc_, mod->base, mod->path))
+        bool havePdb = false;
+        if (auto pdb = pdbForModule(proc_, mod->base, mod->path)) {
+            havePdb = !pdb->functions.empty();
             for (const auto& f : pdb->functions) m->syms.push_back({mod->base + f.rva, f.size, f.name, {}, {}});
+        }
+        // Sans PDB : programme Delphi ou C++Builder ? Noms des méthodes tirés de la RTTI des classes
+        // (TClasse.Methode), et la VMT de chaque classe comme variable (VMT_TClasse).
+        if (!havePdb)
+            if (auto image = peImageFromProcess(proc_, mod->base))
+                if (auto delphi = delphiRtti(*image)) {
+                    image.reset();
+                    for (auto& f : delphi->functions) m->syms.push_back({f.address, 0, std::move(f.name), {}, {}});
+                    for (auto& c : delphi->classes) m->vars.push_back({c.vmt, 0, "VMT_" + c.name, {}, {}});
+                    m->delphiClasses = std::move(delphi->classes);
+                }
     }
     else if (std::memcmp(magic, "\x7f" "ELF", 4) == 0) {
         FileReader f(mod->path);
@@ -930,7 +945,7 @@ SymbolTable::Module* SymbolTable::moduleFor(uint64_t address)
         // Rien dans le fichier (pas de table des sections, ou pas de fichier) : symboles dynamiques en mémoire.
         if (m->syms.empty() && m->imports.empty()) loadElfMemory(proc_, *m);
     }
-    std::sort(m->syms.begin(), m->syms.end(), [](const Module::Sym& a, const Module::Sym& b) {
+    std::stable_sort(m->syms.begin(), m->syms.end(), [](const Module::Sym& a, const Module::Sym& b) {
         return a.start != b.start ? a.start < b.start : a.size > b.size;
     });
     // Doublons (.symtab et .dynsym) : un seul nom par adresse.
@@ -1015,6 +1030,24 @@ std::optional<uint64_t> SymbolTable::addressOf(std::string_view name)
         if (loose) return loose;
     }
     return loose;
+}
+
+std::vector<DelphiClass> SymbolTable::delphiClasses(uint64_t address)
+{
+    std::lock_guard lock(mtx_);
+    Module* m = moduleFor(address);
+    return m ? m->delphiClasses : std::vector<DelphiClass>{};
+}
+
+std::optional<DelphiClass> SymbolTable::delphiClassAt(uint64_t vmt)
+{
+    std::lock_guard lock(mtx_);
+    Module* m = moduleFor(vmt);
+    if (!m) return std::nullopt;
+    auto it = std::lower_bound(m->delphiClasses.begin(), m->delphiClasses.end(), vmt,
+                               [](const DelphiClass& c, uint64_t a) { return c.vmt < a; });
+    if (it == m->delphiClasses.end() || it->vmt != vmt) return std::nullopt;
+    return *it;
 }
 
 std::optional<SymbolHit> SymbolTable::variableAt(uint64_t address)

@@ -9,11 +9,15 @@
 // Avec les données d'un patcher, le même programme modifie un fichier (voir patchengine.hpp) :
 //   [fichier]            fichier à modifier (sinon cherché à côté du patcher)
 //   --apply, --restore   sans fenêtre ; code de sortie 0 si le fichier a été modifié
+// Avec les données d'un loader, il lance le programme et le patche en mémoire (voir loaderengine.hpp) :
+//   [programme]          programme à lancer (sinon cherché à côté du loader)
+//   --apply              sans fenêtre ; code de sortie 0 une fois le programme patché
 
 #include "i18n.hpp"
 #include "console.hpp"
 #include "engine.hpp"
 #include "gui.hpp"
+#include "loaderengine.hpp"
 #include "patchengine.hpp"
 #include "payload.hpp"
 #include "trainer.hpp"
@@ -126,6 +130,17 @@ int main(int argc, char** argv)
         return 1;
 #else
         return runPatchConsole(engine);
+#endif
+    }
+    if (auto loader = loadEmbeddedLoader(selfPath())) {
+        LoaderEngine engine(std::move(*loader), target, selfPath());
+        if (apply) return runLoaderConsole(engine);
+        if (!console && runGui(engine, g_quit, opt)) return 0;
+#ifdef _WIN32
+        fatal(T("Impossible d'ouvrir la fenêtre du loader."));
+        return 1;
+#else
+        return runLoaderConsole(engine);
 #endif
     }
     auto cfg = loadEmbeddedTrainer(selfPath());

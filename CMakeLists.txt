@@ -133,6 +133,7 @@ qt_add_executable(dollydbg WIN32
     src/views/stubform.cpp src/views/stubform.h
     src/views/trainerdialog.cpp src/views/trainerdialog.h
     src/views/patcherdialog.cpp src/views/patcherdialog.h
+    src/views/patchexportdialog.cpp src/views/patchexportdialog.h
     src/views/scripteditor.cpp src/views/scripteditor.h
     src/views/watchdialog.cpp src/views/watchdialog.h
     src/views/datatools.cpp src/views/datatools.h

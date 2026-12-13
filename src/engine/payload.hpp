@@ -12,6 +12,7 @@ namespace cm {
 
 constexpr char kTrainerMagic[] = "CMTRAIN1";
 constexpr char kPatcherMagic[] = "DDPATCH1";
+constexpr char kLoaderMagic[] = "DDLOADR1";
 
 // Chemin UTF-8 <-> std::filesystem (Windows : pas la page de codes ANSI).
 std::filesystem::path pathFromUtf8(const std::string& s);
