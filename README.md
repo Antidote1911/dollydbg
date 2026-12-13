@@ -192,6 +192,10 @@ program paused.” The assistant asks for confirmation before creating the break
 read back its ID, location and condition. You can also ask “Which breakpoints and watchpoints
 are configured?”
 
+If the open program is packed with UPX, the assistant knows it. On Linux, with the program stopped at its
+entry point, it offers to run it until it is unpacked in memory, after confirmation, then reads the strings
+and code of the original program.
+
 Ask “Step into one instruction and give me the starting and stopping addresses.” The
 confirmation shows the thread and starting address. If you advance the program while the
 confirmation is open, DollyDbg cancels the request. The assistant can verify its answer
@@ -272,7 +276,7 @@ To build only the engine and its tests without Qt, use:
 `-DDOLLYDBG_BUILD_GUI=OFF -DDOLLYDBG_ENGINE_TESTS_ONLY=ON`.
 
 Releases are built by the [workflow](.github/workflows/build.yml): pushing a `v*` tag
-(`git tag v0.5.0 && git push origin v0.5.0`) builds Windows and Linux and publishes a release with the AppImage and
+(`git tag v0.5.1 && git push origin v0.5.1`) builds Windows and Linux and publishes a release with the AppImage and
 the Windows archive. It can also be started by hand from the Actions tab (build only, no release).
 
 ## Architecture
