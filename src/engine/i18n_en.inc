@@ -1818,6 +1818,7 @@
 {"L'assistant veut exécuter un pas (en entrant dans les appels).", "The assistant wants to execute one step (entering calls)."},
 {"L'assistant veut exécuter un pas (sans entrer dans les appels).", "The assistant wants to execute one step (over calls)."},
 {"L'assistant veut exécuter jusqu'au retour de la fonction courante.", "The assistant wants to run until the current function returns."},
+{"L'assistant veut faire tourner le programme compressé jusqu'à sa décompression en mémoire (30 s au plus, puis pause).", "The assistant wants to run the packed program until it is unpacked in memory (30 s at most, then pause)."},
 {"L'assistant veut relancer le programme jusqu'au prochain arrêt (10 s au plus, puis pause).", "The assistant wants to resume the program until the next stop (10 s at most, then pause)."},
 {"L'assistant veut poser un point d'arrêt sur %1.", "The assistant wants to set a breakpoint on %1."},
 {"L'assistant veut poser un point d'arrêt sur %1, condition : %2.", "The assistant wants to set a breakpoint on %1, condition: %2."},

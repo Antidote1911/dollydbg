@@ -202,6 +202,10 @@ Avec un modèle connecté et le programme en pause, tu peux demander « Pose un 
 puis peut relire le numéro, l’emplacement et la condition dans la liste du débogueur. Tu peux
 aussi lui demander « Quels points d’arrêt et de surveillance sont configurés ? ».
 
+Si le programme ouvert est compressé par UPX, l’assistant le sait. Sous Linux, avec le programme arrêté
+à son point d’entrée, il propose de le faire tourner jusqu’à sa décompression en mémoire, après
+confirmation, puis lit les chaînes et le code du programme d’origine.
+
 Demande « Exécute une seule instruction en pas entrant et donne les adresses de départ et
 d’arrêt ». La confirmation affiche le thread et l’adresse de départ. Si tu fais avancer le
 programme pendant que cette confirmation est ouverte, DollyDbg annule la demande. L’assistant

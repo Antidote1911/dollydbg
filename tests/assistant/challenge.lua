@@ -1,6 +1,6 @@
 -- Banc d'essai de l'assistant (dollydbg --headless --script challenge.lua). Variables d'environnement :
 --   TARGET   programme du défi
---   MODE     crash : jusqu'au plantage ; hang : pause après 2 s ; static : arrêt sur main
+--   MODE     crash : jusqu'au plantage ; hang : pause après 2 s ; static : arrêt sur main ; entry : arrêt au point d'entrée
 --   QUESTION question posée à l'assistant
 --   EXPECT   groupes de mots attendus, séparés par « ; » ; dans un groupe, variantes séparées par « | »
 --            (la réponse doit contenir au moins une variante de chaque groupe, casse ignorée)
@@ -68,12 +68,18 @@ local stops = 0
 dbg.onStop(function(ev)
   stops = stops + 1
   if ev.reason == "exited" then print("RESULT FAIL — le programme s'est terminé sans s'arrêter"); quit(0) end
+  if stops == 1 and mode == "entry" then
+    ai.allowActions(true)
+    every(1500, ask)
+    return
+  end
   if stops == 1 then
     if mode == "static" then dbg.breakpoint("main") end
     dbg.continue()
     if mode == "hang" then every(2000, function() if not asked and not dbg.stopped() then dbg.pause() end end) end
     return
   end
+  if mode == "entry" then return end -- arrêts provoqués par l'assistant
   if mode == "crash" and ev.reason ~= "signal" then dbg.continue(); return end
   if asked then return end
   if os.getenv("CHECK_FAULT") == "1" then facts["adresse fautive"] = {expected = ev.faultAddress} end

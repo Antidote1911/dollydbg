@@ -3,6 +3,7 @@
 #include "framevariables.h"
 #include "framelookup.h"
 #include "corereport.h"
+#include "packer.h"
 #include <QFileInfo>
 
 #include "analysis.hpp"
@@ -32,6 +33,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <functional>
 #include <map>
 #include <optional>
 
@@ -340,6 +342,11 @@ Assistant::Assistant(Workspace& ws, QObject* parent)
     actionTimeout_->setSingleShot(true);
     connect(actionTimeout_, &QTimer::timeout, this, [this] {
         if (awaiting_ == Awaiting::Run) ws_.debugger()->pause();
+        else if (awaiting_ == Awaiting::Analysis) {
+            QObject::disconnect(traceConn_);
+            awaiting_ = Awaiting::None;
+            finishAction(QStringLiteral("unpacked, but the analysis of the image is still running: list_functions and list_strings may be incomplete"));
+        }
     });
     connect(&ws_, &Workspace::processChanged, this, [this] {
         programStudy_ = {};
@@ -368,6 +375,29 @@ QSet<QString>& openAiServers()
     return servers;
 }
 bool usesOpenAi() { return openAiServers().contains(Assistant::serverUrl()); }
+
+// Contexte réel annoncé par un serveur OpenAI (llama.cpp : data[].meta.n_ctx, fixé à son démarrage), par adresse et
+// modèle ; 0 : le serveur ne l'annonce pas.
+QHash<QString, int>& serverContexts()
+{
+    static QHash<QString, int> contexts;
+    return contexts;
+}
+QString contextKey(const QString& model) { return Assistant::serverUrl() + QLatin1Char('\n') + model; }
+void recordContexts(const QJsonObject& list)
+{
+    for (const auto& m : list.value("data").toArray())
+        if (const int n = m.toObject().value("meta").toObject().value("n_ctx").toInt(); n > 0)
+            serverContexts().insert(contextKey(m.toObject().value("id").toString()), n);
+}
+// Contexte utilisable : celui du serveur s'il l'annonce, sinon le réglage.
+int usableContext()
+{
+    const int announced = usesOpenAi() ? serverContexts().value(contextKey(Assistant::model())) : 0;
+    return announced > 0 ? std::max(announced, 4096) : Assistant::contextTokens();
+}
+// Caractères rendus par un outil : davantage quand le contexte le permet.
+int maxToolText() { return std::clamp(usableContext() / 4, kMaxToolText, 24000); }
 
 QNetworkRequest serverRequest(const QString& path)
 {
@@ -442,6 +472,7 @@ void Assistant::listModels()
         }
         QStringList names;
         const QJsonObject list = QJsonDocument::fromJson(reply->readAll()).object();
+        if (openAi) recordContexts(list);
         for (const auto& m : list.value(openAi ? "data" : "models").toArray())
             names << m.toObject().value(openAi ? "id" : "name").toString();
         names.sort();
@@ -732,6 +763,10 @@ QString Assistant::context() const
         "disassemble before explaining code, read memory before stating a value. Addresses are hexadecimal. "
         "To find where the program checks or uses something, look for the texts it shows (list_strings; they may be in another language than the question, so list them all when a filter finds nothing), then xrefs on a string to reach the code that uses it. In a program with a window, the interesting code is usually in a callback function, not in main or _start: keep following calls and references until you have read the code that does the work. "
         "When the expected value is not stored in clear but built from constants (XOR/add loop over immediate bytes), do not try to compute it in your head: pass the stored bytes to decode_bytes and read the result. Give the immediates in memory order with size tags (q:/d:/w:/b:). "
+        "When code walks a table with a pointer and compares each byte read with small constants (1, 2, 3…) to choose an operation, it is a bytecode interpreter: "
+        "read every handler (load, xor, add, compare, end), then the table, and find the repeating record. If each record checks one input character, undo its operations "
+        "in reverse order from the compared value, and compute all records at once with decode_table. "
+        "A text XORed with the user's own input is usually the success message, not the check. "
         "When the question is about a challenge, a crackme or a check (where to patch to win, how to pass a test, which comparison decides), call find_verdict first: it finds the success and failure messages, the conditional jumps that choose between them and the change that would always take the success side. Then disassemble the deciding function to explain what is compared, and give the user the address, the current bytes and the change to apply (they apply it themselves in the CPU view, F2 or right-click). If find_verdict finds no message, call list_strings, then find_verdict again with the right words in 'win' and 'lose'. "
         "Only when the question is about the recorded trace, start from trace_summary and answer from what it shows as a whole (functions executed, memory written and its values), not from the first lines of the trace. Be concise and concrete; quote the addresses you rely on. If the tools do not show something, say that you "
         "do not know. The only code edit available here is undoing a recorded manual edit at the stopped instruction. "
@@ -749,8 +784,20 @@ QString Assistant::context() const
     s += QStringLiteral("- Process: %1 (pid %2, %3-bit)\n").arg(QString::fromStdString(proc.name())).arg(proc.pid()).arg(proc.is64Bit() ? 64 : 32);
     s += QStringLiteral("- Debugger: %1\n").arg(!ws_.attached() ? "not attached" : ws_.stopped() ? "attached, program stopped" : "attached, program running");
     const uint64_t at = ws_.codeCursor() ? ws_.codeCursor() : ws_.defaultCodeAddress();
+    if (const QString packed = packer(); !packed.isEmpty()) {
+        s += QStringLiteral("- PACKED: the main module is compressed with %1. The code, functions and strings visible now belong only to the "
+                            "unpacking stub; the real program (its messages, its checks) is not in memory yet. ").arg(packed);
+        s += canUnpack()
+            ? QStringLiteral("For any question about what the program does, its strings, a password or a check, call run_to_unpacked FIRST, "
+                             "then use list_strings, find_verdict and disassemble on the unpacked image. Do not analyze the stub.\n")
+            : QStringLiteral("Tell the user so, and that with the program stopped in the debugger, the menu Debugger > Run to the unpacked "
+                             "program (Exécuter jusqu'au programme décompressé) makes it readable.\n");
+    } else if (unpackedInMemory()) {
+        s += QStringLiteral("- The program was packed and is now UNPACKED in memory: its real code is the module %1. Analyze that module; "
+                            "addresses in it are valid for all tools.\n").arg(QString::fromStdString(proc.mainModule()->name));
+    }
     s += QStringLiteral("- Address shown in the CPU view (\"here\", \"this function\"): %1 (%2)\n").arg(hex(at), QString::fromStdString(proc.describeAddress(at)));
-    if (!GhidraJob::executable().isEmpty())
+    if (!GhidraJob::executable().isEmpty() && !unpackedInMemory() && packer().isEmpty())
         s += QStringLiteral("For a general request to study or summarize the open program, first call ghidra_program with no arguments. "
                             "Use its inventory to describe the binary. Cite the functions and imports supporting each inference. "
                             "For a follow-up about a named function, pass its exact name to ghidra_program to consult the same analysis. "
@@ -780,10 +827,26 @@ QString Assistant::context() const
 
 void Assistant::send()
 {
+    if (usesOpenAi() && !serverContexts().contains(contextKey(model()))) {
+        // Première question à ce serveur : son contexte décide de ce qui est gardé de la conversation.
+        QNetworkRequest request = serverRequest(QStringLiteral("/v1/models"));
+        request.setTransferTimeout(5000);
+        auto* reply = net_->get(request);
+        reply_ = reply;
+        connect(reply, &QNetworkReply::finished, this, [this, reply, key = contextKey(model())] {
+            reply->deleteLater();
+            if (reply_ != reply) return;
+            reply_ = nullptr;
+            recordContexts(QJsonDocument::fromJson(reply->readAll()).object());
+            if (!serverContexts().contains(key)) serverContexts().insert(key, 0);
+            send();
+        });
+        return;
+    }
     // Le serveur coupe le début d'une conversation trop longue, question comprise. Pour l'éviter, les résultats
     // d'outils les plus anciens sont retirés dès que la conversation approche de la taille du contexte.
     const QString system = context();
-    const int budget = int(contextTokens() * 0.7 * kCharsPerToken) - 4000; // 4000 : schémas des outils
+    const int budget = int(usableContext() * 0.7 * kCharsPerToken) - 4000; // 4000 : schémas des outils
     auto total = [&] {
         qsizetype n = system.size();
         for (const auto& m : std::as_const(messages_)) n += m.toObject().value("content").toString().size() + 40;
@@ -823,11 +886,13 @@ void Assistant::send()
         if (!mazeQuestion_ && !studyReplyInstruction_.isEmpty() && name != "ghidra_program") continue;
         if ((name == "gdb_core_summary") != !coreFile_.isEmpty()) continue;
         if (name == "ghidra_program" && (!ws_.isOpen() || GhidraJob::executable().isEmpty())) continue;
+        if (name == "ghidra_program" && studyReplyInstruction_.isEmpty() && unpackedInMemory()) continue; // pas de fichier à étudier
         if (FrameLookup::supports(name) && (!stopped || FrameLookup::executable(name).isEmpty())) continue;
         if (name == QLatin1String("list_breakpoints") && !ws_.attached()) continue;
         if (!stopped && (name == QLatin1String("thread_stacks") || name == QLatin1String("frame_variables"))) continue;
         if (!traced && name.startsWith(QLatin1String("trace_"))) continue;
         if (!actions && isAction(name)) continue;
+        if (name == QLatin1String("run_to_unpacked") && !canUnpack()) continue;
         if (name == QLatin1String("restore_current_instruction") &&
             (ws_.patches()->empty() || !receivers(SIGNAL(actionRequested(QString))))) continue;
         tools.append(t);
@@ -1167,7 +1232,8 @@ void Assistant::toolDone(const QString& name, const QJsonObject& args, const QSt
 bool Assistant::isAction(const QString& name)
 {
     return name == QLatin1String("record_trace") || name == QLatin1String("run_to") || name == QLatin1String("step") ||
-           name == QLatin1String("continue") || name == QLatin1String("set_breakpoint") || name == QLatin1String("restore_current_instruction");
+           name == QLatin1String("continue") || name == QLatin1String("set_breakpoint") || name == QLatin1String("restore_current_instruction") ||
+           name == QLatin1String("run_to_unpacked");
 }
 
 void Assistant::runPendingCalls()
@@ -1334,6 +1400,12 @@ void Assistant::startAction()
         if (actionArgs_.value("step_over_calls").toBool(false)) what += tr(", sans entrer dans les appels");
         if (actionArgs_.value("module_only").toBool(false)) what += tr(", dans le module courant seulement");
         what += tr(". Le programme avancera d'autant (30 s au plus, puis pause).");
+    } else if (actionName_ == QLatin1String("run_to_unpacked")) {
+        if (!canUnpack())
+            return finishAction(unpackedInMemory()
+                ? QStringLiteral("error: the program is already unpacked in memory; use list_strings, find_verdict and disassemble")
+                : QStringLiteral("error: the main module is not a packed ELF file"));
+        what = tr("L'assistant veut faire tourner le programme compressé jusqu'à sa décompression en mémoire (30 s au plus, puis pause).");
     } else if (actionName_ == QLatin1String("continue")) {
         what = tr("L'assistant veut relancer le programme jusqu'au prochain arrêt (10 s au plus, puis pause).");
     } else if (actionName_ == QLatin1String("run_to") || actionName_ == QLatin1String("set_breakpoint")) {
@@ -1475,6 +1547,8 @@ void Assistant::executeAction()
             if (timedOut && e.reason == StopReason::Pause)
                 result += actionName_ == QLatin1String("run_to")
                               ? QStringLiteral(": %1 was not reached within 10 s, the program was paused").arg(actionArgs_.value("resolved").toString())
+                              : actionName_ == QLatin1String("run_to_unpacked")
+                              ? QStringLiteral(": no unpacked program appeared within 30 s, the program was paused")
                               : actionName_ == QLatin1String("continue")
                               ? QStringLiteral(": nothing stopped the program within 10 s, it was paused")
                               : QStringLiteral(": the step did not end within 10 s (a call that waits or loops), the program was paused");
@@ -1526,15 +1600,19 @@ void Assistant::executeAction()
             result += QStringLiteral("\nstep observation: ") + QString::fromUtf8(QJsonDocument(observation).toJson(QJsonDocument::Compact));
             stepObservation_ = observation;
         }
+        if (actionName_ == QLatin1String("run_to_unpacked") && e.reason != StopReason::Exited && e.reason != StopReason::Detached)
+            return finishAfterAnalysis(result);
         finishAction(result);
     });
     // Une action qui ne finit pas (appel bloqué, boucle, adresse jamais atteinte) : pause au bout du délai.
-    actionTimeout_->start(actionName_ == QLatin1String("record_trace") ? 30000 : 10000);
+    actionTimeout_->start(actionName_ == QLatin1String("record_trace") || actionName_ == QLatin1String("run_to_unpacked") ? 30000 : 10000);
     if (actionName_ == QLatin1String("record_trace")) {
         std::optional<ModuleInfo> mod;
         if (actionArgs_.value("module_only").toBool(false))
             if (auto r = d->registers(d->currentThread())) mod = ws_.process().moduleAt(r->rip);
         d->trace(actionArgs_.value("count").toInt(), actionArgs_.value("step_over_calls").toBool(false), mod ? mod->base : 0, mod ? mod->end() : 0);
+    } else if (actionName_ == QLatin1String("run_to_unpacked")) {
+        d->runToUnpacked();
     } else if (actionName_ == QLatin1String("continue")) {
         d->resume();
     } else if (actionName_ == QLatin1String("run_to")) {
@@ -1545,6 +1623,53 @@ void Assistant::executeAction()
         else if (kind == QLatin1String("out")) d->stepOut();
         else d->stepOver();
     }
+}
+
+QString Assistant::packer() const
+{
+    const auto module = ws_.isOpen() ? ws_.process().mainModule() : std::nullopt;
+    return module ? detectPacker(QString::fromStdString(module->path)) : QString();
+}
+
+bool Assistant::unpackedInMemory() const
+{
+    const auto module = ws_.isOpen() ? ws_.process().mainModule() : std::nullopt;
+    return module && module->path.empty();
+}
+
+bool Assistant::canUnpack() const
+{
+#ifdef _WIN32
+    return false; // DebugSession::runToUnpacked() : Linux seulement
+#else
+    return !verified_ && ws_.stopped() && (actionsAllowed_ || receivers(SIGNAL(actionRequested(QString))) > 0) && !packer().isEmpty();
+#endif
+}
+
+void Assistant::finishAfterAnalysis(const QString& result)
+{
+    if (!unpackedInMemory())
+        return finishAction(result + QStringLiteral(" No unpacked ELF image was found in memory; the main module is still the packed file."));
+    const auto module = *ws_.process().mainModule();
+    const QString done = result + QStringLiteral(" The real program is now unpacked in memory as module %1 (base %2, entry point reached, "
+                                                 "nothing of it executed yet). list_functions, list_strings, find_verdict and disassemble now "
+                                                 "read it.").arg(QString::fromStdString(module.name), hex(module.base));
+    // Sans cette attente, find_verdict ne verrait encore que l'amorce du compresseur.
+    const auto ready = [this, module] {
+        const auto analysis = ws_.analysis(module.base);
+        return analysis && analysis->module.name == module.name;
+    };
+    if (ready()) return finishAction(done);
+    awaiting_ = Awaiting::Analysis;
+    traceConn_ = connect(&ws_, &Workspace::analysisFinished, this, [this, base = module.base, done](quint64 finished) {
+        if (finished != base || awaiting_ != Awaiting::Analysis) return;
+        QObject::disconnect(traceConn_);
+        actionTimeout_->stop();
+        awaiting_ = Awaiting::None;
+        finishAction(done);
+    });
+    actionTimeout_->start(30000);
+    ws_.analyze(module.base); // sans effet si elle est déjà en cours
 }
 
 // ====================================================================== outils
@@ -1618,6 +1743,9 @@ QJsonArray Assistant::toolSchemas()
         tool("run_to",
              "Let the program run until it reaches an address (a function or an instruction), then stop there: to see the registers, arguments and variables at that point. The user is asked to confirm. At most 10 seconds, then the program is paused.",
              {{"address", address}}, {"address"}),
+        tool("run_to_unpacked",
+             "For a packed program (UPX): let the unpacking stub run, then stop at the entry point of the real program once it is unpacked "
+             "in memory, and analyze it. Afterwards the strings, functions and checks of the real program are readable. The user is asked to confirm.", {}),
         tool("step",
              "Execute one confirmed step: 'into' one instruction, 'over' one instruction or call, 'out' until the function returns. "
              "Read stop_reason, from_pc, from_thread and, at a stop, stop_pc and stop_thread. A signal or breakpoint can interrupt a step. "
@@ -1661,8 +1789,167 @@ QJsonArray Assistant::toolSchemas()
               {"key", param("string", "Key for the first byte, hex (e.g. 5a). Default 0.")},
               {"key_step", param("integer", "Amount added to the key after each byte (rolling key). Default 0 (same key for every byte).")}},
              {"bytes"}),
+        tool("decode_table",
+             "Read a table of fixed-size records in memory and compute one byte per record with a formula, shown as text. For checks where every "
+             "character has its own constants: bytecode of a small virtual machine, array of structures, two parallel arrays. "
+             "Example: each 8-byte record means load input[i], xor with b[3], add b[5], compare with b[7]; the expected input is (b[7] - b[5]) ^ b[3]. "
+             "Always use this tool rather than computing records by hand.",
+             {{"address", address},
+              {"record_size", param("integer", "Size of a record in bytes (1 to 64).")},
+              {"count", param("integer", "Number of records (1 to 512).")},
+              {"formula", param("string", "Byte to compute, modulo 256. Operands: b[n] (byte n of the record; n may exceed the record size to reach a parallel array), i (record index from 0), "
+                                          "numbers (decimal, or hexadecimal with 0x). Operators as in C: ( ) ~ - * % + << >> & ^ |. rol(x,n) and ror(x,n) rotate a byte.")}},
+             {"address", "record_size", "count", "formula"}),
     };
 }
+
+// Table d'enregistrements de taille fixe au début de 'data' : même octet à la même place dans chaque enregistrement
+// (codes d'opération, marqueurs). Rend une phrase pour le modèle, vide si rien de net n'apparaît.
+static QString recordLayout(const std::vector<uint8_t>& data, uint64_t address)
+{
+    int best = 0, bestRecords = 0;
+    QList<int> bestFixed;
+    for (int size = 2; size <= 32; ++size) {
+        if (data.size() < size_t(size) * 5) break;
+        QList<int> fixed;
+        for (int c = 0; c < size; ++c) {
+            bool same = true;
+            for (int k = 1; k < 5; ++k) same = same && data[size_t(k * size + c)] == data[size_t(c)];
+            if (same) fixed << c;
+        }
+        // Au moins deux places fixes, dont une non nulle, et une place variable.
+        const bool marked = std::any_of(fixed.begin(), fixed.end(), [&](int c) { return data[size_t(c)] != 0; });
+        if (fixed.size() < 2 || fixed.size() == size || !marked) continue;
+        if (best && fixed.size() * best <= bestFixed.size() * size) continue;
+        int records = 5;
+        for (; size_t(records + 1) * size <= data.size(); ++records)
+            if (!std::all_of(fixed.begin(), fixed.end(), [&](int c) { return data[size_t(records * size + c)] == data[size_t(c)]; })) break;
+        best = size;
+        bestRecords = records;
+        bestFixed = fixed;
+    }
+    if (!best) return {};
+    const bool cut = size_t(bestRecords + 1) * size_t(best) > data.size(); // rien ne montre la fin de la table
+    QStringList places;
+    for (int c : std::as_const(bestFixed)) places << QStringLiteral("b[%1]=%2").arg(c).arg(hex(data[size_t(c)]).rightJustified(2, QLatin1Char('0')));
+    return QStringLiteral("note: from %1 these bytes look like %2 records of %3 bytes: in each one %4 is the same, the other bytes vary. "
+                          "To compute one value per record use decode_table with record_size=%3%5.")
+        .arg(hex(address), cut ? QStringLiteral("at least %1 (the table goes on after the bytes read)").arg(bestRecords) : QString::number(bestRecords)).arg(best).arg(places.join(QLatin1String(", ")), cut ? QString() : QStringLiteral(", count=%1").arg(bestRecords));
+}
+
+// Formule de decode_table : expression C sur les octets d'un enregistrement.
+class RecordFormula {
+public:
+    RecordFormula(const QString& text, const std::function<std::optional<uint8_t>(int64_t)>& byte, int64_t index)
+        : s_(text), byte_(byte), index_(index) {}
+    std::optional<uint8_t> value(QString& error)
+    {
+        const int64_t v = binary(0);
+        if (error_.isEmpty() && peek() != QChar()) fail(QStringLiteral("unexpected '%1'").arg(peek()));
+        if (error_.isEmpty()) return static_cast<uint8_t>(v);
+        error = error_;
+        return std::nullopt;
+    }
+
+private:
+    void fail(const QString& e) { if (error_.isEmpty()) error_ = e; }
+    QChar peek()
+    {
+        while (at_ < s_.size() && s_[at_].isSpace()) ++at_;
+        return at_ < s_.size() ? s_[at_] : QChar();
+    }
+    bool take(QLatin1String token)
+    {
+        peek();
+        if (!QStringView(s_).mid(at_).startsWith(token)) return false;
+        at_ += token.size();
+        return true;
+    }
+    int64_t binary(int level)
+    {
+        static const QList<QList<QLatin1String>> levels{
+            {QLatin1String("|")}, {QLatin1String("^")}, {QLatin1String("&")}, {QLatin1String("<<"), QLatin1String(">>")},
+            {QLatin1String("+"), QLatin1String("-")}, {QLatin1String("*"), QLatin1String("%")}};
+        if (level == levels.size()) return unary();
+        int64_t v = binary(level + 1);
+        for (;;) {
+            QLatin1String op;
+            for (const auto& o : levels[level])
+                if (op.isEmpty() && take(o)) op = o;
+            if (op.isEmpty() || !error_.isEmpty()) return v;
+            // Calcul non signé (débordement défini) ; seul l'octet de poids faible est rendu.
+            const uint64_t a = static_cast<uint64_t>(v), b = static_cast<uint64_t>(binary(level + 1));
+            uint64_t r = 0;
+            switch (op[0].toLatin1()) {
+            case '|': r = a | b; break;
+            case '^': r = a ^ b; break;
+            case '&': r = a & b; break;
+            case '<': r = a << (b & 63); break;
+            case '>': r = (a & 0xFF) >> (b & 63); break;
+            case '+': r = a + b; break;
+            case '-': r = a - b; break;
+            case '*': r = a * b; break;
+            case '%':
+                if (b) r = a % b;
+                else fail(QStringLiteral("modulo by zero"));
+                break;
+            }
+            v = static_cast<int64_t>(r);
+        }
+    }
+    int64_t unary()
+    {
+        if (++depth_ > 64) fail(QStringLiteral("formula too deep"));
+        const int64_t v = error_.isEmpty() ? primary() : 0;
+        --depth_;
+        return v;
+    }
+    int64_t primary()
+    {
+        if (take(QLatin1String("~"))) return ~unary();
+        if (take(QLatin1String("-"))) return static_cast<int64_t>(0 - static_cast<uint64_t>(unary()));
+        if (take(QLatin1String("("))) {
+            const int64_t v = binary(0);
+            if (!take(QLatin1String(")"))) fail(QStringLiteral("missing ')'"));
+            return v;
+        }
+        const bool left = take(QLatin1String("rol("));
+        if (left || take(QLatin1String("ror("))) {
+            const unsigned x = static_cast<uint8_t>(binary(0));
+            if (!take(QLatin1String(","))) fail(QStringLiteral("rol/ror need two arguments"));
+            unsigned n = static_cast<unsigned>(binary(0)) & 7;
+            if (!take(QLatin1String(")"))) fail(QStringLiteral("missing ')'"));
+            if (!left) n = (8 - n) & 7;
+            return static_cast<uint8_t>(x << n | x >> (8 - n));
+        }
+        if (take(QLatin1String("b["))) {
+            const int64_t n = binary(0);
+            if (!take(QLatin1String("]"))) fail(QStringLiteral("missing ']'"));
+            const auto v = error_.isEmpty() ? byte_(n) : std::optional<uint8_t>();
+            if (!v) fail(QStringLiteral("b[%1] is not readable").arg(n));
+            return v.value_or(0);
+        }
+        static const QRegularExpression number(QStringLiteral("\\G(?:0[xX]([0-9a-fA-F]+)|([0-9]+))"));
+        peek();
+        if (const auto m = number.match(s_, at_); m.hasMatch()) {
+            at_ = m.capturedEnd();
+            bool ok = false;
+            const qulonglong v = m.hasCaptured(1) ? m.captured(1).toULongLong(&ok, 16) : m.captured(2).toULongLong(&ok);
+            if (!ok) fail(QStringLiteral("number too large"));
+            return static_cast<int64_t>(v);
+        }
+        if (take(QLatin1String("i"))) return index_;
+        fail(peek() == QChar() ? QStringLiteral("formula ends too early") : QStringLiteral("unexpected '%1'").arg(peek()));
+        return 0;
+    }
+
+    const QString s_;
+    const std::function<std::optional<uint8_t>(int64_t)>& byte_;
+    int64_t index_;
+    qsizetype at_ = 0;
+    int depth_ = 0;
+    QString error_;
+};
 
 // Octets d'une description « 22511a30 » (hexadécimal brut) ou « q:… d:… w:… b:… » (immédiats petit-boutistes,
 // assemblés dans l'ordre donné). Renvoie faux et remplit 'error' si la description est invalide.
@@ -1850,10 +2137,23 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
         return QString::fromUtf8(QJsonDocument(page).toJson(QJsonDocument::Compact));
     }
     const QString filter = args.value("filter").toString();
+    // Programme encore compressé : le résultat ne décrit que l'amorce, ce que le modèle doit voir dans le résultat même.
+    const QString packed = packer();
+    const QString packedNote = packed.isEmpty() ? QString()
+        : QStringLiteral("NOTE: the program is still packed (%1); this shows only the unpacking stub, not the real program. "
+                         "Call run_to_unpacked first if it is available.").arg(packed);
     QStringList out;
     auto finish = [&]() {
         QString text = out.join('\n');
-        if (text.size() > kMaxToolText) text = text.left(kMaxToolText) + QStringLiteral("\n… (truncated)");
+        if (const int limit = maxToolText(); text.size() > limit) {
+            text.truncate(std::max<qsizetype>(text.lastIndexOf('\n', limit), limit / 2));
+            static const QRegularExpression lineAddress(QStringLiteral("^([0-9A-F]+)  "), QRegularExpression::MultilineOption);
+            QString next;
+            if (name == QLatin1String("disassemble"))
+                for (auto it = lineAddress.globalMatch(text); it.hasNext();) next = it.next().captured(1);
+            text += next.isEmpty() ? QStringLiteral("\n… (truncated)")
+                                   : QStringLiteral("\n… (truncated; to read on, call disassemble with address=%1 and a count)").arg(next);
+        }
         return text;
     };
 
@@ -2178,6 +2478,7 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
     }
     if (name == QLatin1String("list_functions") || name == QLatin1String("list_strings") || name == QLatin1String("known_constants")) {
         if (analyses.isEmpty()) return QStringLiteral("error: no module has been analyzed yet (the analysis may still be running; try again)");
+        if (!packedNote.isEmpty()) out << packedNote;
         int kept = 0, more = 0;
         auto add = [&](const QString& line) {
             if (!filter.isEmpty() && !line.contains(filter, Qt::CaseInsensitive)) return;
@@ -2194,7 +2495,7 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
                 for (const KnownConstant& k : an->constants)
                     add(QStringLiteral("%1  %2  %3 (%4)").arg(hex(k.address), k.data ? "data" : "code", QString::fromStdString(k.name), where(k.address)));
         }
-        if (out.isEmpty()) return QStringLiteral("nothing found");
+        if (!kept) return (packedNote.isEmpty() ? QString() : packedNote + QLatin1Char('\n')) + QStringLiteral("nothing found");
         if (more) out << QStringLiteral("… %1 more not shown; use 'filter'").arg(more);
         return finish();
     }
@@ -2223,6 +2524,7 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
     // vérifié par morceaux). Lecture seule : rien n'est modifié, seul le changement d'octets est décrit.
     if (name == QLatin1String("find_verdict")) {
         if (analyses.isEmpty()) return QStringLiteral("error: no module has been analyzed yet (the analysis may still be running; try again)");
+        if (!packedNote.isEmpty()) out << packedNote;
         // Même écriture que les autres outils et que la vue CPU : adresse d'exécution, puis fonction+décalage.
         auto at = [&](uint64_t a) { return QStringLiteral("%1 (%2)").arg(hex(a), where(a)); };
         // Adresse d'un patch : la forme module+décalage en plus, la seule à désigner encore le bon octet après
@@ -2521,6 +2823,8 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
             }
             out << QStringLiteral("%1  %2 %3").arg(hex(*a + i), hexPart.leftJustified(48), ascii);
         }
+        bytes.resize(got);
+        if (const QString layout = recordLayout(bytes, *a); !layout.isEmpty()) out << layout;
         return finish();
     }
     if (name == QLatin1String("hash_text")) {
@@ -2588,6 +2892,39 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
         out << QStringLiteral("input : %1 byte(s)").arg(bytes.size());
         out << QStringLiteral("result: \"%1\"").arg(text);
         out << QStringLiteral("hex   : %1").arg(outHex.trimmed());
+        return finish();
+    }
+    if (name == QLatin1String("decode_table")) {
+        const auto a = address("address");
+        if (!a) return error;
+        const int size = args.value("record_size").toInt(), count = args.value("count").toInt();
+        const QString formula = args.value("formula").toString();
+        if (size < 1 || size > 64 || count < 1 || count > 512)
+            return QStringLiteral("error: record_size must be 1 to 64 and count 1 to 512");
+        if (formula.trimmed().isEmpty() || formula.size() > 500) return QStringLiteral("error: give a formula such as (b[7] - b[5]) ^ b[3]");
+        QString text, outHex;
+        for (int i = 0; i < count; ++i) {
+            const uint64_t record = *a + static_cast<uint64_t>(i) * static_cast<uint64_t>(size);
+            const std::function<std::optional<uint8_t>(int64_t)> byte = [&](int64_t n) -> std::optional<uint8_t> {
+                uint8_t v = 0;
+                if (n < -65536 || n > 65536 || !proc.readExact(record + static_cast<uint64_t>(n), &v, 1)) return std::nullopt;
+                return v;
+            };
+            const auto r = RecordFormula(formula, byte, i).value(error);
+            if (!r) return QStringLiteral("error: record %1: %2").arg(i).arg(error);
+            text += *r >= 0x20 && *r < 0x7F ? QChar(*r) : QChar(U'·');
+            outHex += QStringLiteral("%1 ").arg(*r, 2, 16, QLatin1Char('0')).toUpper();
+        }
+        out << QStringLiteral("result: \"%1\"").arg(text);
+        out << QStringLiteral("hex   : %1").arg(outHex.trimmed());
+        std::vector<uint8_t> data(std::max<size_t>(size_t(size) * size_t(count), 64));
+        if (proc.readExact(*a, data.data(), data.size())) {
+            QStringList first;
+            for (int n = 0; n < size; ++n) first << QStringLiteral("b[%1]=%2").arg(n).arg(hex(data[size_t(n)]).rightJustified(2, QLatin1Char('0')));
+            out << QStringLiteral("record 0 was read as: ") + first.join(QLatin1Char(' '));
+            if (const QString layout = recordLayout(data, *a); !layout.isEmpty()) out << layout;
+        }
+        out << QStringLiteral("If many bytes are not printable although text is expected, the record layout or the order of the inverse operations is wrong.");
         return finish();
     }
     if (name.startsWith(QLatin1String("trace_"))) {

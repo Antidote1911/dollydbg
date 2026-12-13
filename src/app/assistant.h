@@ -98,12 +98,16 @@ private:
     QProcess* frameProcess_ = nullptr;
     void toolDone(const QString& name, const QJsonObject& args, const QString& result);
     static bool isAction(const QString& name); // record_trace, run_to, step : font avancer le programme
+    QString packer() const;          // compresseur du module principal tant qu'il n'est pas décompressé en mémoire
+    bool canUnpack() const;          // run_to_unpacked est possible maintenant
+    bool unpackedInMemory() const;   // le module principal est une image sans fichier (« nom.mem »)
+    void finishAfterAnalysis(const QString& result); // attend l'analyse de l'image décompressée
     void startAction();              // vérification, puis confirmation
     bool finishIfBreakpointExists(quint64 address, const QString& condition);
     void executeAction();
     void finishAction(const QString& result);
     void cancelPendingActions(const QString& message);
-    enum class Awaiting { None, Confirmation, Run };
+    enum class Awaiting { None, Confirmation, Run, Analysis };
     QString actionName_;
     quint64 actionStopSequence_ = 0;
     quint32 actionThread_ = 0;

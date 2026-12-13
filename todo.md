@@ -243,6 +243,11 @@ suit. Classé par ordre d'utilité.
 - [x] **Programmes 32 bits** : UPX 32 bits (statique) décompressé jusqu'à `_start` ; zone anonyme exécutable
       créée par `mmap2` gardée comme en 64 bits (sonde 32 bits : arrêt sur `mov eax, 0x2a` ; avant, le programme
       allait jusqu'au bout).
+- [x] **Assistant et programmes compressés** : UPX signalé au modèle (signature modifiée comprise), outil confirmé
+      `run_to_unpacked` qui attend l'analyse de l'image. Tests : `assistant_packed`, défi `c13_packed`.
+- [x] **Assistant, données par enregistrements** : `decode_table` applique une formule à chaque enregistrement d'une
+      table (petit bytecode, structures) ; `read_memory` signale la taille d'enregistrement visible. Contexte réel
+      annoncé par llama.cpp utilisé à la place du réglage.
 - [ ] **Autres compresseurs** : signature UPX modifiée dans un PE.
 
 ### 3. Trace d'exécution (dollytest05, dollytest06)
