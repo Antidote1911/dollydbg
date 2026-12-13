@@ -1,5 +1,5 @@
-// Session du programme : commentaires, marque-pages, étiquettes, points d'arrêt et patchs, enregistrés
-// dans un fichier JSON par exécutable (dossier de données de DollyDbg, sous-dossier sessions).
+// Session du programme : commentaires, marque-pages, étiquettes, points d'arrêt, patchs et disposition des
+// graphes, enregistrés dans un fichier JSON par exécutable (dossier de données de DollyDbg, sous-dossier sessions).
 #include "workspace.h"
 
 #include "cheattable.h"
@@ -88,6 +88,28 @@ void Workspace::applyLabels()
     symbols_->setUserLabels(std::move(resolved));
     emit labelsChanged();
 }
+
+// ---------------------------------------------------------------- disposition des graphes
+
+QPointF Workspace::graphBlockOffset(uint64_t entry, uint64_t block) const
+{
+    if (block < entry) return {};
+    return graphLayouts_.value(addressExpression(entry)).value(block - entry);
+}
+
+void Workspace::setGraphBlockOffset(uint64_t entry, uint64_t block, QPointF offset)
+{
+    if (block < entry) return;
+    const QString key = addressExpression(entry);
+    auto& blocks = graphLayouts_[key];
+    if (offset.manhattanLength() < 1) blocks.remove(block - entry);
+    else blocks[block - entry] = offset;
+    if (blocks.isEmpty()) graphLayouts_.remove(key);
+}
+
+bool Workspace::hasGraphLayout(uint64_t entry) const { return graphLayouts_.contains(addressExpression(entry)); }
+
+void Workspace::clearGraphLayout(uint64_t entry) { graphLayouts_.remove(addressExpression(entry)); }
 
 // ---------------------------------------------------------------- patchs
 
@@ -208,6 +230,7 @@ void Workspace::loadSession()
     patches_.clear();
     savedPatches_.clear();
     labels_.clear();
+    graphLayouts_.clear();
     breakpoints_.clear();
     pendingBreakpoints_.clear();
     snapshotModules();
@@ -275,6 +298,18 @@ void Workspace::loadSession()
         pendingBreakpoints_ << b;
     }
     breakpoints_ = pendingBreakpoints_;
+    for (const QJsonValue& v : root.value("graphLayouts").toArray()) {
+        const QJsonObject o = v.toObject();
+        QMap<qulonglong, QPointF> blocks;
+        for (const QJsonValue& b : o.value("blocks").toArray()) {
+            const QJsonObject bo = b.toObject();
+            bool ok = false;
+            const qulonglong off = bo.value("offset").toString().toULongLong(&ok, 16);
+            const QPointF d(bo.value("dx").toDouble(), bo.value("dy").toDouble());
+            if (ok && d.manhattanLength() >= 1) blocks[off] = d;
+        }
+        if (!blocks.isEmpty()) graphLayouts_[o.value("function").toString()] = blocks;
+    }
     for (const QJsonValue& v : root.value("patches").toArray()) {
         const QJsonObject o = v.toObject();
         SavedPatch p{o.value("address").toString(), fromHex(o.value("original").toString()), fromHex(o.value("patched").toString())};
@@ -301,7 +336,7 @@ bool Workspace::saveSession(QString* error)
     root["version"] = kSessionVersion;
     root["program"] = QString::fromStdString(proc_->name());
 
-    QJsonArray comments, bookmarks, labels, bps, patches;
+    QJsonArray comments, bookmarks, labels, bps, patches, layouts;
     for (auto& n : table_->comments()) comments.append(QJsonObject{{"address", n.address}, {"text", n.text}});
     for (auto& n : table_->bookmarks()) bookmarks.append(QJsonObject{{"address", n.address}, {"name", n.text}});
     for (auto it = labels_.cbegin(); it != labels_.cend(); ++it) labels.append(QJsonObject{{"address", it.key()}, {"name", it.value()}});
@@ -322,16 +357,25 @@ bool Workspace::saveSession(QString* error)
         if (!expr.startsWith('"')) continue;
         patches.append(QJsonObject{{"address", expr}, {"original", hexBytes(toBytes(orig))}, {"patched", hexBytes(toBytes(cur))}});
     }
+    for (auto it = graphLayouts_.cbegin(); it != graphLayouts_.cend(); ++it) {
+        if (!it.key().startsWith('"')) continue; // hors module : sans valeur à la prochaine exécution
+        QJsonArray blocks;
+        for (auto b = it.value().cbegin(); b != it.value().cend(); ++b)
+            blocks.append(QJsonObject{{"offset", QString::number(b.key(), 16).toUpper()}, {"dx", qRound(b.value().x())}, {"dy", qRound(b.value().y())}});
+        layouts.append(QJsonObject{{"function", it.key()}, {"blocks", blocks}});
+    }
     for (const SavedPatch& p : std::as_const(savedPatches_))
         patches.append(QJsonObject{{"address", p.address}, {"original", hexBytes(p.original)}, {"patched", hexBytes(p.patched)}});
 
-    const bool empty = comments.isEmpty() && bookmarks.isEmpty() && labels.isEmpty() && bps.isEmpty() && patches.isEmpty();
+    const bool empty = comments.isEmpty() && bookmarks.isEmpty() && labels.isEmpty() && bps.isEmpty() && patches.isEmpty() &&
+                       layouts.isEmpty();
     if (empty && !QFile::exists(sessionPath_)) return true; // rien à retenir
     root["comments"] = comments;
     root["bookmarks"] = bookmarks;
     root["labels"] = labels;
     root["breakpoints"] = bps;
     root["patches"] = patches;
+    root["graphLayouts"] = layouts;
 
     QDir().mkpath(QFileInfo(sessionPath_).absolutePath());
     QSaveFile f(sessionPath_);

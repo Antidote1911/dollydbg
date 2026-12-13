@@ -61,10 +61,10 @@ struct Line {
 
 class BlockItem : public QGraphicsItem {
 public:
-    BlockItem(QString title, std::vector<Line> lines, const QFont& font, bool entry, bool exits, std::shared_ptr<const GraphMarks> marks,
-              const GraphCallbacks* actions)
-        : title_(std::move(title)), lines_(std::move(lines)), font_(font), entry_(entry), exits_(exits), marks_(std::move(marks)),
-          actions_(actions)
+    BlockItem(size_t index, QString title, std::vector<Line> lines, const QFont& font, bool entry, bool exits,
+              std::shared_ptr<const GraphMarks> marks, const GraphCallbacks* actions)
+        : index_(index), title_(std::move(title)), lines_(std::move(lines)), font_(font), entry_(entry), exits_(exits),
+          marks_(std::move(marks)), actions_(actions)
     {
         const QFontMetricsF fm(font_);
         lineH_ = fm.height();
@@ -164,8 +164,14 @@ protected:
         const int i = int((pos.y() - PadY - 4) / lineH_) - 1;
         return i >= 0 && i < int(lines_.size()) ? lines_[size_t(i)].address : 0;
     }
+    // En-tête (nom du bloc) : la poignée pour déplacer le bloc.
+    bool onHeader(QPointF pos) const { return pos.y() < lineH_ + PadY; }
     void hoverMoveEvent(QGraphicsSceneHoverEvent* e) override
     {
+        if (!dragging_) {
+            if (onHeader(e->pos())) setCursor(Qt::SizeAllCursor);
+            else unsetCursor();
+        }
         const uint64_t a = addressAt(e->pos());
         if (a != hover_) {
             hover_ = a;
@@ -174,13 +180,37 @@ protected:
     }
     void hoverLeaveEvent(QGraphicsSceneHoverEvent*) override
     {
+        if (!dragging_) unsetCursor();
         hover_ = 0;
         update();
     }
     void mousePressEvent(QGraphicsSceneMouseEvent* e) override
     {
+        if (e->button() == Qt::LeftButton && onHeader(e->pos()) && actions_->moved) {
+            dragging_ = true;
+            grab_ = e->pos();
+            start_ = pos();
+            setCursor(Qt::ClosedHandCursor);
+            setZValue(2); // au-dessus des autres blocs pendant le déplacement
+            e->accept();
+            return;
+        }
         if (const uint64_t a = addressAt(e->pos()); a && e->button() == Qt::LeftButton) actions_->select(a);
         QGraphicsItem::mousePressEvent(e);
+    }
+    void mouseMoveEvent(QGraphicsSceneMouseEvent* e) override
+    {
+        if (!dragging_) return QGraphicsItem::mouseMoveEvent(e);
+        setPos(e->scenePos() - grab_);
+        actions_->moved(index_, false);
+    }
+    void mouseReleaseEvent(QGraphicsSceneMouseEvent* e) override
+    {
+        if (!dragging_) return QGraphicsItem::mouseReleaseEvent(e);
+        dragging_ = false;
+        setZValue(1);
+        setCursor(Qt::SizeAllCursor);
+        if (pos() != start_) actions_->moved(index_, true);
     }
     void mouseDoubleClickEvent(QGraphicsSceneMouseEvent* e) override
     {
@@ -199,6 +229,7 @@ protected:
     }
 
 private:
+    size_t index_;
     QString title_;
     std::vector<Line> lines_;
     QFont font_;
@@ -209,6 +240,8 @@ private:
     qreal lineH_ = 14, charW_ = 7;
     int mnemonicChars_ = 7;
     uint64_t hover_ = 0;
+    bool dragging_ = false;
+    QPointF grab_, start_;
 };
 
 // Vue : molette = défilement, Ctrl+molette = zoom, glisser = déplacer.
@@ -237,6 +270,20 @@ protected:
 
 } // namespace
 
+// Flèche entre deux blocs, retracée quand l'un d'eux est déplacé.
+struct GraphTool::Edge {
+    size_t from = 0, to = 0;
+    EdgeKind kind = EdgeKind::Jump;
+    size_t outIndex = 0, outCount = 1; // point de sortie sous le bloc source
+    bool back = false;                  // boucle : remonte par la gauche
+    int lane = 0;                       // couloir à gauche des blocs (boucles, flèches qui remontent)
+    QPainterPath autoPath;              // tracé entre les places calculées (par les nœuds virtuels)
+    QGraphicsPathItem* line = nullptr;
+    QGraphicsPolygonItem* head = nullptr;
+};
+
+GraphTool::~GraphTool() = default;
+
 GraphTool::GraphTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws), marks_(std::make_shared<GraphMarks>())
 {
     marks_->patchKind = [this](uint64_t a, size_t size) {
@@ -256,6 +303,7 @@ GraphTool::GraphTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws),
         emit ws_.codeRequested(a);
     };
     actions_.menu = [this](uint64_t a, const QPoint& pos) { contextMenu(a, pos); };
+    actions_.moved = [this](size_t index, bool finished) { blockMoved(index, finished); };
 
     auto* lay = new QVBoxLayout(this);
     lay->setContentsMargins(4, 4, 4, 4);
@@ -268,6 +316,10 @@ GraphTool::GraphTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws),
     fitBtn->setToolTip(tr("Afficher tout le graphe (Ctrl+molette : zoom)"));
     auto* zoom1 = new QToolButton;
     zoom1->setText(QStringLiteral("100 %"));
+    reset_ = new QToolButton;
+    reset_->setText(tr("Réorganiser"));
+    reset_->setToolTip(tr("Remettre les blocs déplacés à leur place calculée (un bloc se déplace en le tirant par son en-tête)"));
+    reset_->setEnabled(false);
     follow_ = new QToolButton;
     follow_->setText(tr("Suivre rip"));
     follow_->setCheckable(true);
@@ -279,6 +331,7 @@ GraphTool::GraphTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws),
     bar->addWidget(fromCpu);
     bar->addWidget(fitBtn);
     bar->addWidget(zoom1);
+    bar->addWidget(reset_);
     bar->addWidget(follow_);
     bar->addWidget(info_);
     lay->addLayout(bar);
@@ -319,9 +372,10 @@ GraphTool::GraphTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws),
     });
     connect(fitBtn, &QToolButton::clicked, this, &GraphTool::fit);
     connect(zoom1, &QToolButton::clicked, this, [this] { view_->setTransform(QTransform()); });
+    connect(reset_, &QToolButton::clicked, this, &GraphTool::resetLayout);
     connect(&ws_, &Workspace::graphRequested, this, &GraphTool::showFunction);
     connect(&ws_, &Workspace::processChanged, this, [this] {
-        scene_->clear();
+        clearScene();
         entry_ = 0;
         lastIp_ = 0;
         info_->clear();
@@ -385,9 +439,19 @@ void GraphTool::showFunction(uint64_t address)
     (void)same;
 }
 
-void GraphTool::rebuild()
+void GraphTool::clearScene()
 {
     scene_->clear();
+    blocks_.clear();
+    blockStart_.clear();
+    autoPos_.clear();
+    edges_.clear();
+    reset_->setEnabled(false);
+}
+
+void GraphTool::rebuild()
+{
+    clearScene();
     if (!ws_.isOpen() || !entry_) return;
     Process& proc = ws_.process();
     auto an = ws_.analysis(entry_);
@@ -477,21 +541,23 @@ void GraphTool::rebuild()
             lines.push_back(std::move(l));
         }
         const QString title = i == 0 ? fname : QStringLiteral("%1+%2").arg(fname, QString::number(b.start - entry_, 16).toUpper());
-        items[i] = new BlockItem(title, std::move(lines), font, i == 0, b.exits, marks_, &actions_);
+        items[i] = new BlockItem(i, title, std::move(lines), font, i == 0, b.exits, marks_, &actions_);
         items[i]->setZValue(1);
         scene_->addItem(items[i]);
+        blocks_.push_back(items[i]);
+        blockStart_.push_back(b.start);
     }
 
     // Arêtes longues (plus d'une couche) : une chaîne de nœuds virtuels, un par couche traversée, qui
     // prennent part à l'ordre et au placement ; l'arête passe entre les blocs au lieu de les traverser.
     constexpr qreal VirtualWidth = 14;
-    struct Edge {
+    struct Link {
         size_t from, to;
         EdgeKind kind;
         size_t outIndex, outCount; // point de sortie sous le bloc source
         std::vector<size_t> via; // nœuds virtuels
     };
-    std::vector<Edge> edges;
+    std::vector<Link> edges;
     std::vector<int> nodeLayer(layer.begin(), layer.end());
     std::vector<std::vector<size_t>> up(n), down(n); // voisins pour l'ordre et le placement (arêtes avant)
     auto addLink = [&](size_t a, size_t b) {
@@ -502,7 +568,7 @@ void GraphTool::rebuild()
     for (size_t v = 0; v < n; ++v)
         for (size_t k = 0; k < succ[v].size(); ++k) {
             const auto [w, kind] = succ[v][k];
-            Edge e{v, w, kind, k, succ[v].size(), {}};
+            Link e{v, w, kind, k, succ[v].size(), {}};
             if (!back.count({v, w})) {
                 size_t prev = v;
                 for (int l = layer[v] + 1; l < layer[w]; ++l) {
@@ -578,48 +644,106 @@ void GraphTool::rebuild()
         y += h + LayerGap + 6 * std::min<int>(int(r.size()), 6);
     }
 
+    // Places calculées, puis places choisies par l'utilisateur (session).
+    autoPos_.resize(n);
+    for (size_t i = 0; i < n; ++i) autoPos_[i] = items[i]->pos();
+
     // Arêtes : courbes vers le bas, par les nœuds virtuels ; les boucles ressortent par la gauche.
     int loop = 0;
-    for (const Edge& e : edges) {
-        const QPointF sp = items[e.from]->pos(), tp = items[e.to]->pos();
-        const QSizeF sv = items[e.from]->size(), sw = items[e.to]->size();
-        const QPointF from(sp.x() + sv.width() * qreal(e.outIndex + 1) / qreal(e.outCount + 1), sp.y() + sv.height());
-        const QPointF to(tp.x() + sw.width() / 2, tp.y());
-        QPainterPath path(from);
-        if (back.count({e.from, e.to})) {
-            const qreal lx = std::min(sp.x(), tp.x()) - 20 - 10 * (loop++ % 8);
-            path.lineTo(from.x(), from.y() + 12);
-            path.lineTo(lx, from.y() + 12);
-            path.lineTo(lx, to.y() - 14);
-            path.lineTo(to.x(), to.y() - 14);
-            path.lineTo(to);
-        } else {
-            QPointF cur = from;
+    for (const Link& l : edges) {
+        Edge e;
+        e.from = l.from;
+        e.to = l.to;
+        e.kind = l.kind;
+        e.outIndex = l.outIndex;
+        e.outCount = l.outCount;
+        e.back = back.count({l.from, l.to}) != 0;
+        e.lane = e.back ? loop++ : int(edges_.size());
+        if (!e.back) {
+            const QPointF sp = items[e.from]->pos(), tp = items[e.to]->pos();
+            const QSizeF sv = items[e.from]->size(), sw = items[e.to]->size();
+            QPointF cur(sp.x() + sv.width() * qreal(e.outIndex + 1) / qreal(e.outCount + 1), sp.y() + sv.height());
+            const QPointF to(tp.x() + sw.width() / 2, tp.y());
+            QPainterPath path(cur);
             auto curveTo = [&](QPointF next) {
                 const qreal dy = std::max<qreal>(20, (next.y() - cur.y()) / 2);
                 path.cubicTo(QPointF(cur.x(), cur.y() + dy), QPointF(next.x(), next.y() - dy), next);
                 cur = next;
             };
-            for (size_t d : e.via) {
-                const size_t l = size_t(nodeLayer[d]);
-                curveTo(QPointF(cx[d], layerY[l]));
-                path.lineTo(cx[d], layerY[l] + layerH[l]); // descente droite le long de la couche
-                cur = QPointF(cx[d], layerY[l] + layerH[l]);
+            for (size_t d : l.via) {
+                const size_t li = size_t(nodeLayer[d]);
+                curveTo(QPointF(cx[d], layerY[li]));
+                path.lineTo(cx[d], layerY[li] + layerH[li]); // descente droite le long de la couche
+                cur = QPointF(cx[d], layerY[li] + layerH[li]);
             }
             curveTo(to);
+            e.autoPath = path;
         }
-        auto* item = scene_->addPath(path, QPen(edgeColor(e.kind), 1.4));
-        item->setZValue(0);
-        QPolygonF head;
-        head << to << QPointF(to.x() - 4.5, to.y() - 8) << QPointF(to.x() + 4.5, to.y() - 8);
-        scene_->addPolygon(head, QPen(Qt::NoPen), edgeColor(e.kind))->setZValue(0);
+        e.line = scene_->addPath(QPainterPath(), QPen(edgeColor(e.kind), 1.4));
+        e.line->setZValue(0);
+        e.head = scene_->addPolygon(QPolygonF(), QPen(Qt::NoPen), edgeColor(e.kind));
+        e.head->setZValue(0);
+        edges_.push_back(std::move(e));
     }
+    for (size_t i = 0; i < n; ++i)
+        if (const QPointF d = ws_.graphBlockOffset(entry_, blockStart_[i]); !d.isNull()) items[i]->setPos(autoPos_[i] + d);
+    for (Edge& e : edges_) routeEdge(e);
+    reset_->setEnabled(ws_.hasGraphLayout(entry_));
     const QRectF bounds = scene_->itemsBoundingRect().adjusted(-60, -40, 60, 60);
     scene_->setSceneRect(bounds);
     size_t ins = 0;
     for (auto& b : g->blocks) ins += b.instructions.size();
     info_->setText(tr("%1 blocs · %2 instructions%3").arg(n).arg(ins).arg(g->truncated ? tr(" · tronqué") : QString()) +
                    (an ? QString() : tr(" · module non analysé : switchs non suivis")));
+}
+
+void GraphTool::routeEdge(Edge& e)
+{
+    auto* a = static_cast<BlockItem*>(blocks_[e.from]);
+    auto* b = static_cast<BlockItem*>(blocks_[e.to]);
+    const QPointF sp = a->pos(), tp = b->pos();
+    const QSizeF sv = a->size(), sw = b->size();
+    const QPointF from(sp.x() + sv.width() * qreal(e.outIndex + 1) / qreal(e.outCount + 1), sp.y() + sv.height());
+    const QPointF to(tp.x() + sw.width() / 2, tp.y());
+    QPainterPath path(from);
+    if (!e.back && sp == autoPos_[e.from] && tp == autoPos_[e.to]) {
+        path = e.autoPath;
+    } else if (e.back || to.y() < from.y() + 24) {
+        // Boucle, ou bloc cible remonté au-dessus de la source : par la gauche des deux blocs.
+        const qreal lx = std::min(sp.x(), tp.x()) - 20 - 10 * (e.lane % 8);
+        path.lineTo(from.x(), from.y() + 12);
+        path.lineTo(lx, from.y() + 12);
+        path.lineTo(lx, to.y() - 14);
+        path.lineTo(to.x(), to.y() - 14);
+        path.lineTo(to);
+    } else {
+        const qreal dy = std::max<qreal>(20, (to.y() - from.y()) / 2);
+        path.cubicTo(QPointF(from.x(), from.y() + dy), QPointF(to.x(), to.y() - dy), to);
+    }
+    e.line->setPath(path);
+    e.head->setPolygon(QPolygonF{to, QPointF(to.x() - 4.5, to.y() - 8), QPointF(to.x() + 4.5, to.y() - 8)});
+}
+
+void GraphTool::blockMoved(size_t index, bool finished)
+{
+    if (index >= blocks_.size()) return;
+    for (Edge& e : edges_)
+        if (e.from == index || e.to == index) routeEdge(e);
+    QGraphicsItem* b = blocks_[index];
+    scene_->setSceneRect(scene_->sceneRect().united(b->sceneBoundingRect().adjusted(-60, -40, 60, 60)));
+    if (!finished) return;
+    ws_.setGraphBlockOffset(entry_, blockStart_[index], b->pos() - autoPos_[index]);
+    reset_->setEnabled(ws_.hasGraphLayout(entry_));
+}
+
+void GraphTool::resetLayout()
+{
+    if (!entry_) return;
+    ws_.clearGraphLayout(entry_);
+    for (size_t i = 0; i < blocks_.size(); ++i) blocks_[i]->setPos(autoPos_[i]);
+    for (Edge& e : edges_) routeEdge(e);
+    scene_->setSceneRect(scene_->itemsBoundingRect().adjusted(-60, -40, 60, 60));
+    reset_->setEnabled(false);
 }
 
 void GraphTool::rebuildKeepingView()

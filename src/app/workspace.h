@@ -12,6 +12,7 @@
 #include <QList>
 #include <QMap>
 #include <QObject>
+#include <QPointF>
 #include <QString>
 #include <QStringList>
 
@@ -113,6 +114,13 @@ public:
     QString labelAt(uint64_t address) const;
     const QMap<QString, QString>& labels() const { return labels_; }
 
+    // Blocs du graphe de fonction déplacés à la main : décalage par rapport à la place calculée, par fonction
+    // (adresse d'entrée) et par bloc (adresse de début). Enregistrés dans la session.
+    QPointF graphBlockOffset(uint64_t entry, uint64_t block) const;
+    void setGraphBlockOffset(uint64_t entry, uint64_t block, QPointF offset); // nul : la place calculée
+    bool hasGraphLayout(uint64_t entry) const;
+    void clearGraphLayout(uint64_t entry);
+
     // Réglages des signaux et exceptions (enregistrés dans les préférences) appliqués au moteur.
     void applySignalPolicies();
     // Réglage d'un signal (ou d'une exception) : préférences de l'utilisateur, sinon valeur par défaut.
@@ -212,6 +220,7 @@ private:
     std::map<uint64_t, std::vector<uint8_t>> patches_;
     QList<SavedPatch> savedPatches_;
     QMap<QString, QString> labels_; // expression -> nom
+    QMap<QString, QMap<qulonglong, QPointF>> graphLayouts_; // fonction (expression) -> décalage dans la fonction -> déplacement
     QList<SavedBreakpoint> breakpoints_; // points d'arrêt de la session (dernier relevé)
     QList<SavedBreakpoint> pendingBreakpoints_; // à poser quand le débogueur est attaché / le module chargé
     QStringList eventHistory_;

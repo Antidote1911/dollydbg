@@ -2,9 +2,11 @@
 // Vert : saut pris, rouge : non pris, orange : saut inconditionnel, bleu : cas d'un switch. Les boucles
 // remontent par le côté. Double-clic sur une instruction : la montrer dans le CPU. Clic droit : la modifier,
 // la remplacer par des NOP, poser un point d'arrêt… À l'arrêt, le bloc courant est encadré en vert et le graphe
-// peut suivre l'instruction courante d'une fonction à l'autre.
+// peut suivre l'instruction courante d'une fonction à l'autre. Un bloc se déplace en le tirant par son en-tête ;
+// sa place est gardée dans la session, « Réorganiser » revient à la disposition calculée.
 #pragma once
 
+#include <QPointF>
 #include <QWidget>
 
 #include <cstdint>
@@ -13,6 +15,7 @@
 #include <memory>
 #include <vector>
 
+class QGraphicsItem;
 class QGraphicsScene;
 class QGraphicsView;
 class QLabel;
@@ -30,11 +33,13 @@ struct GraphMarks {
 struct GraphCallbacks {
     std::function<void(uint64_t)> select, open;
     std::function<void(uint64_t, const QPoint&)> menu;
+    std::function<void(size_t, bool)> moved; // bloc n° déplacé ; vrai : bouton relâché
 };
 
 class GraphTool : public QWidget {
 public:
     explicit GraphTool(Workspace& ws, QWidget* parent = nullptr);
+    ~GraphTool() override;
 
     void showFunction(uint64_t address);
 
@@ -42,7 +47,12 @@ protected:
     void changeEvent(QEvent* event) override;
 
 private:
+    struct Edge;
+    void clearScene();
     void rebuild();
+    void routeEdge(Edge& e);
+    void blockMoved(size_t index, bool finished);
+    void resetLayout();
     void rebuildKeepingView();
     void fit();
     void updateMarks();
@@ -58,6 +68,11 @@ private:
     QLineEdit* address_;
     QLabel* info_;
     QToolButton* follow_;
+    QToolButton* reset_;
+    std::vector<QGraphicsItem*> blocks_; // blocs du graphe affiché (BlockItem), dans l'ordre du graphe
+    std::vector<uint64_t> blockStart_;
+    std::vector<QPointF> autoPos_;       // place calculée de chaque bloc
+    std::vector<Edge> edges_;
     uint64_t entry_ = 0, focus_ = 0, lastIp_ = 0;
     std::shared_ptr<GraphMarks> marks_;
     GraphCallbacks actions_;
