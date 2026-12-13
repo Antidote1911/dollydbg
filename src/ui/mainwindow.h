@@ -1,5 +1,6 @@
 // Fenêtre principale : panneaux ancrables (Qt Advanced Docking System), pages en bas de l'écran comme
-// dans Hydra64, barre du débogueur en haut.
+// dans Hydra64, barre du débogueur en haut. Comme l'échiquier d'Hydra64, l'outil principal de chaque page
+// (CPU, graphe…) occupe le centre, sans onglet : son contenu quitte son panneau, fermé sur cette page.
 #pragma once
 
 #include <QByteArray>
@@ -19,6 +20,7 @@ class PointerScanDialog;
 class QAction;
 class QButtonGroup;
 class QLabel;
+class QStackedWidget;
 class Workspace;
 
 class MainWindow : public QMainWindow {
@@ -39,6 +41,10 @@ public:
     void openHexFile(const QString& path, bool exploreElf = false);
     // Scripts Lua de démarrage : ceux du dossier autorun, puis 'files' (--script).
     void runStartupScripts(const QStringList& files);
+    // Contenu d'un outil, qu'il soit dans son panneau ou au centre de la page.
+    QWidget* toolWidget(const QString& id) const { return contents_.value(id); }
+    // Outil au centre de la page.
+    static QString centerTool(Page page);
 
 protected:
     void closeEvent(QCloseEvent* e) override;
@@ -60,6 +66,7 @@ private:
     QWidget* createPageBar();
     void setPage(Page page);
     void applyDefaultLayout(Page page);
+    void placeCenter(Page page);
     void flushFloatingContainers();
     void updateActions();
     void showDock(const QString& id);
@@ -88,6 +95,10 @@ private:
     bool headless_ = false;
     ads::CDockManager* dm_ = nullptr;
     QHash<QString, ads::CDockWidget*> docks_;
+    QHash<QString, QWidget*> contents_;    // contenu de chaque outil
+    ads::CDockWidget* center_ = nullptr;   // zone centrale, sans onglet
+    QStackedWidget* centerStack_ = nullptr;
+    QString centerTool_;                   // outil dont le contenu est au centre
     QButtonGroup* pageButtons_ = nullptr;
     Page page_ = PageDebug;
     bool pageShown_ = false;

@@ -58,6 +58,7 @@
 #include <QSet>
 #include <QSettings>
 #include <QSplitter>
+#include <QStackedWidget>
 #include <QStatusBar>
 #include <QTimer>
 #include <QToolBar>
@@ -69,7 +70,7 @@
 using namespace cm;
 
 namespace {
-constexpr int LayoutVersion = 7; // format des dispositions enregistrées : l'incrémenter les efface toutes
+constexpr int LayoutVersion = 8; // format des dispositions enregistrées : l'incrémenter les efface toutes
 
 // Tailles des zones partagées par le séparateur qui contient 'area' dans le sens donné.
 void setSplitSizes(ads::CDockAreaWidget* area, Qt::Orientation o, const QList<int>& sizes)
@@ -175,8 +176,8 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), ws_(new Workspace
         if (e.reason == StopReason::Breakpoint || e.reason == StopReason::Step || e.reason == StopReason::Pause ||
             e.reason == StopReason::Signal || e.reason == StopReason::Syscall) {
             // Graphe affiché : il reste devant (il suit l'instruction courante), sinon le CPU est montré.
-            ads::CDockWidget* graph = dock("graph");
-            if (!(graph && !graph->isClosed() && graph->isCurrentTab() && graph->widget()->isVisible())) showDock("cpu");
+            QWidget* graph = toolWidget("graph");
+            if (!(graph && graph->isVisible())) showDock("cpu");
             raise();
         }
     });
@@ -220,9 +221,61 @@ void MainWindow::createDocks()
         if (content->accessibleName().isEmpty()) content->setAccessibleName(t.title);
         d->setMinimumSizeHintMode(ads::CDockWidget::MinimumSizeHintFromContentMinimumSize);
         docks_.insert(t.id, d);
+        contents_.insert(t.id, content);
+        // Panneau de l'outil du centre : il reste fermé (son contenu est au centre). Rouvert par le menu
+        // Affichage ou une disposition chargée, il est refermé.
+        connect(d, &ads::CDockWidget::viewToggled, this, [this, id = t.id](bool open) {
+            if (!open || id != centerTool_) return;
+            QTimer::singleShot(0, this, [this, id] {
+                if (ads::CDockWidget* panel = dock(id); panel && id == centerTool_ && !panel->isClosed()) panel->toggleView(false);
+            });
+        });
     }
+    // Centre de la page, comme l'échiquier d'Hydra64 : pas d'onglet, rien ne s'y ancre en onglet. Il doit être
+    // posé avant tout autre panneau.
+    center_ = new ads::CDockWidget(dm_, tr("Centre"));
+    center_->setObjectName(QStringLiteral("center"));
+    centerStack_ = new QStackedWidget;
+    centerStack_->setMinimumSize(320, 200);
+    center_->setWidget(centerStack_, ads::CDockWidget::ForceNoScrollArea);
+    center_->setMinimumSizeHintMode(ads::CDockWidget::MinimumSizeHintFromContentMinimumSize);
+    center_->setFeature(ads::CDockWidget::NoTab, true);
+    dm_->setCentralWidget(center_)->setAllowedAreas(ads::DockWidgetArea::OuterDockAreas);
     // ADS ne restaure que les panneaux déjà ajoutés : une disposition est posée avant tout restoreState().
+    placeCenter(PageDebug);
     applyDefaultLayout(PageDebug);
+}
+
+QString MainWindow::centerTool(Page page)
+{
+    switch (page) {
+    case PageDebug: return QStringLiteral("cpu");
+    case PageMemory: return QStringLiteral("hex");
+    case PageCheat: return QStringLiteral("scanner");
+    case PageAnalysis: return QStringLiteral("graph");
+    case PageHex: return QStringLiteral("hexfiles");
+    default: return QStringLiteral("cpu");
+    }
+}
+
+void MainWindow::placeCenter(Page page)
+{
+    const QString id = centerTool(page);
+    if (id == centerTool_ || !dock(id)) return;
+    // L'outil qui quittait le centre retrouve son panneau.
+    if (QWidget* old = contents_.value(centerTool_)) {
+        centerStack_->removeWidget(old);
+        dock(centerTool_)->setWidget(old, ads::CDockWidget::ForceNoScrollArea);
+        old->show(); // retiré de la pile centrale, il y était peut-être caché
+    }
+    centerTool_ = id;
+    QWidget* content = contents_.value(id);
+    dock(id)->takeWidget();
+    dock(id)->toggleView(false);
+    centerStack_->addWidget(content);
+    centerStack_->setCurrentWidget(content);
+    content->show();
+    center_->setWindowTitle(dock(id)->windowTitle());
 }
 
 void MainWindow::createActions()
@@ -629,9 +682,8 @@ void MainWindow::cycleDockFocus(int direction)
         return w && w->isVisible() && w->isEnabled() && (w->focusPolicy() & Qt::TabFocus);
     };
     for (const ToolInfo& info : tools::all()) {
-        auto* panel = dock(info.id);
-        if (!panel || !panel->isVisible()) continue;
-        QWidget* root = panel->widget();
+        QWidget* root = toolWidget(info.id); // dans son panneau ou au centre
+        if (!root || !root->isVisible()) continue;
         QWidget* target = root->focusWidget();
         if (!acceptsTab(target) || (target != root && !root->isAncestorOf(target))) {
             target = root;
@@ -641,7 +693,7 @@ void MainWindow::cycleDockFocus(int direction)
             } while (target != root);
         }
         if (!acceptsTab(target)) continue;
-        if (focus == panel || panel->isAncestorOf(focus)) current = targets.size();
+        if (focus == root || root->isAncestorOf(focus)) current = targets.size();
         targets << target;
     }
     if (targets.isEmpty()) return;
@@ -761,6 +813,7 @@ void MainWindow::loadLayoutProfile()
         QMessageBox::warning(this, tr("Disposition"), tr("La disposition est invalide ou incompatible avec cette version."));
         return;
     }
+    if (ads::CDockWidget* d = dock(centerTool_); d && !d->isClosed()) d->toggleView(false);
     pageStates_[page_] = state;
 }
 
@@ -846,7 +899,9 @@ void MainWindow::setPage(Page page)
     page_ = page;
     pageShown_ = true;
     if (pageButtons_ && pageButtons_->button(page)) pageButtons_->button(page)->setChecked(true);
+    placeCenter(page);
     if (pageStates_[page].isEmpty() || !dm_->restoreState(pageStates_[page], LayoutVersion)) applyDefaultLayout(page);
+    if (ads::CDockWidget* d = dock(centerTool_); d && !d->isClosed()) d->toggleView(false);
 }
 
 void MainWindow::applyDefaultLayout(Page page)
@@ -860,134 +915,135 @@ void MainWindow::applyDefaultLayout(Page page)
     auto tabs = [&](ads::CDockAreaWidget* area, std::initializer_list<const char*> ids) {
         for (const char* id : ids) dm_->addDockWidgetTabToArea(dock(id), area);
     };
+    auto add = [&](ads::DockWidgetArea where, const char* id, ads::CDockAreaWidget* beside = nullptr) {
+        return dm_->addDockWidget(where, dock(id), beside);
+    };
+    ads::CDockAreaWidget* center = center_->dockAreaWidget();
     QStringList visible;
     switch (page) {
     case PageDebug: {
-        // À gauche le CPU au-dessus de l'hexa ; à droite les registres au-dessus de la pile ;
+        // Au centre le CPU, l'hexa en dessous ; à droite les registres au-dessus de la pile ;
         // en bas à droite points d'arrêt, threads et journal.
-        ads::CDockAreaWidget* cpu = dm_->addDockWidget(ads::LeftDockWidgetArea, dock("cpu"));
-        ads::CDockAreaWidget* regs = dm_->addDockWidget(ads::RightDockWidgetArea, dock("registers"));
-        ads::CDockAreaWidget* stack = dm_->addDockWidget(ads::BottomDockWidgetArea, dock("stack"), regs);
+        ads::CDockAreaWidget* regs = add(ads::RightDockWidgetArea, "registers");
+        ads::CDockAreaWidget* stack = add(ads::BottomDockWidgetArea, "stack", regs);
         tabs(stack, {"callstack", "locals", "notes"});
-        ads::CDockAreaWidget* hex = dm_->addDockWidget(ads::BottomDockWidgetArea, dock("hex"), cpu);
-        ads::CDockAreaWidget* bps = dm_->addDockWidget(ads::RightDockWidgetArea, dock("breakpoints"), hex);
+        ads::CDockAreaWidget* hex = add(ads::BottomDockWidgetArea, "hex", center);
+        ads::CDockAreaWidget* bps = add(ads::RightDockWidgetArea, "breakpoints", hex);
         tabs(bps, {"threads", "log", "console", "assistant"});
         tabs(hex, {"memorymap", "modules", "patches"});
-        visible = {"cpu", "registers", "stack", "callstack", "locals", "hex", "breakpoints", "threads", "notes", "patches", "log", "console", "assistant"};
+        visible = {"registers", "stack", "callstack", "locals", "hex", "breakpoints", "threads", "notes", "patches", "log", "console", "assistant"};
         break;
     }
     case PageMemory: {
-        // À gauche la carte mémoire et les modules au-dessus du journal ; à droite l'hexa au-dessus du CPU.
-        ads::CDockAreaWidget* map = dm_->addDockWidget(ads::LeftDockWidgetArea, dock("memorymap"));
+        // À gauche la carte mémoire et les modules au-dessus du journal ; au centre l'hexa au-dessus du CPU.
+        ads::CDockAreaWidget* map = add(ads::LeftDockWidgetArea, "memorymap");
         tabs(map, {"modules"});
-        ads::CDockAreaWidget* hex = dm_->addDockWidget(ads::RightDockWidgetArea, dock("hex"));
-        dm_->addDockWidget(ads::BottomDockWidgetArea, dock("cpu"), hex);
-        ads::CDockAreaWidget* log = dm_->addDockWidget(ads::BottomDockWidgetArea, dock("log"), map);
+        add(ads::BottomDockWidgetArea, "cpu", center);
+        ads::CDockAreaWidget* log = add(ads::BottomDockWidgetArea, "log", map);
         tabs(log, {"console", "patches", "notes", "registers", "stack", "breakpoints", "threads"});
         tabs(map, {"inspector", "bookmarks", "templates", "hexsearch"});
-        visible = {"memorymap", "modules", "hex", "cpu", "log", "console", "patches", "notes", "inspector", "bookmarks", "templates", "hexsearch"};
+        visible = {"memorymap", "modules", "cpu", "log", "console", "patches", "notes", "inspector", "bookmarks", "templates", "hexsearch"};
         break;
     }
     case PageCheat: {
-        // En haut la recherche de valeurs ; en bas la table de triche ; à droite l'hexa au-dessus du CPU.
-        ads::CDockAreaWidget* scan = dm_->addDockWidget(ads::LeftDockWidgetArea, dock("scanner"));
-        ads::CDockAreaWidget* hex = dm_->addDockWidget(ads::RightDockWidgetArea, dock("hex"));
+        // Au centre la recherche de valeurs, la table de triche en dessous ; à droite l'hexa au-dessus du CPU.
+        ads::CDockAreaWidget* hex = add(ads::RightDockWidgetArea, "hex");
         tabs(hex, {"memorymap"});
-        ads::CDockAreaWidget* cpu = dm_->addDockWidget(ads::BottomDockWidgetArea, dock("cpu"), hex);
+        ads::CDockAreaWidget* cpu = add(ads::BottomDockWidgetArea, "cpu", hex);
         tabs(cpu, {"history", "speedhack", "log", "console"});
-        ads::CDockAreaWidget* table = dm_->addDockWidget(ads::BottomDockWidgetArea, dock("cheattable"), scan);
+        ads::CDockAreaWidget* table = add(ads::BottomDockWidgetArea, "cheattable", center);
         tabs(table, {"registers", "stack", "breakpoints", "threads", "modules"});
-        visible = {"scanner", "cheattable", "hex", "memorymap", "cpu", "history", "speedhack", "log", "console"};
+        visible = {"cheattable", "hex", "memorymap", "cpu", "history", "speedhack", "log", "console"};
         break;
     }
     case PageHex: {
-        // Éditeur hexa : fichiers (et mémoire) à gauche ; inspecteur, signets et informations à droite au-dessus des
-        // modèles ; en bas la recherche, la comparaison et le journal.
-        ads::CDockAreaWidget* files = dm_->addDockWidget(ads::LeftDockWidgetArea, dock("hexfiles"));
-        tabs(files, {"hex"});
-        ads::CDockAreaWidget* insp = dm_->addDockWidget(ads::RightDockWidgetArea, dock("inspector"));
+        // Éditeur hexa au centre ; inspecteur, signets et informations à droite au-dessus des modèles ;
+        // en bas la recherche, la comparaison, l'hexa de la mémoire et le journal.
+        ads::CDockAreaWidget* insp = add(ads::RightDockWidgetArea, "inspector");
         tabs(insp, {"bookmarks", "hexinfo"});
-        dm_->addDockWidget(ads::BottomDockWidgetArea, dock("templates"), insp);
-        ads::CDockAreaWidget* search = dm_->addDockWidget(ads::BottomDockWidgetArea, dock("hexsearch"), files);
-        tabs(search, {"hexcompare", "log", "console"});
-        visible = {"hexfiles", "hex", "inspector", "bookmarks", "hexinfo", "templates", "hexsearch", "hexcompare", "log", "console"};
+        add(ads::BottomDockWidgetArea, "templates", insp);
+        ads::CDockAreaWidget* search = add(ads::BottomDockWidgetArea, "hexsearch", center);
+        tabs(search, {"hexcompare", "hex", "log", "console"});
+        visible = {"hex", "inspector", "bookmarks", "hexinfo", "templates", "hexsearch", "hexcompare", "log", "console"};
         break;
     }
     case PageAnalysis: {
-        // À gauche les fonctions (et les chaînes) ; à droite le CPU, toute la largeur pour les commentaires,
-        // au-dessus des résultats, de l'hexa et du journal.
-        ads::CDockAreaWidget* fns = dm_->addDockWidget(ads::LeftDockWidgetArea, dock("functions"));
+        // À gauche les fonctions (et les chaînes) ; au centre le graphe au-dessus des résultats, de l'hexa et du
+        // journal ; à droite le CPU sur toute la hauteur.
+        ads::CDockAreaWidget* fns = add(ads::LeftDockWidgetArea, "functions");
         tabs(fns, {"strings"});
-        ads::CDockAreaWidget* cpu = dm_->addDockWidget(ads::RightDockWidgetArea, dock("cpu"), fns);
-        tabs(cpu, {"graph"});
-        ads::CDockAreaWidget* res = dm_->addDockWidget(ads::BottomDockWidgetArea, dock("results"), cpu);
+        add(ads::RightDockWidgetArea, "cpu");
+        ads::CDockAreaWidget* res = add(ads::BottomDockWidgetArea, "results", center);
         tabs(res, {"hex", "log", "console", "assistant", "notes"});
-        visible = {"functions", "strings", "cpu", "graph", "results", "hex", "log", "console", "assistant", "notes"};
+        visible = {"functions", "strings", "cpu", "results", "hex", "log", "console", "assistant", "notes"};
         break;
     }
     default: break;
     }
-    // Panneaux absents de cette page : ancrés (fermés) avec le CPU. Laissés hors de toute zone, ADS les
-    // mettrait dans une fenêtre flottante cachée, supprimée au prochain restoreState() avec les panneaux
-    // qu'elle contient : la fenêtre garderait des pointeurs vers des panneaux détruits.
-    if (ads::CDockAreaWidget* home = dock("cpu")->dockAreaWidget())
+    visible.removeAll(centerTool_);
+    // Panneaux absents de cette page : ancrés (fermés) avec le journal, présent sur toutes les pages. Laissés
+    // hors de toute zone, ADS les mettrait dans une fenêtre flottante cachée, supprimée au prochain
+    // restoreState() avec les panneaux qu'elle contient : la fenêtre garderait des pointeurs vers des panneaux détruits.
+    if (ads::CDockAreaWidget* home = dock("log")->dockAreaWidget())
         for (ads::CDockWidget* d : std::as_const(docks_))
             if (!d->dockAreaWidget() || !d->dockContainer() || d->dockContainer()->isFloating())
                 dm_->addDockWidgetTabToArea(d, home);
     // Visibilité explicite : un panneau fermé sur une autre page resterait fermé.
     for (auto it = docks_.cbegin(); it != docks_.cend(); ++it) it.value()->toggleView(visible.contains(it.key()));
-    dock("cpu")->setAsCurrentTab();
-    dock("hex")->setAsCurrentTab();
-    dock("memorymap")->setAsCurrentTab();
-    dock("breakpoints")->setAsCurrentTab();
-    dock("stack")->setAsCurrentTab();
-    if (page == PageMemory) dock("log")->setAsCurrentTab();
-    dock("cheattable")->setAsCurrentTab();
-    dock("functions")->setAsCurrentTab();
-    dock("results")->setAsCurrentTab();
-    if (page == PageAnalysis) dock("results")->setAsCurrentTab();
+    auto current = [&](const char* id) {
+        if (centerTool_ != QLatin1String(id)) dock(id)->setAsCurrentTab();
+    };
+    current("cpu");
+    current("hex");
+    current("memorymap");
+    current("breakpoints");
+    current("stack");
+    if (page == PageMemory) current("log");
+    current("cheattable");
+    current("functions");
+    current("results");
     if (page == PageHex) {
-        dock("hexfiles")->setAsCurrentTab();
-        dock("inspector")->setAsCurrentTab();
-        dock("hexsearch")->setAsCurrentTab();
+        current("inspector");
+        current("hexsearch");
     }
-    if (page == PageMemory) dock("memorymap")->setAsCurrentTab();
+    if (page == PageMemory) current("memorymap");
 
     // Proportions posées une fois la géométrie calculée ; les zones sont relues à ce moment.
     const int generation = ++layoutGeneration_;
     QTimer::singleShot(0, this, [this, page, generation] {
         if (generation != layoutGeneration_ || page != page_) return;
         const int w = dm_->width(), h = dm_->height();
+        ads::CDockAreaWidget* center = center_->dockAreaWidget();
         if (page == PageDebug) {
             const int right = std::max(380, int(w * 0.28));
-            setSplitSizes(dock("cpu")->dockAreaWidget(), Qt::Horizontal, {w - right, right});
-            setSplitSizes(dock("cpu")->dockAreaWidget(), Qt::Vertical, {int(h * 0.64), h - int(h * 0.64)});
+            setSplitSizes(center, Qt::Horizontal, {w - right, right});
+            setSplitSizes(center, Qt::Vertical, {int(h * 0.64), h - int(h * 0.64)});
             setSplitSizes(dock("registers")->dockAreaWidget(), Qt::Vertical, {int(h * 0.5), h - int(h * 0.5)});
             setSplitSizes(dock("hex")->dockAreaWidget(), Qt::Horizontal, {int((w - right) * 0.5), (w - right) - int((w - right) * 0.5)});
         } else if (page == PageMemory) {
             const int left = std::max(420, int(w * 0.36));
             setSplitSizes(dock("memorymap")->dockAreaWidget(), Qt::Horizontal, {left, w - left});
             setSplitSizes(dock("memorymap")->dockAreaWidget(), Qt::Vertical, {int(h * 0.7), h - int(h * 0.7)});
-            setSplitSizes(dock("hex")->dockAreaWidget(), Qt::Vertical, {int(h * 0.6), h - int(h * 0.6)});
+            setSplitSizes(center, Qt::Vertical, {int(h * 0.6), h - int(h * 0.6)});
         } else if (page == PageAnalysis) {
-            const int left = std::max(380, int(w * 0.27));
-            setSplitSizes(dock("functions")->dockAreaWidget(), Qt::Horizontal, {left, w - left});
-            setSplitSizes(dock("cpu")->dockAreaWidget(), Qt::Vertical, {int(h * 0.62), h - int(h * 0.62)});
+            const int left = std::max(320, int(w * 0.22)), right = std::max(420, int(w * 0.3));
+            setSplitSizes(center, Qt::Horizontal, {left, std::max(320, w - left - right), right});
+            setSplitSizes(center, Qt::Vertical, {int(h * 0.66), h - int(h * 0.66)});
         } else if (page == PageHex) {
             // L'éditeur est l'outil principal de cette page : les panneaux
             // auxiliaires restent accessibles, mais ne doivent pas lui voler
             // la moitié de la surface utile.
             const int right = std::max(320, int(w * 0.22));
-            setSplitSizes(dock("hexfiles")->dockAreaWidget(), Qt::Horizontal, {w - right, right});
+            setSplitSizes(center, Qt::Horizontal, {w - right, right});
             // La recherche (champ, remplacement, options, boutons) et ses résultats ont besoin d'environ
             // 260 px : en dessous, les champs sont écrasés et une saisie au clavier part dans l'éditeur.
             const int bottom = std::min(h / 2, std::max(260, int(h * 0.3)));
-            setSplitSizes(dock("hexfiles")->dockAreaWidget(), Qt::Vertical, {h - bottom, bottom});
+            setSplitSizes(center, Qt::Vertical, {h - bottom, bottom});
             setSplitSizes(dock("inspector")->dockAreaWidget(), Qt::Vertical, {int(h * 0.45), h - int(h * 0.45)});
         } else if (page == PageCheat) {
             const int left = std::max(700, int(w * 0.58));
-            setSplitSizes(dock("scanner")->dockAreaWidget(), Qt::Horizontal, {left, w - left});
-            setSplitSizes(dock("scanner")->dockAreaWidget(), Qt::Vertical, {int(h * 0.55), h - int(h * 0.55)});
+            setSplitSizes(center, Qt::Horizontal, {left, w - left});
+            setSplitSizes(center, Qt::Vertical, {int(h * 0.55), h - int(h * 0.55)});
             setSplitSizes(dock("hex")->dockAreaWidget(), Qt::Vertical, {int(h * 0.5), h - int(h * 0.5)});
         }
     });
@@ -1014,11 +1070,13 @@ void MainWindow::showDock(const QString& id)
                                            {"results", PageAnalysis}, {"graph", PageAnalysis}, {"hexfiles", PageHex},
                                            {"inspector", PageHex},  {"templates", PageHex},   {"bookmarks", PageHex},
                                            {"hexsearch", PageHex},  {"hexinfo", PageHex},     {"hexcompare", PageHex}};
+    if (id == centerTool_) return; // déjà au centre
     if (d->isClosed())
         if (auto it = home.find(id); it != home.end() && *it != page_) {
             setPage(*it);
             d = dock(id);
         }
+    if (id == centerTool_) return;
     if (d->isClosed()) d->toggleView(true);
     d->setAsCurrentTab();
     d->raise();

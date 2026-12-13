@@ -12,6 +12,7 @@
 #include "theme.h"
 #include "workspace.h"
 
+#include <DockManager.h>
 #include <DockWidget.h>
 
 #include <QAccessible>
@@ -44,6 +45,7 @@
 #include <QLocalSocket>
 #include <QPushButton>
 #include <QTemporaryDir>
+#include <QEventLoop>
 #include <QTimer>
 #include <QSettings>
 #include <functional>
@@ -369,7 +371,7 @@ static bool testOfflineElf(MainWindow& window, const QString& path, const QStrin
     auto* ws = window.findChild<Workspace*>();
     if (!ws || ws->isOpen() || path.isEmpty()) return false;
     window.openHexFile(path, true);
-    auto* panel = window.findChild<ads::CDockWidget*>("hexfiles");
+    QWidget* panel = window.toolWidget("hexfiles"); // au centre de la page Hexa
     auto* toggle = panel ? panel->findChild<QPushButton*>("openElfExplorer") : nullptr;
     if (!toggle || !toggle->isChecked()) return false;
     auto* filter = panel->findChild<QLineEdit*>("elfFunctionFilter");
@@ -584,9 +586,52 @@ static bool testAppearance(MainWindow& window)
     return true;
 }
 
+// Outil principal au centre de chaque page (comme l'échiquier d'Hydra64) : visible dans la zone centrale,
+// son panneau fermé ; il retrouve son panneau sur les autres pages.
+static bool testCenterTools(MainWindow& window)
+{
+    // Un panneau qui n'est pas l'onglet courant de sa zone est retiré de l'arbre des widgets par ADS :
+    // il se cherche dans le gestionnaire.
+    auto* manager = window.findChild<ads::CDockManager*>();
+    auto* center = manager ? manager->findDockWidget("center") : nullptr;
+    auto* pages = window.findChild<QWidget*>("PageBar");
+    auto* button = pages ? pages->findChild<QToolButton*>() : nullptr;
+    auto* group = button ? button->group() : nullptr;
+    if (!center || !group) return false;
+    for (int round = 0; round < 2; ++round) // second tour : dispositions enregistrées, restaurées
+        for (int p = 0; p < MainWindow::PageCount; ++p) {
+            group->button(p)->click();
+            QApplication::processEvents();
+            const QString id = MainWindow::centerTool(MainWindow::Page(p));
+            QWidget* content = window.toolWidget(id);
+            auto* panel = manager->findDockWidget(id);
+            if (const QByteArray dir = qgetenv("DOLLYDBG_GRAB"); !dir.isEmpty() && round == 1) {
+                QEventLoop wait; // proportions posées après la disposition
+                QTimer::singleShot(50, &wait, &QEventLoop::quit);
+                wait.exec();
+                window.grab().save(QString::fromLocal8Bit(dir) + QStringLiteral("/page%1.png").arg(p));
+            }
+            if (!content || !panel || !center->isAncestorOf(content) || !content->isVisible() || !panel->isClosed()) {
+                qCritical("Page %d: %s is not in the centre", p, qPrintable(id));
+                return false;
+            }
+        }
+    // Page Analyse : le CPU est un panneau ouvert à côté du graphe.
+    group->button(MainWindow::PageAnalysis)->click();
+    QApplication::processEvents();
+    auto* cpu = manager->findDockWidget("cpu");
+    if (!cpu || cpu->isClosed() || !cpu->isAncestorOf(window.toolWidget("cpu")) || !window.toolWidget("cpu")->isVisible()) {
+        qCritical("CPU panel missing on the Analysis page");
+        return false;
+    }
+    group->button(MainWindow::PageDebug)->click();
+    QApplication::processEvents();
+    return true;
+}
+
 static bool testKeyboardAccess(MainWindow& window)
 {
-    auto* cpuPanel = window.findChild<ads::CDockWidget*>("cpu");
+    QWidget* cpuPanel = window.toolWidget("cpu"); // au centre de la page Débogage
     auto cycle = [](bool reverse) {
         const auto modifiers = reverse ? Qt::ControlModifier | Qt::ShiftModifier : Qt::ControlModifier;
         QWidget* focus = QApplication::focusWidget();
@@ -597,7 +642,7 @@ static bool testKeyboardAccess(MainWindow& window)
         QApplication::sendEvent(focus, &release);
         QApplication::processEvents();
     };
-    auto* cpu = cpuPanel ? cpuPanel->widget()->findChild<DisasmView*>() : nullptr;
+    auto* cpu = cpuPanel ? cpuPanel->findChild<DisasmView*>() : nullptr;
     if (!cpu || !cpu->isVisible()) {
         qCritical("CPU view missing or hidden");
         return false;
@@ -1829,7 +1874,7 @@ int runUiAppearanceTest(QApplication& app, const QString& elfPath)
     window.show();
     QTimer::singleShot(0, &window, [&] {
         const bool ok = elfPath.isEmpty()
-            ? testAppearance(window) && testKeyboardAccess(window) &&
+            ? testAppearance(window) && testCenterTools(window) && testKeyboardAccess(window) &&
               testOfflineElf(window, qEnvironmentVariable("TESTGAME"), "takeDamage(Player*, int)") &&
               testTraceDialog() && testHexCompare(window) && testAssistantOpenAi(window) && testAssistantPanel(window) && testAssistantLoop(window) && testAssistantMarkdown() && testDialogNames(window)
             : testOfflineElf(window, elfPath, qEnvironmentVariable("DOLLYDBG_TEST_ELF_FUNCTION"));
