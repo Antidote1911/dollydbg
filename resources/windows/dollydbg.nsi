@@ -102,7 +102,12 @@ Section "DollyDbg"
   !insertmacro RemoveInstalledFiles
 
   SetOutPath "$INSTDIR"
-  File /r "${SRCDIR}/*.*"
+  ; makensis de Windows veut « \ » après un chemin Windows, celui de Linux « / ».
+  !ifdef NSIS_WIN32_MAKENSIS
+    File /r "${SRCDIR}\*.*"
+  !else
+    File /r "${SRCDIR}/*.*"
+  !endif
   WriteUninstaller "$INSTDIR\uninstall.exe"
   CreateShortcut "$SMPROGRAMS\${APP}.lnk" "$INSTDIR\${EXE}"
 
