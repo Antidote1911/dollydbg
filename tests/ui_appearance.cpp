@@ -1577,11 +1577,8 @@ static bool testPatchList(Workspace& ws, uint64_t address)
 {
     std::unique_ptr<QWidget> tool(createPatchesTool(ws));
     auto* t = tool->findChild<QTableWidget*>();
-    QPushButton* forget = nullptr;
-    for (auto* b : tool->findChildren<QPushButton*>())
-        if (b->text() == QObject::tr("Oublier")) forget = b;
     const auto ins = cm::disassembleOne(ws.process(), address);
-    if (!t || !forget || !ins) return false;
+    if (!t || !ins) return false;
     const std::vector<uint8_t> original = ins->bytes, nops(original.size(), 0x90);
     const auto savedBefore = ws.savedPatches().size();
     QString error;
@@ -1593,7 +1590,7 @@ static bool testPatchList(Workspace& ws, uint64_t address)
     };
     auto row = [&]() -> QTableWidgetItem* {
         for (int r = 0; r < t->rowCount(); ++r)
-            if (t->item(r, 0)->data(Qt::UserRole).toULongLong() == address) return t->item(r, 0);
+            if (t->item(r, 1)->data(Qt::UserRole).toULongLong() == address) return t->item(r, 1);
         return nullptr;
     };
     auto settle = [] {
@@ -1685,8 +1682,8 @@ static bool testPatchList(Workspace& ws, uint64_t address)
         qCritical("Checking a patch already in memory failed");
         return false;
     }
-    t->setCurrentItem(it);
-    forget->click();
+    // Corbeille de la ligne (colonne 0) : oublie le patch.
+    emit t->cellClicked(it->row(), 0);
     settle();
     if (row() || ws.patches()->count(address) || bytes() != original || ws.savedPatches().size() != savedBefore) {
         qCritical("Forgotten patch: still listed or not restored");
