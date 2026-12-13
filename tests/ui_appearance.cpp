@@ -1636,8 +1636,23 @@ static bool testPatchList(Workspace& ws, uint64_t address)
         return false;
     }
     const int bp = ws.debugger()->addBreakpoint(address, cm::WatchKind::Execute, 1, false, nullptr);
-    if (!bp || !ws.exportBreakpoints(dir.filePath("b.json"), &error2)) return false;
+    if (!bp || !ws.exportBreakpoints(dir.filePath("b.json"), &error2) || !ws.exportBreakpoints(dir.filePath("b.csv"), &error2)) return false;
     ws.debugger()->removeBreakpoint(bp);
+    // Import : JSON puis CSV (le point d'arrêt est reposé) ; un patch déjà appliqué n'est pas ajouté deux fois.
+    for (const char* name : {"b.json", "b.csv"}) {
+        const int n = ws.importBreakpoints(dir.filePath(name), &error2);
+        const int got = ws.debugger()->breakpointAt(address);
+        if (n != 1 || !got) {
+            qCritical("Breakpoint import failed (%s): %d %s", name, n, qPrintable(error2));
+            return false;
+        }
+        ws.debugger()->removeBreakpoint(got);
+    }
+    if (ws.importPatches(dir.filePath("p.json"), &error2) != 0 || ws.importPatches(dir.filePath("p.csv"), &error2) != 0 ||
+        ws.importBreakpoints(dir.filePath("p.json"), &error2) != -1) {
+        qCritical("Import: duplicate patch added or wrong file accepted");
+        return false;
+    }
     QFile bjson(dir.filePath("b.json"));
     if (!bjson.open(QIODevice::ReadOnly)) return false;
     const auto bps = QJsonDocument::fromJson(bjson.readAll()).object()["breakpoints"].toArray();

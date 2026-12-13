@@ -80,6 +80,7 @@ signals:
     void showHex(uint64_t address);
     void changed();
     void exportRequested();
+    void importRequested();
 
 private:
     cm::Process& proc_;

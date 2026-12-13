@@ -113,6 +113,11 @@ public:
     // fichier se termine par .csv. Faux (et 'error') si l'écriture échoue.
     bool exportPatches(const QString& path, QString* error) const;
     bool exportBreakpoints(const QString& path, QString* error);
+    // Import d'un tel fichier (JSON ou CSV) : les patchs s'ajoutent désactivés (ou appliqués si leurs octets sont
+    // déjà en mémoire), les points d'arrêt sont posés (ou à l'attachement du débogueur). Les doublons sont ignorés.
+    // Renvoie le nombre d'entrées ajoutées, -1 (et 'error') si le fichier est illisible.
+    int importPatches(const QString& path, QString* error);
+    int importBreakpoints(const QString& path, QString* error);
     // Remet le code d'origine de la zone modifiée qui contient 'address'. keep : le patch reste dans la liste,
     // désactivé (enregistré, réactivable), au lieu d'être oublié.
     bool restorePatch(uint64_t address, QString* error, bool keep = true);

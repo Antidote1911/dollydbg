@@ -332,11 +332,15 @@ BreakpointsPanel::BreakpointsPanel(Process& proc, QWidget* parent) : QWidget(par
     auto* exportList = new QPushButton(tr("Exporter…"));
     exportList->setToolTip(tr("Enregistre la liste des points d'arrêt en JSON ou en CSV."));
     connect(exportList, &QPushButton::clicked, this, &BreakpointsPanel::exportRequested);
+    auto* importList = new QPushButton(tr("Importer…"));
+    importList->setToolTip(tr("Ajoute les points d'arrêt d'un fichier exporté (JSON ou CSV)."));
+    connect(importList, &QPushButton::clicked, this, &BreakpointsPanel::importRequested);
     buttons->addWidget(cond);
     buttons->addWidget(regs);
     buttons->addWidget(journal);
     buttons->addWidget(del);
     buttons->addStretch();
+    buttons->addWidget(importList);
     buttons->addWidget(exportList);
     buttons->addWidget(all);
     lay->addLayout(buttons);

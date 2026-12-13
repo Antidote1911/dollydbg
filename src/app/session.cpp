@@ -16,6 +16,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QJsonParseError>
 #include <QSaveFile>
 #include <QSet>
 #include <QSignalBlocker>
@@ -241,6 +242,163 @@ bool Workspace::exportBreakpoints(const QString& path, QString* error)
     }
     const QJsonObject root{{"format", "dollydbg-breakpoints"}, {"program", QString::fromStdString(proc_->name())}, {"breakpoints", list}};
     return writeExport(path, root, rows, error);
+}
+
+namespace {
+// Champs CSV d'une ligne de texte (guillemets doublés, virgules et retours à la ligne entre guillemets).
+QList<QStringList> parseCsv(const QString& text)
+{
+    QList<QStringList> rows;
+    QStringList row;
+    QString field;
+    bool quoted = false, any = false;
+    for (qsizetype i = 0; i < text.size(); ++i) {
+        const QChar c = text[i];
+        if (quoted) {
+            if (c == QLatin1Char('"') && i + 1 < text.size() && text[i + 1] == QLatin1Char('"')) field += c, ++i;
+            else if (c == QLatin1Char('"')) quoted = false;
+            else field += c;
+        } else if (c == QLatin1Char('"')) quoted = any = true;
+        else if (c == QLatin1Char(',')) row << field, field.clear(), any = true;
+        else if (c == QLatin1Char('\n')) {
+            if (any || !field.isEmpty()) rows << (row << field);
+            row.clear(), field.clear(), any = false;
+        } else if (c != QLatin1Char('\r')) field += c, any = true;
+    }
+    if (any || !field.isEmpty()) rows << (row << field);
+    return rows;
+}
+
+// Entrées d'un fichier exporté : JSON (objet 'format' / liste 'key') ou CSV (première ligne : noms des colonnes).
+std::optional<QList<QJsonObject>> readExport(const QString& path, const QString& format, const QString& key, QString* error)
+{
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) {
+        if (error) *error = f.errorString();
+        return std::nullopt;
+    }
+    const QByteArray data = f.readAll();
+    QList<QJsonObject> entries;
+    if (path.endsWith(QLatin1String(".csv"), Qt::CaseInsensitive)) {
+        const QList<QStringList> rows = parseCsv(QString::fromUtf8(data));
+        if (rows.isEmpty() || !rows.first().contains(QLatin1String("address"))) {
+            if (error) *error = QCoreApplication::translate("Workspace", "Fichier CSV sans colonne « address ».");
+            return std::nullopt;
+        }
+        for (qsizetype r = 1; r < rows.size(); ++r) {
+            QJsonObject o;
+            for (qsizetype c = 0; c < rows.first().size() && c < rows[r].size(); ++c) o[rows.first()[c]] = rows[r][c];
+            entries << o;
+        }
+        return entries;
+    }
+    QJsonParseError parse;
+    const QJsonObject root = QJsonDocument::fromJson(data, &parse).object();
+    if (parse.error != QJsonParseError::NoError || root.value("format").toString() != format) {
+        if (error) *error = QCoreApplication::translate("Workspace", "Ce fichier n'est pas un export de DollyDbg (%1).").arg(format);
+        return std::nullopt;
+    }
+    for (const QJsonValue& v : root.value(key).toArray()) entries << v.toObject();
+    return entries;
+}
+
+// Oui/non du CSV (« yes », « no ») ou booléen du JSON.
+bool flag(const QJsonValue& v, bool fallback)
+{
+    if (v.isBool()) return v.toBool();
+    const QString s = v.toString().trimmed().toLower();
+    if (s == QLatin1String("yes") || s == QLatin1String("true") || s == QLatin1String("1")) return true;
+    if (s == QLatin1String("no") || s == QLatin1String("false") || s == QLatin1String("0")) return false;
+    return fallback;
+}
+
+// Nom ("write", "break"…) ou numéro ; -1 si inconnu.
+int enumValue(const QJsonValue& v, std::initializer_list<const char*> names, int fallback)
+{
+    if (v.isDouble()) return v.toInt();
+    const QString s = v.toString().trimmed().toLower();
+    if (s.isEmpty()) return fallback;
+    int i = 0;
+    for (const char* n : names) {
+        if (s == QLatin1String(n)) return i;
+        ++i;
+    }
+    bool ok = false;
+    const int n = s.toInt(&ok);
+    return ok && n >= 0 && n < static_cast<int>(names.size()) ? n : -1;
+}
+
+// Adresse d'une entrée : l'expression "module"+décalage, sinon l'adresse absolue.
+QString entryAddress(const QJsonObject& o)
+{
+    const QString expr = o.value("address").toString().trimmed();
+    if (!expr.isEmpty()) return expr;
+    QString abs = o.value("absolute").toString().trimmed();
+    if (abs.startsWith(QLatin1String("0x"), Qt::CaseInsensitive)) abs = abs.mid(2);
+    return abs.toUpper();
+}
+} // namespace
+
+int Workspace::importPatches(const QString& path, QString* error)
+{
+    if (!proc_->isOpen()) {
+        if (error) *error = tr("Ouvrez d'abord un processus.");
+        return -1;
+    }
+    const auto entries = readExport(path, QStringLiteral("dollydbg-patches"), QStringLiteral("patches"), error);
+    if (!entries) return -1;
+    int added = 0;
+    for (const QJsonObject& o : *entries) {
+        SavedPatch p{entryAddress(o), fromHex(o.value("original").toString()), fromHex(o.value("patched").toString())};
+        if (p.address.isEmpty() || p.original.isEmpty() || p.original.size() != p.patched.size() || p.original == p.patched) continue;
+        if (std::any_of(savedPatches_.cbegin(), savedPatches_.cend(), [&](const SavedPatch& s) { return s.address == p.address; })) continue;
+        const auto a = resolve(p.address);
+        if (a && overlapsCodePatch(patches_, *a, static_cast<size_t>(p.original.size()))) continue; // déjà appliqué
+        savedPatches_ << p;
+        ++added;
+    }
+    if (added) {
+        adoptPresentPatches();
+        emit patchesChanged();
+    }
+    return added;
+}
+
+int Workspace::importBreakpoints(const QString& path, QString* error)
+{
+    if (!proc_->isOpen()) {
+        if (error) *error = tr("Ouvrez d'abord un processus.");
+        return -1;
+    }
+    const auto entries = readExport(path, QStringLiteral("dollydbg-breakpoints"), QStringLiteral("breakpoints"), error);
+    if (!entries) return -1;
+    snapshotBreakpoints();
+    int added = 0;
+    for (const QJsonObject& o : *entries) {
+        SavedBreakpoint b;
+        b.address = entryAddress(o);
+        b.kind = enumValue(o.value("kind"), {"write", "access", "execute"}, static_cast<int>(WatchKind::Execute));
+        b.action = enumValue(o.value("action"), {"break", "log", "registers"}, 0);
+        if (b.address.isEmpty() || b.kind < 0 || b.action < 0) continue;
+        b.length = std::max(1, o.value("length").isDouble() ? o.value("length").toInt() : o.value("length").toString().toInt());
+        b.hardware = flag(o.value("hardware"), false);
+        b.enabled = flag(o.value("enabled"), true);
+        b.condition = o.value("condition").toString();
+        b.assignments = o.value("assignments").toString();
+        b.logMessage = o.contains("log") ? o.value("log").toString() : o.value("logMessage").toString();
+        if (std::any_of(breakpoints_.cbegin(), breakpoints_.cend(),
+                        [&](const SavedBreakpoint& s) { return s.address == b.address && s.kind == b.kind; }))
+            continue;
+        pendingBreakpoints_ << b;
+        breakpoints_ << b;
+        ++added;
+    }
+    if (added) {
+        restoreBreakpoints(); // posés tout de suite si le débogueur est attaché, sinon à l'attachement
+        snapshotBreakpoints();
+        emit breakpointsChanged();
+    }
+    return added;
 }
 
 void Workspace::forgetSavedPatch(int index)

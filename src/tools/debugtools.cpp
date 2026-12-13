@@ -77,6 +77,23 @@ QString exportPath(QWidget* parent, const QString& title, const QString& baseNam
     return path;
 }
 
+// Fichier à importer (export JSON ou CSV de DollyDbg), dans le dossier des exports.
+QString importPath(QWidget* parent, const QString& title)
+{
+    const QString path = QFileDialog::getOpenFileName(parent, title, QSettings().value("export/lastDir").toString(),
+                                                      QObject::tr("Export DollyDbg (*.json *.csv);;JSON (*.json);;CSV (*.csv)"));
+    if (!path.isEmpty()) QSettings().setValue("export/lastDir", QFileInfo(path).absolutePath());
+    return path;
+}
+
+// Résultat d'un import : erreur, ou nombre d'entrées ajoutées au journal.
+void reportImport(Workspace& ws, QWidget* parent, const QString& title, int added, const QString& error, const QString& done)
+{
+    if (added < 0) QMessageBox::warning(parent, title, error);
+    else if (added == 0) QMessageBox::information(parent, title, QObject::tr("Rien à importer : entrées déjà présentes ou invalides."));
+    else ws.log(done);
+}
+
 QString exportBaseName(Workspace& ws, const QString& what)
 {
     const QString program = QFileInfo(QString::fromStdString(ws.process().name())).completeBaseName();
@@ -157,6 +174,16 @@ QWidget* createBreakpointsTool(Workspace& ws)
         const QString path = exportPath(p, QObject::tr("Exporter les points d'arrêt"), exportBaseName(ws, QStringLiteral("breakpoints")));
         QString err;
         if (!path.isEmpty() && !ws.exportBreakpoints(path, &err)) QMessageBox::warning(p, QObject::tr("Exporter les points d'arrêt"), err);
+    });
+    QObject::connect(p, &BreakpointsPanel::importRequested, p, [p, &ws] {
+        const QString title = QObject::tr("Importer des points d'arrêt");
+        const QString path = importPath(p, title);
+        if (path.isEmpty()) return;
+        QString err;
+        const int n = ws.importBreakpoints(path, &err);
+        reportImport(ws, p, title, n, err,
+                     ws.attached() ? QObject::tr("%n point(s) d'arrêt importé(s).", nullptr, n)
+                                   : QObject::tr("%n point(s) d'arrêt importé(s) : posés à l'attachement du débogueur.", nullptr, n));
     });
     QObject::connect(&ws, &Workspace::breakpointsChanged, p, &BreakpointsPanel::refresh);
     QObject::connect(&ws, &Workspace::debugEvent, p, &BreakpointsPanel::refresh);
@@ -400,8 +427,11 @@ QWidget* createPatchesTool(Workspace& ws)
                                       "loader (lance le programme et le patche en mémoire)."));
     auto* exportList = new QPushButton(QObject::tr("Exporter…"));
     exportList->setToolTip(QObject::tr("Enregistre la liste des patchs (appliqués et désactivés) en JSON ou en CSV."));
+    auto* importList = new QPushButton(QObject::tr("Importer…"));
+    importList->setToolTip(QObject::tr("Ajoute les patchs d'un fichier exporté (JSON ou CSV), désactivés : cochez-les pour les appliquer."));
     for (auto* b : {applyAll, forget}) bar->addWidget(b);
     bar->addStretch();
+    bar->addWidget(importList);
     bar->addWidget(exportList);
     bar->addWidget(exportBtn);
     auto* t = makeTable({QObject::tr("Adresse"), QObject::tr("État"), QObject::tr("Origine"), QObject::tr("Modifié")});
@@ -464,8 +494,9 @@ QWidget* createPatchesTool(Workspace& ws)
         if (row < 0 || !t->item(row, 0)) return {0, -1};
         return {t->item(row, 0)->data(Qt::UserRole).toULongLong(), t->item(row, 0)->data(Qt::UserRole + 1).toInt()};
     };
-    auto update = [t, forget, applyAll, exportBtn, exportList, &ws] {
+    auto update = [t, forget, applyAll, exportBtn, exportList, importList, &ws] {
         exportBtn->setEnabled(!ws.patches()->empty() || !ws.savedPatches().isEmpty());
+        importList->setEnabled(ws.isOpen());
         exportList->setEnabled(exportBtn->isEnabled());
         forget->setEnabled(t->currentRow() >= 0);
         applyAll->setEnabled(!ws.savedPatches().isEmpty() && ws.isOpen());
@@ -516,6 +547,14 @@ QWidget* createPatchesTool(Workspace& ws)
         const QString path = exportPath(w, QObject::tr("Exporter les patchs"), exportBaseName(ws, QStringLiteral("patches")));
         QString err;
         if (!path.isEmpty() && !ws.exportPatches(path, &err)) QMessageBox::warning(w, QObject::tr("Exporter les patchs"), err);
+    });
+    QObject::connect(importList, &QPushButton::clicked, w, [w, &ws] {
+        const QString title = QObject::tr("Importer des patchs");
+        const QString path = importPath(w, title);
+        if (path.isEmpty()) return;
+        QString err;
+        const int n = ws.importPatches(path, &err);
+        reportImport(ws, w, title, n, err, QObject::tr("%n patch(s) importé(s).", nullptr, n));
     });
     refresh();
     return w;
