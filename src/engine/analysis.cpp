@@ -893,6 +893,9 @@ std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* 
             n += c;
         }
         // Longueur passée au code (Rust) si elle est cohérente ; sinon chaîne C terminée par un zéro.
+        // Un très petit nombre n'est pas une longueur si une chaîne C entière commence là : __printf_chk(2, "…").
+        uint8_t previous = 1;
+        if (h.length < 4 && n >= 4 && n < got && buf[n] == 0 && proc.readExact(h.address - 1, &previous, 1) && previous == 0) h.length = 0;
         size_t len = 0, stored = 0;
         if (h.length && h.length <= n) len = stored = h.length;
         else if (n >= 4 && n < got && buf[n] == 0) len = n, stored = n + 1;

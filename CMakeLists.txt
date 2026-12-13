@@ -246,6 +246,10 @@ endif()
 # ---------------------------------------------------------------- jeu d'exemple et tests
 if(DOLLYDBG_BUILD_TESTS)
     add_executable(testgame examples/testgame.cpp)
+    # Comme les paquets Ubuntu : printf devient __printf_chk(2, …), que l'analyse des chaînes doit reconnaître.
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang)$")
+        target_compile_options(testgame PRIVATE $<$<CONFIG:Release>:-U_FORTIFY_SOURCE> $<$<CONFIG:Release>:-D_FORTIFY_SOURCE=2>)
+    endif()
     if(NOT MSVC)
         target_compile_options(testgame PRIVATE -g) # lignes DWARF pour les tests
     endif()
