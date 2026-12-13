@@ -144,6 +144,7 @@ qt_add_executable(dollydbg WIN32
     src/tools/consoletool.cpp src/tools/consoletool.h
     src/app/luaengine.cpp src/app/luaengine.h
     src/app/assistant.cpp src/app/assistant.h
+    src/app/packer.cpp src/app/packer.h
     src/app/corereport.cpp src/app/corereport.h
     src/app/ghidrajob.cpp src/app/ghidrajob.h
     src/app/mazeroute.cpp src/app/mazeroute.h
@@ -385,6 +386,12 @@ if(DOLLYDBG_BUILD_TESTS)
                 COMMAND ${UPX_EXECUTABLE} -q -o ${TESTGAME_UPX} $<TARGET_FILE:testgame>
                 DEPENDS testgame VERBATIM)
             add_custom_target(testgame_upx ALL DEPENDS ${TESTGAME_UPX})
+        endif()
+        if(TESTGAME_UPX AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            add_test(NAME assistant_packed
+                     COMMAND ${CMAKE_COMMAND} -E env QT_QPA_PLATFORM=offscreen TARGET=${TESTGAME_UPX} EXPECT=TestGame
+                             $<TARGET_FILE:dollydbg> --headless --no-plugins --script ${CMAKE_SOURCE_DIR}/tests/assistant/packed_tools.lua)
+            set_tests_properties(assistant_packed PROPERTIES TIMEOUT 30)
         endif()
         add_test(NAME engine COMMAND core_test $<TARGET_FILE:testgame> $<TARGET_FILE:stealthprobe> $<TARGET_FILE:timeprobe> ${TESTGAME_UPX})
         set_tests_properties(engine PROPERTIES TIMEOUT 90)

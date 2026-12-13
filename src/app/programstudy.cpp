@@ -1,4 +1,5 @@
 #include "programstudy.h"
+#include "packer.h"
 #include "workspace.h"
 
 #include <QDateTime>
@@ -50,6 +51,9 @@ QString ProgramStudy::prepare(Workspace& ws, const QJsonObject& args)
     if (GhidraJob::executable().isEmpty()) return "error: local Ghidra unavailable";
     const auto module = ws.process().mainModule();
     if (!module) return "error: no main module available for analysis";
+    if (module->path.empty())
+        return "error: the program was unpacked in memory and its image has no file for Ghidra; use list_functions, "
+               "list_strings, find_verdict and disassemble, which read the unpacked image";
     const QFileInfo target(QString::fromStdString(module->path));
     path = target.canonicalFilePath();
     if (path.isEmpty() || !target.isFile() || !target.isReadable()) return "error: main module file unavailable";
@@ -111,6 +115,8 @@ QString ProgramStudy::answer(bool reused) const
     }
     out.insert("indexed_count", rows.size());
     out.insert("binary", origin);
+    if (const QString packer = detectPacker(path); !packer.isEmpty())
+        out.insert("packer", packer + ": the file is compressed, so these functions are only the unpacking stub, not the real program");
     out.insert("cache_hit", reused);
     return QString::fromUtf8(QJsonDocument(out).toJson(QJsonDocument::Compact));
 }

@@ -53,15 +53,22 @@ flags[c12_signature]="-O2 -g -fPIE -pie"
 expected_tool[c12_signature]=ghidra_signature
 expect[c12_signature]="weightedscore;score;batch;samplecount;divisor"
 
+# Compressé par UPX, interrogé au point d'entrée : l'assistant doit d'abord le laisser se décompresser.
+mode[c13_packed]=entry;       question[c13_packed]="Quelles largeurs d’image ce programme accepte-t-il ?"
+flags[c13_packed]="-s -g0 -O1"
+expect[c13_packed]="4096|0x1000;48|0x30;multiple|divisible|modulo|reste"
+
 challenges=("$@")
 if [ ${#challenges[@]} -eq 0 ]; then
     challenges=(c1_null c2_divzero c3_overflow c4_hang c5_overflow_int c6_deadlock c7_useafterfree c8_stripped c9_heap c10_threads)
+    if command -v upx >/dev/null; then challenges+=(c13_packed); fi
     if command -v analyzeHeadless >/dev/null || [[ -x ${GHIDRA_INSTALL_DIR:-/opt/ghidra}/support/analyzeHeadless ]]; then challenges+=(c12_signature); fi
     if command -v llvm-symbolizer >/dev/null; then challenges+=(c11_inline); fi
 fi
 total=0; passed=0
 for c in "${challenges[@]}"; do
     c++ -O0 -g -fstack-protector-strong -pthread ${flags[$c]:-} -o "$out/$c" "$here/$c.cpp" || exit 1
+    if [[ $c == c13_packed ]]; then upx -q "$out/$c" >/dev/null || exit 1; fi
     prompt=${question[$c]}
     if [[ ${check_fault[$c]:-0} == 1 ]]; then
         prompt+=" Donne l’adresse mémoire accédée sur une ligne « Adresse fautive : 0x… »."
