@@ -20,6 +20,7 @@
 #include "pluginloader.h"
 #include "theme.h"
 #include "toolregistry.h"
+#include "updater.h"
 #include "workspace.h"
 #include "hexeditor.h"
 #include "hextools.h"
@@ -40,6 +41,7 @@
 #include <QDialogButtonBox>
 #include <QKeyEvent>
 #include <QDesktopServices>
+#include <QDateTime>
 #include <QDir>
 #include <QFileDialog>
 #include <QFormLayout>
@@ -604,6 +606,22 @@ void MainWindow::createActions()
     auto* help = menuBar()->addMenu(tr("&Aide"));
     help->addAction(theme::icon("info"), tr("Guide de prise en main…"), this, [this] { openGuide(); });
     help->addAction(theme::icon("modules"), tr("Greffons…"), this, [this] { showPluginsDialog(); });
+#ifdef Q_OS_WIN
+    // Mise à jour : seulement la version Windows (sous Linux, pacman ou l'AppImage s'en chargent).
+    help->addAction(theme::icon("refresh"), tr("Rechercher les mises à jour…"), this, [this] { checkForUpdates(true); });
+    auto* autoUpdate = help->addAction(tr("Rechercher les mises à jour au démarrage"));
+    autoUpdate->setCheckable(true);
+    autoUpdate->setChecked(QSettings().value("update/auto", true).toBool());
+    connect(autoUpdate, &QAction::toggled, this, [](bool on) { QSettings().setValue("update/auto", on); });
+    // Fichiers remplacés par la mise à jour précédente et archive téléchargée : supprimés une fois redémarré.
+    updater::removeReplacedFiles(QCoreApplication::applicationDirPath());
+    QDir(updater::workDirectory()).removeRecursively();
+    // Au plus une vérification par jour, quelques secondes après l'ouverture.
+    const auto last = QSettings().value("update/lastCheck").toDateTime();
+    if (autoUpdate->isChecked() && (!last.isValid() || last.secsTo(QDateTime::currentDateTimeUtc()) > 24 * 3600))
+        QTimer::singleShot(5000, this, [this] { checkForUpdates(false); });
+    help->addSeparator();
+#endif
     help->addAction(tr("À propos de DollyDbg"), this, [this] {
         QMessageBox::about(this, tr("À propos de DollyDbg"),
                            tr("<h3>DollyDbg %1</h3><p>Débogueur x86 / x64 pour Linux et Windows.</p>"
@@ -1247,6 +1265,99 @@ void MainWindow::startTrace()
     const auto mod = mode == modes.at(1) ? ws_->process().moduleAt(ws_->defaultCodeAddress()) : std::nullopt;
     ws_->debugger()->trace(count, mode == modes.front(), mod ? mod->base : 0, mod ? mod->end() : 0);
     updateActions();
+}
+
+void MainWindow::checkForUpdates(bool manual)
+{
+    auto* checker = new updater::Checker(this);
+    connect(checker, &updater::Checker::available, this, [this, checker, manual](const updater::Release& r) {
+        checker->deleteLater();
+        QSettings().setValue("update/lastCheck", QDateTime::currentDateTimeUtc());
+        if (!manual && QSettings().value("update/ignored").toString() == r.version) return;
+        QMessageBox box(QMessageBox::Information, tr("Mise à jour"),
+                        tr("DollyDbg %1 est disponible (version installée : %2).")
+                            .arg(r.version, QCoreApplication::applicationVersion()),
+                        QMessageBox::NoButton, this);
+        box.setInformativeText(tr("« Installer » télécharge la nouvelle version, remplace celle-ci puis redémarre DollyDbg."));
+        if (!r.notes.isEmpty()) box.setDetailedText(r.notes);
+        auto* install = box.addButton(tr("Installer"), QMessageBox::AcceptRole);
+        auto* page = box.addButton(tr("Voir la release"), QMessageBox::HelpRole);
+        auto* ignore = box.addButton(tr("Ignorer cette version"), QMessageBox::DestructiveRole);
+        box.addButton(tr("Plus tard"), QMessageBox::RejectRole);
+        box.setDefaultButton(install);
+        box.exec();
+        if (box.clickedButton() == install) installUpdate(r);
+        else if (box.clickedButton() == page) QDesktopServices::openUrl(QUrl(r.pageUrl));
+        else if (box.clickedButton() == ignore) QSettings().setValue("update/ignored", r.version);
+    });
+    connect(checker, &updater::Checker::upToDate, this, [this, checker, manual](const QString& latest) {
+        checker->deleteLater();
+        QSettings().setValue("update/lastCheck", QDateTime::currentDateTimeUtc());
+        if (manual)
+            QMessageBox::information(this, tr("Mise à jour"),
+                                     tr("DollyDbg est à jour (version %1, dernière publiée : %2).")
+                                         .arg(QCoreApplication::applicationVersion(), latest));
+    });
+    connect(checker, &updater::Checker::failed, this, [this, checker, manual](const QString& error) {
+        checker->deleteLater();
+        if (manual) QMessageBox::warning(this, tr("Mise à jour"), tr("Impossible de vérifier les mises à jour : %1").arg(error));
+    });
+    checker->check();
+}
+
+void MainWindow::installUpdate(const updater::Release& release)
+{
+    const QString appDir = QCoreApplication::applicationDirPath();
+    // Chemin pris avant le remplacement : sous Windows, celui du programme suit son renommage.
+    const QString exe = QCoreApplication::applicationFilePath();
+    QString error;
+    // Version installée par l'installateur : le nouvel installateur, lancé en mode silencieux, attend la fermeture
+    // de DollyDbg, remplace les fichiers et le relance.
+    if (updater::installedBySetup() && !release.setup.url.isEmpty()) {
+        const auto setup = updater::download(release, release.setup, this, &error);
+        if (!setup) {
+            if (!error.isEmpty()) QMessageBox::warning(this, tr("Mise à jour"), error);
+            return;
+        }
+        if (!close()) return; // fermeture refusée (session non enregistrée…) : rien n'est installé
+        if (!updater::runSetup(*setup, &error)) QMessageBox::warning(nullptr, tr("Mise à jour"), error);
+        QCoreApplication::quit();
+        return;
+    }
+    // Version portable (zip).
+    {
+        // Dossier en lecture seule (Program Files…) : la page de la release est proposée à la place.
+        QFile probe(QDir(appDir).filePath(QStringLiteral(".dollydbg-write-test")));
+        const bool writable = probe.open(QIODevice::WriteOnly);
+        probe.remove();
+        if (!writable) {
+            if (QMessageBox::question(this, tr("Mise à jour"),
+                                      tr("Le dossier de DollyDbg (%1) est en lecture seule : la mise à jour ne peut pas "
+                                         "l'installer. Ouvrir la page de téléchargement ?")
+                                          .arg(QDir::toNativeSeparators(appDir))) == QMessageBox::Yes)
+                QDesktopServices::openUrl(QUrl(release.pageUrl));
+            return;
+        }
+    }
+    const auto zip = updater::download(release, release.zip, this, &error);
+    const auto extracted = zip ? updater::extract(*zip, this, &error) : std::nullopt;
+    if (!extracted) {
+        if (!error.isEmpty()) QMessageBox::warning(this, tr("Mise à jour"), error);
+        return;
+    }
+    if (!updater::replaceInstallation(*extracted, appDir, &error)) {
+        QMessageBox::warning(this, tr("Mise à jour"), tr("Installation annulée, rien n'a été modifié : %1").arg(error));
+        return;
+    }
+    QDir(updater::workDirectory()).removeRecursively();
+    // Les nouveaux fichiers sont en place ; l'ancien programme continue jusqu'à sa fermeture.
+    if (!close()) {
+        QMessageBox::information(this, tr("Mise à jour"),
+                                 tr("DollyDbg %1 est installé : il sera utilisé au prochain démarrage.").arg(release.version));
+        return;
+    }
+    QProcess::startDetached(exe, {}, appDir);
+    QCoreApplication::quit();
 }
 
 void MainWindow::closeEvent(QCloseEvent* e)

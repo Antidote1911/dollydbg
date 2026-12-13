@@ -119,6 +119,7 @@ qt_add_executable(dollydbg WIN32
     src/ui/theme.cpp src/ui/theme.h
     src/ui/accessibility.cpp src/ui/accessibility.h
     src/ui/mainwindow.cpp src/ui/mainwindow.h
+    src/ui/updater.cpp src/ui/updater.h
     src/ui/processdialog.cpp src/ui/processdialog.h
     src/ui/toolregistry.cpp src/ui/toolregistry.h
     src/ui/pluginloader.cpp src/ui/pluginloader.h src/plugin/dollydbgplugin.h

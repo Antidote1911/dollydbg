@@ -70,7 +70,7 @@ jobs:
           install: git
           pacboy: >-
             gcc:p cmake:p ninja:p pkgconf:p
-            qt6-base:p qt6-svg:p qt6-translations:p capstone:p
+            qt6-base:p qt6-svg:p qt6-translations:p capstone:p nsis:p
 
       - name: Configure
         run: >
@@ -101,16 +101,34 @@ jobs:
             done
           done
           test -e "$dist/platforms/qwindows.dll"
+          # HTTPS (assistant, mise à jour) : un module TLS de Qt doit accompagner l'exécutable.
+          compgen -G "$dist/tls/q*backend*.dll" || { echo "module TLS de Qt absent" >&2; exit 1; }
           ls "$dist" "$dist/stubs"
           # Le modèle de trainer doit rester autonome : aucune DLL hors du système.
           if ldd build/stubs/trainer-stub-windows.exe | grep -i ucrt64; then
             echo "le modèle de trainer dépend de DLL MSYS2" >&2; exit 1
           fi
 
+      # Installateur NSIS (installation pour l'utilisateur, sans élévation), construit depuis le même dossier.
+      - name: Installer
+        run: |
+          version=$(sed -n 's/^project(DollyDbg VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+          bash resources/windows/filelist.sh dist/DollyDbg build/files.nsh
+          makensis -V2 -DVERSION="$version" -DSRCDIR="$(cygpath -w "$PWD/dist/DollyDbg")" \
+            -DFILELIST="$(cygpath -w "$PWD/build/files.nsh")" \
+            -DOUTFILE="$(cygpath -w "$PWD/dist/DollyDbg-windows-x64-setup.exe")" resources/windows/dollydbg.nsi
+          test -s dist/DollyDbg-windows-x64-setup.exe
+
       - uses: actions/upload-artifact@v5
         with:
           name: dollydbg-windows-x64
           path: dist/DollyDbg
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: dollydbg-windows-setup
+          path: dist/DollyDbg-windows-x64-setup.exe
           if-no-files-found: error
 
       - uses: actions/upload-artifact@v5
@@ -214,6 +232,10 @@ jobs:
 
       - uses: actions/download-artifact@v5
         with:
+          name: dollydbg-windows-setup
+
+      - uses: actions/download-artifact@v5
+        with:
           name: dollydbg-linux-x86_64
 
       - name: Publish
@@ -223,6 +245,7 @@ jobs:
         run: |
           (cd windows && zip -qr "../DollyDbg-$TAG-windows-x64.zip" DollyDbg)
           mv DollyDbg-x86_64.AppImage "DollyDbg-$TAG-x86_64.AppImage"
+          mv DollyDbg-windows-x64-setup.exe "DollyDbg-$TAG-windows-x64-setup.exe"
           chmod +x "DollyDbg-$TAG-x86_64.AppImage"
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "DollyDbg $TAG" --generate-notes \
-            "DollyDbg-$TAG-windows-x64.zip" "DollyDbg-$TAG-x86_64.AppImage"
+            "DollyDbg-$TAG-windows-x64-setup.exe" "DollyDbg-$TAG-windows-x64.zip" "DollyDbg-$TAG-x86_64.AppImage"

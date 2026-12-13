@@ -123,7 +123,13 @@ Prebuilt versions are on the [Releases](https://github.com/Antidote1911/dollydbg
 | System | File | Usage |
 |---|---|---|
 | Linux x86-64 | `DollyDbg-<version>-x86_64.AppImage` | `chmod +x DollyDbg-*.AppImage`, then run it |
-| Windows x64 | `DollyDbg-<version>-windows-x64.zip` | Unzip, then run `dollydbg.exe` |
+| Windows x64 | `DollyDbg-<version>-windows-x64-setup.exe` | Installer (for the current user, no administrator rights needed) |
+| Windows x64 | `DollyDbg-<version>-windows-x64.zip` | Portable version: unzip, then run `dollydbg.exe` |
+
+**Windows: updates.** At startup (at most once a day), DollyDbg asks GitHub for the latest release; when a newer
+one exists, **Install** downloads it and checks its SHA-256 checksum. The installed version runs the new installer
+silently, which replaces DollyDbg and restarts it; the portable version replaces its own files (its folder must be
+writable). Help menu: *Check for updates…*, and an option to turn off the startup check.
 
 **Linux: debugging permissions.** Launching a program from DollyDbg (Ctrl+L) works out of the box.
 Attaching to a process that is already running requires `kernel.yama.ptrace_scope = 0`
@@ -284,7 +290,7 @@ To build only the engine and its tests without Qt, use:
 
 Releases are built by the [workflow](.github/workflows/build.yml): pushing a `v*` tag
 (`git tag v0.5.9 && git push origin v0.5.9`) builds Windows and Linux and publishes a release with the AppImage and
-the Windows archive. It can also be started by hand from the Actions tab (build only, no release).
+the Windows installer and archive. It can also be started by hand from the Actions tab (build only, no release).
 
 ## Architecture
 

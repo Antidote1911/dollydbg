@@ -17,6 +17,9 @@ class CDockWidget;
 #include <QPointer>
 
 class PointerScanDialog;
+namespace updater {
+struct Release;
+}
 class QAction;
 class QButtonGroup;
 class QLabel;
@@ -54,6 +57,9 @@ private:
     void createDocks();
     void showPluginsDialog();
     void openGuide(const QString& fragment = {});
+    // Mise à jour (version Windows) : manual = demandée par le menu (répond aussi « à jour » et les erreurs).
+    void checkForUpdates(bool manual);
+    void installUpdate(const updater::Release& release);
     void cycleDockFocus(int direction);
     void showCommandPalette();
     void toggleHexFocus(bool enabled);

@@ -131,7 +131,14 @@ Les versions compilées sont sur la page [Releases](https://github.com/Antidote1
 | Système | Fichier | Utilisation |
 |---|---|---|
 | Linux x86-64 | `DollyDbg-<version>-x86_64.AppImage` | `chmod +x DollyDbg-*.AppImage`, puis l'exécuter |
-| Windows x64 | `DollyDbg-<version>-windows-x64.zip` | Décompresser, puis lancer `dollydbg.exe` |
+| Windows x64 | `DollyDbg-<version>-windows-x64-setup.exe` | Installateur (pour l'utilisateur, sans droits d'administrateur) |
+| Windows x64 | `DollyDbg-<version>-windows-x64.zip` | Version portable : décompresser, puis lancer `dollydbg.exe` |
+
+**Windows : mises à jour.** Au démarrage (au plus une fois par jour), DollyDbg demande à GitHub la dernière release ;
+si elle est plus récente, **Installer** la télécharge et vérifie son empreinte SHA-256. La version installée lance le
+nouvel installateur en mode silencieux, qui remplace DollyDbg et le relance ; la version portable remplace ses propres
+fichiers (son dossier doit être accessible en écriture). Menu Aide : *Rechercher les mises à jour…*, et une option
+pour couper la vérification au démarrage.
 
 **Linux : droits de débogage.** Lancer un programme depuis DollyDbg (Ctrl+L) fonctionne tel quel.
 S'attacher à un processus déjà lancé demande `kernel.yama.ptrace_scope = 0`
@@ -300,7 +307,7 @@ Pour compiler uniquement le moteur et ses tests sans Qt :
 
 Les releases sont produites par le [workflow](.github/workflows/build.yml) : pousser une étiquette `v*`
 (`git tag v0.5.9 && git push origin v0.5.9`) compile Windows et Linux et publie une release avec l'AppImage et
-l'archive Windows. Il peut aussi être lancé à la main depuis l'onglet Actions (compilation seule, sans release).
+l'installateur et l'archive Windows. Il peut aussi être lancé à la main depuis l'onglet Actions (compilation seule, sans release).
 
 ## Architecture
 

@@ -1,3 +1,4 @@
+#include "updater.h"
 #include "mainwindow.h"
 #include "assistant.h"
 #include "assistanttool.h"
@@ -1994,6 +1995,59 @@ static bool testHexCompare(MainWindow& window)
     return ok;
 }
 
+// Mise à jour Windows : versions, lecture de la release GitHub, remplacement des fichiers et retour arrière.
+static bool testUpdater()
+{
+    auto fail = [](const char* what) {
+        qCritical("Updater: %s", what);
+        return false;
+    };
+    if (!updater::isNewer("v0.5.10", "0.5.9") || updater::isNewer("v0.5.9", "0.5.9") || updater::isNewer("0.4", "0.5.9") ||
+        updater::isNewer("nightly", "0.5.9"))
+        return fail("version comparison");
+    QString error;
+    const auto r = updater::parseRelease(R"({"tag_name":"v1.2.3","html_url":"https://example.org/r","body":"notes","assets":[
+        {"name":"DollyDbg-v1.2.3-x86_64.AppImage","browser_download_url":"https://example.org/a","size":1,"digest":"sha256:00"},
+        {"name":"DollyDbg-v1.2.3-windows-x64.zip","browser_download_url":"https://example.org/w","size":42,"digest":"sha256:ABCD"},
+        {"name":"DollyDbg-v1.2.3-windows-x64-setup.exe","browser_download_url":"https://example.org/s","size":7}]})",
+                                         &error);
+    if (!r || r->version != "1.2.3" || r->zip.url != "https://example.org/w" || r->zip.size != 42 || r->zip.sha256 != "abcd" ||
+        r->setup.url != "https://example.org/s" || r->setup.size != 7 || !r->setup.sha256.isEmpty() ||
+        r->pageUrl != "https://example.org/r" || r->notes != "notes")
+        return fail("release parsing");
+    if (updater::installedBySetup()) return fail("installed by setup outside Windows");
+    if (updater::parseRelease("{}", &error) || error.isEmpty()) return fail("invalid release accepted");
+
+    QTemporaryDir from, to;
+    if (!from.isValid() || !to.isValid()) return false;
+    auto write = [](const QString& path, const QByteArray& data) {
+        QDir().mkpath(QFileInfo(path).absolutePath());
+        QFile f(path);
+        return f.open(QIODevice::WriteOnly) && f.write(data) == data.size();
+    };
+    auto read = [](const QString& path) {
+        QFile f(path);
+        return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray("<absent>");
+    };
+    const QDir src(from.path()), dst(to.path());
+    if (!write(src.filePath("app.exe"), "new") || !write(src.filePath("plugins/p.dll"), "new p") ||
+        !write(dst.filePath("app.exe"), "old") || !write(dst.filePath("keep.txt"), "keep"))
+        return false;
+    if (!updater::replaceInstallation(from.path(), to.path(), &error) || read(dst.filePath("app.exe")) != "new" ||
+        read(dst.filePath("plugins/p.dll")) != "new p" || read(dst.filePath("keep.txt")) != "keep" ||
+        read(dst.filePath(QStringLiteral("app.exe") + updater::OldSuffix)) != "old")
+        return fail("replacement");
+    updater::removeReplacedFiles(to.path());
+    if (QFileInfo::exists(dst.filePath(QStringLiteral("app.exe") + updater::OldSuffix)) || read(dst.filePath("app.exe")) != "new")
+        return fail("old files not removed");
+    // Échec en cours de route (un fichier occupe la place d'un dossier) : tout est remis comme avant.
+    if (!write(src.filePath("app.exe"), "newer") || !write(src.filePath("keep.txt/inside"), "x")) return false;
+    if (updater::replaceInstallation(from.path(), to.path(), &error) || error.isEmpty() || read(dst.filePath("app.exe")) != "new" ||
+        read(dst.filePath("keep.txt")) != "keep" || QFileInfo::exists(dst.filePath(QStringLiteral("app.exe") + updater::OldSuffix)))
+        return fail("rollback");
+    return true;
+}
+
 int runUiAppearanceTest(QApplication& app, const QString& elfPath)
 {
     QTemporaryDir settings;
@@ -2010,7 +2064,7 @@ int runUiAppearanceTest(QApplication& app, const QString& elfPath)
         const bool ok = elfPath.isEmpty()
             ? testAppearance(window) && testCenterTools(window) && testKeyboardAccess(window) &&
               testOfflineElf(window, qEnvironmentVariable("TESTGAME"), "takeDamage(Player*, int)") &&
-              testTraceDialog() && testHexCompare(window) && testAssistantOpenAi(window) && testAssistantPanel(window) && testAssistantLoop(window) && testAssistantMarkdown() && testDialogNames(window)
+              testTraceDialog() && testUpdater() && testHexCompare(window) && testAssistantOpenAi(window) && testAssistantPanel(window) && testAssistantLoop(window) && testAssistantMarkdown() && testDialogNames(window)
             : testOfflineElf(window, elfPath, qEnvironmentVariable("DOLLYDBG_TEST_ELF_FUNCTION"));
         settings.remove();
         // Comme le smoke test ADS, quitter avant la destruction des conteneurs flottants hors écran.
