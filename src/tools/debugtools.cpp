@@ -22,6 +22,7 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
+#include <QMenu>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QSignalBlocker>
@@ -417,36 +418,23 @@ QWidget* createPatchesTool(Workspace& ws)
     auto* lay = new QVBoxLayout(w);
     lay->setContentsMargins(0, 0, 0, 0);
     lay->setSpacing(0);
-    QHBoxLayout* bar = nullptr;
-    lay->addWidget(strip(bar));
-    auto* applyAll = new QPushButton(QObject::tr("Tout réappliquer"));
-    auto* forget = new QPushButton(QObject::tr("Oublier"));
-    forget->setToolTip(QObject::tr("Retire le patch de la liste (le code d'origine est d'abord remis s'il est appliqué)."));
-    auto* exportBtn = new QPushButton(QObject::tr("Générer un patcher…"));
-    exportBtn->setToolTip(QObject::tr("Exécutable autonome qui reproduit ces patchs : patcher (modifie le fichier) ou "
-                                      "loader (lance le programme et le patche en mémoire)."));
-    auto* exportList = new QPushButton(QObject::tr("Exporter…"));
-    exportList->setToolTip(QObject::tr("Enregistre la liste des patchs (appliqués et désactivés) en JSON ou en CSV."));
-    auto* importList = new QPushButton(QObject::tr("Importer…"));
-    importList->setToolTip(QObject::tr("Ajoute les patchs d'un fichier exporté (JSON ou CSV), désactivés : cochez-les pour les appliquer."));
-    for (auto* b : {applyAll, forget}) bar->addWidget(b);
-    bar->addStretch();
-    bar->addWidget(importList);
-    bar->addWidget(exportList);
-    bar->addWidget(exportBtn);
-    auto* t = makeTable({QObject::tr("Adresse"), QObject::tr("État"), QObject::tr("Origine"), QObject::tr("Modifié")});
+    // Colonne 0 : petite corbeille (oublier le patch) ; colonne 1 : case d'activation et adresse.
+    // Les autres actions (tout réappliquer, importer, exporter, générer un patcher) sont au clic droit.
+    auto* t = makeTable({QString(), QObject::tr("Adresse"), QObject::tr("État"), QObject::tr("Origine"), QObject::tr("Modifié")});
     t->setToolTip(QObject::tr("Case cochée : patch appliqué ; décochée : code d'origine remis, patch gardé pour le réactiver.\n"
-                              "Double-clic : afficher dans le CPU."));
-    t->horizontalHeader()->resizeSection(0, 200);
-    t->horizontalHeader()->resizeSection(1, 120);
-    t->horizontalHeader()->resizeSection(2, 220);
+                              "Double-clic : afficher dans le CPU. Corbeille ou Suppr : oublier le patch.\n"
+                              "Clic droit : tout réappliquer, importer, exporter, générer un patcher."));
+    t->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+    t->horizontalHeader()->resizeSection(1, 200);
+    t->horizontalHeader()->resizeSection(2, 120);
+    t->horizontalHeader()->resizeSection(3, 220);
     lay->addWidget(t, 1);
 
     // Ligne : UserRole = adresse (0 si module absent), UserRole+1 = indice d'un patch désactivé (-1 s'il est appliqué).
     // Patchs appliqués et désactivés mêlés, par adresse : une ligne ne change pas de place quand on la coche.
     auto fill = [t, &ws] {
         const QSignalBlocker block(t);
-        const auto keep = t->currentRow() >= 0 && t->item(t->currentRow(), 0) ? t->item(t->currentRow(), 0)->text() : QString();
+        const auto keep = t->currentRow() >= 0 && t->item(t->currentRow(), 1) ? t->item(t->currentRow(), 1)->text() : QString();
         t->setRowCount(0);
         auto& proc = ws.process();
         struct Row {
@@ -482,39 +470,33 @@ QWidget* createPatchesTool(Workspace& ws)
             ad->setData(Qt::UserRole + 1, r.saved);
             ad->setFlags(ad->flags() | Qt::ItemIsUserCheckable);
             ad->setCheckState(r.saved < 0 ? Qt::Checked : Qt::Unchecked);
-            t->setItem(row, 0, ad);
-            t->setItem(row, 1, item(r.state, r.stateColor));
-            t->setItem(row, 2, item(r.original));
-            t->setItem(row, 3, item(r.patched, r.patchedColor));
-            if (r.label == keep) t->setCurrentCell(row, 0);
+            auto* bin = item(QString());
+            bin->setIcon(theme::icon(QStringLiteral("trash")));
+            bin->setToolTip(QObject::tr("Oublier"));
+            t->setItem(row, 0, bin);
+            t->setItem(row, 1, ad);
+            t->setItem(row, 2, item(r.state, r.stateColor));
+            t->setItem(row, 3, item(r.original));
+            t->setItem(row, 4, item(r.patched, r.patchedColor));
+            if (r.label == keep) t->setCurrentCell(row, 1);
         }
     };
     auto current = [t]() -> std::pair<uint64_t, int> {
         const int row = t->currentRow();
-        if (row < 0 || !t->item(row, 0)) return {0, -1};
-        return {t->item(row, 0)->data(Qt::UserRole).toULongLong(), t->item(row, 0)->data(Qt::UserRole + 1).toInt()};
+        if (row < 0 || !t->item(row, 1)) return {0, -1};
+        return {t->item(row, 1)->data(Qt::UserRole).toULongLong(), t->item(row, 1)->data(Qt::UserRole + 1).toInt()};
     };
-    auto update = [t, forget, applyAll, exportBtn, exportList, importList, &ws] {
-        exportBtn->setEnabled(!ws.patches()->empty() || !ws.savedPatches().isEmpty());
-        importList->setEnabled(ws.isOpen());
-        exportList->setEnabled(exportBtn->isEnabled());
-        forget->setEnabled(t->currentRow() >= 0);
-        applyAll->setEnabled(!ws.savedPatches().isEmpty() && ws.isOpen());
-    };
-    auto refresh = [fill, update] {
-        fill();
-        update();
-    };
+    auto refresh = fill;
     QObject::connect(&ws, &Workspace::patchesChanged, t, refresh);
     QObject::connect(&ws, &Workspace::processChanged, t, refresh);
-    QObject::connect(t, &QTableWidget::currentCellChanged, t, update);
-    QObject::connect(t, &QTableWidget::cellDoubleClicked, t, [current, &ws] {
+    QObject::connect(t, &QTableWidget::cellDoubleClicked, t, [current, &ws](int, int c) {
+        if (c == 0) return;
         if (auto a = current().first) emit ws.codeRequested(a);
     });
     // Case : active (réécrit le patch) ou désactive (remet le code d'origine, le patch reste dans la liste).
     // Différé : la liste est reconstruite pendant l'opération, pas pendant le signal de sa propre ligne.
     QObject::connect(t, &QTableWidget::itemChanged, t, [w, t, refresh, &ws](QTableWidgetItem* it) {
-        if (it->column() != 0) return;
+        if (it->column() != 1) return;
         const bool enable = it->checkState() == Qt::Checked;
         const uint64_t a = it->data(Qt::UserRole).toULongLong();
         const int saved = it->data(Qt::UserRole + 1).toInt();
@@ -528,33 +510,85 @@ QWidget* createPatchesTool(Workspace& ws)
             }
         }, Qt::QueuedConnection);
     });
-    QObject::connect(applyAll, &QPushButton::clicked, w, [w, &ws] {
+    auto applyAll = [w, &ws] {
         QStringList errors;
         for (int i = ws.savedPatches().size() - 1; i >= 0; --i) {
             QString err;
             if (!ws.applySavedPatch(i, &err)) errors << err;
         }
         if (!errors.isEmpty()) QMessageBox::warning(w, QObject::tr("Patchs"), errors.join('\n'));
-    });
-    QObject::connect(forget, &QPushButton::clicked, w, [w, current, &ws] {
-        const auto [a, saved] = current();
-        if (saved >= 0) return ws.forgetSavedPatch(saved);
-        QString err;
-        if (!ws.restorePatch(a, &err, false) && !err.isEmpty()) QMessageBox::warning(w, QObject::tr("Patch"), err);
-    });
-    QObject::connect(exportBtn, &QPushButton::clicked, w, [w, &ws] { PatchExportDialog(ws, w).exec(); });
-    QObject::connect(exportList, &QPushButton::clicked, w, [w, &ws] {
+    };
+    // Oublier : retire le patch de la liste (le code d'origine est d'abord remis s'il est appliqué).
+    // Différé, comme la case : la liste est reconstruite pendant l'opération.
+    auto forget = [w, t, &ws](int row) {
+        const auto* ad = t->item(row, 1);
+        if (!ad) return;
+        const uint64_t a = ad->data(Qt::UserRole).toULongLong();
+        const int saved = ad->data(Qt::UserRole + 1).toInt();
+        QMetaObject::invokeMethod(t, [w, a, saved, &ws] {
+            if (saved >= 0) return ws.forgetSavedPatch(saved);
+            QString err;
+            if (!ws.restorePatch(a, &err, false) && !err.isEmpty()) QMessageBox::warning(w, QObject::tr("Patch"), err);
+        }, Qt::QueuedConnection);
+    };
+    auto exportList = [w, &ws] {
         const QString path = exportPath(w, QObject::tr("Exporter les patchs"), exportBaseName(ws, QStringLiteral("patches")));
         QString err;
         if (!path.isEmpty() && !ws.exportPatches(path, &err)) QMessageBox::warning(w, QObject::tr("Exporter les patchs"), err);
-    });
-    QObject::connect(importList, &QPushButton::clicked, w, [w, &ws] {
+    };
+    auto importList = [w, &ws] {
         const QString title = QObject::tr("Importer des patchs");
         const QString path = importPath(w, title);
         if (path.isEmpty()) return;
         QString err;
         const int n = ws.importPatches(path, &err);
         reportImport(ws, w, title, n, err, QObject::tr("%n patch(s) importé(s).", nullptr, n));
+    };
+    QObject::connect(t, &QTableWidget::cellClicked, t, [forget](int row, int c) {
+        if (c == 0) forget(row);
+    });
+    auto* del = new QAction(t);
+    del->setShortcut(QKeySequence::Delete);
+    del->setShortcutContext(Qt::WidgetShortcut);
+    t->addAction(del);
+    QObject::connect(del, &QAction::triggered, t, [t, forget] {
+        if (t->currentRow() >= 0) forget(t->currentRow());
+    });
+    t->setContextMenuPolicy(Qt::CustomContextMenu);
+    QObject::connect(t, &QWidget::customContextMenuRequested, t,
+                     [w, t, forget, applyAll, exportList, importList, &ws](const QPoint& pos) {
+        const QModelIndex idx = t->indexAt(pos);
+        const int row = idx.isValid() ? idx.row() : -1;
+        QMenu m(w);
+        m.setToolTipsVisible(true);
+        if (auto* ad = row >= 0 ? t->item(row, 1) : nullptr) {
+            const uint64_t a = ad->data(Qt::UserRole).toULongLong();
+            const bool applied = ad->checkState() == Qt::Checked;
+            m.addAction(applied ? QObject::tr("Désactiver") : QObject::tr("Activer"), t, [t, row] {
+                if (auto* it = t->item(row, 1)) it->setCheckState(it->checkState() == Qt::Checked ? Qt::Unchecked : Qt::Checked);
+            })->setEnabled(a != 0);
+            m.addAction(theme::icon(QStringLiteral("cpu")), QObject::tr("Afficher dans le code"), t, [a, &ws] {
+                emit ws.codeRequested(a);
+            })->setEnabled(a != 0);
+            m.addAction(theme::icon(QStringLiteral("trash")), QObject::tr("Oublier"), t, [forget, row] { forget(row); })
+                ->setToolTip(QObject::tr("Retire le patch de la liste (le code d'origine est d'abord remis s'il est appliqué)."));
+            m.addSeparator();
+        }
+        const bool any = !ws.patches()->empty() || !ws.savedPatches().isEmpty();
+        m.addAction(QObject::tr("Tout réappliquer"), t, applyAll)->setEnabled(!ws.savedPatches().isEmpty() && ws.isOpen());
+        m.addSeparator();
+        auto* imp = m.addAction(QObject::tr("Importer…"), t, importList);
+        imp->setToolTip(QObject::tr("Ajoute les patchs d'un fichier exporté (JSON ou CSV), désactivés : cochez-les pour les appliquer."));
+        imp->setEnabled(ws.isOpen());
+        auto* exp = m.addAction(QObject::tr("Exporter…"), t, exportList);
+        exp->setToolTip(QObject::tr("Enregistre la liste des patchs (appliqués et désactivés) en JSON ou en CSV."));
+        exp->setEnabled(any);
+        auto* gen = m.addAction(theme::icon(QStringLiteral("patch")), QObject::tr("Générer un patcher…"), t,
+                                [w, &ws] { PatchExportDialog(ws, w).exec(); });
+        gen->setToolTip(QObject::tr("Exécutable autonome qui reproduit ces patchs : patcher (modifie le fichier) ou "
+                                    "loader (lance le programme et le patche en mémoire)."));
+        gen->setEnabled(any);
+        m.exec(t->viewport()->mapToGlobal(pos));
     });
     refresh();
     return w;

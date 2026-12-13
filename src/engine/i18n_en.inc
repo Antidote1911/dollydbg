@@ -1033,7 +1033,7 @@
 {"Ce fichier n'est pas un export de DollyDbg (%1).", "This file is not a DollyDbg export (%1)."},
 {"Enregistre la liste des points d'arrêt en JSON ou en CSV.", "Saves the breakpoint list as JSON or CSV."},
 {"Retire le patch de la liste (le code d'origine est d'abord remis s'il est appliqué).", "Removes the patch from the list (the original code is put back first if it is applied)."},
-{"Case cochée : patch appliqué ; décochée : code d'origine remis, patch gardé pour le réactiver.\nDouble-clic : afficher dans le CPU.", "Checked: patch applied; unchecked: original code put back, patch kept so it can be turned on again.\nDouble-click: show in the CPU."},
+{"Case cochée : patch appliqué ; décochée : code d'origine remis, patch gardé pour le réactiver.\nDouble-clic : afficher dans le CPU. Corbeille ou Suppr : oublier le patch.\nClic droit : tout réappliquer, importer, exporter, générer un patcher.", "Checked: patch applied; unchecked: original code put back, patch kept so it can be turned on again.\nDouble-click: show in the CPU. Bin or Del: forget the patch.\nRight-click: reapply all, import, export, generate a patcher."},
 {"Trace terminée.", "Trace finished."},
 {"Transmettre", "Pass"},
 {"&Triche", "&Cheat"},
