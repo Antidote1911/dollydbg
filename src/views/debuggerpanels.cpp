@@ -4,11 +4,13 @@
 #include "callstack.hpp"
 #include "disasm.hpp"
 #include "expression.hpp"
+#include "icons.h"
 #include "process.hpp"
 #include "style.h"
 #include "symbols.hpp"
 #include "types.hpp"
 
+#include <QAction>
 #include <QApplication>
 #include <QClipboard>
 #include <QComboBox>
@@ -318,67 +320,85 @@ BreakpointsPanel::BreakpointsPanel(Process& proc, QWidget* parent) : QWidget(par
 {
     auto* lay = new QVBoxLayout(this);
     lay->setContentsMargins(2, 2, 2, 2);
-    table_ = makeTable({tr("Adresse"), tr("Type"), tr("Condition"), tr("Passages")});
+    // Colonne 0 : petite corbeille ; colonne 1 : case d'activation et adresse. Le reste des actions
+    // (condition, registres, journal, import, export) passe par le clic droit : le panneau reste compact.
+    table_ = makeTable({QString(), tr("Adresse"), tr("Type"), tr("Condition"), tr("Passages")});
+    table_->horizontalHeaderItem(0)->setToolTip(tr("Supprimer"));
+    table_->horizontalHeader()->setToolTip(tr("Clic droit : condition, registres, journal, importer, exporter. Suppr : supprimer."));
     lay->addWidget(table_, 1);
-    auto* buttons = new QHBoxLayout;
-    auto* cond = new QPushButton(tr("Condition…"));
-    auto* regs = new QPushButton(tr("Registres…")); // libellé court : le panneau est souvent étroit
-    regs->setAccessibleName(tr("Modifier les registres"));
-    regs->setToolTip(tr("Au lieu d'arrêter le jeu, le point d'arrêt modifie des registres puis continue "
-                        "(ex. : eax = #9999 juste avant l'écriture de la vie)."));
-    auto* del = new QPushButton(tr("Supprimer"));
-    auto* journal = new QPushButton(tr("Journal…"));
-    auto* all = new QPushButton(tr("Tout supprimer"));
-    auto* exportList = new QPushButton(tr("Exporter…"));
-    exportList->setToolTip(tr("Enregistre la liste des points d'arrêt en JSON ou en CSV."));
-    connect(exportList, &QPushButton::clicked, this, &BreakpointsPanel::exportRequested);
-    auto* importList = new QPushButton(tr("Importer…"));
-    importList->setToolTip(tr("Ajoute les points d'arrêt d'un fichier exporté (JSON ou CSV)."));
-    connect(importList, &QPushButton::clicked, this, &BreakpointsPanel::importRequested);
-    buttons->addWidget(cond);
-    buttons->addWidget(regs);
-    buttons->addWidget(journal);
-    buttons->addWidget(del);
-    buttons->addStretch();
-    buttons->addWidget(importList);
-    buttons->addWidget(exportList);
-    buttons->addWidget(all);
-    lay->addLayout(buttons);
-    auto selected = [this]() -> const Breakpoint* {
-        const int r = table_->currentRow();
+    auto rowAt = [this](int r) -> const Breakpoint* {
         return r >= 0 && r < static_cast<int>(rows_.size()) ? &rows_[static_cast<size_t>(r)] : nullptr;
     };
-    connect(cond, &QPushButton::clicked, this, [this, selected] {
-        if (auto b = selected()) editCondition(b->id);
-    });
-    connect(regs, &QPushButton::clicked, this, [this, selected] {
-        if (auto b = selected()) editAssignments(b->id);
-    });
-    connect(journal, &QPushButton::clicked, this, [this, selected] {
-        if (auto b = selected()) editLogMessage(b->id);
-    });
-    connect(del, &QPushButton::clicked, this, [this, selected] {
-        if (auto b = selected(); b && session_) {
-            session_->removeBreakpoint(b->id);
-            refresh();
-            emit changed();
-        }
-    });
-    connect(all, &QPushButton::clicked, this, [this] {
+    auto remove = [this](int id) {
+        if (!session_) return;
+        session_->removeBreakpoint(id);
+        refresh();
+        emit changed();
+    };
+    auto removeAll = [this] {
         if (!session_) return;
         for (auto& b : session_->breakpoints()) session_->removeBreakpoint(b.id);
         refresh();
         emit changed();
+    };
+    connect(table_, &QTableWidget::cellClicked, this, [rowAt, remove](int r, int c) {
+        if (c != 0) return;
+        if (auto b = rowAt(r)) remove(b->id);
+    });
+    auto* del = new QAction(table_);
+    del->setShortcut(QKeySequence::Delete);
+    del->setShortcutContext(Qt::WidgetShortcut);
+    table_->addAction(del);
+    connect(del, &QAction::triggered, this, [this, rowAt, remove] {
+        if (auto b = rowAt(table_->currentRow())) remove(b->id);
+    });
+    table_->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(table_, &QWidget::customContextMenuRequested, this, [this, rowAt, remove, removeAll](const QPoint& pos) {
+        const QModelIndex idx = table_->indexAt(pos);
+        const Breakpoint* b = idx.isValid() ? rowAt(idx.row()) : nullptr;
+        QMenu m(this);
+        if (b) {
+            const int id = b->id;
+            const bool enabled = b->enabled;
+            const uint64_t address = b->address;
+            const bool code = b->kind == WatchKind::Execute;
+            m.addAction(enabled ? tr("Désactiver") : tr("Activer"), this, [this, id, enabled] {
+                if (!session_) return;
+                std::string err;
+                if (!session_->setBreakpointEnabled(id, !enabled, &err) && !err.empty())
+                    QMessageBox::warning(this, tr("Point d'arrêt"), QString::fromStdString(err));
+                refresh();
+                emit changed();
+            });
+            m.addAction(tr("Condition…"), this, [this, id] { editCondition(id); });
+            auto* regs = m.addAction(tr("Modifier les registres…"), this, [this, id] { editAssignments(id); });
+            regs->setToolTip(tr("Au lieu d'arrêter le jeu, le point d'arrêt modifie des registres puis continue "
+                                "(ex. : eax = #9999 juste avant l'écriture de la vie)."));
+            m.addAction(icon("log"), tr("Journal…"), this, [this, id] { editLogMessage(id); });
+            m.addAction(code ? icon("cpu") : icon("hex"), code ? tr("Afficher dans le code") : tr("Afficher en mémoire"), this,
+                        [this, address, code] { code ? emit showDisassembly(address) : emit showHex(address); });
+            m.addSeparator();
+            m.addAction(icon("trash"), tr("Supprimer"), this, [remove, id] { remove(id); });
+            m.addSeparator();
+        }
+        m.addAction(tr("Importer…"), this, &BreakpointsPanel::importRequested)
+            ->setToolTip(tr("Ajoute les points d'arrêt d'un fichier exporté (JSON ou CSV)."));
+        auto* ex = m.addAction(tr("Exporter…"), this, &BreakpointsPanel::exportRequested);
+        ex->setToolTip(tr("Enregistre la liste des points d'arrêt en JSON ou en CSV."));
+        ex->setEnabled(!rows_.empty());
+        m.addAction(tr("Tout supprimer"), this, removeAll)->setEnabled(!rows_.empty());
+        m.setToolTipsVisible(true);
+        m.exec(table_->viewport()->mapToGlobal(pos));
     });
     connect(table_, &QTableWidget::cellDoubleClicked, this, [this](int r, int c) {
-        if (r < 0 || r >= static_cast<int>(rows_.size())) return;
+        if (r < 0 || r >= static_cast<int>(rows_.size()) || c == 0) return;
         const auto& b = rows_[static_cast<size_t>(r)];
-        if (c == 2) editCondition(b.id);
+        if (c == 3) editCondition(b.id);
         else if (b.kind == WatchKind::Execute) emit showDisassembly(b.address);
         else emit showHex(b.address);
     });
     connect(table_, &QTableWidget::itemChanged, this, [this](QTableWidgetItem* item) {
-        if (updating_ || !session_ || item->column() != 0) return;
+        if (updating_ || !session_ || item->column() != 1) return;
         const int r = item->row();
         if (r < 0 || r >= static_cast<int>(rows_.size())) return;
         std::string err;
@@ -398,17 +418,20 @@ void BreakpointsPanel::refresh()
     table_->setRowCount(static_cast<int>(rows_.size()));
     for (int r = 0; r < static_cast<int>(rows_.size()); ++r) {
         const auto& b = rows_[static_cast<size_t>(r)];
-        setCell(table_, r, 0, QString::fromStdString(proc_.describeAddress(b.address)));
-        table_->item(r, 0)->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsUserCheckable);
-        table_->item(r, 0)->setCheckState(b.enabled ? Qt::Checked : Qt::Unchecked);
+        setCell(table_, r, 0, QString());
+        table_->item(r, 0)->setIcon(icon("trash"));
+        table_->item(r, 0)->setToolTip(tr("Supprimer"));
+        setCell(table_, r, 1, QString::fromStdString(proc_.describeAddress(b.address)));
+        table_->item(r, 1)->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsUserCheckable);
+        table_->item(r, 1)->setCheckState(b.enabled ? Qt::Checked : Qt::Unchecked);
         QString type = b.kind == WatchKind::Execute ? (b.hardware ? tr("Exécution (matériel)") : tr("Exécution (int3)"))
                      : b.kind == WatchKind::Write   ? tr("Écriture, %n octet(s)", nullptr, b.length)
                                                     : tr("Accès, %n octet(s)", nullptr, b.length);
         if (b.action == BreakpointAction::SetRegisters) type += tr(" → %1").arg(QString::fromStdString(b.assignments));
         else if (b.action == BreakpointAction::Log) type += tr(" → %1").arg(tr("journal"));
-        setCell(table_, r, 1, type, b.action == BreakpointAction::SetRegisters ? Colors::Jump : QColor());
-        setCell(table_, r, 2, QString::fromStdString(b.condition), Colors::Accent);
-        setCell(table_, r, 3, QString::number(b.hits));
+        setCell(table_, r, 2, type, b.action == BreakpointAction::SetRegisters ? Colors::Jump : QColor());
+        setCell(table_, r, 3, QString::fromStdString(b.condition), Colors::Accent);
+        setCell(table_, r, 4, QString::number(b.hits));
     }
     if (cur >= 0 && cur < table_->rowCount()) table_->selectRow(cur);
     updating_ = false;

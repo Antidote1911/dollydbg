@@ -198,6 +198,7 @@ const QHash<QString, QString>& iconPaths()
         {"launch", R"(<path d="M5 19l3-1 9.5-9.5a2.1 2.1 0 0 0-3-3L5 15z"/><path d="M13 7l3 3M15 3.5c2.5-.5 5 2 4.5 4.5"/>)"},
         {"refresh", R"(<path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 4.5v4h-4"/>)"},
         {"close", R"(<path d="M7 7l10 10M17 7L7 17"/>)"},
+        {"trash", R"(<path d="M4.5 7h15M9.5 7V4.5h5V7M6.5 7l1 12.5h9l1-12.5M10 10.5v6M14 10.5v6"/>)"},
         // Débogueur
         {"bug", R"(<path d="M8.5 8.5a3.5 3.5 0 0 1 7 0"/><rect x="7" y="8.5" width="10" height="11" rx="5"/><path d="M12 11v8.5M3.5 13h3.5M17 13h3.5M4.5 8l2.8 2M19.5 8l-2.8 2M4.5 19l2.8-2M19.5 19l-2.8-2"/>)"},
         {"detach", R"(<path d="M9 7l-4.5 5L9 17M4.5 12h9M15 5h3.5a1.5 1.5 0 0 1 1.5 1.5v11a1.5 1.5 0 0 1-1.5 1.5H15"/>)"},
