@@ -79,6 +79,7 @@ signals:
     void showDisassembly(uint64_t address);
     void showHex(uint64_t address);
     void changed();
+    void exportRequested();
 
 private:
     cm::Process& proc_;

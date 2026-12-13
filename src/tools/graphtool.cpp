@@ -816,8 +816,7 @@ void GraphTool::contextMenu(uint64_t a, const QPoint& screenPos)
         if (overlapsCodePatch(*ws_.patches(), a, size))
             m.addAction(tr("Restaurer le code d'origine"), this, [this, a] {
                 QString error;
-                if (restoreCodePatch(ws_.process(), *ws_.patches(), a, &error)) ws_.notifyPatchesChanged();
-                else if (!error.isEmpty()) QMessageBox::warning(this, tr("Restaurer le code d'origine"), error);
+                if (!ws_.restorePatch(a, &error) && !error.isEmpty()) QMessageBox::warning(this, tr("Restaurer le code d'origine"), error);
             });
         if (ins->relativeBranch && !ins->isCall && ins->conditional) {
             auto* jp = m.addMenu(tr("Patch du saut"));

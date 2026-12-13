@@ -3,6 +3,7 @@
 #include "assistanttool.h"
 #include "debugger.hpp"
 #include "debuggerpanels.h"
+#include "debugtools.h"
 #include "disasmview.h"
 #include "disasm.hpp"
 #include "patchdialog.h"
@@ -16,6 +17,7 @@
 #include <DockWidget.h>
 
 #include <QAccessible>
+#include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -57,6 +59,7 @@
 #include "accessibility.h"
 #include <QToolButton>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
@@ -918,6 +921,15 @@ static bool testRestoreAction(Workspace& ws, const std::function<void(const QJso
                           agent.callTool("debug_state", {}).contains("[" + originalHex + "]");
     Assistant::setServerUrl(server);
     Assistant::setModel(model);
+    // La restauration garde le patch, désactivé, dans la liste : oublié ici pour ne pas le retrouver dans la session.
+    const auto kept = std::find_if(ws.savedPatches().cbegin(), ws.savedPatches().cend(), [&](const Workspace::SavedPatch& p) {
+        return ws.resolve(p.address) == target && p.patched == QByteArray(reinterpret_cast<const char*>(changed.data()), changed.size());
+    });
+    if (verified && kept == ws.savedPatches().cend()) {
+        qCritical("Restored instruction not kept as a disabled patch");
+        return false;
+    }
+    while (!ws.savedPatches().isEmpty()) ws.forgetSavedPatch(0);
     if (!realModel.isEmpty() || !verified)
         std::fprintf(stderr, "Restauration : %s\n%s\n%s\n%s\n", qPrintable(prompt), qPrintable(result), qPrintable(reply), qPrintable(failure));
     if (!verified || realModel.isEmpty()) return verified;
@@ -1559,6 +1571,115 @@ static bool testEditedStop(Workspace& ws, const Assistant& assistant, const QLab
     return ws.stopped() && ws.process().readExact(address, restored.data(), restored.size()) && restored == initial;
 }
 
+// Liste des patchs : décocher remet le code d'origine sans retirer la ligne, recocher réécrit le patch,
+// « Oublier » sur un patch appliqué le restaure puis le retire.
+static bool testPatchList(Workspace& ws, uint64_t address)
+{
+    std::unique_ptr<QWidget> tool(createPatchesTool(ws));
+    auto* t = tool->findChild<QTableWidget*>();
+    QPushButton* forget = nullptr;
+    for (auto* b : tool->findChildren<QPushButton*>())
+        if (b->text() == QObject::tr("Oublier")) forget = b;
+    const auto ins = cm::disassembleOne(ws.process(), address);
+    if (!t || !forget || !ins) return false;
+    const std::vector<uint8_t> original = ins->bytes, nops(original.size(), 0x90);
+    const auto savedBefore = ws.savedPatches().size();
+    QString error;
+    if (nops == original || !writeCodePatch(ws.process(), *ws.patches(), address, nops, &error)) return false;
+    ws.notifyPatchesChanged();
+    auto bytes = [&] {
+        std::vector<uint8_t> b(original.size());
+        return ws.process().readExact(address, b.data(), b.size()) ? b : std::vector<uint8_t>{};
+    };
+    auto row = [&]() -> QTableWidgetItem* {
+        for (int r = 0; r < t->rowCount(); ++r)
+            if (t->item(r, 0)->data(Qt::UserRole).toULongLong() == address) return t->item(r, 0);
+        return nullptr;
+    };
+    auto settle = [] {
+        for (int i = 0; i < 3; ++i) QApplication::processEvents();
+    };
+    auto* it = row();
+    if (!it || it->checkState() != Qt::Checked || bytes() != nops) return false;
+    it->setCheckState(Qt::Unchecked);
+    settle();
+    it = row();
+    if (!it || it->checkState() != Qt::Unchecked || ws.patches()->count(address) || bytes() != original ||
+        ws.savedPatches().size() != savedBefore + 1) {
+        qCritical("Unchecked patch: not restored or not kept in the list");
+        return false;
+    }
+    it->setCheckState(Qt::Checked);
+    settle();
+    it = row();
+    if (!it || it->checkState() != Qt::Checked || !ws.patches()->count(address) || bytes() != nops ||
+        ws.savedPatches().size() != savedBefore) {
+        qCritical("Checked patch: not applied again");
+        return false;
+    }
+    // Export de la liste : JSON et CSV.
+    QTemporaryDir dir;
+    QString error2;
+    if (!dir.isValid() || !ws.exportPatches(dir.filePath("p.json"), &error2) || !ws.exportPatches(dir.filePath("p.csv"), &error2)) return false;
+    QFile json(dir.filePath("p.json")), csv(dir.filePath("p.csv"));
+    if (!json.open(QIODevice::ReadOnly) || !csv.open(QIODevice::ReadOnly)) return false;
+    const auto exported = QJsonDocument::fromJson(json.readAll()).object();
+    const auto nopsHex = QString::fromLatin1(QByteArray(reinterpret_cast<const char*>(nops.data()), nops.size()).toHex(' ').toUpper());
+    const bool listed = std::any_of(exported["patches"].toArray().cbegin(), exported["patches"].toArray().cend(), [&](const QJsonValue& v) {
+        const auto o = v.toObject();
+        return o["state"] == "applied" && o["patched"] == nopsHex && o["absolute"].toString().toULongLong(nullptr, 16) == address;
+    });
+    const auto csvText = QString::fromUtf8(csv.readAll());
+    if (exported["format"] != "dollydbg-patches" || !listed || !csvText.startsWith("address,absolute,state,original,patched\n") ||
+        !csvText.contains(",applied,") || !csvText.contains(nopsHex)) {
+        qCritical("Patch export incomplete");
+        return false;
+    }
+    const int bp = ws.debugger()->addBreakpoint(address, cm::WatchKind::Execute, 1, false, nullptr);
+    if (!bp || !ws.exportBreakpoints(dir.filePath("b.json"), &error2)) return false;
+    ws.debugger()->removeBreakpoint(bp);
+    QFile bjson(dir.filePath("b.json"));
+    if (!bjson.open(QIODevice::ReadOnly)) return false;
+    const auto bps = QJsonDocument::fromJson(bjson.readAll()).object()["breakpoints"].toArray();
+    if (!std::any_of(bps.cbegin(), bps.cend(), [&](const QJsonValue& v) {
+            const auto o = v.toObject();
+            return o["kind"] == "execute" && o["absolute"].toString().toULongLong(nullptr, 16) == address;
+        })) {
+        qCritical("Breakpoint export incomplete");
+        return false;
+    }
+    // Patch désactivé dont les octets sont pourtant en mémoire (binaire patché sur le disque) : reconnu comme
+    // appliqué au chargement, et la case se coche sans erreur.
+    it->setCheckState(Qt::Unchecked);
+    settle();
+    if (!ws.process().write(address, nops) || ws.adoptPresentPatches() != 1 || !ws.patches()->count(address)) {
+        qCritical("Patch already in memory not adopted");
+        return false;
+    }
+    settle();
+    it = row();
+    if (!it || it->checkState() != Qt::Checked) return false;
+    it->setCheckState(Qt::Unchecked);
+    settle();
+    it = row();
+    if (!it || !ws.process().write(address, nops)) return false;
+    it->setCheckState(Qt::Checked);
+    settle();
+    it = row();
+    if (!it || it->checkState() != Qt::Checked || !ws.patches()->count(address) || bytes() != nops) {
+        qCritical("Checking a patch already in memory failed");
+        return false;
+    }
+    t->setCurrentItem(it);
+    forget->click();
+    settle();
+    if (row() || ws.patches()->count(address) || bytes() != original || ws.savedPatches().size() != savedBefore) {
+        qCritical("Forgotten patch: still listed or not restored");
+        return false;
+    }
+    return true;
+}
+
 // Le relevé et son lien CPU doivent fonctionner même sans modèle.
 static bool testStopLink(Workspace& ws)
 {
@@ -1602,6 +1723,7 @@ static bool testStopLink(Workspace& ws)
         qCritical() << "Incorrect manual edit or restoration evidence" << report->text();
         return false;
     }
+    if (!testPatchList(ws, *main)) return false;
     ws.debugger()->stepInto();
     wait.restart();
     while ((report->isHidden() || report->text().contains(needle)) && wait.elapsed() < 5000)

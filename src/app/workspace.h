@@ -106,8 +106,18 @@ public:
     const QList<SavedPatch>& savedPatches() const { return savedPatches_; }
     bool applySavedPatch(int index, QString* error);
     void forgetSavedPatch(int index);
-    bool restorePatch(uint64_t address, QString* error); // remet le code d'origine
-    void notifyPatchesChanged() { emit patchesChanged(); }
+    // Patchs enregistrés dont les octets modifiés sont déjà en mémoire (binaire patché sur le disque, loader) :
+    // comptés comme appliqués, restaurables. Renvoie leur nombre.
+    int adoptPresentPatches();
+    // Export de la liste (patchs appliqués et désactivés ; points d'arrêt de la session) : JSON, ou CSV si le
+    // fichier se termine par .csv. Faux (et 'error') si l'écriture échoue.
+    bool exportPatches(const QString& path, QString* error) const;
+    bool exportBreakpoints(const QString& path, QString* error);
+    // Remet le code d'origine de la zone modifiée qui contient 'address'. keep : le patch reste dans la liste,
+    // désactivé (enregistré, réactivable), au lieu d'être oublié.
+    bool restorePatch(uint64_t address, QString* error, bool keep = true);
+    // À appeler après une écriture de code : un patch désactivé que recouvre un patch appliqué est oublié.
+    void notifyPatchesChanged();
 
     // Étiquettes de l'utilisateur (noms d'adresses), visibles partout où un symbole l'est.
     void setLabel(uint64_t address, const QString& name); // vide : supprime

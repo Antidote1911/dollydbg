@@ -106,6 +106,10 @@ CpuTool::CpuTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws)
     connect(view_, &DisasmView::addScript, &ws, &Workspace::addScript);
     connect(view_, &DisasmView::watch, &ws, &Workspace::watchRequested);
     connect(view_, &DisasmView::patchesChanged, &ws, &Workspace::notifyPatchesChanged);
+    connect(view_, &DisasmView::restoreRequested, this, [this](uint64_t a) {
+        QString error;
+        if (!ws_.restorePatch(a, &error) && !error.isEmpty()) QMessageBox::warning(this, tr("Restaurer le code d'origine"), error);
+    });
     connect(&ws, &Workspace::patchesChanged, view_->viewport(), qOverload<>(&QWidget::update));
     connect(&ws, &Workspace::labelsChanged, view_->viewport(), qOverload<>(&QWidget::update));
     connect(view_, &DisasmView::labelRequested, this, [this](uint64_t a) {

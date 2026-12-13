@@ -131,6 +131,12 @@ bool Workspace::applySavedPatch(int index, QString* error)
         if (error) *error = tr("Lecture impossible en %1.").arg(QString::fromStdString(hexAddress(*a)));
         return false;
     }
+    if (toBytes(cur) == p.patched) { // déjà présent (binaire patché sur le disque) : seulement noté comme appliqué
+        patches_[*a] = toVector(p.original);
+        savedPatches_.removeAt(index);
+        emit patchesChanged();
+        return true;
+    }
     if (toBytes(cur) != p.original) {
         if (error) *error = tr("Le code en %1 ne correspond plus aux octets d'origine enregistrés (programme mis à jour ?).")
                                 .arg(QString::fromStdString(proc_->describeAddress(*a)));
@@ -146,6 +152,97 @@ bool Workspace::applySavedPatch(int index, QString* error)
     return true;
 }
 
+int Workspace::adoptPresentPatches()
+{
+    if (!proc_->isOpen()) return 0;
+    int adopted = 0;
+    for (int i = savedPatches_.size() - 1; i >= 0; --i) {
+        const SavedPatch& p = savedPatches_[i];
+        const auto a = resolve(p.address);
+        if (!a || p.patched == p.original || overlapsCodePatch(patches_, *a, static_cast<size_t>(p.patched.size()))) continue;
+        std::vector<uint8_t> cur(static_cast<size_t>(p.patched.size()));
+        if (!proc_->readExact(*a, cur.data(), cur.size()) || toBytes(cur) != p.patched) continue;
+        patches_[*a] = toVector(p.original);
+        savedPatches_.removeAt(i);
+        ++adopted;
+    }
+    if (adopted) emit patchesChanged();
+    return adopted;
+}
+
+namespace {
+QString csvField(const QString& s)
+{
+    if (!s.contains(QLatin1Char(',')) && !s.contains(QLatin1Char('"')) && !s.contains(QLatin1Char('\n'))) return s;
+    return QLatin1Char('"') + QString(s).replace(QLatin1String("\""), QLatin1String("\"\"")) + QLatin1Char('"');
+}
+
+bool writeExport(const QString& path, const QJsonObject& json, const QList<QStringList>& rows, QString* error)
+{
+    QByteArray data;
+    if (path.endsWith(QLatin1String(".csv"), Qt::CaseInsensitive)) {
+        for (const QStringList& r : rows) {
+            QStringList fields;
+            for (const QString& f : r) fields << csvField(f);
+            data += fields.join(QLatin1Char(',')).toUtf8() + "\n";
+        }
+    } else {
+        data = QJsonDocument(json).toJson();
+    }
+    QSaveFile f(path);
+    if (!f.open(QIODevice::WriteOnly) || f.write(data) != data.size() || !f.commit()) {
+        if (error) *error = f.errorString();
+        return false;
+    }
+    return true;
+}
+
+QString absoluteText(const std::optional<uint64_t>& a) { return a ? QStringLiteral("0x") + QString::number(*a, 16).toUpper() : QString(); }
+} // namespace
+
+bool Workspace::exportPatches(const QString& path, QString* error) const
+{
+    QJsonArray list;
+    QList<QStringList> rows{{QStringLiteral("address"), QStringLiteral("absolute"), QStringLiteral("state"), QStringLiteral("original"),
+                             QStringLiteral("patched")}};
+    auto add = [&](const QString& expr, std::optional<uint64_t> a, const QString& state, const QByteArray& orig, const QByteArray& patched) {
+        list.append(QJsonObject{{"address", expr}, {"absolute", absoluteText(a)}, {"state", state},
+                                {"original", hexBytes(orig)}, {"patched", hexBytes(patched)}});
+        rows << QStringList{expr, absoluteText(a), state, hexBytes(orig), hexBytes(patched)};
+    };
+    for (auto& [a, orig] : patches_) {
+        std::vector<uint8_t> cur(orig.size());
+        const bool ok = proc_->isOpen() && proc_->readExact(a, cur.data(), cur.size());
+        add(addressExpression(a), a, QStringLiteral("applied"), toBytes(orig), ok ? toBytes(cur) : QByteArray());
+    }
+    for (const SavedPatch& p : savedPatches_) add(p.address, resolve(p.address), QStringLiteral("disabled"), p.original, p.patched);
+    const QJsonObject root{{"format", "dollydbg-patches"}, {"program", QString::fromStdString(proc_->name())}, {"patches", list}};
+    return writeExport(path, root, rows, error);
+}
+
+bool Workspace::exportBreakpoints(const QString& path, QString* error)
+{
+    snapshotBreakpoints();
+    static const char* kinds[] = {"write", "access", "execute"};
+    static const char* actions[] = {"break", "log", "registers"};
+    QJsonArray list;
+    QList<QStringList> rows{{QStringLiteral("address"), QStringLiteral("absolute"), QStringLiteral("kind"), QStringLiteral("length"),
+                             QStringLiteral("hardware"), QStringLiteral("enabled"), QStringLiteral("action"), QStringLiteral("condition"),
+                             QStringLiteral("assignments"), QStringLiteral("log")}};
+    for (const SavedBreakpoint& b : std::as_const(breakpoints_)) {
+        const QString kind = QString::fromLatin1(b.kind >= 0 && b.kind < 3 ? kinds[b.kind] : "?");
+        const QString action = QString::fromLatin1(b.action >= 0 && b.action < 3 ? actions[b.action] : "?");
+        const QString absolute = absoluteText(resolve(b.address));
+        list.append(QJsonObject{{"address", b.address}, {"absolute", absolute}, {"kind", kind}, {"length", b.length},
+                                {"hardware", b.hardware}, {"enabled", b.enabled}, {"action", action}, {"condition", b.condition},
+                                {"assignments", b.assignments}, {"log", b.logMessage}});
+        rows << QStringList{b.address, absolute, kind, QString::number(b.length), b.hardware ? "yes" : "no", b.enabled ? "yes" : "no",
+                            action, b.condition, b.assignments, b.logMessage};
+    }
+    const QJsonObject root{{"format", "dollydbg-breakpoints"}, {"program", QString::fromStdString(proc_->name())}, {"breakpoints", list}};
+    return writeExport(path, root, rows, error);
+}
+
 void Workspace::forgetSavedPatch(int index)
 {
     if (index < 0 || index >= savedPatches_.size()) return;
@@ -153,15 +250,37 @@ void Workspace::forgetSavedPatch(int index)
     emit patchesChanged();
 }
 
-bool Workspace::restorePatch(uint64_t address, QString* error)
+bool Workspace::restorePatch(uint64_t address, QString* error, bool keep)
 {
     if (refreshProgramIdentity()) {
         if (error) *error = tr("Le programme a changé. Sélectionnez une modification de la session actuelle.");
         return false;
     }
-    if (!patches_.count(address) || !restoreCodePatch(*proc_, patches_, address, error)) return false;
+    auto it = patches_.upper_bound(address);
+    if (it == patches_.begin()) return false;
+    --it;
+    if (address - it->first >= it->second.size()) return false;
+    const uint64_t start = it->first;
+    const std::vector<uint8_t> original = it->second;
+    std::vector<uint8_t> current(original.size());
+    const bool read = proc_->readExact(start, current.data(), current.size());
+    if (!restoreCodePatch(*proc_, patches_, start, error)) return false;
+    if (keep && read && current != original) {
+        const QString expr = addressExpression(start);
+        savedPatches_.removeIf([&](const SavedPatch& p) { return p.address == expr; });
+        savedPatches_ << SavedPatch{expr, toBytes(original), toBytes(current)};
+    }
     emit patchesChanged();
     return true;
+}
+
+void Workspace::notifyPatchesChanged()
+{
+    savedPatches_.removeIf([this](const SavedPatch& p) {
+        const auto a = resolve(p.address);
+        return a && overlapsCodePatch(patches_, *a, static_cast<size_t>(p.original.size()));
+    });
+    emit patchesChanged();
 }
 
 // ---------------------------------------------------------------- points d'arrêt
@@ -316,6 +435,8 @@ void Workspace::loadSession()
         if (!p.original.isEmpty() && p.original.size() == p.patched.size()) savedPatches_ << p;
     }
     applyLabels();
+    if (const int present = adoptPresentPatches())
+        log(tr("%n patch(s) de la session déjà présent(s) dans le programme (fichier patché ?) : comptés comme appliqués.", nullptr, present));
     emit patchesChanged();
     const int notes = root.value("comments").toArray().size() + root.value("bookmarks").toArray().size();
     log(tr("Session chargée : %1 note(s), %2 étiquette(s), %3 point(s) d'arrêt, %4 patch(s) à réappliquer.")

@@ -329,11 +329,15 @@ BreakpointsPanel::BreakpointsPanel(Process& proc, QWidget* parent) : QWidget(par
     auto* del = new QPushButton(tr("Supprimer"));
     auto* journal = new QPushButton(tr("Journal…"));
     auto* all = new QPushButton(tr("Tout supprimer"));
+    auto* exportList = new QPushButton(tr("Exporter…"));
+    exportList->setToolTip(tr("Enregistre la liste des points d'arrêt en JSON ou en CSV."));
+    connect(exportList, &QPushButton::clicked, this, &BreakpointsPanel::exportRequested);
     buttons->addWidget(cond);
     buttons->addWidget(regs);
     buttons->addWidget(journal);
     buttons->addWidget(del);
     buttons->addStretch();
+    buttons->addWidget(exportList);
     buttons->addWidget(all);
     lay->addLayout(buttons);
     auto selected = [this]() -> const Breakpoint* {

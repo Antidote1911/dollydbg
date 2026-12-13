@@ -69,6 +69,7 @@ signals:
     void runToCursor(uint64_t address);
     void setInstructionPointer(uint64_t address);
     void patchesChanged();
+    void restoreRequested(uint64_t address); // « Restaurer le code d'origine » (le patch reste, désactivé)
     void labelRequested(uint64_t address);
     // Analyse : instructions qui accèdent au même champ [reg + disp] ; recherche dans la fonction.
     void fieldAccesses(uint64_t address, int64_t disp, uint8_t size);
