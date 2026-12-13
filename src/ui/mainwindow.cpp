@@ -113,7 +113,9 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), ws_(new Workspace
     DM::setConfigFlags(DM::DefaultOpaqueConfig);
     DM::setConfigFlag(DM::DockAreaHasUndockButton, false);
     DM::setConfigFlag(DM::ActiveTabHasCloseButton, false);
-    DM::setConfigFlag(DM::DockAreaDynamicTabsMenuButtonVisibility, true);
+    // Pas de DockAreaDynamicTabsMenuButtonVisibility : à certaines largeurs, le bouton du menu des onglets,
+    // montré quand un titre est élidé puis caché quand il ne l'est plus, fait osciller la mise en page sans fin
+    // (interface figée à 100 % du processeur).
     DM::setConfigFlag(DM::FloatingContainerHasWidgetTitle, true);
     DM::setConfigFlag(DM::FocusHighlighting, false);
     DM::setConfigFlag(DM::DockAreaHideDisabledButtons, true);
