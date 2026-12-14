@@ -7,8 +7,8 @@
 <p align="center"><a href="README.md">English</a> · <b>Français</b></p>
 
 <p align="center">
-  <b>Débogueur x86 / x64 pour Linux et Windows</b>, avec recherche de valeurs et outils de triche intégrés.<br>
-  Dans l'esprit d'edb, avec une interface en panneaux ancrables.
+  <b>Débogueur et environnement de rétro-ingénierie open source pour x86/x64, sous Linux et Windows</b> :<br>
+  débogage, analyse binaire, inspection mémoire et scripts. Extensible, écrit en C++20 et Qt 6.
 </p>
 
 <p align="center">

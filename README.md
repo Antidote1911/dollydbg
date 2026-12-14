@@ -7,8 +7,8 @@
 <p align="center"><b>English</b> · <a href="README.fr.md">Français</a></p>
 
 <p align="center">
-  <b>x86 / x64 debugger for Linux and Windows</b>, with a built-in memory scanner and cheat tools.<br>
-  In the spirit of edb, with a dockable panel interface.
+  <b>Open-source debugger and reverse-engineering environment for x86/x64 on Linux and Windows</b>:<br>
+  debugging, binary analysis, memory inspection and scripting. Extensible, built with C++20 and Qt 6.
 </p>
 
 <p align="center">
