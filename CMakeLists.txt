@@ -395,6 +395,12 @@ if(DOLLYDBG_BUILD_TESTS)
                 DEPENDS testgame VERBATIM)
             add_custom_target(testgame_upx ALL DEPENDS ${TESTGAME_UPX})
         endif()
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            add_test(NAME assistant_jump_table
+                     COMMAND ${CMAKE_COMMAND} -E env QT_QPA_PLATFORM=offscreen TARGET=$<TARGET_FILE:testgame>
+                             $<TARGET_FILE:dollydbg> --headless --no-plugins --script ${CMAKE_SOURCE_DIR}/tests/assistant/jump_table.lua)
+            set_tests_properties(assistant_jump_table PROPERTIES TIMEOUT 30)
+        endif()
         if(TESTGAME_UPX AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
             add_test(NAME assistant_packed
                      COMMAND ${CMAKE_COMMAND} -E env QT_QPA_PLATFORM=offscreen TARGET=${TESTGAME_UPX} EXPECT=TestGame

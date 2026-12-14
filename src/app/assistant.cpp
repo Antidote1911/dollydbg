@@ -954,7 +954,7 @@ QString Assistant::context() const
         "To find where the program checks or uses something, look for the texts it shows (list_strings; they may be in another language than the question, so list them all when a filter finds nothing), then xrefs on a string to reach the code that uses it. In a program with a window, the interesting code is usually in a callback function, not in main or _start: keep following calls and references until you have read the code that does the work. "
         "When the expected value is not stored in clear but built from constants (XOR/add loop over immediate bytes), do not try to compute it in your head: pass the stored bytes to decode_bytes and read the result. Give the immediates in memory order with size tags (q:/d:/w:/b:). "
         "When code walks a table with a pointer and compares each byte read with small constants (1, 2, 3…) to choose an operation, it is a bytecode interpreter: "
-        "read every handler (load, xor, add, compare, end), then the table, and find the repeating record. If each record checks one input character, undo its operations "
+        "list its handlers with jump_table (case number, address, first instructions), read every handler (load, xor, add, compare, end), then the table, and find the repeating record. If each record checks one input character, undo its operations "
         "in reverse order from the compared value, and compute all records at once with decode_table. When the records depend on each other "
         "(a key updated from the previous characters) or the logic does not fit one formula, write a short Lua script with run_script that "
         "emulates or inverts the interpreter over the real bytecode: never compute sums, XORs, inverses or keys by hand. "
@@ -2061,6 +2061,16 @@ QJsonArray Assistant::toolSchemas()
                                           "o[n] (result already computed for record n < i, 0 for n < 0: a key chained from the previous characters), "
                                           "numbers (decimal, or hexadecimal with 0x). Operators as in C: ( ) ~ - * % + << >> & ^ |. rol(x,n) and ror(x,n) rotate a byte.")}},
              {"address", "record_size", "count", "formula"}),
+        tool("jump_table",
+             "List the cases of a jump table (a switch, or the dispatcher of a bytecode interpreter: \"jmp rax\" after reading a table): "
+             "each case number, the address of the code it jumps to and its first instructions. Give the address of the indirect jmp or of "
+             "the function that contains it; the table, its entry kind and its number of cases are found from the code. If they cannot "
+             "be found, give 'table' (and 'entry', 'count') yourself. Never compute case targets by hand.",
+             {{"address", address},
+              {"table", param("string", "Optional: address of the table itself.")},
+              {"entry", param("string", "Optional: \"rel32\" (32-bit offsets added to the table address, usual in 64-bit position-independent code) or \"abs\" (full addresses).")},
+              {"count", param("integer", "Optional: number of cases (1 to 512).")}},
+             {"address"}),
         tool("run_script",
              "Run a short Lua 5.4 script that computes something exactly: emulate or invert a small virtual machine, follow a key chained "
              "from character to character, try every byte value, decode a whole table. It can only read the process memory and compute: "
@@ -2735,6 +2745,10 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
                 const qint64 first = b.key();
                 b = e;
                 if (run.size() < 6) continue;
+                // Un entier rangé sur la pile (longueur d'une std::string, compteur : « 2d00000000000000 ») n'est pas un
+                // texte caché : il faut que la plupart des octets soient non nuls.
+                const auto nonZero = std::count_if(run.begin(), run.end(), [](uint8_t c) { return c != 0; });
+                if (nonZero < 4 || size_t(nonZero) * 2 < run.size()) continue;
                 QString hexRun;
                 for (uint8_t c : run) hexRun += QStringLiteral("%1").arg(c, 2, 16, QLatin1Char('0'));
                 out << QStringLiteral("note: %1 constant bytes are written at [%2+0x%3 … +0x%4]: %5")
@@ -3276,6 +3290,126 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
         out << QStringLiteral("input : %1 byte(s)").arg(bytes.size());
         out << QStringLiteral("result: \"%1\"").arg(text);
         out << QStringLiteral("hex   : %1").arg(outHex.trimmed());
+        return finish();
+    }
+    if (name == QLatin1String("jump_table")) {
+        const auto a = address("address");
+        if (!a) return error;
+        const bool is64 = proc.is64Bit();
+        uint64_t table = 0, jump = 0;
+        int count = std::clamp(args.value("count").toInt(0), 0, 512);
+        bool rel32 = is64;
+        if (args.contains("entry")) rel32 = args.value("entry").toString() != QLatin1String("abs");
+        std::vector<uint64_t> known; // cibles déjà connues de l'analyse
+        if (args.contains("table")) {
+            const auto t = address("table");
+            if (!t) return error;
+            table = *t;
+        } else {
+            const auto an = analysisAt(*a);
+            if (an)
+                if (const JumpTable* jt = an->jumpTableAt(*a)) jump = jt->jump, table = jt->table, rel32 = jt->entrySize == 4 && is64, known = jt->targets;
+            if (!table) {
+                // Parcours de la fonction : « lea rB, [rip+X] » donne une base, « movsxd rA, [rB+rI*4] » / « jmp [rB+rI*8] »
+                // la table, « cmp idx, N » suivi de « ja » le nombre de cas, puis le jmp indirect.
+                uint64_t from = *a, end = *a + 1;
+                if (an)
+                    if (const AnalyzedFunction* f = an->functionAt(*a); f && f->size) from = f->start, end = f->start + f->size;
+                QHash<int, uint64_t> leaRip;
+                uint64_t candidate = 0, bound = 0;
+                bool candidateRel = rel32, sawCmp = false;
+                int64_t cmpImm = 0;
+                for (uint64_t at = from; at < std::max(end, *a + 1) && at < from + 0x10000;) {
+                    const auto ins = disassembleOne(proc, at);
+                    if (!ins) break;
+                    at = ins->end();
+                    const std::string& m = ins->mnemonic;
+                    const QString dst = QString::fromStdString(ins->operands).section(QLatin1String(", "), 0, 0);
+                    if (m == "lea") {
+                        if (auto rip = ins->ripTarget()) leaRip.insert(registerFamily(dst.toStdString()), *rip);
+                    } else if (m == "cmp" && ins->imm) sawCmp = true, cmpImm = *ins->imm;
+                    else if (m == "ja" && sawCmp) bound = uint64_t(cmpImm) + 1, sawCmp = false;
+                    else if ((m == "movsxd" || m == "mov") && ins->mem.present && ins->mem.index != kNoReg && ins->mem.base != kNoReg &&
+                             leaRip.contains(ins->mem.base) && (ins->mem.scale == 4 || ins->mem.scale == 8)) {
+                        candidate = leaRip.value(ins->mem.base) + uint64_t(ins->mem.disp);
+                        candidateRel = m == "movsxd" || ins->mem.scale == 4;
+                    } else if (m == "jmp" && !ins->target) {
+                        if (ins->mem.present && ins->mem.index != kNoReg) { // jmp [rB + rI*8] ou [table + rI*8]
+                            candidate = ins->mem.base == kNoReg ? uint64_t(ins->mem.disp) : leaRip.value(ins->mem.base) + uint64_t(ins->mem.disp);
+                            candidateRel = false;
+                        }
+                        if (candidate && (ins->address >= *a || at >= end)) {
+                            jump = ins->address, table = candidate, rel32 = candidateRel;
+                            if (!count && bound) count = int(std::min<uint64_t>(bound, 512));
+                            break;
+                        }
+                    }
+                }
+            }
+            if (!table)
+                return QStringLiteral("error: no jump table found from %1; give 'table' (and 'entry', 'count') read from the code").arg(hex(*a));
+        }
+        std::vector<MemoryRegion> regs = proc.regions();
+        auto executable = [&](uint64_t t) {
+            for (const auto& r : regs)
+                if (t >= r.base && t < r.end()) return r.executable;
+            return false;
+        };
+        std::vector<uint64_t> targets = known;
+        if (targets.empty()) {
+            const int limit = count ? count : 512;
+            for (int i = 0; i < limit; ++i) {
+                uint64_t t = 0;
+                if (rel32) {
+                    int32_t off = 0;
+                    if (!proc.readExact(table + uint64_t(i) * 4, &off, 4)) break;
+                    t = table + uint64_t(int64_t(off));
+                } else if (is64) {
+                    if (!proc.readExact(table + uint64_t(i) * 8, &t, 8)) break;
+                } else {
+                    uint32_t v = 0;
+                    if (!proc.readExact(table + uint64_t(i) * 4, &v, 4)) break;
+                    t = v;
+                }
+                if (!executable(t)) {
+                    if (count) out << QStringLiteral("case %1: %2 is not code").arg(i).arg(hex(t));
+                    if (!count) break; // fin de table devinée
+                    continue;
+                }
+                targets.push_back(t);
+            }
+        }
+        if (targets.empty()) return QStringLiteral("error: the table at %1 holds no code address").arg(hex(table));
+        out.prepend(QStringLiteral("jump table at %1 (entries: %2%3), %4 case(s)%5")
+                        .arg(hex(table), rel32 ? QStringLiteral("32-bit offsets from the table") : QStringLiteral("absolute addresses"),
+                             jump ? QStringLiteral(", used by the jmp at %1").arg(hex(jump)) : QString())
+                        .arg(targets.size())
+                        .arg(count ? QString() : QStringLiteral(" (count guessed: the table ends at the first entry that is not code)")));
+        // Cas regroupés par destination (« cases 0, 9-15 → … »), dans l'ordre des destinations.
+        QMap<uint64_t, QList<int>> byTarget;
+        for (size_t i = 0; i < targets.size(); ++i) byTarget[targets[i]] << int(i);
+        for (auto it = byTarget.begin(); it != byTarget.end(); ++it) {
+            QStringList ranges;
+            const auto& c = it.value();
+            for (int i = 0; i < c.size();) {
+                int j = i;
+                while (j + 1 < c.size() && c[j + 1] == c[j] + 1) ++j;
+                ranges << (j > i ? QStringLiteral("%1-%2").arg(c[i]).arg(c[j]) : QString::number(c[i]));
+                i = j + 1;
+            }
+            QStringList code;
+            uint64_t at = it.key();
+            for (int k = 0; k < 10; ++k) {
+                const auto ins = disassembleOne(proc, at);
+                if (!ins) break;
+                code << QString::fromStdString(ins->text());
+                if (ins->isJump || ins->isRet) break;
+                at = ins->end();
+            }
+            out << QStringLiteral("case%1 %2 → %3 (%4): %5")
+                       .arg(c.size() > 1 ? QStringLiteral("s") : QString(), ranges.join(QStringLiteral(", ")), hex(it.key()), where(it.key()),
+                            code.join(QStringLiteral(" ; ")));
+        }
         return finish();
     }
     if (name == QLatin1String("run_script")) {
