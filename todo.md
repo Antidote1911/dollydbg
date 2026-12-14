@@ -138,6 +138,10 @@ Ce qui reste de la feuille de route et des manques relevés en construisant la t
 - [x] **Correctif d'ADS, panneau épinglé sur un bord** : `AutoHideSideBar.cpp` appelait un contrôleur de focus
       absent (option `FocusHighlighting` désactivée) ; trouvé avec ASan dans le projet Imagine, corrigé par un
       second correctif dans `cmake/patch-qtads.cmake`. Prend effet à la prochaine compilation.
+- [x] **Correctif d'ADS, destruction du gestionnaire** : `~CDockContainerWidget()` appelait
+      `removeDockContainer()` sur le `CDockManager` déjà à moitié détruit (comportement indéfini signalé par UBSan).
+      Le conteneur note à sa construction s'il est le gestionnaire et saute cet appel ; troisième correctif dans
+      `cmake/patch-qtads.cmake`. Prend effet à la prochaine compilation.
 - [ ] **Accessibilité** : parcours avec un lecteur d'écran (Orca).
 - [x] **Greffons** : activation / désactivation individuelle mémorisée pour le prochain lancement ; le
       déchargement à chaud reste volontairement exclu (les panneaux utilisent le code du greffon).

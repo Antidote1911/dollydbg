@@ -41,3 +41,34 @@ if(done EQUAL -1)
     file(WRITE "${file}" "${text}")
     message(STATUS "patch-qtads : contrôleur de focus absent toléré")
 endif()
+
+# Third fix: destroying the dock manager (undefined behaviour reported by UBSan).
+#
+# CDockManager derives from CDockContainerWidget, and its DockManager pointer points to itself. When the
+# manager is destroyed, ~CDockContainerWidget() calls d->DockManager->removeDockContainer(this) on an object
+# that is no longer a CDockManager ("member call ... which does not point to an object of type 'CDockManager'").
+# The manager never registered itself in its own list (see the constructor): we record at construction that the
+# container is the manager and skip the call for it (without reading the pointer, the cast being the defect).
+set(file "${CMAKE_CURRENT_SOURCE_DIR}/src/DockContainerWidget.cpp")
+file(READ "${file}" text)
+set(marker "IsDockManager = false; // cmake/patch-qtads.cmake")
+string(FIND "${text}" "${marker}" done)
+if(done EQUAL -1)
+    string(REPLACE "\r\n" "\n" text "${text}") # ADS's file has CRLF line endings
+    function(patch_replace before after)
+        string(FIND "${text}" "${before}" found)
+        if(found EQUAL -1)
+            message(FATAL_ERROR "patch-qtads : ligne attendue introuvable dans ${file} (version d'ADS changée ?)")
+        endif()
+        string(REPLACE "${before}" "${after}" text "${text}")
+        set(text "${text}" PARENT_SCOPE)
+    endfunction()
+    patch_replace("\tQPointer<CDockManager> DockManager;\n"
+                  "\tQPointer<CDockManager> DockManager;\n\tbool ${marker}\n")
+    patch_replace("\td->DockManager = DockManager;\n"
+                  "\td->DockManager = DockManager;\n\td->IsDockManager = DockManager == this;\n")
+    patch_replace("CDockContainerWidget::~CDockContainerWidget()\n{\n\tif (d->DockManager)\n"
+                  "CDockContainerWidget::~CDockContainerWidget()\n{\n\tif (!d->IsDockManager && d->DockManager)\n")
+    file(WRITE "${file}" "${text}")
+    message(STATUS "patch-qtads : destruction du gestionnaire sans comportement indéfini")
+endif()
