@@ -46,7 +46,10 @@ using namespace cm;
 
 namespace {
 
-const int kMaxRounds = 16;       // allers-retours d'outils par question
+// Allers-retours d'outils par question : un petit modèle local qui tourne en rond est arrêté tôt ; un modèle en ligne
+// démonte un programme difficile (VM, bytecode chiffré) en bien plus d'étapes.
+const int kMaxRounds = 16;
+const int kMaxRoundsOnline = 48;
 const int kMaxToolText = 8000;    // caractères rendus par un outil (le contexte du modèle est petit)
 const double kCharsPerToken = 2.5; // estimation prudente : l'hexadécimal se découpe mal en jetons
 
@@ -1324,7 +1327,7 @@ void Assistant::onDone()
         emit finished();
         return;
     }
-    if (++rounds_ > kMaxRounds) {
+    if (++rounds_ > (onlineServer() ? kMaxRoundsOnline : kMaxRounds)) {
         if (finalOnly_) {
             emit failed(tr("L'assistant a enchaîné trop d'appels d'outils ; question abandonnée."));
             return;
@@ -1990,7 +1993,7 @@ public:
         : s_(text), byte_(byte), index_(index) {}
     std::optional<uint8_t> value(QString& error)
     {
-        const int64_t v = binary(0);
+        const int64_t v = binary(0).v;
         if (error_.isEmpty() && peek() != QChar()) fail(QStringLiteral("unexpected '%1'").arg(peek()));
         if (error_.isEmpty()) return static_cast<uint8_t>(v);
         error = error_;
@@ -1998,6 +2001,12 @@ public:
     }
 
 private:
+    // Valeur, et si elle dépasse l'octet par nature (index i, constante > 0xFF) : >> décale alors la valeur entière.
+    // Sinon (octets b[n], rol/ror, petites constantes), >> décale l'octet de poids faible, comme un calcul sur 8 bits.
+    struct Value {
+        int64_t v = 0;
+        bool wide = false;
+    };
     void fail(const QString& e) { if (error_.isEmpty()) error_ = e; }
     QChar peek()
     {
@@ -2011,27 +2020,28 @@ private:
         at_ += token.size();
         return true;
     }
-    int64_t binary(int level)
+    Value binary(int level)
     {
         static const QList<QList<QLatin1String>> levels{
             {QLatin1String("|")}, {QLatin1String("^")}, {QLatin1String("&")}, {QLatin1String("<<"), QLatin1String(">>")},
             {QLatin1String("+"), QLatin1String("-")}, {QLatin1String("*"), QLatin1String("%")}};
         if (level == levels.size()) return unary();
-        int64_t v = binary(level + 1);
+        Value v = binary(level + 1);
         for (;;) {
             QLatin1String op;
             for (const auto& o : levels[level])
                 if (op.isEmpty() && take(o)) op = o;
             if (op.isEmpty() || !error_.isEmpty()) return v;
             // Calcul non signé (débordement défini) ; seul l'octet de poids faible est rendu.
-            const uint64_t a = static_cast<uint64_t>(v), b = static_cast<uint64_t>(binary(level + 1));
+            const Value right = binary(level + 1);
+            const uint64_t a = static_cast<uint64_t>(v.v), b = static_cast<uint64_t>(right.v);
             uint64_t r = 0;
             switch (op[0].toLatin1()) {
             case '|': r = a | b; break;
             case '^': r = a ^ b; break;
             case '&': r = a & b; break;
             case '<': r = a << (b & 63); break;
-            case '>': r = (a & 0xFF) >> (b & 63); break;
+            case '>': r = (v.wide ? a : a & 0xFF) >> (b & 63); break;
             case '+': r = a + b; break;
             case '-': r = a - b; break;
             case '*': r = a * b; break;
@@ -2040,40 +2050,46 @@ private:
                 else fail(QStringLiteral("modulo by zero"));
                 break;
             }
-            v = static_cast<int64_t>(r);
+            v = {static_cast<int64_t>(r), v.wide || right.wide};
         }
     }
-    int64_t unary()
+    Value unary()
     {
         if (++depth_ > 64) fail(QStringLiteral("formula too deep"));
-        const int64_t v = error_.isEmpty() ? primary() : 0;
+        const Value v = error_.isEmpty() ? primary() : Value{};
         --depth_;
         return v;
     }
-    int64_t primary()
+    Value primary()
     {
-        if (take(QLatin1String("~"))) return ~unary();
-        if (take(QLatin1String("-"))) return static_cast<int64_t>(0 - static_cast<uint64_t>(unary()));
+        if (take(QLatin1String("~"))) {
+            const Value v = unary();
+            return {~v.v, v.wide};
+        }
+        if (take(QLatin1String("-"))) {
+            const Value v = unary();
+            return {static_cast<int64_t>(0 - static_cast<uint64_t>(v.v)), v.wide};
+        }
         if (take(QLatin1String("("))) {
-            const int64_t v = binary(0);
+            const Value v = binary(0);
             if (!take(QLatin1String(")"))) fail(QStringLiteral("missing ')'"));
             return v;
         }
         const bool left = take(QLatin1String("rol("));
         if (left || take(QLatin1String("ror("))) {
-            const unsigned x = static_cast<uint8_t>(binary(0));
+            const unsigned x = static_cast<uint8_t>(binary(0).v);
             if (!take(QLatin1String(","))) fail(QStringLiteral("rol/ror need two arguments"));
-            unsigned n = static_cast<unsigned>(binary(0)) & 7;
+            unsigned n = static_cast<unsigned>(binary(0).v) & 7;
             if (!take(QLatin1String(")"))) fail(QStringLiteral("missing ')'"));
             if (!left) n = (8 - n) & 7;
-            return static_cast<uint8_t>(x << n | x >> (8 - n));
+            return {static_cast<uint8_t>(x << n | x >> (8 - n)), false};
         }
         if (take(QLatin1String("b["))) {
-            const int64_t n = binary(0);
+            const int64_t n = binary(0).v;
             if (!take(QLatin1String("]"))) fail(QStringLiteral("missing ']'"));
             const auto v = error_.isEmpty() ? byte_(n) : std::optional<uint8_t>();
             if (!v) fail(QStringLiteral("b[%1] is not readable").arg(n));
-            return v.value_or(0);
+            return {v.value_or(0), false};
         }
         static const QRegularExpression number(QStringLiteral("\\G(?:0[xX]([0-9a-fA-F]+)|([0-9]+))"));
         peek();
@@ -2082,11 +2098,11 @@ private:
             bool ok = false;
             const qulonglong v = m.hasCaptured(1) ? m.captured(1).toULongLong(&ok, 16) : m.captured(2).toULongLong(&ok);
             if (!ok) fail(QStringLiteral("number too large"));
-            return static_cast<int64_t>(v);
+            return {static_cast<int64_t>(v), v > 0xFF};
         }
-        if (take(QLatin1String("i"))) return index_;
+        if (take(QLatin1String("i"))) return {index_, true};
         fail(peek() == QChar() ? QStringLiteral("formula ends too early") : QStringLiteral("unexpected '%1'").arg(peek()));
-        return 0;
+        return {};
     }
 
     const QString s_;

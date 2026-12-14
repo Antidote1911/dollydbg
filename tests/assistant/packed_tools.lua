@@ -32,7 +32,7 @@ dbg.onStop(function(event)
             for _, case in ipairs({
                 {1, #expect, "b[0]", expect}, {1, #expect, "((b[0] ^ 0x5A) + 200 - 0xC8) ^ 90", expect},
                 {1, #expect, "ror(rol(b[0], 3), 3)", expect}, {2, #expect // 2, "b[0]", odd},
-                {1, 4, "65 + i * 2", "ACEG"}, {1, 1, "~(-1 - 0x41) & 0xFF | 0", "A"}, {1, 1, "b[0", "error:"},
+                {1, 4, "65 + i * 2", "ACEG"}, {1, 258, "65 + (i >> 8)", ("A"):rep(256) .. "BB"}, {1, 1, "~(-1 - 0x41) & 0xFF | 0", "A"}, {1, 2, "(b[1] * 4) >> 2", "%3"}, {1, 1, "b[0", "error:"},
                 {1, 1, "b[0] 1", "error:"}, {1, 1, "5 % 0", "error:"}, {1, 1, "", "error:"}}) do
                 local result = decode(case[1], case[2], case[3])
                 local ok = case[4] == "error:" and result:find("^error:") or result:find('"' .. case[4] .. '"', 1, true)
