@@ -729,6 +729,15 @@ void Assistant::ask(const QString& question)
     }
     currentQuestion_ = question;
     if (logQuestion_) logQuestion_(question);
+    // Un budget d'outils épuisé à une question précédente ne vaut plus : sans cela le modèle, relisant « no tool calls
+    // left » dans l'historique, répond sans plus rien vérifier.
+    for (qsizetype i = 0; i < messages_.size(); ++i) {
+        QJsonObject m = messages_.at(i).toObject();
+        if (m.value("role") == QLatin1String("tool") && m.value("content") == QLatin1String("not run: no tool calls left")) {
+            m.insert("content", QStringLiteral("not run: the tool budget of that earlier question was used up (each new question has a fresh budget)"));
+            messages_[i] = m;
+        }
+    }
     actionName_.clear();
     questionMessage_ = messages_.size();
     messages_.append(QJsonObject{{"role", "user"}, {"content", question}});
