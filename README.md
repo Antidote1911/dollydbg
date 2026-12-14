@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="resources/icons/dollydbg.svg" width="96" alt="DollyDbg icon">
+  <img src="https://raw.githubusercontent.com/Antidote1911/dollydbg/main/resources/icons/dollydbg.svg" width="96" alt="DollyDbg icon">
 </p>
 
 <h1 align="center">DollyDbg</h1>
@@ -19,7 +19,7 @@
   <img src="https://img.shields.io/badge/C%2B%2B20-Qt%206-blue" alt="C++20 / Qt 6">
 </p>
 
-![DollyDbg stopped on a breakpoint](docs/screenshot-debugger.webp)
+![DollyDbg stopped on a breakpoint](https://antidote1911.github.io/dollydbg/screenshot-debugger.webp)
 
 DollyDbg lets you look inside a running program: stop it where you want, see what it does, change it, and keep
 what you learned for next time. It works with Linux and Windows programs, with or without their source code.
@@ -54,8 +54,8 @@ Every tool is a panel you can place anywhere, on five pages: Debug, Memory, Chea
 is in English or French.
 
 <p align="center">
-  <img src="docs/screenshot-analysis.webp" width="49%" alt="Analysis page: function list and a function graph">
-  <img src="docs/screenshot-hex.webp" width="49%" alt="Hex editor: ELF template, data inspector and search">
+  <img src="https://antidote1911.github.io/dollydbg/screenshot-analysis.webp" width="49%" alt="Analysis page: function list and a function graph">
+  <img src="https://antidote1911.github.io/dollydbg/screenshot-hex.webp" width="49%" alt="Hex editor: ELF template, data inspector and search">
 </p>
 
 ## Download
@@ -69,7 +69,7 @@ Get the latest version from the [Releases](https://github.com/Antidote1911/dolly
 | Windows x64 | `DollyDbg-<version>-windows-x64.zip` | Portable version: unzip, then run `dollydbg.exe` |
 
 On Windows, DollyDbg checks for updates at startup and installs them in one click. On Linux, attaching to a program that is already running needs one
-system setting: see the [installation notes](docs/user-guide.md#installation-notes).
+system setting: see the [installation notes](https://github.com/Antidote1911/dollydbg/blob/main/docs/user-guide.md#installation-notes).
 
 ## Getting started
 
@@ -82,8 +82,8 @@ screenshots.
 
 ## Learn more
 
-- [User guide](docs/user-guide.md): every feature in detail, the assistant, shortcuts and command line.
-- [Building from source](docs/building.md): Linux and Windows builds, CMake options, architecture and plugins.
+- [User guide](https://github.com/Antidote1911/dollydbg/blob/main/docs/user-guide.md): every feature in detail, the assistant, shortcuts and command line.
+- [Building from source](https://github.com/Antidote1911/dollydbg/blob/main/docs/building.md): Linux and Windows builds, CMake options, architecture and plugins.
 - [Website](https://antidote1911.github.io/dollydbg/).
 
 ## License and credits

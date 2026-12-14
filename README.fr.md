@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="resources/icons/dollydbg.svg" width="96" alt="Icône de DollyDbg">
+  <img src="https://raw.githubusercontent.com/Antidote1911/dollydbg/main/resources/icons/dollydbg.svg" width="96" alt="Icône de DollyDbg">
 </p>
 
 <h1 align="center">DollyDbg</h1>
@@ -19,7 +19,7 @@
   <img src="https://img.shields.io/badge/C%2B%2B20-Qt%206-blue" alt="C++20 / Qt 6">
 </p>
 
-![DollyDbg arrêté sur un point d'arrêt](docs/screenshot-debugger-fr.webp)
+![DollyDbg arrêté sur un point d'arrêt](https://antidote1911.github.io/dollydbg/screenshot-debugger-fr.webp)
 
 DollyDbg permet de regarder à l'intérieur d'un programme en marche : l'arrêter où l'on veut, voir ce qu'il fait,
 le modifier, et garder ce qu'on a appris pour la fois suivante. Il fonctionne avec les programmes Linux et
@@ -58,8 +58,8 @@ Chaque outil est un panneau qui se place n'importe où, sur cinq pages : Déboga
 Hexa. L'interface est en français ou en anglais.
 
 <p align="center">
-  <img src="docs/screenshot-analysis-fr.webp" width="49%" alt="Page Analyse : liste des fonctions et graphe d'une fonction">
-  <img src="docs/screenshot-hex-fr.webp" width="49%" alt="Éditeur hexa : modèle ELF, inspecteur de données et recherche">
+  <img src="https://antidote1911.github.io/dollydbg/screenshot-analysis-fr.webp" width="49%" alt="Page Analyse : liste des fonctions et graphe d'une fonction">
+  <img src="https://antidote1911.github.io/dollydbg/screenshot-hex-fr.webp" width="49%" alt="Éditeur hexa : modèle ELF, inspecteur de données et recherche">
 </p>
 
 ## Télécharger
@@ -73,7 +73,7 @@ La dernière version est sur la page [Releases](https://github.com/Antidote1911/
 | Windows x64 | `DollyDbg-<version>-windows-x64.zip` | Version portable : décompresser, puis lancer `dollydbg.exe` |
 
 Sous Windows, DollyDbg cherche les mises à jour au démarrage et les installe en un clic. Sous Linux, s'attacher à un programme déjà lancé demande un
-réglage du système : voir les [notes d'installation](docs/user-guide.fr.md#installation).
+réglage du système : voir les [notes d'installation](https://github.com/Antidote1911/dollydbg/blob/main/docs/user-guide.fr.md#installation).
 
 ## Premiers pas
 
@@ -85,9 +85,9 @@ Le [tutoriel](https://antidote1911.github.io/dollydbg/infos.html) refait pas à 
 
 ## En savoir plus
 
-- [Guide de DollyDbg](docs/user-guide.fr.md) : toutes les fonctions en détail, l'assistant, les raccourcis et la
+- [Guide de DollyDbg](https://github.com/Antidote1911/dollydbg/blob/main/docs/user-guide.fr.md) : toutes les fonctions en détail, l'assistant, les raccourcis et la
   ligne de commande.
-- [Compiler DollyDbg](docs/building.fr.md) : compilation sous Linux et Windows, options CMake, architecture et
+- [Compiler DollyDbg](https://github.com/Antidote1911/dollydbg/blob/main/docs/building.fr.md) : compilation sous Linux et Windows, options CMake, architecture et
   greffons.
 - [Site web](https://antidote1911.github.io/dollydbg/).
 
