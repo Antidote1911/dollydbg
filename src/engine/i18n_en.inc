@@ -1949,6 +1949,6 @@
 {"Adresse du serveur", "Server address"},
 {"Clé d'API", "API key"},
 {"Aucune (serveur local)", "None (local server)"},
-{"Serveur local : http://hôte:port, ou chemin de son socket (unix:/run/…).<br>Service en ligne compatible OpenAI, avec sa clé : https://openrouter.ai/api, https://api.openai.com, https://api.anthropic.com, https://api.deepseek.com.<br>Avec un service en ligne, le code et la mémoire étudiés lui sont envoyés.", "Local server: http://host:port, or the path of its socket (unix:/run/…).<br>OpenAI-compatible online service, with its key: https://openrouter.ai/api, https://api.openai.com, https://api.anthropic.com, https://api.deepseek.com.<br>With an online service, the code and memory you study are sent to it."},
+{"Choisir dans la liste ou taper une adresse : serveur local (http://hôte:port, ou chemin de son socket unix:/run/…) ou service en ligne compatible OpenAI, avec sa clé.<br>Avec un service en ligne, le code et la mémoire étudiés lui sont envoyés.", "Pick from the list or type an address: a local server (http://host:port, or the path of its socket unix:/run/…) or an OpenAI-compatible online service, with its key.<br>With an online service, the code and memory you study are sent to it."},
 {"Clé d'API :", "API key:"},
 {"La variable d'environnement DOLLYDBG_API_KEY fournit la clé.", "The DOLLYDBG_API_KEY environment variable provides the key."},

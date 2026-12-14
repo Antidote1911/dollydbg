@@ -378,18 +378,33 @@ QString keyName(const QString& server)
 } // namespace
 
 bool Assistant::apiKeyFromEnvironment() { return !qEnvironmentVariable("DOLLYDBG_API_KEY").trimmed().isEmpty(); }
-QString Assistant::apiKey()
+QString Assistant::apiKey(const QString& server)
 {
     if (apiKeyFromEnvironment()) return qEnvironmentVariable("DOLLYDBG_API_KEY").trimmed();
-    return keyStore().value(keyName(serverUrl())).toString();
+    return keyStore().value(keyName(server.trimmed())).toString();
 }
-void Assistant::setApiKey(const QString& key)
+void Assistant::setApiKey(const QString& key, const QString& server)
 {
     QSettings store = keyStore();
-    if (key.trimmed().isEmpty()) store.remove(keyName(serverUrl()));
-    else store.setValue(keyName(serverUrl()), key.trimmed());
+    if (key.trimmed().isEmpty()) store.remove(keyName(server.trimmed()));
+    else store.setValue(keyName(server.trimmed()), key.trimmed());
     store.sync();
     QFile::setPermissions(store.fileName(), QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+}
+QStringList Assistant::knownServers()
+{
+    QStringList servers = QSettings().value("assistant/servers").toStringList();
+    for (const char* preset : {"http://localhost:11434", "https://openrouter.ai/api", "https://api.openai.com",
+                               "https://api.anthropic.com", "https://api.deepseek.com"})
+        if (!servers.contains(QLatin1String(preset))) servers << QLatin1String(preset);
+    return servers;
+}
+void Assistant::rememberServer(const QString& url)
+{
+    QStringList servers = QSettings().value("assistant/servers").toStringList();
+    servers.removeAll(url.trimmed());
+    servers.prepend(url.trimmed());
+    QSettings().setValue("assistant/servers", servers.mid(0, 10));
 }
 int Assistant::contextTokens() { return std::clamp(QSettings().value("assistant/context", 16384).toInt(), 4096, 262144); }
 void Assistant::setContextTokens(int tokens) { QSettings().setValue("assistant/context", tokens); }

@@ -36,8 +36,12 @@ public:
     // Clé d'API du serveur actuel (service en ligne : OpenRouter, OpenAI, Anthropic, DeepSeek…), envoyée en
     // « Authorization: Bearer » à ce serveur seulement. Rangée par adresse dans un fichier à part (DollyDbg-keys.ini,
     // lisible par l'utilisateur seul), hors des réglages. DOLLYDBG_API_KEY, si elle est définie, la remplace.
-    static QString apiKey();
-    static void setApiKey(const QString& key);
+    static QString apiKey(const QString& server = serverUrl());
+    static void setApiKey(const QString& key, const QString& server = serverUrl());
+    // Adresses proposées par la fenêtre Serveur… : celles déjà choisies (la plus récente d'abord, rememberServer()),
+    // puis Ollama local et les services en ligne compatibles OpenAI.
+    static QStringList knownServers();
+    static void rememberServer(const QString& url);
     static bool apiKeyFromEnvironment();
     // Service en ligne (OpenAI, Anthropic…) plutôt que serveur de la machine ou du réseau local : socket local,
     // localhost, adresse de bouclage ou privée, nom sans domaine (« pc-salon ») ou en .local / .lan sont locaux.

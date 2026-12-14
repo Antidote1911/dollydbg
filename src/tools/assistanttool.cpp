@@ -70,6 +70,7 @@ AssistantTool::AssistantTool(Workspace& ws, QWidget* parent) : QWidget(parent), 
     auto* refreshBtn = theme::iconButton("refresh", tr("Relire la liste des modèles"));
     auto* serverBtn = new QToolButton;
     serverBtn->setText(tr("Serveur…"));
+    serverBtn->setObjectName("AssistantServer");
     serverBtn->setToolTip(tr("Adresse du serveur de modèles (Ollama, llama.cpp ou service en ligne) et sa clé d'API"));
     auto* explainBtn = new QToolButton;
     explainBtn->setText(tr("Expliquer la fonction"));
@@ -445,7 +446,14 @@ void AssistantTool::editServer()
 {
     QDialog dialog(this);
     dialog.setWindowTitle(tr("Serveur de modèles"));
-    auto* url = new QLineEdit(Assistant::serverUrl());
+    // Adresses déjà choisies (l'actuelle en tête) et services connus ; une autre adresse se tape directement.
+    auto* url = new QComboBox;
+    url->setEditable(true);
+    url->setInsertPolicy(QComboBox::NoInsert);
+    QStringList servers = Assistant::knownServers();
+    servers.removeAll(Assistant::serverUrl());
+    servers.prepend(Assistant::serverUrl());
+    url->addItems(servers);
     url->setAccessibleName(tr("Adresse du serveur"));
     url->setMinimumWidth(360);
     auto* key = new QLineEdit(Assistant::apiKeyFromEnvironment() ? QString() : Assistant::apiKey());
@@ -453,13 +461,15 @@ void AssistantTool::editServer()
     key->setEchoMode(QLineEdit::Password);
     key->setPlaceholderText(tr("Aucune (serveur local)"));
     key->setEnabled(!Assistant::apiKeyFromEnvironment());
-    auto* help = new QLabel(tr("Serveur local : http://hôte:port, ou chemin de son socket (unix:/run/…).<br>"
-                               "Service en ligne compatible OpenAI, avec sa clé : https://openrouter.ai/api, https://api.openai.com, "
-                               "https://api.anthropic.com, https://api.deepseek.com.<br>"
+    auto* help = new QLabel(tr("Choisir dans la liste ou taper une adresse : serveur local (http://hôte:port, ou chemin de son socket "
+                               "unix:/run/…) ou service en ligne compatible OpenAI, avec sa clé.<br>"
                                "Avec un service en ligne, le code et la mémoire étudiés lui sont envoyés."));
     help->setWordWrap(true);
     help->setForegroundRole(QPalette::PlaceholderText);
     auto* form = new QFormLayout(&dialog);
+    // La clé suit l'adresse : celle déjà rangée pour l'adresse choisie, ou rien.
+    if (!Assistant::apiKeyFromEnvironment())
+        connect(url, &QComboBox::currentTextChanged, key, [key](const QString& server) { key->setText(Assistant::apiKey(server)); });
     form->addRow(tr("Adresse :"), url);
     form->addRow(tr("Clé d'API :"), key);
     if (Assistant::apiKeyFromEnvironment()) {
@@ -472,8 +482,9 @@ void AssistantTool::editServer()
     connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     form->addRow(buttons);
-    if (dialog.exec() != QDialog::Accepted || url->text().trimmed().isEmpty()) return;
-    Assistant::setServerUrl(url->text());
+    if (dialog.exec() != QDialog::Accepted || url->currentText().trimmed().isEmpty()) return;
+    Assistant::setServerUrl(url->currentText());
+    Assistant::rememberServer(url->currentText());
     if (!Assistant::apiKeyFromEnvironment()) Assistant::setApiKey(key->text());
     assistant_->listModels();
 }

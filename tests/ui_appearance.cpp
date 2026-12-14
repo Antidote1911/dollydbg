@@ -825,6 +825,50 @@ static QWidget* assistantPanel()
     return nullptr;
 }
 
+// Fenêtre Serveur… : adresses déjà choisies en tête, services en ligne proposés, et la clé qui suit l'adresse choisie.
+static bool testServerDialog()
+{
+    auto* panel = assistantPanel();
+    auto* button = panel ? panel->findChild<QToolButton*>("AssistantServer") : nullptr;
+    if (!button) return false;
+    const QString saved = Assistant::serverUrl();
+    const auto restore = qScopeGuard([&] {
+        Assistant::setServerUrl(saved);
+        Assistant::setApiKey(QString(), "https://openrouter.ai/api");
+    });
+    Assistant::rememberServer("http://10.0.0.5:8080");
+    Assistant::rememberServer("unix:/run/llm.sock");
+    Assistant::rememberServer("http://10.0.0.5:8080"); // de nouveau : remonte en tête, sans doublon
+    const QStringList known = Assistant::knownServers();
+    if (known.value(0) != "http://10.0.0.5:8080" || known.value(1) != "unix:/run/llm.sock" || known.count("http://10.0.0.5:8080") != 1 ||
+        !known.contains("https://openrouter.ai/api")) {
+        qCritical() << "Known servers:" << known;
+        return false;
+    }
+    Assistant::setServerUrl("unix:/run/llm.sock");
+    Assistant::setApiKey("sk-or-essai", "https://openrouter.ai/api");
+    bool ok = false;
+    QTimer::singleShot(0, [&] {
+        auto* dialog = QApplication::activeModalWidget();
+        auto* url = dialog ? dialog->findChild<QComboBox*>() : nullptr;
+        QLineEdit* key = nullptr;
+        if (dialog)
+            for (auto* e : dialog->findChildren<QLineEdit*>())
+                if (e->echoMode() == QLineEdit::Password) key = e;
+        if (url && key) {
+            const bool localFirst = url->currentText() == "unix:/run/llm.sock" && key->text().isEmpty();
+            url->setCurrentIndex(url->findText("https://openrouter.ai/api"));
+            const bool keyFollows = key->text() == "sk-or-essai";
+            url->setCurrentIndex(url->findText("unix:/run/llm.sock"));
+            ok = localFirst && keyFollows && key->text().isEmpty();
+        }
+        if (dialog) dialog->close();
+    });
+    button->click();
+    if (!ok) qCritical("Server dialog: addresses or key not offered");
+    return ok;
+}
+
 // $DOLLYDBG_GRAB : dossier où enregistrer une image du panneau.
 static bool testAssistantPanel(MainWindow& window)
 {
@@ -2126,7 +2170,7 @@ int runUiAppearanceTest(QApplication& app, const QString& elfPath)
         const bool ok = elfPath.isEmpty()
             ? testTitleBar(window) && testAppearance(window) && testCenterTools(window) && testKeyboardAccess(window) &&
               testOfflineElf(window, qEnvironmentVariable("TESTGAME"), "takeDamage(Player*, int)") &&
-              testTraceDialog() && testUpdater() && testHexCompare(window) && testAssistantOpenAi(window) && testAssistantPanel(window) && testAssistantLoop(window) && testAssistantMarkdown() && testDialogNames(window)
+              testTraceDialog() && testUpdater() && testHexCompare(window) && testAssistantOpenAi(window) && testServerDialog() && testAssistantPanel(window) && testAssistantLoop(window) && testAssistantMarkdown() && testDialogNames(window)
             : testOfflineElf(window, elfPath, qEnvironmentVariable("DOLLYDBG_TEST_ELF_FUNCTION"));
         settings.remove();
         // Comme le smoke test ADS, quitter avant la destruction des conteneurs flottants hors écran.
