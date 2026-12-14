@@ -1975,6 +1975,7 @@ static bool testAssistantOpenAi(MainWindow& window)
     };
     QStringList paths, heads;
     QList<QJsonObject> chats;
+    int emptyReplies = 0;
     QLocalServer server;
     const QString socketPath = dir.filePath("llm.sock");
     if (!server.listen(socketPath)) return false;
@@ -1997,9 +1998,13 @@ static bool testAssistantOpenAi(MainWindow& window)
             else if (path == "/v1/chat/completions") {
                 chats << QJsonDocument::fromJson(buffer->mid(head + 4)).object();
                 const auto history = chats.last()["messages"].toArray();
-                bool race = false; // question « Course ? » et sa relecture
-                for (const auto& m : history) race |= m.toObject()["content"] == "Course ?";
-                if (race) reply = chunk({{"content", "Après la course."}}) + end;
+                bool race = false, empty = false; // questions « Course ? » et « Vide ? », et leur relecture
+                for (const auto& m : history) race |= m.toObject()["content"] == "Course ?", empty |= m.toObject()["content"] == "Vide ?";
+                if (empty && ++emptyReplies == 1) // tour vide (réflexion seule), comme un raté passager d'OpenRouter
+                    reply = "data: " + QJsonDocument(QJsonObject{{"choices", QJsonArray{QJsonObject{{"index", 0}, {"delta", QJsonObject{{"reasoning", "Hmm"}}},
+                                                                                                    {"finish_reason", "stop"}}}}}).toJson(QJsonDocument::Compact) + "\n\n" + end;
+                else if (empty) reply = chunk({{"content", "Pas vide."}}) + end;
+                else if (race) reply = chunk({{"content", "Après la course."}}) + end;
                 else if (chats.size() <= script.size()) reply = script[chats.size() - 1];
                 else status = "400 Bad Request", reply = R"({"error":{"code":400,"message":"contexte trop petit"}})";
             } else status = "404 Not Found", reply = R"({"error":{"message":"File Not Found","code":404}})";
@@ -2074,6 +2079,20 @@ static bool testAssistantOpenAi(MainWindow& window)
         ok = false;
         std::fprintf(stderr, "\nCourse liste/question : erreur '%s', réponse '%s', chemins '%s'\n", qPrintable(error), qPrintable(answer),
                      qPrintable(paths.join(' ')));
+    }
+    ended = false;
+    // Tour vide : reposé tout seul, la réponse suivante s'affiche.
+    answer.clear(), error.clear();
+    ends = 0;
+    assistant.ask("Vide ?");
+    {
+        QElapsedTimer t;
+        t.start();
+        while (ends == 0 && error.isEmpty() && t.elapsed() < 10000) QApplication::processEvents(QEventLoop::AllEvents, 50);
+    }
+    if (answer != QStringLiteral("Pas vide.") || emptyReplies < 2) {
+        ok = false;
+        std::fprintf(stderr, "\nRéponse vide non reposée : erreur '%s', réponse '%s', tours vides %d\n", qPrintable(error), qPrintable(answer), emptyReplies);
     }
     ended = false;
     Assistant::setServerUrl("http://127.0.0.1:1");

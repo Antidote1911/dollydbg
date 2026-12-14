@@ -706,6 +706,7 @@ void Assistant::ask(const QString& question)
     finalOnly_ = studyLookup.has_value() || !elfInstruction_.isEmpty();
     verified_ = mazeQuestion_ || !studyReplyInstruction_.isEmpty() || offline();
     nudges_ = 0;
+    emptyRetries_ = 0;
     draft_.clear();
     if (studyLookup || !elfInstruction_.isEmpty()) {
         const QJsonObject fn{{"name", studyLookup ? "ghidra_program" : "elf_instruction"}, {"arguments", studyLookup.value_or(QJsonObject{})}};
@@ -989,6 +990,7 @@ void Assistant::send()
     shown_ = 0;
     toolCalls_ = {};
     streamError_.clear();
+    finishReason_.clear();
     foreignError_ = false;
     reply_ = net_->post(request, QJsonDocument(body).toJson(QJsonDocument::Compact));
     connect(reply_, &QNetworkReply::readyRead, this, &Assistant::onData);
@@ -1013,6 +1015,10 @@ void Assistant::onData()
             foreignError_ = line.value("error").isObject();
         }
         const bool delta = line.contains("choices");
+        if (const QString reason = delta ? line.value("choices").toArray().at(0).toObject().value("finish_reason").toString()
+                                         : line.value("done_reason").toString();
+            !reason.isEmpty())
+            finishReason_ = reason;
         const QJsonObject message = delta ? line.value("choices").toArray().at(0).toObject().value("delta").toObject()
                                           : line.value("message").toObject();
         const QString text = message.value("content").toString();
@@ -1030,7 +1036,8 @@ void Assistant::onData()
                 emit textAdded(answer_.mid(shown_, end - shown_));
                 shown_ = end;
             }
-        } else if (!message.value("thinking").toString().isEmpty() || !message.value("reasoning_content").toString().isEmpty()) {
+        } else if (!message.value("thinking").toString().isEmpty() || !message.value("reasoning_content").toString().isEmpty() ||
+                   !message.value("reasoning").toString().isEmpty()) { // reasoning : OpenRouter
             emit thinking();
         }
         for (const auto& entry : message.value("tool_calls").toArray()) {
@@ -1170,6 +1177,15 @@ void Assistant::onDone()
         send();
         return;
     }
+    // Tour vide (ni texte ni appel d'outil) : raté passager fréquent chez les services en ligne. Il est reposé, deux
+    // fois au plus par question, sans garder ce tour vide dans la conversation. Pas quand le modèle a manqué de place.
+    if (toolCalls_.isEmpty() && answer_.trimmed().isEmpty() && emptyRetries_ < 2 && finishReason_ != QLatin1String("length")) {
+        ++emptyRetries_;
+        messages_.removeLast();
+        if (qEnvironmentVariableIsSet("DOLLYDBG_AI_DEBUG")) fprintf(stderr, "[ai] réponse vide (fin : %s), relance %d\n", qPrintable(finishReason_), emptyRetries_);
+        send();
+        return;
+    }
     if (toolCalls_.isEmpty()) {
         // Une réponse plausible sur les points configurés peut arriver avant le premier pas demandé.
         // Relire la demande avant la vérification finale (qui désactive les actions).
@@ -1253,7 +1269,16 @@ void Assistant::onDone()
             emit textAdded(answer_);
         }
         if (answer_.trimmed().isEmpty()) {
-            emit failed(tr("Le modèle n'a rien répondu (il a pu épuiser son contexte en réflexion). Reposez la question ou essayez un autre modèle."));
+            // Le tour vide ne reste pas dans la conversation (certains services refusent un message vide).
+            if (const auto last = messages_.last().toObject();
+                last.value("role") == QLatin1String("assistant") && last.value("content").toString().trimmed().isEmpty() && !last.contains("tool_calls"))
+                messages_.removeLast();
+            if (finishReason_ == QLatin1String("length"))
+                emit failed(tr("Le modèle a manqué de place avant de répondre (contexte ou longueur de réponse épuisés). "
+                               "Écrivez « continue » pour reprendre, ou essayez un modèle au contexte plus grand."));
+            else
+                emit failed(tr("Le modèle n'a rien répondu (raison d'arrêt : %1). Écrivez « continue » pour reprendre : les résultats "
+                               "d'outils déjà obtenus sont gardés.").arg(finishReason_.isEmpty() ? tr("non indiquée") : finishReason_));
             return;
         }
         // Le prochain tour conserve la question réelle, les appels et résultats, et la réponse rendue.

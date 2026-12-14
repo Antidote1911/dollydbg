@@ -148,6 +148,8 @@ private:
     qsizetype shown_ = 0;   // caractères de la réponse déjà transmis (textAdded)
     QJsonArray toolCalls_;  // appels demandés par la réponse en cours
     QString streamError_;
+    QString finishReason_; // raison d'arrêt annoncée par le serveur (stop, length, tool_calls…)
+    int emptyRetries_ = 0; // réponses vides relancées pour la question en cours
     bool foreignError_ = false; // erreur qui ne vient pas d'Ollama (objet JSON, ou pas de JSON)
     int rounds_ = 0;        // allers-retours d'outils pour la question en cours
     bool finalOnly_ = false; // budget d'outils épuisé : réponse finale demandée, sans outils

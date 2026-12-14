@@ -1805,7 +1805,6 @@
 {"Assistant   ai.ask(question, function(réponse, erreur) … end) : question au modèle local (Ollama)", "Assistant   ai.ask(question, function(answer, error) … end): question for the local model (Ollama)"},
 {"            ai.tool(nom[, {arguments}]) → texte : outil de l'assistant (disassemble, list_functions, xrefs, debug_state…)", "            ai.tool(name[, {arguments}]) → text: assistant tool (disassemble, list_functions, xrefs, debug_state…)"},
 {"            ai.model([nom]) → modèle utilisé, ai.context([jetons]) → taille du contexte, ai.clear() : nouvelle conversation", "            ai.model([name]) → model in use, ai.context([tokens]) → context size, ai.clear(): new conversation"},
-{"Le modèle n'a rien répondu (il a pu épuiser son contexte en réflexion). Reposez la question ou essayez un autre modèle.", "The model answered nothing (it may have used up its context thinking). Ask again or try another model."},
 {"vérification de la réponse…", "checking the answer…"},
 {"vérification…", "checking…"},
 {"Taille du contexte", "Context size"},
@@ -1952,3 +1951,7 @@
 {"Choisir dans la liste ou taper une adresse : serveur local (http://hôte:port, ou chemin de son socket unix:/run/…) ou service en ligne compatible OpenAI, avec sa clé.<br>Avec un service en ligne, le code et la mémoire étudiés lui sont envoyés.", "Pick from the list or type an address: a local server (http://host:port, or the path of its socket unix:/run/…) or an OpenAI-compatible online service, with its key.<br>With an online service, the code and memory you study are sent to it."},
 {"Clé d'API :", "API key:"},
 {"La variable d'environnement DOLLYDBG_API_KEY fournit la clé.", "The DOLLYDBG_API_KEY environment variable provides the key."},
+// ---- assistant : réponses vides
+{"Le modèle a manqué de place avant de répondre (contexte ou longueur de réponse épuisés). Écrivez « continue » pour reprendre, ou essayez un modèle au contexte plus grand.", "The model ran out of room before answering (context or answer length exhausted). Type “continue” to resume, or try a model with a larger context."},
+{"Le modèle n'a rien répondu (raison d'arrêt : %1). Écrivez « continue » pour reprendre : les résultats d'outils déjà obtenus sont gardés.", "The model gave no answer (stop reason: %1). Type “continue” to resume: the tool results obtained so far are kept."},
+{"non indiquée", "not given"},
