@@ -1985,7 +1985,11 @@ static bool testAssistantOpenAi(MainWindow& window)
             if (path == "/v1/models") reply = R"({"data":[{"id":"modele-local"}]})";
             else if (path == "/v1/chat/completions") {
                 chats << QJsonDocument::fromJson(buffer->mid(head + 4)).object();
-                if (chats.size() <= script.size()) reply = script[chats.size() - 1];
+                const auto history = chats.last()["messages"].toArray();
+                bool race = false; // question « Course ? » et sa relecture
+                for (const auto& m : history) race |= m.toObject()["content"] == "Course ?";
+                if (race) reply = chunk({{"content", "Après la course."}}) + end;
+                else if (chats.size() <= script.size()) reply = script[chats.size() - 1];
                 else status = "400 Bad Request", reply = R"({"error":{"code":400,"message":"contexte trop petit"}})";
             } else status = "404 Not Found", reply = R"({"error":{"message":"File Not Found","code":404}})";
             socket->write("HTTP/1.1 " + status + "\r\nConnection: close\r\nContent-Length: " + QByteArray::number(reply.size()) + "\r\n\r\n" + reply);
@@ -2042,6 +2046,25 @@ static bool testAssistantOpenAi(MainWindow& window)
 #ifndef Q_OS_WIN
     ok = ok && QFile::permissions(keyFile) == (QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ReadUser | QFileDevice::WriteUser);
 #endif
+    // Liste des modèles et question en même temps, sur un serveur encore inconnu : les deux essaient Ollama et reçoivent
+    // 404 ; la liste marque le serveur compatible OpenAI avant que la question ne revienne, qui doit être reposée.
+    Assistant::setServerUrl("unix://" + socketPath); // autre adresse : serveur pas encore reconnu
+    answer.clear(), error.clear(), paths.clear();
+    int ends = 0;
+    QObject::connect(&assistant, &Assistant::finished, [&] { ++ends; });
+    assistant.listModels();
+    assistant.ask("Course ?");
+    {
+        QElapsedTimer t;
+        t.start();
+        while (ends == 0 && error.isEmpty() && t.elapsed() < 10000) QApplication::processEvents(QEventLoop::AllEvents, 50);
+    }
+    if (answer != QStringLiteral("Après la course.")) {
+        ok = false;
+        std::fprintf(stderr, "\nCourse liste/question : erreur '%s', réponse '%s', chemins '%s'\n", qPrintable(error), qPrintable(answer),
+                     qPrintable(paths.join(' ')));
+    }
+    ended = false;
     Assistant::setServerUrl("http://127.0.0.1:1");
     ok = ok && Assistant::apiKey().isEmpty();
     // Services en ligne : leur température par défaut est gardée.

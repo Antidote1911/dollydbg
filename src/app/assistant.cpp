@@ -1058,6 +1058,9 @@ void Assistant::onDone()
     auto* reply = reply_;
     reply_ = nullptr;
     reply->deleteLater();
+    if (qEnvironmentVariableIsSet("DOLLYDBG_AI_DEBUG"))
+        fprintf(stderr, "[ai-done] %s -> HTTP %d\n", qPrintable(reply->url().toString()),
+                reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt());
     if (reply->error() != QNetworkReply::NoError || !streamError_.isEmpty()) {
         // Erreur HTTP : le corps (une ligne JSON) dit pourquoi — modèle absent, outils non gérés…
         QString why = streamError_;
@@ -1066,8 +1069,10 @@ void Assistant::onDone()
             why = errorText(error);
             foreignError_ = !error.isString();
         }
-        // /api/chat inconnu (et non « modèle absent », que dit Ollama) : serveur compatible OpenAI, même question.
-        if (foreignError_ && !usesOpenAi() && reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() == 404) {
+        // /api/chat inconnu (et non « modèle absent », que dit Ollama) : serveur compatible OpenAI, même question. La
+        // requête partie compte, pas l'état actuel : la liste des modèles, demandée en même temps, a pu le changer.
+        if (foreignError_ && reply->url().path().endsWith(QLatin1String("/api/chat")) &&
+            reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() == 404) {
             openAiServers().insert(serverUrl());
             send();
             return;
