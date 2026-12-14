@@ -1788,7 +1788,6 @@
 {"Question à l'assistant", "Question for the assistant"},
 {"Question — Entrée : envoyer, Maj+Entrée : nouvelle ligne", "Question — Enter: send, Shift+Enter: new line"},
 {"Envoyer", "Send"},
-{"Assistant local : le modèle tourne sur cette machine (serveur Ollama ou llama.cpp), rien n'est envoyé ailleurs. Il lit le programme (désassemblage, chaînes, mémoire, état du débogueur) sans le modifier ; il ne le fait avancer (pas à pas, trace) qu'avec votre accord. Ses réponses peuvent être fausses : vérifiez les adresses qu'il cite.", "Local assistant: the model runs on this machine (Ollama or llama.cpp server), nothing is sent elsewhere. It reads the program (disassembly, strings, memory, debugger state) without modifying it; it only moves it forward (step, trace) with your approval. Its answers can be wrong: check the addresses it quotes."},
 {"aucun modèle installé", "no model installed"},
 {"Le serveur répond mais n'a aucun modèle. Installez-en un, par exemple : ollama pull qwen2.5-coder:14b", "The server answers but has no model. Install one, for example: ollama pull qwen2.5-coder:14b"},
 {"Serveur de modèles", "Model server"},
@@ -1955,3 +1954,14 @@
 {"Le modèle a manqué de place avant de répondre (contexte ou longueur de réponse épuisés). Écrivez « continue » pour reprendre, ou essayez un modèle au contexte plus grand.", "The model ran out of room before answering (context or answer length exhausted). Type “continue” to resume, or try a model with a larger context."},
 {"Le modèle n'a rien répondu (raison d'arrêt : %1). Écrivez « continue » pour reprendre : les résultats d'outils déjà obtenus sont gardés.", "The model gave no answer (stop reason: %1). Type “continue” to resume: the tool results obtained so far are kept."},
 {"non indiquée", "not given"},
+// ---- assistant : copie de la conversation
+{"Copier toute la conversation", "Copy the whole conversation"},
+{"conversation copiée", "conversation copied"},
+// ---- assistant : où partent les données
+{"Il lit le programme (désassemblage, chaînes, mémoire, état du débogueur) sans le modifier ; il ne le fait avancer (pas à pas, trace) qu'avec votre accord. Ses réponses peuvent être fausses : vérifiez les adresses qu'il cite.", "It reads the program (disassembly, strings, memory, debugger state) without modifying it; it only moves it forward (step, trace) with your approval. Its answers can be wrong: check the addresses it quotes."},
+{"Assistant local : le modèle tourne sur cette machine (serveur Ollama ou llama.cpp), rien n'est envoyé ailleurs.", "Local assistant: the model runs on this machine (Ollama or llama.cpp server), nothing is sent elsewhere."},
+{"Serveur local (%1) : rien n'est envoyé ailleurs.", "Local server (%1): nothing is sent elsewhere."},
+{"Assistant en ligne (%1) : le désassemblage, les chaînes, la mémoire et l'état du débogueur qu'il lit sont envoyés à ce service.", "Online assistant (%1): the disassembly, strings, memory and debugger state it reads are sent to this service."},
+// ---- assistant : réflexion du modèle
+{"… réflexion du modèle", "… model reasoning"},
+{"réflexion… (%n mot(s))", "reasoning… (%n word(s))"},

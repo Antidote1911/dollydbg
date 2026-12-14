@@ -35,6 +35,7 @@
 #include <QLineEdit>
 #include <QLabel>
 #include <QApplication>
+#include <QClipboard>
 #include <QButtonGroup>
 #include <QComboBox>
 #include <QPlainTextEdit>
@@ -882,14 +883,41 @@ static bool testAssistantPanel(MainWindow& window)
     auto* detail = panel->findChild<QTextBrowser*>("AssistantToolResult");
     auto* chat = panel->findChild<QTextBrowser*>("AssistantConversation");
     if (!assistant || !detail || !detail->isHidden() || !chat) return false;
+    // Réflexion : un lien replié, lisible pendant qu'elle s'écrit (result:0), close par l'appel d'outil.
+    emit assistant->thinking("Le masque dépend ");
+    emit chat->anchorClicked(QUrl("result:0"));
+    emit assistant->thinking("de la position.");
+    if (detail->isHidden() || detail->toPlainText() != QStringLiteral("Le masque dépend de la position.")) {
+        std::fprintf(stderr, "\nAssistant panel: live reasoning '%s'\n", qPrintable(detail->toPlainText()));
+        return false;
+    }
+    emit chat->anchorClicked(QUrl("result:0"));
     const QString result = QStringLiteral("401ABC  mov eax, [rax]\n401ABE  ret");
     emit assistant->toolCalled("disassemble", "{}", result);
-    emit chat->anchorClicked(QUrl("result:0"));
-    if (detail->isHidden() || detail->toPlainText() != result || !detail->document()->begin().begin().fragment().charFormat().isAnchor()) return false;
+    emit chat->anchorClicked(QUrl("result:1"));
+    if (detail->isHidden() || detail->toPlainText() != result || !detail->document()->begin().begin().fragment().charFormat().isAnchor()) {
+        std::fprintf(stderr, "\nAssistant panel: tool result (hidden %d) '%s'\n", detail->isHidden(), qPrintable(detail->toPlainText()));
+        return false;
+    }
     emit assistant->textAdded("Instruction `0x401ABC`.");
     emit assistant->finished();
     auto citation = chat->document()->find("0x401ABC");
     if (citation.isNull() || !citation.charFormat().anchorHref().startsWith("cpu:")) return false;
+    // Serveur local (réglage par défaut des tests) : l'accueil dit que rien ne part ailleurs.
+    if (!chat->toPlainText().contains(QStringLiteral("rien n'est envoyé ailleurs")) && !chat->toPlainText().contains("nothing is sent elsewhere")) {
+        std::fprintf(stderr, "\nAssistant panel: local notice missing\n");
+        return false;
+    }
+    // Copier : toute la conversation, avec le contenu du résultat d'outil (replié en lien dans le panneau).
+    auto* copy = panel->findChild<QToolButton*>("AssistantCopy");
+    if (!copy) return false;
+    copy->click();
+    const QString copied = QGuiApplication::clipboard()->text();
+    if (!copied.contains("→ disassemble") || !copied.contains("401ABE  ret") || !copied.contains("Instruction 0x401ABC.") ||
+        !copied.contains("Le masque dépend de la position.") || copied.indexOf("Le masque") > copied.indexOf("→ disassemble")) {
+        std::fprintf(stderr, "\nAssistant panel: copied conversation incomplete:\n%s\n", qPrintable(copied));
+        return false;
+    }
     // Relecture : le premier jet reste affiché, mis en forme, au-dessus de la réponse vérifiée.
     emit assistant->textAdded("Premier jet **détaillé** : table de 15 enregistrements.");
     emit assistant->revising();
@@ -901,12 +929,12 @@ static bool testAssistantPanel(MainWindow& window)
         std::fprintf(stderr, "\nAssistant panel: draft not kept above the checked answer:\n%s\n", qPrintable(shown.right(400)));
         return false;
     }
-    emit chat->anchorClicked(QUrl("result:0"));
+    emit chat->anchorClicked(QUrl("result:1"));
     if (!detail->isHidden()) return false;
     const QString inlineChain = QStringLiteral("Source chain (innermost first):\ninner at test.cpp:3\nouter at test.cpp:8");
     emit assistant->toolCalled("source_location", "{}", inlineChain);
     if (detail->isHidden() || detail->toPlainText() != inlineChain) return false;
-    emit chat->anchorClicked(QUrl("result:1"));
+    emit chat->anchorClicked(QUrl("result:2"));
     if (!detail->isHidden()) return false;
     const QByteArray dir = qgetenv("DOLLYDBG_GRAB");
     if (!dir.isEmpty()) {
@@ -2084,15 +2112,19 @@ static bool testAssistantOpenAi(MainWindow& window)
     // Tour vide : reposé tout seul, la réponse suivante s'affiche.
     answer.clear(), error.clear();
     ends = 0;
+    QString reasoning;
+    const auto reasoningConn = QObject::connect(&assistant, &Assistant::thinking, [&](const QString& t) { reasoning += t; });
     assistant.ask("Vide ?");
     {
         QElapsedTimer t;
         t.start();
         while (ends == 0 && error.isEmpty() && t.elapsed() < 10000) QApplication::processEvents(QEventLoop::AllEvents, 50);
     }
-    if (answer != QStringLiteral("Pas vide.") || emptyReplies < 2) {
+    QObject::disconnect(reasoningConn);
+    if (answer != QStringLiteral("Pas vide.") || emptyReplies < 2 || reasoning != QStringLiteral("Hmm")) {
         ok = false;
-        std::fprintf(stderr, "\nRéponse vide non reposée : erreur '%s', réponse '%s', tours vides %d\n", qPrintable(error), qPrintable(answer), emptyReplies);
+        std::fprintf(stderr, "\nRéponse vide non reposée : erreur '%s', réponse '%s', tours vides %d, réflexion '%s'\n", qPrintable(error), qPrintable(answer),
+                     emptyReplies, qPrintable(reasoning));
     }
     ended = false;
     Assistant::setServerUrl("http://127.0.0.1:1");

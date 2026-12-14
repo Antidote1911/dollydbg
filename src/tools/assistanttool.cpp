@@ -8,7 +8,9 @@
 #include "theme.h"
 #include "workspace.h"
 
+#include <QClipboard>
 #include <QComboBox>
+#include <QGuiApplication>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QFormLayout>
@@ -93,6 +95,15 @@ AssistantTool::AssistantTool(Workspace& ws, QWidget* parent) : QWidget(parent), 
     coreBtn_->setToolTip(tr("Examiner un fichier core Linux avec GDB"));
     coreBtn_->setVisible(!CoreReport::executable().isEmpty());
     bar->addWidget(coreBtn_);
+    // Copie de toute la conversation : questions, réponses, et le contenu de chaque résultat d'outil (replié en lien
+    // dans le panneau).
+    auto* copyBtn = theme::iconButton("copy", tr("Copier toute la conversation"));
+    copyBtn->setObjectName("AssistantCopy");
+    connect(copyBtn, &QToolButton::clicked, this, [this] {
+        QGuiApplication::clipboard()->setText(conversationText());
+        status_->setText(tr("conversation copiée"));
+    });
+    bar->addWidget(copyBtn);
     bar->addWidget(newBtn);
     lay->addLayout(bar);
     auto* quick = new QHBoxLayout;
@@ -236,9 +247,11 @@ AssistantTool::AssistantTool(Workspace& ws, QWidget* parent) : QWidget(parent), 
     split->setStretchFactor(1, 1);
     lay->addWidget(split, 1);
 
-    append(tr("Assistant local : le modèle tourne sur cette machine (serveur Ollama ou llama.cpp), rien n'est envoyé ailleurs. "
-              "Il lit le programme (désassemblage, chaînes, mémoire, état du débogueur) sans le modifier ; il ne le fait avancer (pas à pas, trace) qu'avec votre accord. "
-              "Ses réponses peuvent être fausses : vérifiez les adresses qu'il cite."),
+    // Où part ce que lit l'assistant : dit au départ, et redit à chaque changement de serveur.
+    const QString reads = tr("Il lit le programme (désassemblage, chaînes, mémoire, état du débogueur) sans le modifier ; il ne le fait avancer "
+                             "(pas à pas, trace) qu'avec votre accord. Ses réponses peuvent être fausses : vérifiez les adresses qu'il cite.");
+    append((Assistant::onlineServer() ? onlineNotice() : tr("Assistant local : le modèle tourne sur cette machine (serveur Ollama ou llama.cpp), "
+                                                                "rien n'est envoyé ailleurs.")) + QLatin1Char(' ') + reads,
            theme::surfaces().TextDim);
 
     connect(assistant_, &Assistant::modelsListed, this, [this](const QStringList& names) {
@@ -290,14 +303,36 @@ AssistantTool::AssistantTool(Workspace& ws, QWidget* parent) : QWidget(parent), 
     connect(&ws_, &Workspace::debugStateChanged, this, [this] { whyBtn_->setEnabled(sendBtn_->isEnabled() && !assistant_->offline() && ws_.stopped()); });
     whyBtn_->setEnabled(ws_.stopped());
 
-    connect(assistant_, &Assistant::thinking, this, [this] { status_->setText(tr("réflexion…")); });
+    // Réflexion du modèle : gardée comme un résultat d'outil (lien replié), lisible pendant qu'elle s'écrit, et copiée
+    // avec la conversation.
+    connect(assistant_, &Assistant::thinking, this, [this](const QString& part) {
+        if (thinkingResult_ < 0) {
+            answering_ = false;
+            thinkingResult_ = int(results_.size());
+            append(tr("… réflexion du modèle"), theme::surfaces().TextDim, true, QStringLiteral("result:%1").arg(thinkingResult_));
+            results_.append({QString(), false, session_});
+        }
+        results_[thinkingResult_].text += part;
+        if (visibleResult_ == thinkingResult_) {
+            auto* bar = detail_->verticalScrollBar();
+            const bool atEnd = bar->value() >= bar->maximum() - 4;
+            QTextCursor c(detail_->document());
+            c.movePosition(QTextCursor::End);
+            c.insertText(part);
+            if (atEnd) bar->setValue(bar->maximum());
+        }
+        const auto words = results_[thinkingResult_].text.count(QLatin1Char(' '));
+        status_->setText(tr("réflexion… (%n mot(s))", nullptr, int(words)));
+    });
     connect(assistant_, &Assistant::textAdded, this, [this](const QString& chunk) {
+        endThinking();
         status_->setText(tr("réponse…"));
         if (!answering_) answerStart_ = output_->document()->characterCount() - 1;
         append(chunk, theme::surfaces().Text, !answering_);
         answering_ = true;
     });
     connect(assistant_, &Assistant::toolCalled, this, [this](const QString& name, const QString& args, const QString& result) {
+        endThinking();
         answering_ = false;
         const bool disassembly = name == QLatin1String("disassemble");
         if (disassembly) {
@@ -322,6 +357,7 @@ AssistantTool::AssistantTool(Workspace& ws, QWidget* parent) : QWidget(parent), 
     });
     // Action sur le programme (tracer) : demandée à l'utilisateur, la conversation attend la réponse.
     connect(assistant_, &Assistant::actionRequested, this, [this](const QString& description) {
+        endThinking();
         answering_ = false;
         status_->setText(tr("en attente de votre accord"));
         auto* dialog = new QMessageBox(QMessageBox::Question, tr("Assistant"), description + QStringLiteral("\n\n") + tr("Autoriser ?"),
@@ -358,6 +394,7 @@ AssistantTool::AssistantTool(Workspace& ws, QWidget* parent) : QWidget(parent), 
     };
     // Premier jet : il reste affiché (souvent plus détaillé), la réponse vérifiée arrive dessous.
     connect(assistant_, &Assistant::revising, this, [this, formatAnswer] {
+        endThinking();
         formatAnswer();
         append(tr("vérification de la réponse…"), theme::surfaces().TextDim);
         status_->setText(tr("vérification…"));
@@ -438,6 +475,28 @@ void insertMarkdown(QTextCursor& cursor, const QString& markdown)
     }
 }
 
+QString AssistantTool::onlineNotice()
+{
+    return tr("Assistant en ligne (%1) : le désassemblage, les chaînes, la mémoire et l'état du débogueur qu'il lit sont envoyés à "
+              "ce service.").arg(QUrl(Assistant::serverUrl()).host());
+}
+
+QString AssistantTool::conversationText() const
+{
+    QString out;
+    for (QTextBlock block = output_->document()->begin(); block.isValid(); block = block.next()) {
+        out += block.text() + QLatin1Char('\n');
+        for (auto it = block.begin(); !it.atEnd(); ++it) {
+            const QString href = it.fragment().charFormat().anchorHref();
+            if (!href.startsWith(QLatin1String("result:"))) continue;
+            const int index = href.mid(7).toInt();
+            if (index >= 0 && index < results_.size()) out += QStringLiteral("```\n%1\n```\n").arg(results_[index].text);
+            break;
+        }
+    }
+    return out.trimmed() + QLatin1Char('\n');
+}
+
 // Adresse du serveur et clé d'API (facultative : un serveur local n'en demande pas). La clé est rangée pour cette
 // adresse seulement : elle n'est jamais envoyée à un autre serveur.
 void AssistantTool::editServer()
@@ -481,9 +540,13 @@ void AssistantTool::editServer()
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     form->addRow(buttons);
     if (dialog.exec() != QDialog::Accepted || url->currentText().trimmed().isEmpty()) return;
+    const bool changed = url->currentText().trimmed() != Assistant::serverUrl();
     Assistant::setServerUrl(url->currentText());
     Assistant::rememberServer(url->currentText());
     if (!Assistant::apiKeyFromEnvironment()) Assistant::setApiKey(key->text());
+    if (changed)
+        append(Assistant::onlineServer() ? onlineNotice() : tr("Serveur local (%1) : rien n'est envoyé ailleurs.").arg(Assistant::serverUrl()),
+               theme::surfaces().TextDim);
     assistant_->listModels();
 }
 
@@ -557,8 +620,15 @@ void AssistantTool::append(const QString& text, const QColor& color, bool newBlo
     if (atEnd) bar->setValue(bar->maximum()); // ne ramène pas en bas quelqu'un qui relit plus haut
 }
 
+// La réflexion en cours est close : la suivante (après un appel d'outil) aura son propre lien.
+void AssistantTool::endThinking()
+{
+    thinkingResult_ = -1;
+}
+
 void AssistantTool::setBusy(bool busy)
 {
+    endThinking();
     sendBtn_->setEnabled(!busy);
     stopBtn_->setEnabled(busy);
     coreBtn_->setEnabled(!busy);

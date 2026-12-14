@@ -30,6 +30,7 @@
 #include <QProcess>
 #include <QCoreApplication>
 #include <QFile>
+#include <QTime>
 #include <QHostAddress>
 #include <QSettings>
 #include <QUrl>
@@ -37,6 +38,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <functional>
+#include <memory>
 #include <map>
 #include <optional>
 
@@ -342,6 +344,33 @@ Assistant::Assistant(Workspace& ws, QObject* parent)
 {
     studyDispatch_.setSingleShot(true);
     connect(&studyDispatch_, &QTimer::timeout, this, &Assistant::runPendingCalls);
+    // Journal de séance (DOLLYDBG_AI_LOG=fichier) : questions, réflexion, appels d'outils avec leurs résultats et réponses,
+    // écrits au fil de l'eau pour suivre une séance depuis un terminal (tail -f).
+    if (const QString path = qEnvironmentVariable("DOLLYDBG_AI_LOG"); !path.isEmpty()) {
+        auto* log = new QFile(path, this);
+        if (log->open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text)) {
+            enum class Part { None, Thinking, Text };
+            auto part = std::make_shared<Part>(Part::None);
+            const auto write = [log, part](Part next, const QString& header, const QString& text) {
+                QString out;
+                if (next != *part || next == Part::None)
+                    out += QStringLiteral("\n\n=== %1 %2\n").arg(QTime::currentTime().toString("HH:mm:ss"), header);
+                *part = next;
+                log->write((out + text).toUtf8());
+                log->flush();
+            };
+            connect(this, &Assistant::thinking, log, [write](const QString& t) { write(Part::Thinking, QStringLiteral("réflexion"), t); });
+            connect(this, &Assistant::textAdded, log, [write](const QString& t) { write(Part::Text, QStringLiteral("réponse"), t); });
+            connect(this, &Assistant::toolCalled, log, [write](const QString& name, const QString& args, const QString& result) {
+                write(Part::None, QStringLiteral("outil %1 %2").arg(name, args), result);
+            });
+            connect(this, &Assistant::revising, log, [write] { write(Part::None, QStringLiteral("vérification de la réponse"), {}); });
+            connect(this, &Assistant::finished, log, [write] { write(Part::None, QStringLiteral("fin"), {}); });
+            connect(this, &Assistant::failed, log, [write](const QString& e) { write(Part::None, QStringLiteral("échec"), e); });
+            connect(this, &Assistant::actionRequested, log, [write](const QString& d) { write(Part::None, QStringLiteral("demande d'accord"), d); });
+            logQuestion_ = [write](const QString& q) { write(Part::None, QStringLiteral("question"), q); };
+        }
+    }
     actionTimeout_->setSingleShot(true);
     connect(actionTimeout_, &QTimer::timeout, this, [this] {
         if (awaiting_ == Awaiting::Run) ws_.debugger()->pause();
@@ -696,6 +725,7 @@ void Assistant::ask(const QString& question)
         }
     }
     currentQuestion_ = question;
+    if (logQuestion_) logQuestion_(question);
     actionName_.clear();
     questionMessage_ = messages_.size();
     messages_.append(QJsonObject{{"role", "user"}, {"content", question}});
@@ -1036,10 +1066,13 @@ void Assistant::onData()
                 emit textAdded(answer_.mid(shown_, end - shown_));
                 shown_ = end;
             }
-        } else if (!message.value("thinking").toString().isEmpty() || !message.value("reasoning_content").toString().isEmpty() ||
-                   !message.value("reasoning").toString().isEmpty()) { // reasoning : OpenRouter
-            emit thinking();
         }
+        // Réflexion : « thinking » (Ollama), « reasoning_content » (llama.cpp, DeepSeek), « reasoning » (OpenRouter).
+        for (const char* field : {"thinking", "reasoning_content", "reasoning"})
+            if (const QString part = message.value(QLatin1String(field)).toString(); !part.isEmpty()) {
+                emit thinking(part);
+                break;
+            }
         for (const auto& entry : message.value("tool_calls").toArray()) {
             if (!delta) {
                 toolCalls_.append(entry);

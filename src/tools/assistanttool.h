@@ -27,6 +27,9 @@ private:
     void editServer();
     void activateLink(const QUrl& link);
     void linkInstructions(int from);
+    // Toute la conversation en texte, résultats d'outils dépliés (bouton Copier).
+    QString conversationText() const;
+    static QString onlineNotice(); // avertissement : serveur en ligne, ce que lit l'assistant y est envoyé
     void append(const QString& text, const QColor& color, bool newBlock = true, const QString& link = {});
     void setBusy(bool busy);
 
@@ -43,6 +46,8 @@ private:
     };
     QList<ToolResult> results_;
     int visibleResult_ = -1;
+    int thinkingResult_ = -1; // réflexion en cours : entrée de results_ qui grandit avec elle (-1 : aucune)
+    void endThinking();
     int session_ = 0;
     bool showSessionLabel_ = true;
     QSet<quint64> instructions_; // instructions observées pour la question en cours

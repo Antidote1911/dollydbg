@@ -6,6 +6,7 @@
 #pragma once
 
 #include "programstudy.h"
+#include <functional>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QLocale>
@@ -83,7 +84,7 @@ signals:
     void elfSourceChanged();
     void modelsListed(const QStringList& names);
     void textAdded(const QString& chunk);
-    void thinking(); // le modèle réfléchit (rien à afficher encore)
+    void thinking(const QString& text); // fragment de la réflexion du modèle (avant sa réponse ou ses appels d'outils)
     // La réponse donnée jusqu'ici n'est qu'un premier jet : le modèle la vérifie avec les outils et la redonne
     // en entier (le panneau garde le premier jet affiché au-dessus).
     void revising();
@@ -148,7 +149,8 @@ private:
     qsizetype shown_ = 0;   // caractères de la réponse déjà transmis (textAdded)
     QJsonArray toolCalls_;  // appels demandés par la réponse en cours
     QString streamError_;
-    QString finishReason_; // raison d'arrêt annoncée par le serveur (stop, length, tool_calls…)
+    QString finishReason_;
+    std::function<void(const QString&)> logQuestion_; // journal de séance (DOLLYDBG_AI_LOG), sinon vide // raison d'arrêt annoncée par le serveur (stop, length, tool_calls…)
     int emptyRetries_ = 0; // réponses vides relancées pour la question en cours
     bool foreignError_ = false; // erreur qui ne vient pas d'Ollama (objet JSON, ou pas de JSON)
     int rounds_ = 0;        // allers-retours d'outils pour la question en cours
