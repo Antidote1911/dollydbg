@@ -916,7 +916,7 @@
 {"Fonctions", "Functions"},
 {"Graphe", "Graph"},
 {"Graphe de la fonction", "Function graph"},
-{"<h3>DollyDbg %1</h3><p>Débogueur x86 / x64 pour Linux et Windows.</p><p>Licence GPL-3. Moteur, recherche de valeurs et trainers issus de CheatMagic ; interface ancrable (Qt Advanced Docking System) au thème de Hydra64.</p>", "<h3>DollyDbg %1</h3><p>x86 / x64 debugger for Linux and Windows.</p><p>GPL-3 license. Engine, value scanner and trainers from CheatMagic; dockable interface (Qt Advanced Docking System) with the Hydra64 theme.</p>"},
+{"<h3>DollyDbg %1</h3><p>Débogueur x86 / x64 pour Linux et Windows.</p><p>Licence GPL-3. Moteur, recherche de valeurs et trainers issus de CheatMagic ; interface ancrable (Qt Advanced Docking System) au thème de Hydra64.</p><p>Développé par Antidote1911 — <a href=\"https://github.com/Antidote1911/dollydbg\">github.com/Antidote1911/dollydbg</a></p>", "<h3>DollyDbg %1</h3><p>x86 / x64 debugger for Linux and Windows.</p><p>GPL-3 license. Engine, value scanner and trainers from CheatMagic; dockable interface (Qt Advanced Docking System) with the Hydra64 theme.</p><p>Developed by Antidote1911 — <a href=\"https://github.com/Antidote1911/dollydbg\">github.com/Antidote1911/dollydbg</a></p>"},
 {"Historique de la valeur", "Value history"},
 {"Historique des valeurs", "Value history"},
 {"  (illisible)", "  (unreadable)"},
@@ -1942,3 +1942,7 @@
 {"Extraction…", "Extracting…"},
 {"Extraction de l'archive impossible : %1", "Could not extract the archive: %1"},
 {"L'archive ne contient pas %1.", "The archive does not contain %1."},
+// ---- barre de titre
+{"Réduire la fenêtre", "Minimize"},
+{"Agrandir la fenêtre", "Maximize"},
+{"Restaurer la fenêtre", "Restore"},

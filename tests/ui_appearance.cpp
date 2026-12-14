@@ -12,6 +12,7 @@
 #include "process.hpp"
 #include "sourcelines.hpp"
 #include "theme.h"
+#include "titlebar.h"
 #include "workspace.h"
 
 #include <DockManager.h>
@@ -585,6 +586,44 @@ static bool testAppearance(MainWindow& window)
     if (background() != normal || cpu->font().pixelSize() != cpuSize ||
         page->font().pixelSize() != pageSize || QSettings().contains("ui/fontSize")) {
         qCritical("Appearance did not return to its defaults");
+        return false;
+    }
+    return true;
+}
+
+// Barre de titre de DollyDbg (comme Imagine) : fenêtre sans cadre, menus dans la barre, titre au centre,
+// trois boutons de fenêtre ; le bouton du milieu passe à « Restaurer » quand la fenêtre est agrandie.
+static bool testTitleBar(MainWindow& window)
+{
+    TitleBar* bar = window.titleBar();
+    const auto buttons = bar ? bar->findChildren<CaptionButton*>() : QList<CaptionButton*>{};
+    if (!bar || !(window.windowFlags() & Qt::FramelessWindowHint) || window.menuWidget() != bar ||
+        !bar->isAncestorOf(window.menuBar()) || window.menuBar()->actions().size() < 5 || buttons.size() != 3) {
+        qCritical("Title bar: missing, not the menu widget, or without its menus and buttons");
+        return false;
+    }
+    if (!window.windowTitle().startsWith(QStringLiteral("DollyDbg")) || bar->shownTitle() != window.windowTitle()) {
+        qCritical() << "Title bar text:" << bar->shownTitle() << window.windowTitle();
+        return false;
+    }
+    // Icône de la fenêtre (et de « À propos ») : le logo du dépôt, carré sombre arrondi, pas l'icône « bug »
+    const QImage logo = window.windowIcon().pixmap(64, 64).toImage();
+    if (logo.isNull() || logo.pixelColor(6, 32) != QColor(0x1c, 0x1c, 0x1f)) {
+        qCritical() << "Window icon is not the DollyDbg logo:" << (logo.isNull() ? QColor() : logo.pixelColor(6, 32));
+        return false;
+    }
+    CaptionButton* maximize = nullptr;
+    for (CaptionButton* b : buttons)
+        if (b->kind() == CaptionButton::Maximize) maximize = b;
+    const QRect before = window.geometry();
+    window.showMaximized();
+    QApplication::processEvents();
+    const bool restored = maximize && maximize->restore();
+    window.showNormal();
+    window.setGeometry(before);
+    QApplication::processEvents();
+    if (!restored || maximize->restore()) {
+        qCritical("Title bar: the maximize button did not follow the window state");
         return false;
     }
     return true;
@@ -2062,7 +2101,7 @@ int runUiAppearanceTest(QApplication& app, const QString& elfPath)
     window.show();
     QTimer::singleShot(0, &window, [&] {
         const bool ok = elfPath.isEmpty()
-            ? testAppearance(window) && testCenterTools(window) && testKeyboardAccess(window) &&
+            ? testTitleBar(window) && testAppearance(window) && testCenterTools(window) && testKeyboardAccess(window) &&
               testOfflineElf(window, qEnvironmentVariable("TESTGAME"), "takeDamage(Player*, int)") &&
               testTraceDialog() && testUpdater() && testHexCompare(window) && testAssistantOpenAi(window) && testAssistantPanel(window) && testAssistantLoop(window) && testAssistantMarkdown() && testDialogNames(window)
             : testOfflineElf(window, elfPath, qEnvironmentVariable("DOLLYDBG_TEST_ELF_FUNCTION"));

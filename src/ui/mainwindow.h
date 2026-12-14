@@ -23,7 +23,9 @@ struct Release;
 class QAction;
 class QButtonGroup;
 class QLabel;
+class QMenuBar;
 class QStackedWidget;
+class TitleBar;
 class Workspace;
 
 class MainWindow : public QMainWindow {
@@ -48,9 +50,14 @@ public:
     QWidget* toolWidget(const QString& id) const { return contents_.value(id); }
     // Outil au centre de la page.
     static QString centerTool(Page page);
+    // Menus, dans la barre de titre de DollyDbg (masque QMainWindow::menuBar, qui en créerait une autre).
+    QMenuBar* menuBar() const { return menuBar_; }
+    TitleBar* titleBar() const { return titleBar_; }
 
 protected:
     void closeEvent(QCloseEvent* e) override;
+    void changeEvent(QEvent* e) override;
+    void showEvent(QShowEvent* e) override;
     bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
@@ -122,4 +129,7 @@ private:
     bool tableModified_ = false;
     QPointer<PointerScanDialog> pointerDlg_;
     QHash<QString, bool> hexFocusVisibility_;
+    QMenuBar* menuBar_ = nullptr;
+    TitleBar* titleBar_ = nullptr;
+    bool edgesInstalled_ = false;
 };

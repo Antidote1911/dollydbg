@@ -19,6 +19,7 @@
 #include "pdb.hpp"
 #include "pluginloader.h"
 #include "theme.h"
+#include "titlebar.h"
 #include "toolregistry.h"
 #include "updater.h"
 #include "workspace.h"
@@ -53,6 +54,7 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMenuBar>
+#include <QWindow>
 #include <QMessageBox>
 #include <QPointer>
 #include <QProcess>
@@ -109,6 +111,11 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), ws_(new Workspace
     setWindowTitle(QStringLiteral("DollyDbg"));
     setWindowIcon(theme::appIcon());
     resize(1500, 920);
+    // Sans cadre du système : la barre de titre de DollyDbg porte les menus, le titre et les boutons (comme Imagine)
+    setWindowFlag(Qt::FramelessWindowHint);
+    menuBar_ = new QMenuBar;
+    titleBar_ = new TitleBar(this, menuBar_);
+    setMenuWidget(titleBar_);
 
     // Qt Advanced Docking System : configuration globale, avant le gestionnaire (comme Hydra64).
     using DM = ads::CDockManager;
@@ -626,7 +633,8 @@ void MainWindow::createActions()
         QMessageBox::about(this, tr("À propos de DollyDbg"),
                            tr("<h3>DollyDbg %1</h3><p>Débogueur x86 / x64 pour Linux et Windows.</p>"
                               "<p>Licence GPL-3. Moteur, recherche de valeurs et trainers issus de CheatMagic ; interface ancrable "
-                              "(Qt Advanced Docking System) au thème de Hydra64.</p>")
+                              "(Qt Advanced Docking System) au thème de Hydra64.</p>"
+                              "<p>Développé par Antidote1911 — <a href=\"https://github.com/Antidote1911/dollydbg\">github.com/Antidote1911/dollydbg</a></p>")
                                .arg(QStringLiteral(DOLLYDBG_VERSION)));
     });
 
@@ -1358,6 +1366,22 @@ void MainWindow::installUpdate(const updater::Release& release)
     }
     QProcess::startDetached(exe, {}, appDir);
     QCoreApplication::quit();
+}
+
+void MainWindow::changeEvent(QEvent* e)
+{
+    if (e->type() == QEvent::WindowStateChange && titleBar_) titleBar_->windowStateChanged();
+    QMainWindow::changeEvent(e);
+}
+
+// Les bords de la fenêtre sans cadre la redimensionnent : filtre posé sur sa QWindow, qui n'existe qu'une fois montrée.
+void MainWindow::showEvent(QShowEvent* e)
+{
+    QMainWindow::showEvent(e);
+    if (!edgesInstalled_ && windowHandle()) {
+        windowHandle()->installEventFilter(new FrameEdges(this));
+        edgesInstalled_ = true;
+    }
 }
 
 void MainWindow::closeEvent(QCloseEvent* e)

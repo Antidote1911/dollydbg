@@ -34,6 +34,11 @@ QMainWindow::separator:hover { background: @accent; }
 QMenuBar { background: @window; border-bottom: 1px solid @border; padding: 2px 6px; }
 QMenuBar::item { padding: 4px 10px; border-radius: 4px; color: @textDim; }
 QMenuBar::item:selected { background: @raised; color: @text; }
+
+/* ---- Barre de titre de DollyDbg (fenêtre sans cadre du système) ---- */
+#TitleBar { background: @window; border-bottom: 1px solid @border; }
+#TitleBar QMenuBar { background: transparent; border: none; padding: 0; }
+#TitleBarText { color: @textDim; }
 QMenu { background: @panelAlt; border: 1px solid @border; border-radius: 6px; padding: 5px; }
 QMenu::item { padding: 6px 28px 6px 14px; border-radius: 4px; }
 QMenu::item:selected { background: transparent; color: @accent; }
@@ -310,10 +315,21 @@ QToolButton* iconButton(const QString& iconName, const QString& label)
     return button;
 }
 
+// Logo de DollyDbg (resources/icons/dollydbg.svg, celui du dépôt GitHub), rendu à chaque taille sans dépendre
+// du greffon d'icônes SVG de Qt.
 QIcon appIcon()
 {
+    QSvgRenderer svg(QStringLiteral(":/icons/dollydbg.svg"));
     QIcon ic;
-    for (int size : {16, 24, 32, 48, 64, 128, 256}) ic.addPixmap(renderIcon(iconPaths().value("bug"), Accent, size, 1.0));
+    for (int size : {16, 24, 32, 48, 64, 128, 256}) {
+        QPixmap pm(size, size);
+        pm.fill(Qt::transparent);
+        QPainter p(&pm);
+        p.setRenderHint(QPainter::Antialiasing);
+        svg.render(&p);
+        p.end();
+        ic.addPixmap(pm);
+    }
     return ic;
 }
 
