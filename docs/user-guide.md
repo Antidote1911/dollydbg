@@ -114,6 +114,30 @@ service: `https://openrouter.ai/api`, `https://api.openai.com`, `https://api.ant
 variable, when set, replaces it. With an online service, the disassembly, bytes and memory the assistant reads are
 sent to that service.
 
+### Following a session
+
+- **Model reasoning**: when the model thinks before acting, a "… model reasoning" link appears in the conversation.
+  Click it to read the reasoning in the lower pane, even while it is being written.
+- **Copy**: the button next to **Clear** copies the whole conversation, with the contents of tool results and of the
+  reasoning.
+- **Cost**: with an online service, the conversation shows its cost (OpenRouter reports it), otherwise the tokens
+  used. With Claude models, the start of the conversation is cached, which greatly lowers the cost of long sessions.
+- **Log**: started with `DOLLYDBG_AI_LOG=file`, DollyDbg writes to that file, as it goes, the questions, the
+  reasoning, every tool call with its result, and the answers.
+
+An online model gets 48 tool round trips per question, a local model 16.
+
+### Computations and challenges
+
+For a challenge (crackme, virtual machine, key chained from one character to the next), the assistant does not compute
+in its head: it writes a short Lua script that reads the program's memory and does the exact computation (the
+`run_script` tool). The script can only read memory and compute: no files, no system, no debugger, no writing,
+3 seconds at most.
+
+If the program tries to detect a debugger (`ptrace`, `TracerPid`, `IsDebuggerPresent`…), the assistant is told so:
+under DollyDbg, a correct answer may be refused on purpose. Turn on **Debug › Hide the debugger** to hide `ptrace`
+and `TracerPid` from the program.
+
 ### Automatic stop report
 
 In the Assistant panel, turn on **Automatic stop report** to see the thread, instruction and

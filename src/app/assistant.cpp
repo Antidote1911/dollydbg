@@ -4,6 +4,7 @@
 #include "framelookup.h"
 #include "corereport.h"
 #include "packer.h"
+#include "scriptsandbox.h"
 #include <QFileInfo>
 
 #include "analysis.hpp"
@@ -476,6 +477,13 @@ int maxToolText() { return std::clamp(usableContext() / 4, kMaxToolText, 24000);
 
 } // namespace
 
+bool Assistant::cachesPrompt() const
+{
+    // Cache explicite : modèles Claude (chez Anthropic ou par OpenRouter). Les autres services cachent seuls.
+    const QString m = model().toLower();
+    return onlineServer() && (m.startsWith(QLatin1String("anthropic/")) || m.startsWith(QLatin1String("claude")) || m.contains(QLatin1String("/claude")));
+}
+
 bool Assistant::onlineServer()
 {
     const QString server = Assistant::serverUrl();
@@ -530,6 +538,28 @@ QString errorText(const QJsonValue& error)
 
 // Historique au format OpenAI : chaque appel d'outil a un identifiant, repris par son résultat, et des arguments
 // en texte JSON. Les résultats suivent toujours leurs appels dans le même ordre.
+// Points de cache (modèles Claude) : le message système et le dernier message deviennent des parties de texte
+// marquées « ephemeral ». Le début de la conversation, renvoyé à chaque appel d'outil, est alors relu en cache au
+// lieu d'être facturé plein tarif.
+void markCacheBreakpoints(QJsonArray& messages)
+{
+    auto mark = [&](qsizetype i) {
+        QJsonObject m = messages.at(i).toObject();
+        const QJsonValue content = m.value("content");
+        if (!content.isString() || content.toString().isEmpty()) return;
+        m.insert("content", QJsonArray{QJsonObject{{"type", "text"}, {"text", content.toString()}, {"cache_control", QJsonObject{{"type", "ephemeral"}}}}});
+        messages[i] = m;
+    };
+    if (!messages.isEmpty() && messages.first().toObject().value("role") == QLatin1String("system")) mark(0);
+    for (qsizetype i = messages.size() - 1; i > 0; --i) {
+        const QString role = messages.at(i).toObject().value("role").toString();
+        if (role == QLatin1String("user") || role == QLatin1String("tool")) {
+            mark(i);
+            break;
+        }
+    }
+}
+
 QJsonArray openAiMessages(const QJsonArray& messages)
 {
     QJsonArray out;
@@ -633,6 +663,9 @@ void Assistant::clear()
 {
     stop();
     messages_ = {};
+    sessionCost_ = 0;
+    sessionTokens_ = 0;
+    emit usageReported(0, 0);
     currentQuestion_.clear();
     stepObservation_ = {};
     hashNotes_.clear();
@@ -883,7 +916,10 @@ QString Assistant::context() const
         "When the expected value is not stored in clear but built from constants (XOR/add loop over immediate bytes), do not try to compute it in your head: pass the stored bytes to decode_bytes and read the result. Give the immediates in memory order with size tags (q:/d:/w:/b:). "
         "When code walks a table with a pointer and compares each byte read with small constants (1, 2, 3…) to choose an operation, it is a bytecode interpreter: "
         "read every handler (load, xor, add, compare, end), then the table, and find the repeating record. If each record checks one input character, undo its operations "
-        "in reverse order from the compared value, and compute all records at once with decode_table. "
+        "in reverse order from the compared value, and compute all records at once with decode_table. When the records depend on each other "
+        "(a key updated from the previous characters) or the logic does not fit one formula, write a short Lua script with run_script that "
+        "emulates or inverts the interpreter over the real bytecode: never compute sums, XORs, inverses or keys by hand. "
+        "If a tool result says the program looks for a debugger, an input tested under this debugger proves nothing. "
         "A text XORed with the user's own input is usually the success message, not the check. "
         "When the question is about a challenge, a crackme or a check (where to patch to win, how to pass a test, which comparison decides), call find_verdict first: it finds the success and failure messages, the conditional jumps that choose between them and the change that would always take the success side. Then disassemble the deciding function to explain what is compared, and give the user the address, the current bytes and the change to apply (they apply it themselves in the CPU view, F2 or right-click). If find_verdict finds no message, call list_strings, then find_verdict again with the right words in 'win' and 'lose'. "
         "Only when the question is about the recorded trace, start from trace_summary and answer from what it shows as a whole (functions executed, memory written and its values), not from the first lines of the trace. Be concise and concrete; quote the addresses you rely on. If the tools do not show something, say that you "
@@ -1016,12 +1052,19 @@ void Assistant::send()
         tools.append(t);
     }
     const bool openAi = usesOpenAi();
-    QJsonObject body{{"model", model()}, {"messages", openAi ? openAiMessages(messages) : messages}, {"stream", true}};
+    QJsonArray sent = openAi ? openAiMessages(messages) : messages;
+    if (openAi && cachesPrompt()) markCacheBreakpoints(sent);
+    QJsonObject body{{"model", model()}, {"messages", sent}, {"stream", true}};
     if (!openAi || !tools.isEmpty()) body.insert("tools", tools);
     // Le contexte est fixé au démarrage du serveur. Température basse pour des appels d'outils fidèles, mais pas imposée
     // à un service en ligne : certains modèles à raisonnement refusent toute autre valeur que la leur.
-    if (openAi && !onlineServer()) body.insert("temperature", 0.2);
-    else body.insert("options", QJsonObject{{"num_ctx", contextTokens()}, {"temperature", 0.2}});
+    if (!openAi) body.insert("options", QJsonObject{{"num_ctx", contextTokens()}, {"temperature", 0.2}});
+    else if (!onlineServer()) body.insert("temperature", 0.2);
+    else {
+        // Jetons consommés (et coût chez OpenRouter) dans le dernier fragment de la réponse.
+        body.insert("stream_options", QJsonObject{{"include_usage", true}});
+        if (QUrl(serverUrl()).host() == QLatin1String("openrouter.ai")) body.insert("usage", QJsonObject{{"include", true}});
+    }
     if (qEnvironmentVariableIsSet("DOLLYDBG_AI_DEBUG"))
         fprintf(stderr, "[ai-request] round=%d nudge=%d review=%d tools=%lld actions=%d step_observed=%d\n",
                 rounds_, nudges_, int(verified_), qlonglong(tools.size()), int(actions), int(!stepObservation_.isEmpty()));
@@ -1055,6 +1098,17 @@ void Assistant::onData()
         if (line.contains("error")) {
             streamError_ = errorText(line.value("error"));
             foreignError_ = line.value("error").isObject();
+        }
+        if (const QJsonObject usage = line.value("usage").toObject(); !usage.isEmpty()) {
+            // Coût donné par OpenRouter (en dollars) ; ailleurs seulement les jetons.
+            const double cost = usage.value("cost").toDouble();
+            sessionCost_ += cost;
+            sessionTokens_ += usage.value("total_tokens").toInteger();
+            const qint64 cached = usage.value("prompt_tokens_details").toObject().value("cached_tokens").toInteger();
+            if (qEnvironmentVariableIsSet("DOLLYDBG_AI_DEBUG"))
+                fprintf(stderr, "[ai-usage] prompt=%lld cached=%lld completion=%lld cost=%.5f\n", usage.value("prompt_tokens").toInteger(),
+                        cached, usage.value("completion_tokens").toInteger(), cost);
+            emit usageReported(sessionCost_, sessionTokens_);
         }
         const bool delta = line.contains("choices");
         if (const QString reason = delta ? line.value("choices").toArray().at(0).toObject().value("finish_reason").toString()
@@ -1262,6 +1316,15 @@ void Assistant::onDone()
                 "reconstructed call signatures unless all argument values are observed. Verify execution using the existing stop and tool "
                 "observations, without moving the program again. For a step's start and stop addresses use from_pc and stop_pc in its tool result. "
                 "If those fields answer the question, return them directly. It replaces the previous answer.");
+            // Gros modèle en ligne : il ne s'arrête pas au symptôme, mais une relecture générale lui fait refaire toute
+            // l'analyse. Seuls les points décisifs non prouvés par un outil sont à vérifier.
+            if (onlineServer())
+                review = QStringLiteral(
+                    "Before this answer is shown, check it once. Find the claims that decide the answer (a value, an input, an address, a "
+                    "verdict) and that no tool result shows. Verify each of them now with a tool (run_script or decode_table for any "
+                    "computation), or say plainly that it is uncertain. Do not redo work that tool results already confirm. If the program "
+                    "looks for a debugger, do not suggest testing an input under this debugger. Then write the complete final answer in the "
+                    "language and format of the question, without mentioning this check. It replaces the previous answer.");
             if (instructionRestored_) {
                 review = QStringLiteral("Use the verified restore_current_instruction result for the address, actual byte change, "
                                         "and restored instruction. The tool wrote the saved bytes to live memory and read them back. "
@@ -1956,8 +2019,18 @@ QJsonArray Assistant::toolSchemas()
               {"record_size", param("integer", "Size of a record in bytes (1 to 64).")},
               {"count", param("integer", "Number of records (1 to 512).")},
               {"formula", param("string", "Byte to compute, modulo 256. Operands: b[n] (byte n of the record; n may exceed the record size to reach a parallel array), i (record index from 0), "
+                                          "o[n] (result already computed for record n < i, 0 for n < 0: a key chained from the previous characters), "
                                           "numbers (decimal, or hexadecimal with 0x). Operators as in C: ( ) ~ - * % + << >> & ^ |. rol(x,n) and ror(x,n) rotate a byte.")}},
              {"address", "record_size", "count", "formula"}),
+        tool("run_script",
+             "Run a short Lua 5.4 script that computes something exactly: emulate or invert a small virtual machine, follow a key chained "
+             "from character to character, try every byte value, decode a whole table. It can only read the process memory and compute: "
+             "no files, no system, no debugger, no writing; 3 seconds at most. Functions: readByte(a), readU16(a), readU32(a), readU64(a), "
+             "readI32(a), readBytes(a, n) (table 1..n), readString(a[, max]) — a is an integer or a hex text such as \"0x7FC9FE287180\"; "
+             "rol8(x, n), ror8(x, n), inv8(a) (inverse of an odd byte modulo 256), hex(v[, digits]), hex(table), bytesToString(table); "
+             "string, table, math, utf8 and Lua bitwise operators (& | ~ << >>; keep bytes with & 0xFF). Show results with print() or end "
+             "with return. Prefer this to long decode_table formulas, and never compute sums, XORs or inverses by hand.",
+             {{"code", param("string", "The Lua code.")}}, {"code"}),
     };
 }
 
@@ -1998,8 +2071,9 @@ static QString recordLayout(const std::vector<uint8_t>& data, uint64_t address)
 // Formule de decode_table : expression C sur les octets d'un enregistrement.
 class RecordFormula {
 public:
-    RecordFormula(const QString& text, const std::function<std::optional<uint8_t>(int64_t)>& byte, int64_t index)
-        : s_(text), byte_(byte), index_(index) {}
+    RecordFormula(const QString& text, const std::function<std::optional<uint8_t>(int64_t)>& byte, int64_t index,
+                  const std::vector<uint8_t>* previous = nullptr)
+        : s_(text), byte_(byte), index_(index), previous_(previous) {}
     std::optional<uint8_t> value(QString& error)
     {
         const int64_t v = binary(0).v;
@@ -2093,6 +2167,14 @@ private:
             if (!left) n = (8 - n) & 7;
             return {static_cast<uint8_t>(x << n | x >> (8 - n)), false};
         }
+        if (take(QLatin1String("o["))) {
+            const int64_t n = binary(0).v;
+            if (!take(QLatin1String("]"))) fail(QStringLiteral("missing ']'"));
+            if (n < 0) return {0, false}; // avant le premier enregistrement
+            if (!previous_ || n >= int64_t(previous_->size()))
+                fail(QStringLiteral("o[%1]: only the results of earlier records (0 to i-1) can be used").arg(n));
+            return {error_.isEmpty() ? (*previous_)[size_t(n)] : 0, false};
+        }
         if (take(QLatin1String("b["))) {
             const int64_t n = binary(0).v;
             if (!take(QLatin1String("]"))) fail(QStringLiteral("missing ']'"));
@@ -2117,6 +2199,7 @@ private:
     const QString s_;
     const std::function<std::optional<uint8_t>(int64_t)>& byte_;
     int64_t index_;
+    const std::vector<uint8_t>* previous_;
     qsizetype at_ = 0;
     int depth_ = 0;
     QString error_;
@@ -2314,6 +2397,41 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
         : QStringLiteral("NOTE: the program is still packed (%1); this shows only the unpacking stub, not the real program. "
                          "Call run_to_unpacked first if it is available.").arg(packed);
     QStringList out;
+    // Recherche d'un débogueur par le programme (ptrace, TracerPid, IsDebuggerPresent…) : sous DollyDbg, une bonne
+    // entrée peut être refusée exprès. Le modèle le lit dans le résultat, avec l'état du mode furtif.
+    auto antiDebugNote = [&]() -> QString {
+        static const char* const apis[] = {"ptrace", "IsDebuggerPresent", "CheckRemoteDebuggerPresent", "NtQueryInformationProcess",
+                                           "OutputDebugString"};
+        static const char* const texts[] = {"TracerPid", "/proc/self/status", "IsDebuggerPresent", "CheckRemoteDebuggerPresent",
+                                            "NtQueryInformationProcess"};
+        QStringList found;
+        auto note = [&](const QString& what) {
+            if (!found.contains(what)) found << what;
+        };
+        for (const auto& an : analyses) {
+            for (const FoundString& s : an->strings)
+                for (const char* t : texts)
+                    if (s.text.find(t) != std::string::npos) note(QString::fromLatin1(t));
+            QSet<uint64_t> targets;
+            for (const CodeRef& r : an->refs)
+                if (r.kind == RefKind::Call && targets.size() < 4096) targets.insert(r.to);
+            for (uint64_t t : std::as_const(targets)) {
+                const QString name = where(t);
+                for (const char* api : apis)
+                    if (name.contains(QLatin1String(api))) note(QString::fromLatin1(api));
+            }
+        }
+        if (found.isEmpty()) return {};
+        const QString list = found.join(QStringLiteral(", "));
+        if (ws_.stealth())
+            return QStringLiteral("NOTE: this program looks for a debugger (%1). Debug > Hide the debugger is on: ptrace(PTRACE_TRACEME) and "
+                                  "TracerPid are hidden from it, but other checks (timing, signals) may still notice the debugger.%2")
+                .arg(list, ws_.hideTime() ? QString() : QStringLiteral(" Hide time (rdtsc, clocks) is off."));
+        return QStringLiteral("NOTE: this program looks for a debugger (%1). Under DollyDbg it can take another path on purpose: a correct "
+                              "input may be refused or a value differ. Do not judge an input by running it under this debugger; give the "
+                              "answer for a run without the debugger, and tell the user that Debug > Hide the debugger avoids the ptrace "
+                              "and TracerPid checks.").arg(list);
+    };
     auto finish = [&]() {
         QString text = out.join('\n');
         if (const int limit = maxToolText(); text.size() > limit) {
@@ -2668,6 +2786,8 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
         }
         if (!kept) return (packedNote.isEmpty() ? QString() : packedNote + QLatin1Char('\n')) + QStringLiteral("nothing found");
         if (more) out << QStringLiteral("… %1 more not shown; use 'filter'").arg(more);
+        if (name == QLatin1String("list_strings"))
+            if (const QString note = antiDebugNote(); !note.isEmpty()) out << note;
         return finish();
     }
     // Classes Delphi / C++Builder (RTTI des VMT, lue par SymbolTable) : liste, ou classe d'un objet.
@@ -2819,6 +2939,7 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
         }
         if (!winMsgs.isEmpty()) out << QStringLiteral("success message(s): ") + winMsgs.join(QStringLiteral(" | "));
         if (!loseMsgs.isEmpty()) out << QStringLiteral("failure message(s): ") + loseMsgs.join(QStringLiteral(" | "));
+        if (const QString note = antiDebugNote(); !note.isEmpty()) out << note;
 
         int functions = 0, gatesShown = 0;
         for (const auto& an : analyses) {
@@ -3118,6 +3239,12 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
         out << QStringLiteral("hex   : %1").arg(outHex.trimmed());
         return finish();
     }
+    if (name == QLatin1String("run_script")) {
+        const QString code = args.value("code").toString();
+        if (code.trimmed().isEmpty()) return QStringLiteral("error: give the Lua code in 'code'");
+        if (code.size() > 20000) return QStringLiteral("error: the script is longer than 20000 characters");
+        return runSandboxScript(code, [&proc](uint64_t a, void* buffer, size_t size) { return proc.readExact(a, buffer, size); });
+    }
     if (name == QLatin1String("decode_table")) {
         const auto a = address("address");
         if (!a) return error;
@@ -3127,6 +3254,7 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
             return QStringLiteral("error: record_size must be 1 to 64 and count 1 to 512");
         if (formula.trimmed().isEmpty() || formula.size() > 500) return QStringLiteral("error: give a formula such as (b[7] - b[5]) ^ b[3]");
         QString text, outHex;
+        std::vector<uint8_t> results; // o[n] : résultats des enregistrements précédents
         for (int i = 0; i < count; ++i) {
             const uint64_t record = *a + static_cast<uint64_t>(i) * static_cast<uint64_t>(size);
             const std::function<std::optional<uint8_t>(int64_t)> byte = [&](int64_t n) -> std::optional<uint8_t> {
@@ -3134,8 +3262,9 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
                 if (n < -65536 || n > 65536 || !proc.readExact(record + static_cast<uint64_t>(n), &v, 1)) return std::nullopt;
                 return v;
             };
-            const auto r = RecordFormula(formula, byte, i).value(error);
+            const auto r = RecordFormula(formula, byte, i, &results).value(error);
             if (!r) return QStringLiteral("error: record %1: %2").arg(i).arg(error);
+            results.push_back(*r);
             text += *r >= 0x20 && *r < 0x7F ? QChar(*r) : QChar(U'·');
             outHex += QStringLiteral("%1 ").arg(*r, 2, 16, QLatin1Char('0')).toUpper();
         }

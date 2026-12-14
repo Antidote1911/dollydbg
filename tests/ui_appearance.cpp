@@ -908,6 +908,15 @@ static bool testAssistantPanel(MainWindow& window)
         std::fprintf(stderr, "\nAssistant panel: local notice missing\n");
         return false;
     }
+    // Coût de la conversation : affiché à côté de l'état.
+    emit assistant->usageReported(0.4213, 12000);
+    QLabel* costLabel = nullptr;
+    for (auto* l : panel->findChildren<QLabel*>())
+        if (l->property("assistantCost").toBool()) costLabel = l;
+    if (!costLabel || !costLabel->text().contains("0,42") && !costLabel->text().contains("0.42")) {
+        std::fprintf(stderr, "\nAssistant panel: cost '%s'\n", costLabel ? qPrintable(costLabel->text()) : "missing");
+        return false;
+    }
     // Copier : toute la conversation, avec le contenu du résultat d'outil (replié en lien dans le panneau).
     auto* copy = panel->findChild<QToolButton*>("AssistantCopy");
     if (!copy) return false;
@@ -2031,7 +2040,9 @@ static bool testAssistantOpenAi(MainWindow& window)
                 if (empty && ++emptyReplies == 1) // tour vide (réflexion seule), comme un raté passager d'OpenRouter
                     reply = "data: " + QJsonDocument(QJsonObject{{"choices", QJsonArray{QJsonObject{{"index", 0}, {"delta", QJsonObject{{"reasoning", "Hmm"}}},
                                                                                                     {"finish_reason", "stop"}}}}}).toJson(QJsonDocument::Compact) + "\n\n" + end;
-                else if (empty) reply = chunk({{"content", "Pas vide."}}) + end;
+                else if (empty) // avec les jetons et le coût, comme OpenRouter dans le dernier fragment
+                    reply = chunk({{"content", "Pas vide."}}) +
+                            "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":90,\"completion_tokens\":10,\"total_tokens\":100,\"cost\":0.25}}\n\n" + end;
                 else if (race) reply = chunk({{"content", "Après la course."}}) + end;
                 else if (chats.size() <= script.size()) reply = script[chats.size() - 1];
                 else status = "400 Bad Request", reply = R"({"error":{"code":400,"message":"contexte trop petit"}})";
@@ -2114,6 +2125,9 @@ static bool testAssistantOpenAi(MainWindow& window)
     ends = 0;
     QString reasoning;
     const auto reasoningConn = QObject::connect(&assistant, &Assistant::thinking, [&](const QString& t) { reasoning += t; });
+    double reportedCost = 0;
+    qint64 reportedTokens = 0;
+    const auto usageConn = QObject::connect(&assistant, &Assistant::usageReported, [&](double c, qint64 t) { reportedCost = c, reportedTokens = t; });
     assistant.ask("Vide ?");
     {
         QElapsedTimer t;
@@ -2121,6 +2135,11 @@ static bool testAssistantOpenAi(MainWindow& window)
         while (ends == 0 && error.isEmpty() && t.elapsed() < 10000) QApplication::processEvents(QEventLoop::AllEvents, 50);
     }
     QObject::disconnect(reasoningConn);
+    QObject::disconnect(usageConn);
+    if (reportedCost < 0.25 || reportedTokens < 100) {
+        ok = false;
+        std::fprintf(stderr, "\nUsage not reported: cost %f, tokens %lld\n", reportedCost, reportedTokens);
+    }
     if (answer != QStringLiteral("Pas vide.") || emptyReplies < 2 || reasoning != QStringLiteral("Hmm")) {
         ok = false;
         std::fprintf(stderr, "\nRéponse vide non reposée : erreur '%s', réponse '%s', tours vides %d, réflexion '%s'\n", qPrintable(error), qPrintable(answer),

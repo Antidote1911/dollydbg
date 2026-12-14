@@ -121,6 +121,30 @@ seul (`DollyDbg-keys.ini` à côté des réglages), et n'est envoyée à aucun a
 `DOLLYDBG_API_KEY`, si elle est définie, la remplace. Avec un service en ligne, le désassemblage, les octets et la
 mémoire que lit l'assistant sont envoyés à ce service.
 
+### Suivre une séance
+
+- **Réflexion du modèle** : quand le modèle réfléchit avant d'agir, un lien « … réflexion du modèle » apparaît dans la
+  conversation. Clique dessus pour la lire dans le volet du bas, même pendant qu'elle s'écrit.
+- **Copier** : le bouton à côté d'**Effacer** copie toute la conversation, avec le contenu des résultats d'outils et
+  des réflexions.
+- **Coût** : avec un service en ligne, la conversation affiche son coût (OpenRouter le donne), sinon le nombre de
+  jetons consommés. Avec les modèles Claude, le début de la conversation est mis en cache, ce qui réduit fortement le
+  coût des longues séances.
+- **Journal** : lancé avec `DOLLYDBG_AI_LOG=fichier`, DollyDbg écrit au fil de l'eau dans ce fichier les questions,
+  la réflexion, chaque appel d'outil avec son résultat et les réponses.
+
+Un modèle en ligne a droit à 48 allers-retours d'outils par question, un modèle local à 16.
+
+### Calculs et défis
+
+Pour un défi (crackme, machine virtuelle, clé enchaînée d'un caractère à l'autre), l'assistant ne calcule pas de tête :
+il écrit un court script Lua qui lit la mémoire du programme et fait le calcul exact (outil `run_script`). Ce script
+ne peut que lire la mémoire et calculer : ni fichiers, ni système, ni débogueur, ni écriture, 3 secondes au plus.
+
+Si le programme cherche à détecter un débogueur (`ptrace`, `TracerPid`, `IsDebuggerPresent`…), l'assistant en est
+averti : sous DollyDbg, une bonne réponse peut être refusée exprès. Active **Débogage › Cacher le débogueur** pour
+masquer `ptrace` et `TracerPid` au programme.
+
 ### Relevé automatique
 
 Dans le panneau Assistant, active **Relevé automatique** pour afficher le thread, l’instruction

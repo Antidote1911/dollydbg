@@ -18,6 +18,7 @@
 #include <QInputDialog>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QLocale>
 #include <QJsonDocument>
 #include <QMessageBox>
 #include <QPlainTextEdit>
@@ -117,6 +118,17 @@ AssistantTool::AssistantTool(Workspace& ws, QWidget* parent) : QWidget(parent), 
     quick->addWidget(autoStop);
     quick->addStretch();
     quick->addWidget(status_);
+    // Coût de la conversation (OpenRouter le donne ; sinon les jetons consommés).
+    auto* cost = new QLabel;
+    cost->setObjectName("Dim");
+    cost->setAccessibleName(tr("Coût de la conversation"));
+    cost->setProperty("assistantCost", true);
+    quick->addWidget(cost);
+    connect(assistant_, &Assistant::usageReported, cost, [cost](double dollars, qint64 tokens) {
+        if (dollars > 0) cost->setText(tr("conversation : %1 $").arg(QLocale().toString(dollars, 'f', dollars < 0.1 ? 4 : 2)));
+        else if (tokens > 0) cost->setText(tr("conversation : %1 jetons").arg(QLocale().toString(tokens)));
+        else cost->clear();
+    });
     lay->addLayout(quick);
     auto* stopReport = new QLabel;
     stopReport->setObjectName("LastStopReport");

@@ -148,6 +148,7 @@ qt_add_executable(dollydbg WIN32
     src/app/luaengine.cpp src/app/luaengine.h
     src/app/assistant.cpp src/app/assistant.h
     src/app/packer.cpp src/app/packer.h
+    src/app/scriptsandbox.cpp src/app/scriptsandbox.h
     src/app/corereport.cpp src/app/corereport.h
     src/app/ghidrajob.cpp src/app/ghidrajob.h
     src/app/mazeroute.cpp src/app/mazeroute.h

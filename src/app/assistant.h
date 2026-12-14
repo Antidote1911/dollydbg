@@ -47,6 +47,7 @@ public:
     // Service en ligne (OpenAI, Anthropic…) plutôt que serveur de la machine ou du réseau local : socket local,
     // localhost, adresse de bouclage ou privée, nom sans domaine (« pc-salon ») ou en .local / .lan sont locaux.
     static bool onlineServer();
+    bool cachesPrompt() const; // modèle à cache de prompt explicite (Claude)
     // Taille du contexte demandée au serveur, en jetons (16 384 par défaut) : plus grand, le modèle garde plus de
     // résultats d'outils en tête mais occupe plus de mémoire vidéo.
     static int contextTokens();
@@ -84,7 +85,8 @@ signals:
     void elfSourceChanged();
     void modelsListed(const QStringList& names);
     void textAdded(const QString& chunk);
-    void thinking(const QString& text); // fragment de la réflexion du modèle (avant sa réponse ou ses appels d'outils)
+    void thinking(const QString& text);
+    void usageReported(double cost, qint64 tokens); // totaux de la conversation (coût en dollars, 0 si le service ne le dit pas) // fragment de la réflexion du modèle (avant sa réponse ou ses appels d'outils)
     // La réponse donnée jusqu'ici n'est qu'un premier jet : le modèle la vérifie avec les outils et la redonne
     // en entier (le panneau garde le premier jet affiché au-dessus).
     void revising();
@@ -151,7 +153,9 @@ private:
     QString streamError_;
     QString finishReason_;
     std::function<void(const QString&)> logQuestion_; // journal de séance (DOLLYDBG_AI_LOG), sinon vide // raison d'arrêt annoncée par le serveur (stop, length, tool_calls…)
-    int emptyRetries_ = 0; // réponses vides relancées pour la question en cours
+    int emptyRetries_ = 0;
+    double sessionCost_ = 0;
+    qint64 sessionTokens_ = 0; // réponses vides relancées pour la question en cours
     bool foreignError_ = false; // erreur qui ne vient pas d'Ollama (objet JSON, ou pas de JSON)
     int rounds_ = 0;        // allers-retours d'outils pour la question en cours
     bool finalOnly_ = false; // budget d'outils épuisé : réponse finale demandée, sans outils

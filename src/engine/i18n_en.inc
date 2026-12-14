@@ -1965,3 +1965,7 @@
 // ---- assistant : réflexion du modèle
 {"… réflexion du modèle", "… model reasoning"},
 {"réflexion… (%n mot(s))", "reasoning… (%n word(s))"},
+// ---- assistant : coût de la conversation
+{"Coût de la conversation", "Conversation cost"},
+{"conversation : %1 $", "conversation: $%1"},
+{"conversation : %1 jetons", "conversation: %1 tokens"},
