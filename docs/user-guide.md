@@ -125,7 +125,7 @@ sent to that service.
 - **Log**: started with `DOLLYDBG_AI_LOG=file`, DollyDbg writes to that file, as it goes, the questions, the
   reasoning, every tool call with its result, and the answers.
 
-An online model gets 48 tool round trips per question, a local model 16.
+An online model gets 48 tool round trips per question, a local model 16; **Server…** changes this number ("Tool calls per question"). Once the budget is used up, the model answers with what it found: writing "continue" gives it a fresh budget, without losing what it already read.
 
 ### Computations and challenges
 

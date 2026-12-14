@@ -14,6 +14,7 @@
 #include <QCompleter>
 #include <QLineEdit>
 #include <QSettings>
+#include <QSpinBox>
 #include <QStandardItemModel>
 #include <QStringListModel>
 #include <QGuiApplication>
@@ -657,6 +658,15 @@ void AssistantTool::editServer()
         env->setWordWrap(true);
         form->addRow(QString(), env);
     }
+    // Appels d'outils par question : au-delà, le modèle doit répondre avec ce qu'il a (« continue » relance un budget neuf).
+    auto* rounds = new QSpinBox;
+    rounds->setObjectName("AssistantMaxRounds");
+    rounds->setRange(0, 500);
+    rounds->setSpecialValueText(tr("automatique (16 en local, 48 en ligne)"));
+    rounds->setValue(Assistant::maxRoundsSetting());
+    rounds->setToolTip(tr("Allers-retours d'outils permis pour une question. Un petit modèle qui tourne en rond est arrêté plus tôt "
+                          "avec une valeur basse ; un défi long en demande davantage."));
+    form->addRow(tr("Appels d'outils par question :"), rounds);
     form->addRow(help);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
     connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
@@ -667,6 +677,7 @@ void AssistantTool::editServer()
     Assistant::setServerUrl(url->currentText());
     Assistant::rememberServer(url->currentText());
     if (!Assistant::apiKeyFromEnvironment()) Assistant::setApiKey(key->text());
+    Assistant::setMaxRoundsSetting(rounds->value());
     if (changed)
         append(Assistant::onlineServer() ? onlineNotice() : tr("Serveur local (%1) : rien n'est envoyé ailleurs.").arg(Assistant::serverUrl()),
                theme::surfaces().TextDim);

@@ -54,6 +54,10 @@ public:
     QString logFile() const;
     static QString observationLogPath(); // fichier de l'option « Journal d'observation » du panneau
     static bool observationLog();        // option enregistrée
+    // Allers-retours d'outils par question : réglage (0 = automatique : 16 en local, 48 en ligne) et valeur appliquée.
+    static int maxRoundsSetting();
+    static void setMaxRoundsSetting(int rounds);
+    static int maxRounds();
     static void setObservationLog(bool on);
     bool cachesPrompt() const; // modèle à cache de prompt explicite (Claude)
     // Taille du contexte demandée au serveur, en jetons (16 384 par défaut) : plus grand, le modèle garde plus de

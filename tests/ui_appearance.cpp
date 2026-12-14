@@ -961,6 +961,19 @@ static bool testAssistantPanel(MainWindow& window)
             return false;
         }
     }
+    {
+        // Allers-retours d'outils : automatiques (16 en local) tant que rien n'est réglé, sinon la valeur choisie.
+        const int before = Assistant::maxRoundsSetting();
+        Assistant::setMaxRoundsSetting(0);
+        const bool automatic = Assistant::maxRounds() == 16;
+        Assistant::setMaxRoundsSetting(40);
+        const bool chosen = Assistant::maxRounds() == 40;
+        Assistant::setMaxRoundsSetting(before);
+        if (!automatic || !chosen) {
+            std::fprintf(stderr, "\nAssistant: tool round limit (automatic %d, chosen %d)\n", automatic, chosen);
+            return false;
+        }
+    }
     if (!panel->findChild<QToolButton*>("AssistantObservationLog")) {
         std::fprintf(stderr, "\nAssistant panel: observation log button missing\n");
         return false;

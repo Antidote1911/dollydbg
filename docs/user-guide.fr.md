@@ -133,7 +133,7 @@ mémoire que lit l'assistant sont envoyés à ce service.
 - **Journal** : lancé avec `DOLLYDBG_AI_LOG=fichier`, DollyDbg écrit au fil de l'eau dans ce fichier les questions,
   la réflexion, chaque appel d'outil avec son résultat et les réponses.
 
-Un modèle en ligne a droit à 48 allers-retours d'outils par question, un modèle local à 16.
+Un modèle en ligne a droit à 48 allers-retours d'outils par question, un modèle local à 16 ; **Serveur…** permet de changer ce nombre (« Appels d'outils par question »). Une fois le budget épuisé, le modèle répond avec ce qu'il a trouvé : écrire « continue » lui donne un budget neuf, sans perdre ce qu'il a déjà lu.
 
 ### Calculs et défis
 

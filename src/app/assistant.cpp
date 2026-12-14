@@ -30,6 +30,7 @@
 #include <QTimer>
 #include <QProcess>
 #include <QCoreApplication>
+#include <QGuiApplication>
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -362,8 +363,9 @@ Assistant::Assistant(Workspace& ws, QObject* parent)
     connect(this, &Assistant::finished, this, [this] { logWrite(None, QStringLiteral("fin"), {}); });
     connect(this, &Assistant::failed, this, [this](const QString& e) { logWrite(None, QStringLiteral("échec"), e); });
     connect(this, &Assistant::actionRequested, this, [this](const QString& d) { logWrite(None, QStringLiteral("demande d'accord"), d); });
+    // Le journal d'observation est celui de la fenêtre : un script sans interface ou un test ne l'écrit pas.
     if (const QString path = qEnvironmentVariable("DOLLYDBG_AI_LOG"); !path.isEmpty()) setLogFile(path);
-    else if (observationLog()) setLogFile(observationLogPath());
+    else if (observationLog() && QGuiApplication::platformName() != QLatin1String("offscreen")) setLogFile(observationLogPath());
     actionTimeout_->setSingleShot(true);
     connect(actionTimeout_, &QTimer::timeout, this, [this] {
         if (awaiting_ == Awaiting::Run) ws_.debugger()->pause();
@@ -493,6 +495,16 @@ QString Assistant::logFile() const { return log_ ? log_->fileName() : QString();
 QString Assistant::observationLogPath()
 {
     return QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + QStringLiteral("/DollyDbg/assistant-session.log");
+}
+
+int Assistant::maxRoundsSetting() { return QSettings().value(QStringLiteral("assistant/maxRounds"), 0).toInt(); }
+
+void Assistant::setMaxRoundsSetting(int rounds) { QSettings().setValue(QStringLiteral("assistant/maxRounds"), std::clamp(rounds, 0, 500)); }
+
+int Assistant::maxRounds()
+{
+    const int chosen = maxRoundsSetting();
+    return chosen > 0 ? chosen : onlineServer() ? kMaxRoundsOnline : kMaxRounds;
 }
 
 bool Assistant::observationLog() { return QSettings().value(QStringLiteral("assistant/observationLog"), false).toBool(); }
@@ -1438,7 +1450,7 @@ void Assistant::onDone()
         emit finished();
         return;
     }
-    if (++rounds_ > (onlineServer() ? kMaxRoundsOnline : kMaxRounds)) {
+    if (++rounds_ > maxRounds()) {
         if (finalOnly_) {
             emit failed(tr("L'assistant a enchaîné trop d'appels d'outils ; question abandonnée."));
             return;

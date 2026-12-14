@@ -1981,3 +1981,7 @@
 {"Recopier la séance (questions, réflexion, outils et leurs résultats, réponses) au fil de l'eau dans %1. Ce fichier contient ce que lit l'assistant : laissez-le éteint pour un programme confidentiel.", "Copy the session (questions, reasoning, tools and their results, answers) as it goes to %1. This file holds what the assistant reads: leave it off for a confidential program."},
 {"journal d'observation ouvert", "observation log open"},
 {"journal d'observation fermé", "observation log closed"},
+// ---- assistant : appels d'outils par question
+{"automatique (16 en local, 48 en ligne)", "automatic (16 local, 48 online)"},
+{"Allers-retours d'outils permis pour une question. Un petit modèle qui tourne en rond est arrêté plus tôt avec une valeur basse ; un défi long en demande davantage.", "Tool round trips allowed for one question. A small model going in circles is stopped sooner with a low value; a long challenge needs more."},
+{"Appels d'outils par question :", "Tool calls per question:"},
