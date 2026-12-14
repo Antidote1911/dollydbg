@@ -107,6 +107,13 @@ The Assistant panel connects DollyDbg to a language model running on your machin
 The **Server…** button accepts an Ollama server or an OpenAI-compatible one (llama.cpp `llama-server`, detected
 automatically): `http://host:port`, or `unix:/path/to/socket` for a local socket (Qt 6.8 or later).
 
+The same dialog takes an **API key**, for a `llama-server` started with `--api-key` or an OpenAI-compatible online
+service: `https://openrouter.ai/api`, `https://api.openai.com`, `https://api.anthropic.com` or
+`https://api.deepseek.com`. The key is stored for that address only, in a separate file readable only by you
+(`DollyDbg-keys.ini` next to the settings), and is sent to no other server. The `DOLLYDBG_API_KEY` environment
+variable, when set, replaces it. With an online service, the disassembly, bytes and memory the assistant reads are
+sent to that service.
+
 ### Automatic stop report
 
 In the Assistant panel, turn on **Automatic stop report** to see the thread, instruction and

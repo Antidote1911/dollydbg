@@ -33,6 +33,15 @@ public:
     static void setServerUrl(const QString& url);
     static QString model();
     static void setModel(const QString& name);
+    // Clé d'API du serveur actuel (service en ligne : OpenRouter, OpenAI, Anthropic, DeepSeek…), envoyée en
+    // « Authorization: Bearer » à ce serveur seulement. Rangée par adresse dans un fichier à part (DollyDbg-keys.ini,
+    // lisible par l'utilisateur seul), hors des réglages. DOLLYDBG_API_KEY, si elle est définie, la remplace.
+    static QString apiKey();
+    static void setApiKey(const QString& key);
+    static bool apiKeyFromEnvironment();
+    // Service en ligne (OpenAI, Anthropic…) plutôt que serveur de la machine ou du réseau local : socket local,
+    // localhost, adresse de bouclage ou privée, nom sans domaine (« pc-salon ») ou en .local / .lan sont locaux.
+    static bool onlineServer();
     // Taille du contexte demandée au serveur, en jetons (16 384 par défaut) : plus grand, le modèle garde plus de
     // résultats d'outils en tête mais occupe plus de mémoire vidéo.
     static int contextTokens();

@@ -1918,7 +1918,7 @@ static bool testAssistantOpenAi(MainWindow& window)
         chunk({{"content", "Premier jet."}}) + end,
         chunk({{"content", "Réponse "}}) + chunk({{"content", "finale."}}) + end,
     };
-    QStringList paths;
+    QStringList paths, heads;
     QList<QJsonObject> chats;
     QLocalServer server;
     const QString socketPath = dir.filePath("llm.sock");
@@ -1936,6 +1936,7 @@ static bool testAssistantOpenAi(MainWindow& window)
             if (buffer->size() < head + 4 + (m.hasMatch() ? m.captured(1).toLongLong() : 0)) return;
             const QString path = QString::fromLatin1(buffer->split(' ').value(1));
             paths << path;
+            heads << QString::fromLatin1(buffer->left(head));
             QByteArray status = "200 OK", reply;
             if (path == "/v1/models") reply = R"({"data":[{"id":"modele-local"}]})";
             else if (path == "/v1/chat/completions") {
@@ -1980,12 +1981,34 @@ static bool testAssistantOpenAi(MainWindow& window)
             }
             if (m["role"] == "tool") results << m["tool_call_id"].toString();
         }
-        ok = ok && ids.size() == 2 && ids[0] != ids[1] && results == ids && !chats[1].contains("options");
+        ok = ok && ids.size() == 2 && ids[0] != ids[1] && results == ids && !chats[1].contains("options") &&
+             chats[0]["temperature"].toDouble() == 0.2; // serveur local : température basse imposée
     }
     assistant.ask("Et ensuite ?");
     ok = wait() && ok && error.contains("contexte trop petit") && !assistant.busy();
+    // Sans clé, aucun en-tête d'autorisation ; avec une clé, elle accompagne chaque requête à ce serveur seulement,
+    // et son fichier n'est lisible que par l'utilisateur.
+    ok = ok && !heads.join('\n').contains("Authorization", Qt::CaseInsensitive);
+    heads.clear();
+    Assistant::setApiKey(" sk-essai ");
     assistant.listModels();
-    ok = wait() && ok && models == QStringList{"modele-local"};
+    ok = wait() && ok && models == QStringList{"modele-local"} && !heads.isEmpty();
+    for (const QString& h : std::as_const(heads)) ok = ok && h.contains("Authorization: Bearer sk-essai\r\n", Qt::CaseInsensitive);
+    const QString keyFile = QSettings(QSettings::IniFormat, QSettings::UserScope, QCoreApplication::organizationName(), "DollyDbg-keys").fileName();
+#ifndef Q_OS_WIN
+    ok = ok && QFile::permissions(keyFile) == (QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ReadUser | QFileDevice::WriteUser);
+#endif
+    Assistant::setServerUrl("http://127.0.0.1:1");
+    ok = ok && Assistant::apiKey().isEmpty();
+    // Services en ligne : leur température par défaut est gardée.
+    for (const char* url : {"http://127.0.0.1:8080", "http://localhost:11434", "http://192.168.1.20:8080", "http://pc-salon:8080",
+                            "http://ia.local:8080", "http://[::1]:8080"})
+        if (Assistant::setServerUrl(url); Assistant::onlineServer()) ok = false, std::fprintf(stderr, "\nlocal pris pour en ligne : %s\n", url);
+    for (const char* url : {"https://openrouter.ai/api", "https://api.anthropic.com", "http://8.8.8.8:8080"})
+        if (Assistant::setServerUrl(url); !Assistant::onlineServer()) ok = false, std::fprintf(stderr, "\nen ligne pris pour local : %s\n", url);
+    Assistant::setServerUrl("unix:" + socketPath);
+    Assistant::setApiKey(QString());
+    ok = ok && Assistant::apiKey().isEmpty();
     if (!ok)
         std::fprintf(stderr, "\nAssistant OpenAI : erreur '%s', réponse '%s', outils '%s', chemins '%s', modèles '%s'\n", qPrintable(error),
                      qPrintable(answer), qPrintable(tools.join(' ')), qPrintable(paths.join(' ')), qPrintable(models.join(' ')));

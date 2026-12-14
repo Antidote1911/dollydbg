@@ -24,6 +24,7 @@ protected:
 
 private:
     void send(const QString& question, bool explainStop = false);
+    void editServer();
     void activateLink(const QUrl& link);
     void linkInstructions(int from);
     void append(const QString& text, const QColor& color, bool newBlock = true, const QString& link = {});

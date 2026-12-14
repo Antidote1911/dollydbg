@@ -9,6 +9,9 @@
 #include "workspace.h"
 
 #include <QComboBox>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QFormLayout>
 #include <QHBoxLayout>
 #include <QInputDialog>
 #include <QKeyEvent>
@@ -52,7 +55,7 @@ AssistantTool::AssistantTool(Workspace& ws, QWidget* parent) : QWidget(parent), 
     auto* bar = new QHBoxLayout;
     models_ = new QComboBox;
     models_->setAccessibleName(tr("Modèle"));
-    models_->setToolTip(tr("Modèle proposé par le serveur local (avec Ollama : ollama pull <nom> pour en ajouter)"));
+    models_->setToolTip(tr("Modèle proposé par le serveur (avec Ollama : ollama pull <nom> pour en ajouter)"));
     models_->setMinimumContentsLength(18);
     // Taille du contexte : plus grande, le modèle garde plus de résultats d'outils, mais il lui faut plus de mémoire.
     auto* context = new QComboBox;
@@ -67,7 +70,7 @@ AssistantTool::AssistantTool(Workspace& ws, QWidget* parent) : QWidget(parent), 
     auto* refreshBtn = theme::iconButton("refresh", tr("Relire la liste des modèles"));
     auto* serverBtn = new QToolButton;
     serverBtn->setText(tr("Serveur…"));
-    serverBtn->setToolTip(tr("Adresse du serveur de modèles (Ollama ou llama.cpp)"));
+    serverBtn->setToolTip(tr("Adresse du serveur de modèles (Ollama, llama.cpp ou service en ligne) et sa clé d'API"));
     auto* explainBtn = new QToolButton;
     explainBtn->setText(tr("Expliquer la fonction"));
     explainBtn->setToolTip(tr("Demande ce que fait la fonction affichée dans le CPU"));
@@ -260,13 +263,7 @@ AssistantTool::AssistantTool(Workspace& ws, QWidget* parent) : QWidget(parent), 
         if (!name.isEmpty()) Assistant::setModel(name);
     });
     connect(refreshBtn, &QToolButton::clicked, assistant_, &Assistant::listModels);
-    connect(serverBtn, &QToolButton::clicked, this, [this] {
-        bool ok = false;
-        const QString url = QInputDialog::getText(this, tr("Serveur de modèles"), tr("Adresse du serveur (http://hôte:port) ou chemin de son socket local :"), QLineEdit::Normal, Assistant::serverUrl(), &ok);
-        if (!ok || url.trimmed().isEmpty()) return;
-        Assistant::setServerUrl(url);
-        assistant_->listModels();
-    });
+    connect(serverBtn, &QToolButton::clicked, this, &AssistantTool::editServer);
     connect(newBtn, &QToolButton::clicked, this, [this] {
         assistant_->clear();
         output_->clear();
@@ -440,6 +437,45 @@ void insertMarkdown(QTextCursor& cursor, const QString& markdown)
         } else
             inlineText(line, plain);
     }
+}
+
+// Adresse du serveur et clé d'API (facultative : un serveur local n'en demande pas). La clé est rangée pour cette
+// adresse seulement : elle n'est jamais envoyée à un autre serveur.
+void AssistantTool::editServer()
+{
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Serveur de modèles"));
+    auto* url = new QLineEdit(Assistant::serverUrl());
+    url->setAccessibleName(tr("Adresse du serveur"));
+    url->setMinimumWidth(360);
+    auto* key = new QLineEdit(Assistant::apiKeyFromEnvironment() ? QString() : Assistant::apiKey());
+    key->setAccessibleName(tr("Clé d'API"));
+    key->setEchoMode(QLineEdit::Password);
+    key->setPlaceholderText(tr("Aucune (serveur local)"));
+    key->setEnabled(!Assistant::apiKeyFromEnvironment());
+    auto* help = new QLabel(tr("Serveur local : http://hôte:port, ou chemin de son socket (unix:/run/…).<br>"
+                               "Service en ligne compatible OpenAI, avec sa clé : https://openrouter.ai/api, https://api.openai.com, "
+                               "https://api.anthropic.com, https://api.deepseek.com.<br>"
+                               "Avec un service en ligne, le code et la mémoire étudiés lui sont envoyés."));
+    help->setWordWrap(true);
+    help->setForegroundRole(QPalette::PlaceholderText);
+    auto* form = new QFormLayout(&dialog);
+    form->addRow(tr("Adresse :"), url);
+    form->addRow(tr("Clé d'API :"), key);
+    if (Assistant::apiKeyFromEnvironment()) {
+        auto* env = new QLabel(tr("La variable d'environnement DOLLYDBG_API_KEY fournit la clé."));
+        env->setWordWrap(true);
+        form->addRow(QString(), env);
+    }
+    form->addRow(help);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    form->addRow(buttons);
+    if (dialog.exec() != QDialog::Accepted || url->text().trimmed().isEmpty()) return;
+    Assistant::setServerUrl(url->text());
+    if (!Assistant::apiKeyFromEnvironment()) Assistant::setApiKey(key->text());
+    assistant_->listModels();
 }
 
 void AssistantTool::activateLink(const QUrl& link)

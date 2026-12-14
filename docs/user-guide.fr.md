@@ -114,6 +114,13 @@ Le panneau Assistant relie DollyDbg à un modèle de langage qui tourne sur ta m
 Le bouton **Serveur…** accepte un serveur Ollama ou compatible OpenAI (`llama-server` de llama.cpp, reconnu
 automatiquement) : `http://hôte:port`, ou `unix:/chemin/du/socket` pour un socket local (Qt 6.8 ou plus).
 
+La même fenêtre accepte une **clé d'API**, pour un `llama-server` lancé avec `--api-key` ou un service en ligne
+compatible OpenAI : `https://openrouter.ai/api`, `https://api.openai.com`, `https://api.anthropic.com` ou
+`https://api.deepseek.com`. La clé est rangée pour cette adresse seulement, dans un fichier à part lisible par toi
+seul (`DollyDbg-keys.ini` à côté des réglages), et n'est envoyée à aucun autre serveur. La variable d'environnement
+`DOLLYDBG_API_KEY`, si elle est définie, la remplace. Avec un service en ligne, le désassemblage, les octets et la
+mémoire que lit l'assistant sont envoyés à ce service.
+
 ### Relevé automatique
 
 Dans le panneau Assistant, active **Relevé automatique** pour afficher le thread, l’instruction

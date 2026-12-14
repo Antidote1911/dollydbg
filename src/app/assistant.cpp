@@ -28,6 +28,9 @@
 #include <QRegularExpression>
 #include <QTimer>
 #include <QProcess>
+#include <QCoreApplication>
+#include <QFile>
+#include <QHostAddress>
 #include <QSettings>
 #include <QUrl>
 
@@ -363,6 +366,31 @@ QString Assistant::serverUrl() { return QSettings().value("assistant/url", QStri
 void Assistant::setServerUrl(const QString& url) { QSettings().setValue("assistant/url", url.trimmed()); }
 QString Assistant::model() { return QSettings().value("assistant/model").toString(); }
 void Assistant::setModel(const QString& name) { QSettings().setValue("assistant/model", name.trimmed()); }
+namespace {
+QSettings keyStore()
+{
+    return QSettings(QSettings::IniFormat, QSettings::UserScope, QCoreApplication::organizationName(), QStringLiteral("DollyDbg-keys"));
+}
+QString keyName(const QString& server)
+{
+    return QStringLiteral("keys/") + QString::fromLatin1(server.toUtf8().toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals));
+}
+} // namespace
+
+bool Assistant::apiKeyFromEnvironment() { return !qEnvironmentVariable("DOLLYDBG_API_KEY").trimmed().isEmpty(); }
+QString Assistant::apiKey()
+{
+    if (apiKeyFromEnvironment()) return qEnvironmentVariable("DOLLYDBG_API_KEY").trimmed();
+    return keyStore().value(keyName(serverUrl())).toString();
+}
+void Assistant::setApiKey(const QString& key)
+{
+    QSettings store = keyStore();
+    if (key.trimmed().isEmpty()) store.remove(keyName(serverUrl()));
+    else store.setValue(keyName(serverUrl()), key.trimmed());
+    store.sync();
+    QFile::setPermissions(store.fileName(), QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+}
 int Assistant::contextTokens() { return std::clamp(QSettings().value("assistant/context", 16384).toInt(), 4096, 262144); }
 void Assistant::setContextTokens(int tokens) { QSettings().setValue("assistant/context", tokens); }
 
@@ -399,6 +427,38 @@ int usableContext()
 // Caractères rendus par un outil : davantage quand le contexte le permet.
 int maxToolText() { return std::clamp(usableContext() / 4, kMaxToolText, 24000); }
 
+} // namespace
+
+bool Assistant::onlineServer()
+{
+    const QString server = Assistant::serverUrl();
+    if (server.startsWith(QLatin1String("unix:")) || server.startsWith(QLatin1Char('/'))) return false;
+    const QString host = QUrl(server).host().toLower();
+    if (host.isEmpty() || host == QLatin1String("localhost") || !host.contains(QLatin1Char('.')) ||
+        host.endsWith(QLatin1String(".local")) || host.endsWith(QLatin1String(".lan")))
+        return false;
+    const QHostAddress address(host);
+    if (address.isNull()) return true;
+    return !(address.isLoopback() || address.isPrivateUse() || address.isLinkLocal());
+}
+
+namespace {
+
+// Clé d'API du serveur (llama-server --api-key, service en ligne), s'il en a une.
+QNetworkRequest withKey(QNetworkRequest request)
+{
+    if (const QString key = Assistant::apiKey(); !key.isEmpty()) {
+        request.setRawHeader("Authorization", "Bearer " + key.toUtf8());
+        // Anthropic : sa liste des modèles (/v1/models) demande ses propres en-têtes ; les questions passent par sa
+        // couche compatible OpenAI.
+        if (request.url().host() == QLatin1String("api.anthropic.com")) {
+            request.setRawHeader("x-api-key", key.toUtf8());
+            request.setRawHeader("anthropic-version", "2023-06-01");
+        }
+    }
+    return request;
+}
+
 QNetworkRequest serverRequest(const QString& path)
 {
     QString server = Assistant::serverUrl();
@@ -408,11 +468,11 @@ QNetworkRequest serverRequest(const QString& path)
         while (server.startsWith(QLatin1String("//"))) server.remove(0, 1); // unix:///run/…
         QNetworkRequest request(QUrl(QStringLiteral("local+http://localhost") + path));
         request.setAttribute(QNetworkRequest::FullLocalServerNameAttribute, server);
-        return request;
+        return withKey(request);
     }
 #endif
     while (server.endsWith(QLatin1Char('/'))) server.chop(1);
-    return QNetworkRequest(QUrl(server + path));
+    return withKey(QNetworkRequest(QUrl(server + path)));
 }
 
 // Ollama : "error": "texte" ; OpenAI : "error": {"message": "texte", …}.
@@ -900,7 +960,9 @@ void Assistant::send()
     const bool openAi = usesOpenAi();
     QJsonObject body{{"model", model()}, {"messages", openAi ? openAiMessages(messages) : messages}, {"stream", true}};
     if (!openAi || !tools.isEmpty()) body.insert("tools", tools);
-    if (openAi) body.insert("temperature", 0.2); // le contexte est fixé au démarrage du serveur
+    // Le contexte est fixé au démarrage du serveur. Température basse pour des appels d'outils fidèles, mais pas imposée
+    // à un service en ligne : certains modèles à raisonnement refusent toute autre valeur que la leur.
+    if (openAi && !onlineServer()) body.insert("temperature", 0.2);
     else body.insert("options", QJsonObject{{"num_ctx", contextTokens()}, {"temperature", 0.2}});
     if (qEnvironmentVariableIsSet("DOLLYDBG_AI_DEBUG"))
         fprintf(stderr, "[ai-request] round=%d nudge=%d review=%d tools=%lld actions=%d step_observed=%d\n",
