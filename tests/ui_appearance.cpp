@@ -890,6 +890,17 @@ static bool testAssistantPanel(MainWindow& window)
     emit assistant->finished();
     auto citation = chat->document()->find("0x401ABC");
     if (citation.isNull() || !citation.charFormat().anchorHref().startsWith("cpu:")) return false;
+    // Relecture : le premier jet reste affiché, mis en forme, au-dessus de la réponse vérifiée.
+    emit assistant->textAdded("Premier jet **détaillé** : table de 15 enregistrements.");
+    emit assistant->revising();
+    emit assistant->textAdded("Réponse vérifiée.");
+    emit assistant->finished();
+    const QString shown = chat->toPlainText();
+    const auto draft = shown.indexOf("Premier jet détaillé : table de 15 enregistrements."), checked = shown.indexOf("Réponse vérifiée.");
+    if (draft < 0 || checked < draft || shown.contains("**")) {
+        std::fprintf(stderr, "\nAssistant panel: draft not kept above the checked answer:\n%s\n", qPrintable(shown.right(400)));
+        return false;
+    }
     emit chat->anchorClicked(QUrl("result:0"));
     if (!detail->isHidden()) return false;
     const QString inlineChain = QStringLiteral("Source chain (innermost first):\ninner at test.cpp:3\nouter at test.cpp:8");

@@ -339,21 +339,8 @@ AssistantTool::AssistantTool(Workspace& ws, QWidget* parent) : QWidget(parent), 
         });
         dialog->open();
     });
-    // Premier jet remplacé : la réponse vérifiée arrive ensuite.
-    connect(assistant_, &Assistant::revising, this, [this] {
-        if (answering_ && answerStart_ >= 0) {
-            QTextCursor c(output_->document());
-            c.setPosition(std::min(answerStart_, output_->document()->characterCount() - 1));
-            c.movePosition(QTextCursor::End, QTextCursor::KeepAnchor);
-            c.removeSelectedText();
-        }
-        answering_ = false;
-        answerStart_ = -1;
-        append(tr("vérification de la réponse…"), theme::surfaces().TextDim);
-        status_->setText(tr("vérification…"));
-    });
-    connect(assistant_, &Assistant::finished, this, [this] {
-        // Réponse complète : le texte brut affiché au fil de l'eau est remplacé par sa mise en forme.
+    // Réponse complète (ou premier jet) : le texte brut affiché au fil de l'eau est remplacé par sa mise en forme.
+    const auto formatAnswer = [this] {
         if (answering_ && answerStart_ >= 0) {
             QTextCursor c(output_->document());
             c.setPosition(std::min(answerStart_, output_->document()->characterCount() - 1));
@@ -366,6 +353,17 @@ AssistantTool::AssistantTool(Workspace& ws, QWidget* parent) : QWidget(parent), 
             insertMarkdown(c, text.trimmed());
             linkInstructions(start);
         }
+        answering_ = false;
+        answerStart_ = -1;
+    };
+    // Premier jet : il reste affiché (souvent plus détaillé), la réponse vérifiée arrive dessous.
+    connect(assistant_, &Assistant::revising, this, [this, formatAnswer] {
+        formatAnswer();
+        append(tr("vérification de la réponse…"), theme::surfaces().TextDim);
+        status_->setText(tr("vérification…"));
+    });
+    connect(assistant_, &Assistant::finished, this, [this, formatAnswer] {
+        formatAnswer();
         setBusy(false);
     });
     connect(assistant_, &Assistant::failed, this, [this](const QString& error) {

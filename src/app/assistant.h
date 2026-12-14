@@ -85,7 +85,7 @@ signals:
     void textAdded(const QString& chunk);
     void thinking(); // le modèle réfléchit (rien à afficher encore)
     // La réponse donnée jusqu'ici n'est qu'un premier jet : le modèle la vérifie avec les outils et la redonne
-    // en entier. Ce qui a été affiché de cette réponse est à retirer.
+    // en entier (le panneau garde le premier jet affiché au-dessus).
     void revising();
     void toolCalled(const QString& name, const QString& arguments, const QString& result);
     // Le modèle veut agir sur le programme : 'description' dit quoi ; répondre par answerAction().
