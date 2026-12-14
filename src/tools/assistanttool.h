@@ -25,6 +25,10 @@ protected:
 private:
     void send(const QString& question, bool explainStop = false);
     void editServer();
+    // Liste des modèles : récents en tête, puis par fournisseur (« anthropic/… ») sous un titre ; recherche par
+    // fragment de nom dans le champ.
+    void fillModels(const QStringList& names);
+    void chooseModel(int index);
     void activateLink(const QUrl& link);
     void linkInstructions(int from);
     // Toute la conversation en texte, résultats d'outils dépliés (bouton Copier).

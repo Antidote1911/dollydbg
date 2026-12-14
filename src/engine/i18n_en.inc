@@ -1969,3 +1969,14 @@
 {"Coût de la conversation", "Conversation cost"},
 {"conversation : %1 $", "conversation: $%1"},
 {"conversation : %1 jetons", "conversation: %1 tokens"},
+// ---- assistant : liste des modèles
+{"Rechercher un modèle…", "Search for a model…"},
+{"Récents", "Recent"},
+{"%1 — %n modèle(s)", "%1 — %n model(s)"},
+{"autres", "others"},
+// ---- assistant : journal d'observation
+{"Journal d'observation", "Observation log"},
+{"Journal imposé par DOLLYDBG_AI_LOG : %1", "Log set by DOLLYDBG_AI_LOG: %1"},
+{"Recopier la séance (questions, réflexion, outils et leurs résultats, réponses) au fil de l'eau dans %1. Ce fichier contient ce que lit l'assistant : laissez-le éteint pour un programme confidentiel.", "Copy the session (questions, reasoning, tools and their results, answers) as it goes to %1. This file holds what the assistant reads: leave it off for a confidential program."},
+{"journal d'observation ouvert", "observation log open"},
+{"journal d'observation fermé", "observation log closed"},

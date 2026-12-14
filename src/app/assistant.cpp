@@ -30,7 +30,10 @@
 #include <QTimer>
 #include <QProcess>
 #include <QCoreApplication>
+#include <QDateTime>
+#include <QDir>
 #include <QFile>
+#include <QStandardPaths>
 #include <QTime>
 #include <QHostAddress>
 #include <QSettings>
@@ -348,33 +351,19 @@ Assistant::Assistant(Workspace& ws, QObject* parent)
 {
     studyDispatch_.setSingleShot(true);
     connect(&studyDispatch_, &QTimer::timeout, this, &Assistant::runPendingCalls);
-    // Journal de séance (DOLLYDBG_AI_LOG=fichier) : questions, réflexion, appels d'outils avec leurs résultats et réponses,
-    // écrits au fil de l'eau pour suivre une séance depuis un terminal (tail -f).
-    if (const QString path = qEnvironmentVariable("DOLLYDBG_AI_LOG"); !path.isEmpty()) {
-        auto* log = new QFile(path, this);
-        if (log->open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text)) {
-            enum class Part { None, Thinking, Text };
-            auto part = std::make_shared<Part>(Part::None);
-            const auto write = [log, part](Part next, const QString& header, const QString& text) {
-                QString out;
-                if (next != *part || next == Part::None)
-                    out += QStringLiteral("\n\n=== %1 %2\n").arg(QTime::currentTime().toString("HH:mm:ss"), header);
-                *part = next;
-                log->write((out + text).toUtf8());
-                log->flush();
-            };
-            connect(this, &Assistant::thinking, log, [write](const QString& t) { write(Part::Thinking, QStringLiteral("réflexion"), t); });
-            connect(this, &Assistant::textAdded, log, [write](const QString& t) { write(Part::Text, QStringLiteral("réponse"), t); });
-            connect(this, &Assistant::toolCalled, log, [write](const QString& name, const QString& args, const QString& result) {
-                write(Part::None, QStringLiteral("outil %1 %2").arg(name, args), result);
-            });
-            connect(this, &Assistant::revising, log, [write] { write(Part::None, QStringLiteral("vérification de la réponse"), {}); });
-            connect(this, &Assistant::finished, log, [write] { write(Part::None, QStringLiteral("fin"), {}); });
-            connect(this, &Assistant::failed, log, [write](const QString& e) { write(Part::None, QStringLiteral("échec"), e); });
-            connect(this, &Assistant::actionRequested, log, [write](const QString& d) { write(Part::None, QStringLiteral("demande d'accord"), d); });
-            logQuestion_ = [write](const QString& q) { write(Part::None, QStringLiteral("question"), q); };
-        }
-    }
+    // Journal de séance : les signaux de la conversation y sont recopiés quand un fichier est ouvert.
+    enum Part { None, Thinking, Text };
+    connect(this, &Assistant::thinking, this, [this](const QString& t) { logWrite(Thinking, QStringLiteral("réflexion"), t); });
+    connect(this, &Assistant::textAdded, this, [this](const QString& t) { logWrite(Text, QStringLiteral("réponse"), t); });
+    connect(this, &Assistant::toolCalled, this, [this](const QString& name, const QString& args, const QString& result) {
+        logWrite(None, QStringLiteral("outil %1 %2").arg(name, args), result);
+    });
+    connect(this, &Assistant::revising, this, [this] { logWrite(None, QStringLiteral("vérification de la réponse"), {}); });
+    connect(this, &Assistant::finished, this, [this] { logWrite(None, QStringLiteral("fin"), {}); });
+    connect(this, &Assistant::failed, this, [this](const QString& e) { logWrite(None, QStringLiteral("échec"), e); });
+    connect(this, &Assistant::actionRequested, this, [this](const QString& d) { logWrite(None, QStringLiteral("demande d'accord"), d); });
+    if (const QString path = qEnvironmentVariable("DOLLYDBG_AI_LOG"); !path.isEmpty()) setLogFile(path);
+    else if (observationLog()) setLogFile(observationLogPath());
     actionTimeout_->setSingleShot(true);
     connect(actionTimeout_, &QTimer::timeout, this, [this] {
         if (awaiting_ == Awaiting::Run) ws_.debugger()->pause();
@@ -476,6 +465,50 @@ int usableContext()
 int maxToolText() { return std::clamp(usableContext() / 4, kMaxToolText, 24000); }
 
 } // namespace
+
+void Assistant::setLogFile(const QString& path)
+{
+    if (log_) {
+        log_->close();
+        delete log_;
+        log_ = nullptr;
+    }
+    if (path.isEmpty()) return;
+    QDir().mkpath(QFileInfo(path).absolutePath());
+    auto* file = new QFile(path, this);
+    // Au-delà de 50 Mio, le journal repart de zéro.
+    const QIODevice::OpenMode mode = QIODevice::WriteOnly | QIODevice::Text | (file->size() > (50 << 20) ? QIODevice::Truncate : QIODevice::Append);
+    if (!file->open(mode)) {
+        delete file;
+        return;
+    }
+    log_ = file;
+    logPart_ = 0;
+    log_->write(QStringLiteral("\n\n##### %1 — journal ouvert (modèle %2)\n").arg(QDateTime::currentDateTime().toString(Qt::ISODate), model()).toUtf8());
+    log_->flush();
+}
+
+QString Assistant::logFile() const { return log_ ? log_->fileName() : QString(); }
+
+QString Assistant::observationLogPath()
+{
+    return QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + QStringLiteral("/DollyDbg/assistant-session.log");
+}
+
+bool Assistant::observationLog() { return QSettings().value(QStringLiteral("assistant/observationLog"), false).toBool(); }
+
+void Assistant::setObservationLog(bool on) { QSettings().setValue(QStringLiteral("assistant/observationLog"), on); }
+
+void Assistant::logWrite(int part, const QString& header, const QString& text)
+{
+    if (!log_) return;
+    QString out;
+    // Réflexion et réponse arrivent par fragments : un titre seulement quand la partie change.
+    if (part != logPart_ || part == 0) out += QStringLiteral("\n\n=== %1 %2\n").arg(QTime::currentTime().toString("HH:mm:ss"), header);
+    logPart_ = part;
+    log_->write((out + text).toUtf8());
+    log_->flush();
+}
 
 bool Assistant::cachesPrompt() const
 {
@@ -666,6 +699,11 @@ void Assistant::clear()
     sessionCost_ = 0;
     sessionTokens_ = 0;
     emit usageReported(0, 0);
+    if (log_) {
+        log_->write(QStringLiteral("\n\n##### %1 — nouvelle conversation\n").arg(QDateTime::currentDateTime().toString(Qt::ISODate)).toUtf8());
+        log_->flush();
+        logPart_ = 0;
+    }
     currentQuestion_.clear();
     stepObservation_ = {};
     hashNotes_.clear();
@@ -761,7 +799,8 @@ void Assistant::ask(const QString& question)
         }
     }
     currentQuestion_ = question;
-    if (logQuestion_) logQuestion_(question);
+    logWrite(0, QStringLiteral("question (%1 · %2)").arg(model(), ws_.isOpen() ? QString::fromStdString(ws_.process().name()) : QStringLiteral("aucun programme")),
+             question);
     // Un budget d'outils épuisé à une question précédente ne vaut plus : sans cela le modèle, relisant « no tool calls
     // left » dans l'historique, répond sans plus rien vérifier.
     for (qsizetype i = 0; i < messages_.size(); ++i) {

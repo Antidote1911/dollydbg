@@ -38,6 +38,7 @@
 #include <QClipboard>
 #include <QButtonGroup>
 #include <QComboBox>
+#include <QCompleter>
 #include <QPlainTextEdit>
 #include <QProcess>
 #include <QScopeGuard>
@@ -906,6 +907,49 @@ static bool testAssistantPanel(MainWindow& window)
     // Serveur local (réglage par défaut des tests) : l'accueil dit que rien ne part ailleurs.
     if (!chat->toPlainText().contains(QStringLiteral("rien n'est envoyé ailleurs")) && !chat->toPlainText().contains("nothing is sent elsewhere")) {
         std::fprintf(stderr, "\nAssistant panel: local notice missing\n");
+        return false;
+    }
+    // Liste des modèles d'un service en ligne : récents en tête, puis un titre par fournisseur, recherche par fragment.
+    {
+        auto* combo = panel->findChild<QComboBox*>();
+        const QString before = Assistant::model();
+        QStringList names;
+        for (const char* provider : {"openai", "anthropic", "z-ai", "deepseek"})
+            for (int i = 0; i < 6; ++i) names << QStringLiteral("%1/modele-%2").arg(QLatin1String(provider)).arg(5 - i);
+        names << QStringLiteral("anthropic/claude-sonnet-5.5");
+        QSettings().setValue("assistant/recentModels", QStringList{"z-ai/modele-3", "absent/ailleurs"});
+        Assistant::setModel("anthropic/claude-sonnet-5.5");
+        emit assistant->modelsListed(names);
+        QStringList shown, headers;
+        for (int i = 0; i < combo->count(); ++i) {
+            if (combo->itemData(i).toString().isEmpty()) headers << combo->itemText(i);
+            else shown << combo->itemData(i).toString();
+        }
+        const bool grouped = headers.size() == 5 && headers.first() == QObject::tr("Récents") && shown.first() == "z-ai/modele-3" &&
+                             headers.at(1).startsWith("anthropic") && shown.at(1) == "anthropic/claude-sonnet-5.5" &&
+                             shown.at(2) == "anthropic/modele-0" && headers.last().startsWith("z-ai") && !shown.contains("absent/ailleurs") &&
+                             combo->currentText() == "anthropic/claude-sonnet-5.5";
+        auto* finder = combo->lineEdit()->completer();
+        finder->setCompletionPrefix("SONNET");
+        const bool found = finder->completionCount() == 1 && finder->currentCompletion() == "anthropic/claude-sonnet-5.5";
+        // Choisir un modèle : il devient celui de l'assistant et passe en tête des récents.
+        const int deep = combo->findData("deepseek/modele-2");
+        emit combo->activated(deep);
+        const bool chosen = Assistant::model() == "deepseek/modele-2" &&
+                            QSettings().value("assistant/recentModels").toStringList().value(0) == "deepseek/modele-2";
+        // Un titre de fournisseur ne se choisit pas.
+        emit combo->activated(combo->findText(headers.at(1)));
+        const bool headerIgnored = Assistant::model() == "deepseek/modele-2";
+        QSettings().remove("assistant/recentModels");
+        Assistant::setModel(before);
+        if (!grouped || !found || !chosen || !headerIgnored) {
+            std::fprintf(stderr, "\nAssistant panel: model list (grouped %d, search %d, chosen %d, header %d): %s | %s\n", grouped, found, chosen,
+                         headerIgnored, qPrintable(headers.join(", ")), qPrintable(shown.mid(0, 4).join(", ")));
+            return false;
+        }
+    }
+    if (!panel->findChild<QToolButton*>("AssistantObservationLog")) {
+        std::fprintf(stderr, "\nAssistant panel: observation log button missing\n");
         return false;
     }
     // Coût de la conversation : affiché à côté de l'état.
@@ -2128,6 +2172,10 @@ static bool testAssistantOpenAi(MainWindow& window)
     double reportedCost = 0;
     qint64 reportedTokens = 0;
     const auto usageConn = QObject::connect(&assistant, &Assistant::usageReported, [&](double c, qint64 t) { reportedCost = c, reportedTokens = t; });
+    // Journal de séance : ouvert à la demande, il reçoit la question, la réflexion et la réponse.
+    QTemporaryDir logDir;
+    const QString logPath = logDir.filePath("sous-dossier/seance.log");
+    assistant.setLogFile(logPath);
     assistant.ask("Vide ?");
     {
         QElapsedTimer t;
@@ -2136,6 +2184,16 @@ static bool testAssistantOpenAi(MainWindow& window)
     }
     QObject::disconnect(reasoningConn);
     QObject::disconnect(usageConn);
+    assistant.setLogFile({});
+    {
+        QFile log(logPath);
+        const QString text = log.open(QIODevice::ReadOnly) ? QString::fromUtf8(log.readAll()) : QString();
+        if (!text.contains("question (") || !text.contains("Vide ?") || !text.contains(QStringLiteral("réflexion\nHmm")) ||
+            !text.contains(QStringLiteral("réponse\nPas vide.")) || !assistant.logFile().isEmpty()) {
+            ok = false;
+            std::fprintf(stderr, "\nSession log incomplete:\n%s\n", qPrintable(text.right(600)));
+        }
+    }
     if (reportedCost < 0.25 || reportedTokens < 100) {
         ok = false;
         std::fprintf(stderr, "\nUsage not reported: cost %f, tokens %lld\n", reportedCost, reportedTokens);

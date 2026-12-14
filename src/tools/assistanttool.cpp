@@ -4,12 +4,18 @@
 #include "corereport.h"
 #include "hextools.h"
 #include <QFileDialog>
+#include <QDir>
 #include <QFileInfo>
 #include "theme.h"
 #include "workspace.h"
 
 #include <QClipboard>
 #include <QComboBox>
+#include <QCompleter>
+#include <QLineEdit>
+#include <QSettings>
+#include <QStandardItemModel>
+#include <QStringListModel>
 #include <QGuiApplication>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -60,6 +66,26 @@ AssistantTool::AssistantTool(Workspace& ws, QWidget* parent) : QWidget(parent), 
     models_->setAccessibleName(tr("Modèle"));
     models_->setToolTip(tr("Modèle proposé par le serveur (avec Ollama : ollama pull <nom> pour en ajouter)"));
     models_->setMinimumContentsLength(18);
+    // Champ modifiable pour chercher : un fragment (« sonnet », « glm-5 ») propose les modèles qui le contiennent.
+    models_->setEditable(true);
+    models_->setInsertPolicy(QComboBox::NoInsert);
+    models_->setMaxVisibleItems(20);
+    models_->lineEdit()->setPlaceholderText(tr("Rechercher un modèle…"));
+    auto* finder = new QCompleter(new QStringListModel(models_), models_);
+    finder->setCaseSensitivity(Qt::CaseInsensitive);
+    finder->setFilterMode(Qt::MatchContains);
+    finder->setCompletionMode(QCompleter::PopupCompletion);
+    finder->setMaxVisibleItems(15);
+    models_->lineEdit()->setCompleter(finder);
+    connect(finder, qOverload<const QString&>(&QCompleter::activated), this, [this](const QString& name) {
+        for (int i = 0; i < models_->count(); ++i)
+            if (models_->itemData(i).toString() == name) return chooseModel(i);
+    });
+    // Texte qui ne désigne aucun modèle : le champ reprend le modèle choisi.
+    connect(models_->lineEdit(), &QLineEdit::editingFinished, this, [this] {
+        if (models_->findData(models_->currentText()) < 0 && models_->currentIndex() >= 0)
+            models_->setEditText(models_->itemData(models_->currentIndex()).toString());
+    });
     // Taille du contexte : plus grande, le modèle garde plus de résultats d'outils, mais il lui faut plus de mémoire.
     auto* context = new QComboBox;
     context->setAccessibleName(tr("Taille du contexte"));
@@ -116,6 +142,27 @@ AssistantTool::AssistantTool(Workspace& ws, QWidget* parent) : QWidget(parent), 
     autoStop->setCheckable(true);
     autoStop->setToolTip(tr("Afficher l’instruction et le motif de l’arrêt courant, y compris après un pas à pas."));
     quick->addWidget(autoStop);
+    // Journal d'observation : la séance est recopiée au fil de l'eau dans un fichier fixe, pour la suivre de l'extérieur.
+    auto* observe = new QToolButton;
+    observe->setObjectName("AssistantObservationLog");
+    observe->setText(tr("Journal d'observation"));
+    observe->setCheckable(true);
+    if (qEnvironmentVariableIsSet("DOLLYDBG_AI_LOG")) {
+        observe->setChecked(true);
+        observe->setEnabled(false);
+        observe->setToolTip(tr("Journal imposé par DOLLYDBG_AI_LOG : %1").arg(assistant_->logFile()));
+    } else {
+        observe->setChecked(Assistant::observationLog());
+        observe->setToolTip(tr("Recopier la séance (questions, réflexion, outils et leurs résultats, réponses) au fil de l'eau dans %1. "
+                               "Ce fichier contient ce que lit l'assistant : laissez-le éteint pour un programme confidentiel.")
+                                .arg(QDir::toNativeSeparators(Assistant::observationLogPath())));
+        connect(observe, &QToolButton::toggled, this, [this](bool on) {
+            Assistant::setObservationLog(on);
+            assistant_->setLogFile(on ? Assistant::observationLogPath() : QString());
+            status_->setText(on ? tr("journal d'observation ouvert") : tr("journal d'observation fermé"));
+        });
+    }
+    quick->addWidget(observe);
     quick->addStretch();
     quick->addWidget(status_);
     // Coût de la conversation (OpenRouter le donne ; sinon les jetons consommés).
@@ -267,27 +314,25 @@ AssistantTool::AssistantTool(Workspace& ws, QWidget* parent) : QWidget(parent), 
            theme::surfaces().TextDim);
 
     connect(assistant_, &Assistant::modelsListed, this, [this](const QStringList& names) {
-        const QString wanted = Assistant::model();
-        models_->blockSignals(true);
-        models_->clear();
-        models_->addItems(names);
-        models_->blockSignals(false);
+        fillModels(names);
         if (names.isEmpty()) {
             status_->setText(tr("aucun modèle installé"));
             append(tr("Le serveur répond mais n'a aucun modèle. Installez-en un, par exemple : ollama pull qwen2.5-coder:14b"), theme::Bad);
             return;
         }
-        // Sans choix enregistré : un modèle spécialisé dans le code s'il y en a un.
-        int at = names.indexOf(wanted);
-        for (int i = 0; at < 0 && i < names.size(); ++i)
-            if (names[i].contains(QLatin1String("coder"), Qt::CaseInsensitive)) at = i;
-        models_->setCurrentIndex(at >= 0 ? at : 0);
-        Assistant::setModel(models_->currentText());
+        // Sans choix enregistré : un modèle spécialisé dans le code s'il y en a un, sinon le premier.
+        int at = models_->findData(Assistant::model());
+        for (int i = 0; at < 0 && i < models_->count(); ++i)
+            if (models_->itemData(i).toString().contains(QLatin1String("coder"), Qt::CaseInsensitive)) at = i;
+        for (int i = 0; at < 0 && i < models_->count(); ++i)
+            if (!models_->itemData(i).toString().isEmpty()) at = i;
+        models_->blockSignals(true);
+        models_->setCurrentIndex(at);
+        models_->blockSignals(false);
+        if (at >= 0) Assistant::setModel(models_->itemData(at).toString());
         status_->setText(QString());
     });
-    connect(models_, &QComboBox::currentTextChanged, this, [](const QString& name) {
-        if (!name.isEmpty()) Assistant::setModel(name);
-    });
+    connect(models_, qOverload<int>(&QComboBox::activated), this, &AssistantTool::chooseModel);
     connect(refreshBtn, &QToolButton::clicked, assistant_, &Assistant::listModels);
     connect(serverBtn, &QToolButton::clicked, this, &AssistantTool::editServer);
     connect(newBtn, &QToolButton::clicked, this, [this] {
@@ -485,6 +530,61 @@ void insertMarkdown(QTextCursor& cursor, const QString& markdown)
         } else
             inlineText(line, plain);
     }
+}
+
+void AssistantTool::fillModels(const QStringList& names)
+{
+    QStringList recent;
+    for (const QString& name : QSettings().value(QStringLiteral("assistant/recentModels")).toStringList())
+        if (names.contains(name)) recent << name;
+    models_->blockSignals(true);
+    models_->clear();
+    auto* model = qobject_cast<QStandardItemModel*>(models_->model());
+    auto header = [&](const QString& title) {
+        auto* item = new QStandardItem(title);
+        item->setFlags(Qt::NoItemFlags); // ni choisi ni parcouru au clavier
+        QFont bold = item->font();
+        bold.setBold(true);
+        item->setFont(bold);
+        model->appendRow(item);
+    };
+    auto entry = [&](const QString& name) { models_->addItem(name, name); };
+    // Fournisseurs : « fournisseur/modèle » (OpenRouter). Une courte liste (Ollama, llama.cpp) reste telle quelle.
+    QMap<QString, QStringList> providers;
+    for (const QString& name : names) {
+        const qsizetype slash = name.indexOf(QLatin1Char('/'));
+        providers[slash > 0 ? name.left(slash).remove(QLatin1Char('~')).toLower() : QString()] << name;
+    }
+    if (names.size() <= 20 || providers.size() < 3) {
+        for (const QString& name : names) entry(name);
+    } else {
+        if (!recent.isEmpty()) {
+            header(tr("Récents"));
+            for (const QString& name : std::as_const(recent)) entry(name);
+        }
+        for (auto it = providers.begin(); it != providers.end(); ++it) {
+            QStringList list = it.value();
+            list.sort(Qt::CaseInsensitive);
+            header(tr("%1 — %n modèle(s)", nullptr, int(list.size())).arg(it.key().isEmpty() ? tr("autres") : it.key()));
+            for (const QString& name : std::as_const(list)) entry(name);
+        }
+    }
+    if (auto* list = qobject_cast<QStringListModel*>(models_->lineEdit()->completer()->model())) list->setStringList(names);
+    models_->blockSignals(false);
+}
+
+void AssistantTool::chooseModel(int index)
+{
+    const QString name = models_->itemData(index).toString();
+    if (name.isEmpty()) return; // titre de fournisseur
+    models_->blockSignals(true);
+    models_->setCurrentIndex(index);
+    models_->blockSignals(false);
+    Assistant::setModel(name);
+    QStringList recent = QSettings().value(QStringLiteral("assistant/recentModels")).toStringList();
+    recent.removeAll(name);
+    recent.prepend(name);
+    QSettings().setValue(QStringLiteral("assistant/recentModels"), recent.mid(0, 6));
 }
 
 QString AssistantTool::onlineNotice()

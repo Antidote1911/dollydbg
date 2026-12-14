@@ -15,6 +15,7 @@
 #include <QTimer>
 #include <optional>
 
+class QFile;
 class QNetworkAccessManager;
 class QNetworkReply;
 class QProcess;
@@ -47,6 +48,13 @@ public:
     // Service en ligne (OpenAI, Anthropic…) plutôt que serveur de la machine ou du réseau local : socket local,
     // localhost, adresse de bouclage ou privée, nom sans domaine (« pc-salon ») ou en .local / .lan sont locaux.
     static bool onlineServer();
+    // Journal de séance : questions, réflexion, appels d'outils avec leurs résultats et réponses, écrits au fil de l'eau
+    // (pour suivre une séance depuis l'extérieur). Chemin vide : arrêté. DOLLYDBG_AI_LOG l'impose au démarrage.
+    void setLogFile(const QString& path);
+    QString logFile() const;
+    static QString observationLogPath(); // fichier de l'option « Journal d'observation » du panneau
+    static bool observationLog();        // option enregistrée
+    static void setObservationLog(bool on);
     bool cachesPrompt() const; // modèle à cache de prompt explicite (Claude)
     // Taille du contexte demandée au serveur, en jetons (16 384 par défaut) : plus grand, le modèle garde plus de
     // résultats d'outils en tête mais occupe plus de mémoire vidéo.
@@ -151,11 +159,13 @@ private:
     qsizetype shown_ = 0;   // caractères de la réponse déjà transmis (textAdded)
     QJsonArray toolCalls_;  // appels demandés par la réponse en cours
     QString streamError_;
-    QString finishReason_;
-    std::function<void(const QString&)> logQuestion_; // journal de séance (DOLLYDBG_AI_LOG), sinon vide // raison d'arrêt annoncée par le serveur (stop, length, tool_calls…)
-    int emptyRetries_ = 0;
+    QString finishReason_;  // raison d'arrêt annoncée par le serveur (stop, length, tool_calls…)
+    int emptyRetries_ = 0;  // réponses vides relancées pour la question en cours
     double sessionCost_ = 0;
-    qint64 sessionTokens_ = 0; // réponses vides relancées pour la question en cours
+    qint64 sessionTokens_ = 0;
+    QFile* log_ = nullptr;  // journal de séance ouvert (setLogFile), sinon nul
+    int logPart_ = 0;       // partie en cours dans le journal (réflexion, réponse) : un seul titre pour ses fragments
+    void logWrite(int part, const QString& header, const QString& text);
     bool foreignError_ = false; // erreur qui ne vient pas d'Ollama (objet JSON, ou pas de JSON)
     int rounds_ = 0;        // allers-retours d'outils pour la question en cours
     bool finalOnly_ = false; // budget d'outils épuisé : réponse finale demandée, sans outils
