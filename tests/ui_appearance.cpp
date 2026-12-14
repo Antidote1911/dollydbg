@@ -884,21 +884,34 @@ static bool testAssistantPanel(MainWindow& window)
     auto* detail = panel->findChild<QTextBrowser*>("AssistantToolResult");
     auto* chat = panel->findChild<QTextBrowser*>("AssistantConversation");
     if (!assistant || !detail || !detail->isHidden() || !chat) return false;
-    // Réflexion : un lien replié, lisible pendant qu'elle s'écrit (result:0), close par l'appel d'outil.
+    // Réflexion : une puce repliée (think:0), dépliée dans la conversation pendant qu'elle s'écrit, close par l'appel d'outil.
     emit assistant->thinking("Le masque dépend ");
-    emit chat->anchorClicked(QUrl("result:0"));
+    emit chat->anchorClicked(QUrl("think:0"));
     emit assistant->thinking("de la position.");
-    if (detail->isHidden() || detail->toPlainText() != QStringLiteral("Le masque dépend de la position.")) {
-        std::fprintf(stderr, "\nAssistant panel: live reasoning '%s'\n", qPrintable(detail->toPlainText()));
+    if (!chat->toPlainText().contains(QStringLiteral("▾ ")) || !chat->toPlainText().contains(QStringLiteral("Le masque dépend de la position."))) {
+        std::fprintf(stderr, "\nAssistant panel: live reasoning not unfolded: '%s'\n", qPrintable(chat->toPlainText().right(200)));
         return false;
     }
-    emit chat->anchorClicked(QUrl("result:0"));
+    emit chat->anchorClicked(QUrl("think:0"));
+    if (chat->toPlainText().contains(QStringLiteral("Le masque dépend")) || !chat->toPlainText().contains(QStringLiteral("▸ "))) {
+        std::fprintf(stderr, "\nAssistant panel: reasoning not folded back: '%s'\n", qPrintable(chat->toPlainText().right(200)));
+        return false;
+    }
+    emit chat->anchorClicked(QUrl("think:0")); // de nouveau dépliée : le texte suivant ne doit pas hériter de son retrait
     const QString result = QStringLiteral("401ABC  mov eax, [rax]\n401ABE  ret");
     emit assistant->toolCalled("disassemble", "{}", result);
     emit chat->anchorClicked(QUrl("result:1"));
     if (detail->isHidden() || detail->toPlainText() != result || !detail->document()->begin().begin().fragment().charFormat().isAnchor()) {
         std::fprintf(stderr, "\nAssistant panel: tool result (hidden %d) '%s'\n", detail->isHidden(), qPrintable(detail->toPlainText()));
         return false;
+    }
+    {
+        // Ligne de l'outil : sans le retrait de la réflexion dépliée au-dessus, et surlignée tant que son résultat est affiché.
+        const QTextCursor tool = chat->document()->find(QStringLiteral("disassemble"));
+        if (tool.isNull() || tool.block().blockFormat().leftMargin() != 0 || tool.charFormat().background().style() == Qt::NoBrush) {
+            std::fprintf(stderr, "\nAssistant panel: tool line indented or open result not marked\n");
+            return false;
+        }
     }
     emit assistant->textAdded("Instruction `0x401ABC`.");
     emit assistant->finished();

@@ -3,6 +3,7 @@
 #pragma once
 
 #include <QSet>
+#include <QTextBlock>
 #include <QWidget>
 
 class Assistant;
@@ -52,6 +53,14 @@ private:
     int visibleResult_ = -1;
     int thinkingResult_ = -1; // réflexion en cours : entrée de results_ qui grandit avec elle (-1 : aucune)
     void endThinking();
+    // Réflexion en puce dépliable : « ▸ réflexion du modèle » (lien think:N) ; un clic insère son texte juste en dessous
+    // (bloc marqué N + 1), un second clic le retire.
+    QSet<int> openThoughts_;
+    void toggleThought(int row);
+    QString thoughtLabel(int row) const;
+    void setLinkText(const QString& href, const QString& text);
+    void markOpenResult(int row, bool open); // lien du résultat affiché dans le volet du bas : surligné
+    QTextBlock thoughtBlock(int row) const;
     int session_ = 0;
     bool showSessionLabel_ = true;
     QSet<quint64> instructions_; // instructions observées pour la question en cours

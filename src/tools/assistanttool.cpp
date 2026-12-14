@@ -38,6 +38,8 @@
 #include <QVBoxLayout>
 
 namespace {
+// Propriété de bloc d'une réflexion dépliée dans la conversation (valeur : rang + 1).
+constexpr int kThoughtProperty = QTextFormat::UserProperty + 7;
 const QRegularExpression instructionLine(QStringLiteral("^([0-9A-F]{1,16})  (?=[a-z])"), QRegularExpression::MultilineOption);
 
 QTextCharFormat linkFormat(const QString& target)
@@ -340,6 +342,7 @@ AssistantTool::AssistantTool(Workspace& ws, QWidget* parent) : QWidget(parent), 
         output_->clear();
         showSessionLabel_ = true;
         results_.clear();
+        openThoughts_.clear();
         instructions_.clear();
         visibleResult_ = -1;
         detail_->clear();
@@ -366,17 +369,23 @@ AssistantTool::AssistantTool(Workspace& ws, QWidget* parent) : QWidget(parent), 
         if (thinkingResult_ < 0) {
             answering_ = false;
             thinkingResult_ = int(results_.size());
-            append(tr("… réflexion du modèle"), theme::surfaces().TextDim, true, QStringLiteral("result:%1").arg(thinkingResult_));
             results_.append({QString(), false, session_});
+            append(thoughtLabel(thinkingResult_), theme::surfaces().TextDim, true, QStringLiteral("think:%1").arg(thinkingResult_));
         }
         results_[thinkingResult_].text += part;
-        if (visibleResult_ == thinkingResult_) {
-            auto* bar = detail_->verticalScrollBar();
-            const bool atEnd = bar->value() >= bar->maximum() - 4;
-            QTextCursor c(detail_->document());
-            c.movePosition(QTextCursor::End);
-            c.insertText(part);
-            if (atEnd) bar->setValue(bar->maximum());
+        if (openThoughts_.contains(thinkingResult_)) { // dépliée pendant qu'elle s'écrit : le texte s'y ajoute
+            const QTextBlock block = thoughtBlock(thinkingResult_);
+            if (block.isValid()) {
+                auto* bar = output_->verticalScrollBar();
+                const bool atEnd = bar->value() >= bar->maximum() - 4;
+                QTextCursor c(block);
+                c.movePosition(QTextCursor::EndOfBlock);
+                QTextCharFormat f;
+                f.setForeground(theme::surfaces().TextDim);
+                c.insertText(QString(part).replace(QLatin1Char('\n'), QChar::LineSeparator), f);
+                if (block.position() < answerStart_) answerStart_ += int(part.size());
+                if (atEnd) bar->setValue(bar->maximum());
+            }
         }
         const auto words = results_[thinkingResult_].text.count(QLatin1Char(' '));
         status_->setText(tr("réflexion… (%n mot(s))", nullptr, int(words)));
@@ -597,11 +606,13 @@ QString AssistantTool::conversationText() const
 {
     QString out;
     for (QTextBlock block = output_->document()->begin(); block.isValid(); block = block.next()) {
+        if (block.blockFormat().hasProperty(kThoughtProperty)) continue; // réflexion dépliée : recopiée sous son lien
         out += block.text() + QLatin1Char('\n');
         for (auto it = block.begin(); !it.atEnd(); ++it) {
             const QString href = it.fragment().charFormat().anchorHref();
-            if (!href.startsWith(QLatin1String("result:"))) continue;
-            const int index = href.mid(7).toInt();
+            const bool thought = href.startsWith(QLatin1String("think:"));
+            if (!href.startsWith(QLatin1String("result:")) && !thought) continue;
+            const int index = href.section(QLatin1Char(':'), 1).toInt();
             if (index >= 0 && index < results_.size()) out += QStringLiteral("```\n%1\n```\n").arg(results_[index].text);
             break;
         }
@@ -678,13 +689,18 @@ void AssistantTool::activateLink(const QUrl& link)
     }
     bool ok = false;
     const int row = path.toInt(&ok);
-    if (link.scheme() != QLatin1String("result") || !ok || row < 0 || row >= results_.size()) return;
+    if (!ok || row < 0 || row >= results_.size()) return;
+    if (link.scheme() == QLatin1String("think")) return toggleThought(row);
+    if (link.scheme() != QLatin1String("result")) return;
     if (row == visibleResult_) {
+        markOpenResult(row, false);
         visibleResult_ = -1;
         detail_->hide();
         return;
     }
+    if (visibleResult_ >= 0) markOpenResult(visibleResult_, false);
     visibleResult_ = row;
+    markOpenResult(row, true);
     const auto& result = results_[row];
     detail_->setPlainText(result.text);
     if (result.disassembly) {
@@ -727,7 +743,7 @@ void AssistantTool::append(const QString& text, const QColor& color, bool newBlo
     if (!link.isEmpty()) f.merge(linkFormat(link));
     QTextCursor c(output_->document());
     c.movePosition(QTextCursor::End);
-    if (newBlock && !output_->document()->isEmpty()) c.insertBlock();
+    if (newBlock && !output_->document()->isEmpty()) c.insertBlock(QTextBlockFormat(), QTextCharFormat()); // sans le retrait d'une réflexion dépliée
     c.insertText(text, f);
     if (atEnd) bar->setValue(bar->maximum()); // ne ramène pas en bas quelqu'un qui relit plus haut
 }
@@ -735,7 +751,97 @@ void AssistantTool::append(const QString& text, const QColor& color, bool newBlo
 // La réflexion en cours est close : la suivante (après un appel d'outil) aura son propre lien.
 void AssistantTool::endThinking()
 {
+    if (thinkingResult_ >= 0) setLinkText(QStringLiteral("think:%1").arg(thinkingResult_), thoughtLabel(thinkingResult_));
     thinkingResult_ = -1;
+}
+
+QString AssistantTool::thoughtLabel(int row) const
+{
+    const QString& text = results_.value(row).text;
+    const QString arrow = openThoughts_.contains(row) ? QStringLiteral("▾ ") : QStringLiteral("▸ ");
+    if (row == thinkingResult_ || text.isEmpty()) return arrow + tr("réflexion du modèle");
+    return arrow + tr("réflexion du modèle (%n mot(s))", nullptr, int(text.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts).size()));
+}
+
+QTextBlock AssistantTool::thoughtBlock(int row) const
+{
+    for (QTextBlock b = output_->document()->begin(); b.isValid(); b = b.next())
+        if (b.blockFormat().intProperty(kThoughtProperty) == row + 1) return b;
+    return {};
+}
+
+void AssistantTool::setLinkText(const QString& href, const QString& text)
+{
+    for (QTextBlock b = output_->document()->begin(); b.isValid(); b = b.next())
+        for (auto it = b.begin(); !it.atEnd(); ++it) {
+            const QTextFragment frag = it.fragment();
+            if (frag.charFormat().anchorHref() != href) continue;
+            const int before = output_->document()->characterCount();
+            QTextCursor c(output_->document());
+            c.setPosition(frag.position());
+            c.setPosition(frag.position() + frag.length(), QTextCursor::KeepAnchor);
+            c.insertText(text, frag.charFormat());
+            if (frag.position() < answerStart_) answerStart_ += output_->document()->characterCount() - before;
+            return;
+        }
+}
+
+void AssistantTool::markOpenResult(int row, bool open)
+{
+    const QString href = QStringLiteral("result:%1").arg(row);
+    for (QTextBlock b = output_->document()->begin(); b.isValid(); b = b.next())
+        for (auto it = b.begin(); !it.atEnd(); ++it) {
+            const QTextFragment frag = it.fragment();
+            if (frag.charFormat().anchorHref() != href) continue;
+            QTextCursor c(output_->document());
+            c.setPosition(frag.position());
+            c.setPosition(frag.position() + frag.length(), QTextCursor::KeepAnchor);
+            QTextCharFormat f;
+            if (open) f.setBackground(theme::code::Selection);
+            else f.setBackground(Qt::transparent);
+            c.mergeCharFormat(f);
+            return;
+        }
+}
+
+void AssistantTool::toggleThought(int row)
+{
+    const QString href = QStringLiteral("think:%1").arg(row);
+    const int before = output_->document()->characterCount();
+    int at = -1; // position du changement, pour décaler le début de la réponse en cours
+    if (openThoughts_.contains(row)) {
+        openThoughts_.remove(row);
+        const QTextBlock block = thoughtBlock(row);
+        if (block.isValid()) {
+            at = block.position();
+            QTextCursor c(output_->document());
+            c.setPosition(block.position() - 1); // avec le saut de bloc qui le précède
+            c.setPosition(block.position() + block.length() - 1, QTextCursor::KeepAnchor);
+            c.removeSelectedText();
+        }
+    } else {
+        QTextBlock linkBlock;
+        for (QTextBlock b = output_->document()->begin(); b.isValid() && !linkBlock.isValid(); b = b.next())
+            for (auto it = b.begin(); !it.atEnd(); ++it)
+                if (it.fragment().charFormat().anchorHref() == href) {
+                    linkBlock = b;
+                    break;
+                }
+        if (!linkBlock.isValid()) return;
+        openThoughts_.insert(row);
+        QTextCursor c(linkBlock);
+        c.movePosition(QTextCursor::EndOfBlock);
+        at = c.position();
+        QTextBlockFormat bf;
+        bf.setLeftMargin(16);
+        bf.setProperty(kThoughtProperty, row + 1);
+        QTextCharFormat f;
+        f.setForeground(theme::surfaces().TextDim);
+        c.insertBlock(bf, f);
+        c.insertText(QString(results_[row].text).replace(QLatin1Char('\n'), QChar::LineSeparator), f);
+    }
+    if (at >= 0 && at < answerStart_) answerStart_ += output_->document()->characterCount() - before;
+    setLinkText(href, thoughtLabel(row));
 }
 
 void AssistantTool::setBusy(bool busy)

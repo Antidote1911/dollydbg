@@ -1963,7 +1963,8 @@
 {"Serveur local (%1) : rien n'est envoyé ailleurs.", "Local server (%1): nothing is sent elsewhere."},
 {"Assistant en ligne (%1) : le désassemblage, les chaînes, la mémoire et l'état du débogueur qu'il lit sont envoyés à ce service.", "Online assistant (%1): the disassembly, strings, memory and debugger state it reads are sent to this service."},
 // ---- assistant : réflexion du modèle
-{"… réflexion du modèle", "… model reasoning"},
+{"réflexion du modèle", "model reasoning"},
+{"réflexion du modèle (%n mot(s))", "model reasoning (%n word(s))"},
 {"réflexion… (%n mot(s))", "reasoning… (%n word(s))"},
 // ---- assistant : coût de la conversation
 {"Coût de la conversation", "Conversation cost"},
