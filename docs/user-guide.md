@@ -138,6 +138,13 @@ If the program tries to detect a debugger (`ptrace`, `TracerPid`, `IsDebuggerPre
 under DollyDbg, a correct answer may be refused on purpose. Turn on **Debug › Hide the debugger** to hide `ptrace`
 and `TracerPid` from the program.
 
+### Patching
+
+Once the bug or the check is found, just ask "patch it" or "fix the bug": the assistant proposes the new code (as
+instructions or bytes) and DollyDbg shows the code before and after. The patch is written only once you agree; it goes
+to the **Patches** tab like a manual patch (can be disabled, restored, exported) and stays in the session. An
+instruction cut by the new code is filled with `nop`, and a comment at the address recalls why it was patched.
+
 ### Automatic stop report
 
 In the Assistant panel, turn on **Automatic stop report** to see the thread, instruction and

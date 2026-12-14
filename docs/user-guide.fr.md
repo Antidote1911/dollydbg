@@ -145,6 +145,14 @@ Si le programme cherche à détecter un débogueur (`ptrace`, `TracerPid`, `IsDe
 averti : sous DollyDbg, une bonne réponse peut être refusée exprès. Active **Débogage › Cacher le débogueur** pour
 masquer `ptrace` et `TracerPid` au programme.
 
+### Patcher
+
+Une fois le bug ou le contrôle trouvé, demande simplement « patch-le » ou « corrige le bug » : l'assistant propose le
+nouveau code (en instructions ou en octets) et DollyDbg affiche le code avant et après. Le patch n'est écrit qu'après
+ton accord ; il va dans l'onglet **Patchs** comme un patch fait à la main (désactivable, restaurable, exportable) et
+reste dans la session. Une instruction coupée par le nouveau code est complétée par des `nop`, et un commentaire
+rappelle la raison du patch à son adresse.
+
 ### Relevé automatique
 
 Dans le panneau Assistant, active **Relevé automatique** pour afficher le thread, l’instruction

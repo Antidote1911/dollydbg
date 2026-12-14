@@ -1401,6 +1401,45 @@ static bool testAssistantLoop(MainWindow& window)
         results[2].startsWith("error: " + prefix + " already exists") && results[3].startsWith("error: condition") &&
         results[4].startsWith("error: set_breakpoint") && results[5].startsWith("refused by the user");
     if (!valid) qCritical() << "Breakpoint dialogue" << error << confirmations << results << inventory;
+    // apply_patch : des octets attendus faux sont refusés sans rien demander ; le patch confirmé va dans l'onglet Patchs,
+    // avec un commentaire, et le code d'origine se restaure.
+    {
+        QObject::disconnect(breakpointApproval);
+        QStringList prompts, patchResults;
+        const auto patchApproval = QObject::connect(&assistant, &Assistant::actionRequested, &assistant, [&](const QString& text) {
+            prompts << text;
+            assistant.answerAction(true);
+        });
+        const auto patchResult = QObject::connect(&assistant, &Assistant::toolCalled, &assistant, [&](const QString& name, const QString&, const QString& r) {
+            if (name == "apply_patch") patchResults << r;
+        });
+        uint8_t original[2] = {};
+        ws->process().readExact(*main, original, 2);
+        const QJsonArray patchCalls{
+            QJsonObject{{"function", QJsonObject{{"name", "apply_patch"},
+                                                 {"arguments", QJsonObject{{"address", "main"}, {"bytes", "90"}, {"expected", "CC CC"}, {"why", "x"}}}}}},
+            QJsonObject{{"function", QJsonObject{{"name", "apply_patch"},
+                                                 {"arguments", QJsonObject{{"address", "main"}, {"instructions", "nop"}, {"why", "toujours accepter"}}}}}}};
+        breakpointReplies.clear();
+        breakpointReplies << line(QJsonObject{{"role", "assistant"}, {"tool_calls", patchCalls}}) + done << say("Patché.") + done << say("Patché.") + done;
+        assistant.ask("Patch le début de main.");
+        const bool patched = wait();
+        uint8_t now = 0;
+        ws->process().readExact(*main, &now, 1);
+        const bool listed = ws->patches()->size() == 1 && ws->patches()->begin()->first == *main;
+        const bool ok = patched && patchResults.size() == 2 && patchResults[0].startsWith("error: the bytes at") && patchResults[1].startsWith("patch applied") &&
+                        prompts.size() == 1 && prompts[0].contains(QStringLiteral("nop")) && now == 0x90 && listed && ws->stopped();
+        QString restoreError;
+        const bool restored = ws->restorePatch(*main, &restoreError, false);
+        uint8_t back = 0;
+        ws->process().readExact(*main, &back, 1);
+        QObject::disconnect(patchApproval);
+        QObject::disconnect(patchResult);
+        if (!ok || !restored || back != original[0] || !ws->patches()->empty()) {
+            qCritical() << "apply_patch" << patched << patchResults << prompts << now << listed << restored << restoreError;
+            return false;
+        }
+    }
     // Un fichier peut être ouvert dans l'éditeur pendant un arrêt sur une autre cible.
     const QJsonObject selection{{"file", "module.o"}, {"section_offset", "0x12"}, {"file_offset", "0x52"},
                                 {"bytes", "89 f8"}, {"instruction", "mov eax, edi"}, {"architecture", "x86-64"}};

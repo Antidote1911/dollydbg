@@ -1985,3 +1985,6 @@
 {"automatique (16 en local, 48 en ligne)", "automatic (16 local, 48 online)"},
 {"Allers-retours d'outils permis pour une question. Un petit modèle qui tourne en rond est arrêté plus tôt avec une valeur basse ; un défi long en demande davantage.", "Tool round trips allowed for one question. A small model going in circles is stopped sooner with a low value; a long challenge needs more."},
 {"Appels d'outils par question :", "Tool calls per question:"},
+// ---- assistant : patch
+{"L'assistant veut patcher le programme à 0x%1 (%2) :\nAvant  %3   %4\nAprès  %5   %6\nLe patch ira dans l'onglet Patchs, d'où vous pourrez le désactiver ou le restaurer.", "The assistant wants to patch the program at 0x%1 (%2):\nBefore  %3   %4\nAfter  %5   %6\nThe patch will go to the Patches tab, where you can disable or restore it."},
+{"Les octets ont changé depuis la demande de patch. La demande a été annulée.", "The bytes changed since the patch was requested. The request was cancelled."},

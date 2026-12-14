@@ -18,6 +18,8 @@
 #include "symbols.hpp"
 #include "cheattable.h"
 #include "workspace.h"
+#include "assembler.hpp"
+#include "patchdialog.h"
 
 #include <QHash>
 #include <QJsonDocument>
@@ -972,7 +974,7 @@ QString Assistant::context() const
         "emulates or inverts the interpreter over the real bytecode: never compute sums, XORs, inverses or keys by hand. "
         "If a tool result says the program looks for a debugger, an input tested under this debugger proves nothing. "
         "A text XORed with the user's own input is usually the success message, not the check. "
-        "When the question is about a challenge, a crackme or a check (where to patch to win, how to pass a test, which comparison decides), call find_verdict first: it finds the success and failure messages, the conditional jumps that choose between them and the change that would always take the success side. Then disassemble the deciding function to explain what is compared, and give the user the address, the current bytes and the change to apply (they apply it themselves in the CPU view, F2 or right-click). If find_verdict finds no message, call list_strings, then find_verdict again with the right words in 'win' and 'lose'. "
+        "When the question is about a challenge, a crackme or a check (where to patch to win, how to pass a test, which comparison decides), call find_verdict first: it finds the success and failure messages, the conditional jumps that choose between them and the change that would always take the success side. Then disassemble the deciding function to explain what is compared, and give the user the address, the current bytes and the change to apply. When the user asks you to patch (\"patch it\", \"fix the bug\"), apply it with apply_patch: the user confirms it, and it goes to the Patches tab. If find_verdict finds no message, call list_strings, then find_verdict again with the right words in 'win' and 'lose'. "
         "Only when the question is about the recorded trace, start from trace_summary and answer from what it shows as a whole (functions executed, memory written and its values), not from the first lines of the trace. Be concise and concrete; quote the addresses you rely on. If the tools do not show something, say that you "
         "do not know. The only code edit available here is undoing a recorded manual edit at the stopped instruction. "
         "When the user requests that undo, use restore_current_instruction if available. "
@@ -1499,7 +1501,7 @@ bool Assistant::isAction(const QString& name)
 {
     return name == QLatin1String("record_trace") || name == QLatin1String("run_to") || name == QLatin1String("step") ||
            name == QLatin1String("continue") || name == QLatin1String("set_breakpoint") || name == QLatin1String("restore_current_instruction") ||
-           name == QLatin1String("run_to_unpacked");
+           name == QLatin1String("run_to_unpacked") || name == QLatin1String("apply_patch");
 }
 
 void Assistant::runPendingCalls()
@@ -1659,6 +1661,59 @@ void Assistant::startAction()
                    .arg(restorePreview_["pc"].toString()).arg(actionThread_)
                    .arg(restorePreview_["current_bytes"].toString(), restorePreview_["original_bytes"].toString(),
                         restorePreview_["original_instruction"].toString());
+    } else if (actionName_ == QLatin1String("apply_patch")) {
+        if (!receivers(SIGNAL(actionRequested(QString))) && !actionsAllowed_)
+            return finishAction(QStringLiteral("error: a patch requires the user's confirmation"));
+        std::string err;
+        const auto at = evaluateAddress(&ws_.process(), actionArgs_.value("address").toString().trimmed().toStdString(), &err);
+        if (!at) return finishAction(QStringLiteral("error: cannot resolve the address (%1)").arg(QString::fromStdString(err)));
+        const bool is64 = ws_.process().codeIs64(*at);
+        std::optional<std::vector<uint8_t>> code;
+        const QString asmText = actionArgs_.value("instructions").toString().trimmed();
+        const QString hexText = actionArgs_.value("bytes").toString().trimmed();
+        if (asmText.isEmpty() == hexText.isEmpty()) return finishAction(QStringLiteral("error: give either 'instructions' or 'bytes'"));
+        if (!asmText.isEmpty()) {
+            code = assemble(asmText.toStdString(), *at, is64, &err);
+            if (!code) return finishAction(QStringLiteral("error: cannot assemble \"%1\": %2").arg(asmText, QString::fromStdString(err)));
+        } else if (!(code = parseHexBytes(hexText.toStdString())))
+            return finishAction(QStringLiteral("error: 'bytes' is not hexadecimal"));
+        if (code->empty() || code->size() > 64) return finishAction(QStringLiteral("error: a patch is 1 to 64 bytes"));
+        // Le nouveau code s'arrête au milieu d'une instruction : la fin de celle-ci devient des nop.
+        uint64_t end = *at;
+        while (end < *at + code->size()) {
+            const auto ins = disassembleOne(ws_.process(), end);
+            if (!ins) return finishAction(QStringLiteral("error: the code at %1 cannot be read").arg(hex(end)));
+            end = ins->end();
+        }
+        code->resize(size_t(end - *at), 0x90);
+        std::vector<uint8_t> current(code->size());
+        if (!ws_.process().readExact(*at, current.data(), current.size()))
+            return finishAction(QStringLiteral("error: the memory at %1 cannot be read").arg(hex(*at)));
+        auto hexOf = [](const std::vector<uint8_t>& b) {
+            QStringList parts;
+            for (uint8_t c : b) parts << QStringLiteral("%1").arg(c, 2, 16, QLatin1Char('0')).toUpper();
+            return parts.join(QLatin1Char(' '));
+        };
+        if (const QString expected = actionArgs_.value("expected").toString().trimmed(); !expected.isEmpty()) {
+            const auto want = parseHexBytes(expected.toStdString());
+            if (!want || want->size() > current.size() || !std::equal(want->begin(), want->end(), current.begin()))
+                return finishAction(QStringLiteral("error: the bytes at %1 are %2, not %3; nothing was changed").arg(hex(*at), hexOf(current), expected));
+        }
+        if (current == *code) return finishAction(QStringLiteral("error: these bytes are already there; nothing to patch"));
+        auto listing = [&](const std::vector<uint8_t>& b) {
+            QStringList lines;
+            for (const Instruction& i : disassemble(b.data(), b.size(), *at, is64, 16)) lines << QString::fromStdString(i.text());
+            return lines.join(QStringLiteral(" ; "));
+        };
+        actionArgs_.insert("resolved", QString::number(*at, 16));
+        actionArgs_.insert("new", hexOf(*code));
+        actionArgs_.insert("old", hexOf(current));
+        actionArgs_.insert("old_code", listing(current));
+        actionArgs_.insert("new_code", listing(*code));
+        what = tr("L'assistant veut patcher le programme à 0x%1 (%2) :\nAvant  %3   %4\nAprès  %5   %6\nLe patch ira dans l'onglet Patchs, "
+                  "d'où vous pourrez le désactiver ou le restaurer.")
+                   .arg(hex(*at), actionArgs_.value("why").toString().left(120), actionArgs_.value("old").toString(),
+                        actionArgs_.value("old_code").toString(), actionArgs_.value("new").toString(), actionArgs_.value("new_code").toString());
     } else if (actionName_ == QLatin1String("record_trace")) {
         const int count = std::clamp(actionArgs_.value("count").toInt(2000), 1, 20000);
         actionArgs_.insert("count", count);
@@ -1763,6 +1818,26 @@ void Assistant::executeAction()
         return finishAction(QStringLiteral("original instruction restored and verified at %1: %2 [%3]. Live memory changed from [%4] to [%3]. The program remains stopped.")
                                 .arg(restorePreview_["pc"].toString(), restorePreview_["original_instruction"].toString(),
                                      restorePreview_["original_bytes"].toString(), restorePreview_["current_bytes"].toString()));
+    }
+    if (actionName_ == QLatin1String("apply_patch")) {
+        const uint64_t at = actionArgs_.value("resolved").toString().toULongLong(nullptr, 16);
+        const auto bytes = parseHexBytes(actionArgs_.value("new").toString().toStdString());
+        const auto before = parseHexBytes(actionArgs_.value("old").toString().toStdString());
+        std::vector<uint8_t> now(before ? before->size() : 0);
+        if (!bytes || !before || !ws_.process().readExact(at, now.data(), now.size()) || now != *before)
+            return cancelPendingActions(tr("Les octets ont changé depuis la demande de patch. La demande a été annulée."));
+        QString error;
+        if (!writeCodePatch(ws_.process(), *ws_.patches(), at, *bytes, &error)) return finishAction(QStringLiteral("error: ") + error);
+        std::vector<uint8_t> written(bytes->size());
+        if (!ws_.process().readExact(at, written.data(), written.size()) || written != *bytes)
+            return finishAction(QStringLiteral("error: the patch could not be verified at %1").arg(hex(at)));
+        ws_.notifyPatchesChanged();
+        if (const QString why = actionArgs_.value("why").toString().trimmed(); !why.isEmpty() && ws_.table())
+            ws_.table()->setComment(ws_.addressExpression(at), why.left(200));
+        return finishAction(QStringLiteral("patch applied and verified at %1: [%2] %3 → [%4] %5. It is listed in the Patches tab (the user can "
+                                           "disable, restore or export it there) and kept in the session. The program is still stopped.")
+                                .arg(hex(at), actionArgs_.value("old").toString(), actionArgs_.value("old_code").toString(),
+                                     actionArgs_.value("new").toString(), actionArgs_.value("new_code").toString()));
     }
     if (actionName_ == QLatin1String("set_breakpoint")) {
         // Immédiat : le programme ne bouge pas.
@@ -2036,6 +2111,17 @@ QJsonArray Assistant::toolSchemas()
         tool("restore_current_instruction",
              "Undo a manual DollyDbg edit at the stopped instruction when the user requests restoration. Uses the recorded original "
              "instruction. Takes no address or replacement bytes. The user confirms the displayed bytes. The program remains stopped.", {}),
+        tool("apply_patch",
+             "Patch the program in memory once you have found the change (fix a bug, make a check always pass): give the new code as "
+             "instructions (\"jmp 0x401234\", \"nop\", \"xor eax, eax; ret\") or as bytes. The user is shown the code before and after and "
+             "confirms. If the new code ends inside an instruction, the rest of that instruction is filled with nop. The patch is listed "
+             "in the Patches tab (where the user can disable, restore or export it) and kept in the session. Never patch to test an input.",
+             {{"address", address},
+              {"instructions", param("string", "New code in assembly, instructions separated by ';' (numbers in hexadecimal, jump targets as absolute addresses).")},
+              {"bytes", param("string", "Or the new bytes in hexadecimal, e.g. \"90 90\" or \"EB 0C\".")},
+              {"expected", param("string", "Optional: the bytes you expect there now (hexadecimal); the patch is refused if they differ.")},
+              {"why", param("string", "Short reason, written as a comment at the address (e.g. \"always accept the serial\").")}},
+             {"address", "why"}),
         tool("continue",
              "Let the program run until the next stop (breakpoint, crash, end). The user is asked to confirm. At most 10 seconds, then the program is paused.", {}),
         tool("set_label",
