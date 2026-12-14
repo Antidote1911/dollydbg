@@ -954,7 +954,7 @@ QString Assistant::context() const
         "To find where the program checks or uses something, look for the texts it shows (list_strings; they may be in another language than the question, so list them all when a filter finds nothing), then xrefs on a string to reach the code that uses it. In a program with a window, the interesting code is usually in a callback function, not in main or _start: keep following calls and references until you have read the code that does the work. "
         "When the expected value is not stored in clear but built from constants (XOR/add loop over immediate bytes), do not try to compute it in your head: pass the stored bytes to decode_bytes and read the result. Give the immediates in memory order with size tags (q:/d:/w:/b:). "
         "When code walks a table with a pointer and compares each byte read with small constants (1, 2, 3…) to choose an operation, it is a bytecode interpreter: "
-        "list its handlers with jump_table (case number, address, first instructions), read every handler (load, xor, add, compare, end), then the table, and find the repeating record. If each record checks one input character, undo its operations "
+        "list its handlers with jump_table (case number, address, first instructions); check with memory_uses which buffer the interpreter really reads (a loop next to it may only build another buffer); read every handler (load, xor, add, compare, end), then the table, and find the repeating record. If each record checks one input character, undo its operations "
         "in reverse order from the compared value, and compute all records at once with decode_table. When the records depend on each other "
         "(a key updated from the previous characters) or the logic does not fit one formula, write a short Lua script with run_script that "
         "emulates or inverts the interpreter over the real bytecode: never compute sums, XORs, inverses or keys by hand. "
@@ -2071,6 +2071,14 @@ QJsonArray Assistant::toolSchemas()
               {"entry", param("string", "Optional: \"rel32\" (32-bit offsets added to the table address, usual in 64-bit position-independent code) or \"abs\" (full addresses).")},
               {"count", param("integer", "Optional: number of cases (1 to 512).")}},
              {"address"}),
+        tool("memory_uses",
+             "In one function, list the instructions that write or read a variable or buffer: a stack slot (\"rsp+0xc0\", \"rbp-0x20\") "
+             "or a global address; and, when a pointer is loaded from it, where that pointer is then dereferenced. Use it to know which "
+             "loop builds a buffer and which code consumes it, before assuming two loops work on the same data.",
+             {{"address", param("string", "The function (any address inside it, or its name).")},
+              {"location", param("string", "\"rsp+0xc0\", \"rbp-0x20\" (as written in the disassembly) or an absolute address.")},
+              {"size", param("integer", "Optional: bytes covered from the location (default 8).")}},
+             {"address", "location"}),
         tool("run_script",
              "Run a short Lua 5.4 script that computes something exactly: emulate or invert a small virtual machine, follow a key chained "
              "from character to character, try every byte value, decode a whole table. It can only read the process memory and compute: "
@@ -3290,6 +3298,96 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
         out << QStringLiteral("input : %1 byte(s)").arg(bytes.size());
         out << QStringLiteral("result: \"%1\"").arg(text);
         out << QStringLiteral("hex   : %1").arg(outHex.trimmed());
+        return finish();
+    }
+    if (name == QLatin1String("memory_uses")) {
+        const auto a = address("address");
+        if (!a) return error;
+        const QString where0 = args.value("location").toString().trimmed().toLower().remove(QLatin1Char(' '));
+        const int size = std::clamp(args.value("size").toInt(8), 1, 0x10000);
+        int baseFamily = -1;
+        int64_t from = 0;
+        static const QRegularExpression slotRe(QStringLiteral("^\\[?([re][sb]p)([+-])(0x[0-9a-f]+|[0-9]+)\\]?$"));
+        if (const auto m = slotRe.match(where0); m.hasMatch()) {
+            baseFamily = registerFamily(m.captured(1).toStdString());
+            bool ok = false;
+            from = m.captured(3).toLongLong(&ok, 0);
+            if (m.captured(2) == QLatin1String("-")) from = -from;
+        } else {
+            const auto g = address("location");
+            if (!g) return error;
+            from = int64_t(*g);
+        }
+        uint64_t start = *a, end = *a + 0x2000;
+        if (const auto an = analysisAt(*a))
+            if (const AnalyzedFunction* f = an->functionAt(*a); f && f->size) start = f->start, end = f->start + f->size;
+        auto inRange = [&](int64_t v) { return v >= from && v < from + size; };
+        auto touches = [&](const Instruction& ins) {
+            if (!ins.mem.present) return false;
+            if (baseFamily >= 0) return ins.mem.base == baseFamily && ins.mem.index == kNoReg && inRange(ins.mem.disp);
+            if (auto rip = ins.ripTarget()) return inRange(int64_t(*rip));
+            return ins.mem.base == kNoReg && inRange(ins.mem.disp); // [disp] ou [disp + index*n] (32 bits)
+        };
+        std::vector<Instruction> code;
+        for (uint64_t at = start; at < end && code.size() < 20000;) {
+            auto ins = disassembleOne(proc, at);
+            if (!ins) break;
+            at = ins->end();
+            code.push_back(*ins);
+        }
+        int hits = 0;
+        for (size_t k = 0; k < code.size() && out.size() < 120; ++k) {
+            const Instruction& ins = code[k];
+            if (!touches(ins)) continue;
+            ++hits;
+            const bool lea = ins.mnemonic == "lea";
+            const QString kind = lea ? QStringLiteral("address taken") : ins.mem.write ? QStringLiteral("write") : QStringLiteral("read");
+            out << QStringLiteral("%1 (%2)  %3  %4").arg(hex(ins.address), where(ins.address), kind, QString::fromStdString(ins.text()));
+            // Pointeur chargé depuis l'emplacement (ou son adresse) : où ce registre sert ensuite d'adresse.
+            const QString dst = QString::fromStdString(ins.operands).section(QLatin1String(", "), 0, 0);
+            const int f = registerFamily(dst.toStdString());
+            if (ins.mem.write || f < 0 || f == kRegRip || (ins.mnemonic != "mov" && !lea)) continue;
+            QStringList uses;
+            // Parcours des chemins qui suivent (sauts et branches compris) tant que le registre n'est pas écrasé.
+            QSet<size_t> visited;
+            QList<size_t> todo{k + 1};
+            int budget = 120;
+            while (!todo.isEmpty() && budget > 0 && uses.size() < 6) {
+                for (size_t q = todo.takeFirst(); q < code.size() && budget-- > 0 && !visited.contains(q); ++q) {
+                    visited.insert(q);
+                    const Instruction& n = code[q];
+                    if (n.mem.present && (n.mem.base == f || n.mem.index == f))
+                        uses << QStringLiteral("%1 %2").arg(hex(n.address), QString::fromStdString(n.text()));
+                    const int nd = registerFamily(QString::fromStdString(n.operands).section(QLatin1String(", "), 0, 0).toStdString());
+                    if (nd == f && n.mnemonic != "cmp" && n.mnemonic != "test" && n.mnemonic != "push") break; // registre écrasé
+                    if (n.isRet) break;
+                    if (n.isCall && f != 1 /* rbx */ && f != 6 /* rbp */ && f != 7 /* rsp */ && f < 12) break; // registre non préservé par l'appel
+                    if (n.isJump) {
+                        size_t t = code.size();
+                        if (n.target)
+                            for (size_t c = 0; c < code.size(); ++c)
+                                if (code[c].address == *n.target) t = c;
+                        if (t < code.size()) todo << t;
+                        if (!n.conditional) break;
+                    }
+                }
+            }
+            std::sort(uses.begin(), uses.end());
+            uses.erase(std::unique(uses.begin(), uses.end()), uses.end());
+            if (!uses.isEmpty())
+                out << QStringLiteral("    %1 %2 then used as an address: %3")
+                           .arg(lea ? QStringLiteral("its address in") : QStringLiteral("the value (a pointer?) in"), dst, uses.join(QStringLiteral(" ; ")));
+        }
+        if (!hits)
+            return QStringLiteral("no instruction of the function %1–%2 accesses %3 (%4 byte(s)); a pointer to it may be passed in a register instead")
+                .arg(hex(start), hex(end), args.value("location").toString())
+                .arg(size);
+        out.prepend(QStringLiteral("%1 access(es) to %2 (%3 byte(s)) in %4–%5, in address order%6")
+                        .arg(hits)
+                        .arg(args.value("location").toString())
+                        .arg(size)
+                        .arg(hex(start), hex(end),
+                             baseFamily == registerFamily("rsp") ? QStringLiteral("; rsp offsets hold only while rsp is not moved (push, call setup)") : QString()));
         return finish();
     }
     if (name == QLatin1String("jump_table")) {
