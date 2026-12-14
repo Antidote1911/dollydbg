@@ -1,0 +1,258 @@
+# Guide de DollyDbg
+
+[← README](../README.fr.md) · [English](user-guide.md) · **Français**
+
+Toutes les fonctions de DollyDbg en détail. Pour le compiler, voir [building.fr.md](building.fr.md).
+
+- [Débogage](#débogage)
+- [Analyse](#analyse)
+- [Triche](#triche)
+- [Éditeur hexadécimal](#éditeur-hexadécimal)
+- [Programmes Windows](#programmes-windows)
+- [Assistant](#assistant)
+- [Lua, greffons et interface](#lua-greffons-et-interface)
+- [Installation](#installation)
+- [Raccourcis et ligne de commande](#raccourcis-et-ligne-de-commande)
+
+## Débogage
+
+- Lancer un programme sous le débogueur (arrêt au point d'entrée) ou s'attacher à un processus en cours,
+  sans l'arrêter.
+- Continuer, pause, pas à pas détaillé, principal et sortant, exécuter jusqu'au curseur.
+- Points d'arrêt logiciels, matériels, conditionnels, sur les données, « modifier les registres ici », trace.
+- Signaux et exceptions (SIGSEGV, violation d'accès…) avec l'adresse fautive, réglables un par un.
+- Registres, pile, pile d'appels reconstruite sans informations de débogage, threads, modules, carte mémoire.
+- Session par programme : commentaires, étiquettes, marque-pages, points d'arrêt et patchs enregistrés,
+  valables malgré l'ASLR.
+- Depuis l'onglet Patchs, **patcher ou loader autonome** Linux ou Windows : le patcher reporte les patchs dans le
+  fichier du module, le loader lance le programme et les écrit en mémoire (programme compressé, plusieurs
+  modules), seulement si les octets d'origine y sont.
+
+## Analyse
+
+- Analyse statique du module en une fraction de seconde : fonctions, chaînes, références croisées.
+- Désassembleur annoté : flèches de saut, switchs et leurs cas, constantes flottantes, références entrantes,
+  lignes de code source.
+- « Accès au même champ (+0x190) » : toutes les lectures et écritures d'un champ de structure.
+- Graphe de fonction : blocs de base, branches prises ou non, boucles.
+- Symboles ELF, lignes DWARF, symboles et lignes **PDB** ; noms Rust et C++ lisibles.
+- Programmes **Delphi et C++Builder** sans symboles : classes et méthodes retrouvées dans la RTTI (TClasse.Methode),
+  classe d'un objet, exceptions Delphi transmises sans arrêt.
+
+![Page Analyse : liste des fonctions et graphe d'une fonction](screenshot-analysis-fr.webp)
+
+## Triche
+
+- Recherche de valeurs : entiers, flottants, textes, signatures d'octets ; scans successifs et annulation.
+- Table de triche : gel des valeurs, groupes, scripts façon Auto Assembler (`.cmt`, import `.ct`).
+- Scan de pointeurs, dissection de structures, historique des valeurs, « qu'est-ce qui écrit ici ? ».
+- Modèles de patch : NOP, inverser ou rediriger un saut, injection de code, capture d'un registre dans un
+  pointeur, signature unique générée automatiquement.
+- Speedhack (jeux Linux 64 bits) et générateur de **trainers autonomes** Linux et Windows.
+
+## Éditeur hexadécimal
+
+- Fichiers de toute taille et mémoire vivante du processus débogué : annuler / rétablir, modes insertion et
+  remplacement, octets modifiés surlignés, signets, couleurs selon la valeur des octets.
+- Inspecteur de données : entiers de toutes tailles, flottants (16/32/64), caractères et chaînes, LEB128, dates
+  (time_t, FILETIME, DOS), GUID, couleurs ; chaque valeur se modifie sur place.
+- **Modèles** dans un langage proche du C qui réunit le meilleur de 010 Editor et d'ImHex : struct, union, enum,
+  champs de bits, tableaux, placement `@`, conditions et boucles, attributs (`[[color]]`, `[[comment]]`…). Les
+  champs sont colorés dans l'éditeur et modifiables depuis l'arbre ; exemples ELF, PE, PNG, BMP et WAV.
+- Recherche : hexa avec jokers `??`, texte, UTF-16, nombres ; tout trouver, remplacer.
+- Graphe d'entropie, histogramme des octets, type de fichier, sommes CRC32 / MD5 / SHA ; comparaison de deux
+  fichiers côte à côte, et **patcher autonome** Linux ou Windows créé à partir de leurs différences (vérifie le
+  fichier, garde une copie .bak, sait rétablir l'original ; `--apply` et `--restore` sans fenêtre).
+- Opérations sur la sélection (remplir, XOR / AND / OR, addition, rotation, permutation), copie en C, Python,
+  Rust, Java ou Base64.
+
+![Éditeur hexa : modèle ELF, inspecteur de données et recherche](screenshot-hex-fr.webp)
+
+### Explorer un fichier ELF hors ligne
+
+Pour étudier un fichier sans le lancer, choisis **Fichier → Explorer un ELF hors ligne…** ou lance
+`dollydbg --elf fichier`. Filtre les fonctions par nom, sélectionne-en une, puis clique sur une
+instruction pour sélectionner ses octets dans le même document hexa. L’explorateur lit les symboles
+des fichiers ELF x86 et x86-64. Pour un exécutable sans symboles, il propose le point d’entrée quand
+celui-ci correspond à des octets présents dans le fichier. Les débuts de plages de code indiqués par
+la table de déroulement GNU usuelle sont également consultables, même sans nom de fonction.
+Dans un fichier objet relogeable, chaque fonction est repérée par son décalage dans sa section,
+le numéro de cette section et son nom lorsqu’il est disponible. Deux fonctions au décalage
+`0x0` peuvent ainsi correspondre à des octets différents dans le fichier.
+Pour aller dans l’autre sens, place le curseur hexa sur un octet puis clique sur
+**Instruction au curseur hexa**. La vue sélectionne l’instruction entière, même si
+le curseur était au milieu. Si le filtre masque la fonction trouvée, l’explorateur
+efface le filtre pour la montrer. Pour un octet hors des plages de code indexées,
+il indique le décalage concerné. Après un saut dans une longue fonction, **Afficher la
+page précédente** permet de remonter dans le code en gardant les octets sélectionnés.
+
+### Expliquer une instruction
+
+Clique sur **Expliquer l’instruction** pour demander à l’assistant ce que fait la ligne
+sélectionnée. Il reçoit son désassemblage, ses octets et son décalage dans le fichier, y compris
+pour une modification encore en mémoire dans l’éditeur. Les questions suivantes portent sur
+cette même sélection. Si l’instruction qui suit dans le fichier peut être décodée dans la
+plage affichée, l’assistant peut aussi s’y référer pour expliquer l’usage local d’un registre.
+**Fermer la sélection ELF** revient au contexte du débogueur.
+Après une édition, **Actualiser** retrouve la fonction et sélectionne l’instruction qui
+contient l’octet précédemment choisi si cet octet existe encore dans la fonction. Si une édition
+rend l’en-tête ELF illisible, annule-la puis clique sur **Actualiser** pour retrouver la sélection. Une explication
+déjà ouverte conserve ses octets d’origine. Le panneau signale toute modification ultérieure
+du document ou sa fermeture. Clique de nouveau sur **Expliquer l’instruction** pour utiliser
+les octets actualisés.
+
+## Programmes Windows
+
+- Sous Windows, débogage natif (Debug API).
+- Sous Linux, un `.exe` se lance directement : DollyDbg passe par Wine et s'arrête au point d'entrée du
+  programme. Les `.exe` 32 bits sont suivis jusque dans le processus que Wine crée pour eux.
+
+## Assistant
+
+Le panneau Assistant relie DollyDbg à un modèle de langage qui tourne sur ta machine. Les actions qui modifient le programme demandent d'abord confirmation.
+
+Le bouton **Serveur…** accepte un serveur Ollama ou compatible OpenAI (`llama-server` de llama.cpp, reconnu
+automatiquement) : `http://hôte:port`, ou `unix:/chemin/du/socket` pour un socket local (Qt 6.8 ou plus).
+
+### Relevé automatique
+
+Dans le panneau Assistant, active **Relevé automatique** pour afficher le thread, l’instruction
+et la ligne source disponible à chaque arrêt, y compris après un pas à pas ou une pause.
+Le relevé se masque pendant l’exécution. Pour un point de surveillance,
+le relevé indique aussi la plage surveillée. Si tu as modifié l’instruction dans DollyDbg,
+le relevé se met à jour dès l’édition ou la restauration pendant la pause. Il décode aussi
+l’instruction d’origine si tous ses octets ont été enregistrés. Pour une sauvegarde partielle,
+il indique l’adresse et les octets dont le changement est vérifiable.
+Ce relevé fonctionne même sans modèle.
+
+### Points d'arrêt, patchs et programmes compressés
+
+Après avoir modifié manuellement l’instruction à l’arrêt, tu peux demander à l’assistant
+« Restaure l’instruction d’origine ici ». Quand la modification enregistrée couvre exactement
+une instruction complète, la confirmation affiche l’adresse, les octets actuels et ceux à
+restaurer. DollyDbg relit les octets restaurés et garde le programme en pause.
+
+Avec un modèle connecté et le programme en pause, tu peux demander « Pose un point d’arrêt sur
+`main` et garde le programme en pause ». L’assistant demande confirmation avant la création,
+puis peut relire le numéro, l’emplacement et la condition dans la liste du débogueur. Tu peux
+aussi lui demander « Quels points d’arrêt et de surveillance sont configurés ? ».
+
+Si le programme ouvert est compressé par UPX, l’assistant le sait. Sous Linux, avec le programme arrêté
+à son point d’entrée, il propose de le faire tourner jusqu’à sa décompression en mémoire, après
+confirmation, puis lit les chaînes et le code du programme d’origine.
+
+### Pas à pas
+
+Demande « Exécute une seule instruction en pas entrant et donne les adresses de départ et
+d’arrêt ». La confirmation affiche le thread et l’adresse de départ. Si tu fais avancer le
+programme pendant que cette confirmation est ouverte, DollyDbg annule la demande. L’assistant
+peut vérifier sa réponse à partir du nouvel arrêt et des registres.
+Tu peux aussi demander « Quelle instruction vient de s’exécuter et laquelle est au nouvel
+arrêt ? ». DollyDbg relève l’assembleur et les octets au départ, puis à l’adresse d’arrêt.
+Si un signal interrompt le pas, l’instruction de départ peut ne pas avoir abouti.
+Pour suivre un appel, demande « Entre dans l’appel et indique la fonction du nouvel arrêt »,
+puis « Sors de cette fonction et donne l’adresse de retour ». Le relevé inclut le nom et le
+décalage lorsque l’adresse correspond à un symbole ou se trouve dans sa plage connue.
+Si un point d’arrêt est posé à l’adresse de retour, un pas au-dessus peut atteindre les deux
+à la fois. Demande « Quel point d’arrêt ai-je atteint et combien de passages a-t-il enregistrés ? ».
+Le compteur inclut les passages pour lesquels la condition du point était fausse.
+Pour comparer les registres, demande « Fais un pas entrant et donne les registres qui ont
+changé, avec leurs valeurs avant et après ». DollyDbg compare les registres généraux et les
+drapeaux lorsque le pas se termine sur le même thread.
+Tu peux aussi cibler un drapeau précis, par exemple « Fais un pas entrant et donne les
+valeurs de CF et ZF avant et après ». L’assistant dispose des valeurs mesurées des neuf
+drapeaux affichés dans la vue des registres, y compris ceux dont la valeur reste identique.
+Si un signal interrompt le pas, tu peux demander « Quel signal a interrompu le pas et à
+quelle adresse ? ». Pour un défaut d’accès mémoire, l’assistant dispose aussi de l’adresse
+mémoire fautive lorsque le système la fournit, y compris si elle vaut zéro.
+
+### Changements de processus et scripts Lua
+
+Sous Linux, si le programme est terminé de l’extérieur alors qu’il est en pause,
+DollyDbg ferme la session et annule les confirmations en attente.
+Si le processus recharge son ELF ou exécute un autre programme sous le même PID,
+DollyDbg annule la confirmation en attente et retire les points d’arrêt de l’ancienne image.
+Si le même ELF est rechargé, les modifications enregistrées dans sa session restent disponibles
+pour une réapplication manuelle.
+
+Un script Lua peut lancer le programme suivant depuis `dbg.onStop` lorsqu’il reçoit
+`exited`. Le nouveau programme s’arrête à son propre point d’entrée. L’assistant
+peut alors relire son PID, son adresse d’arrêt et ses registres avec `debug_state`.
+Un rappel de condition passé à `dbg.breakpoint` appartient au point qui l’a reçu.
+Si le point est restauré lors d’un lancement suivant, le script peut lui associer
+une nouvelle fonction.
+
+### Ghidra : signatures et vue d'ensemble
+
+Sous Linux, avec `libdw` et Ghidra (testé en version 12.2), tu peux demander à l’assistant
+« Quelle est la signature déclarée de la fonction arrêtée ? ». DollyDbg lance `analyzeHeadless`
+en arrière-plan pour lire la déclaration DWARF du cadre sélectionné par l’assistant. Il détecte
+Ghidra dans le `PATH` ou sous `/opt/ghidra`. Pour une autre installation, définis
+`GHIDRA_INSTALL_DIR` sur sa racine. `DOLLYDBG_AI_NOGHIDRA=1` désactive cet outil.
+
+Pour une vue d’ensemble, ouvre la cible dans DollyDbg et demande par exemple **« Étudie dollytest01 »**.
+Ghidra analyse le fichier du module principal et relève son format, son architecture, ses bibliothèques,
+ses imports et ses fonctions. Tu peux ensuite demander **« Et quelle taille fait `entry` ? »**,
+puis **« Et pour `main` ? »**. DollyDbg lit la taille dans l’index de la cible et signale les
+noms introuvables. Si plusieurs fonctions portent le même nom, réponds avec l’un des identifiants
+proposés, par exemple `#12`. Sur un binaire sans symboles, Ghidra peut attribuer des noms
+automatiques aux fonctions. Les listes de la vue d’ensemble sont des échantillons.
+
+### Fichiers core
+
+Pour examiner un plantage après la fin du processus, clique sur **Ouvrir un core…** dans
+le panneau Assistant et choisis un core ELF x86 Linux non compressé. DollyDbg utilise GDB
+avec Python pour lire le signal enregistré, le PID, le TID sélectionné et le nombre de threads.
+**Fermer le core** ramène la conversation au débogueur. En Lua, utilise `ai.core(chemin)`,
+`ai.tool("gdb_core_summary")` puis `ai.core(nil)`.
+
+## Lua, greffons et interface
+
+- Console **Lua** : mémoire, symboles, désassemblage, table de triche, débogueur, analyse ; complétion par Tab,
+  scripts de démarrage (dossier `autorun`, `--script`).
+- **Greffons** Qt qui ajoutent leurs propres panneaux. Quatre sont fournis :
+  - **UPX Unpack** — choisir un exécutable compressé avec UPX pour obtenir une copie décompressée à côté
+    de l’original (par exemple `jeu.unpacked.exe`). Nécessite `upx` dans le PATH.
+  - **Traceur d'appels** — note les appels à des fonctions choisies (malloc, fopen, CreateFileW…) avec leurs
+    arguments et l'appelant, sans arrêter le programme.
+  - **Fiche de sécurité** — les protections d'un module (PIE, NX, RELRO, canari, FORTIFY, CET ; ASLR, DEP, CFG,
+    SafeSEH), et ses segments avec leurs droits et leur entropie.
+  - **Gadgets ROP** — cherche les gadgets ROP du code exécutable, avec filtre, exclusion d'octets interdits et
+    export Python.
+- Pages Débogage, Mémoire, Triche, Analyse et Hexa, chacune avec sa disposition ; chaque outil est un panneau
+  utilisable sur n'importe quelle page.
+- Interface en **français** ou en **anglais**.
+
+## Installation
+
+**Windows : mises à jour.** Au démarrage (au plus une fois par jour), DollyDbg demande à GitHub la dernière release ;
+si elle est plus récente, **Installer** la télécharge et vérifie son empreinte SHA-256. La version installée lance le
+nouvel installateur en mode silencieux, qui remplace DollyDbg et le relance ; la version portable remplace ses propres
+fichiers (son dossier doit être accessible en écriture). Menu Aide : *Rechercher les mises à jour…*, et une option
+pour couper la vérification au démarrage.
+
+**Linux : droits de débogage.** Lancer un programme depuis DollyDbg (Ctrl+L) fonctionne tel quel.
+S'attacher à un processus déjà lancé demande `kernel.yama.ptrace_scope = 0`
+(`sudo sysctl kernel.yama.ptrace_scope=0`) ou la capacité `CAP_SYS_PTRACE`.
+
+> Le logiciel s'appelait auparavant *Dollydebug* : au premier lancement, ses réglages et ses sessions
+> (`~/.config/Dollydebug`, `~/.local/share/Dollydebug`) sont repris sous le nouveau nom.
+
+## Raccourcis et ligne de commande
+
+| Action | Raccourci |
+|---|---|
+| Ouvrir un processus / lancer un programme | Ctrl+O / Ctrl+L |
+| Continuer / continuer sans le signal / pause | F9 / Maj+F9 / F12 |
+| Pas à pas détaillé / principal / sortant | F7 / F8 / Maj+F8 |
+| Exécuter jusqu'au curseur / point d'arrêt | F4 / F5 |
+| Références croisées / graphe / commentaire / étiquette (dans le CPU) | X / G / ; / N |
+| Analyser un autre module | Ctrl+Maj+A |
+| Ouvrir un fichier dans l'éditeur hexa / exécuter un modèle | Ctrl+Maj+H / F5 |
+
+En ligne de commande : `dollydbg --run <programme>`, `--attach <pid>`, `--table <fichier.cmt>`,
+`--script <fichier.lua>`, `--lang fr|en|auto`, `--no-plugins`, `--hex <fichier>` (ou simplement les noms de fichiers).
+
+Le guide [infos.html](https://antidote1911.github.io/dollydbg/infos.html), refait pas à pas et captures à
+l'appui une table de triche complète pour un jeu dont on n'a pas le code source : vies infinies,
+invulnérabilité, score.
