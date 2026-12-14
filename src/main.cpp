@@ -127,6 +127,8 @@ int main(int argc, char** argv)
         if (scratch->isValid()) {
             QDir().mkpath(scratch->filePath(QStringLiteral("config/DollyDbg")));
             QFile::copy(config + QStringLiteral("/DollyDbg/DollyDbg.conf"), scratch->filePath(QStringLiteral("config/DollyDbg/DollyDbg.conf")));
+            // Clés d'API de l'assistant (copie lisible par l'utilisateur seul, comme l'original).
+            QFile::copy(config + QStringLiteral("/DollyDbg/DollyDbg-keys.ini"), scratch->filePath(QStringLiteral("config/DollyDbg/DollyDbg-keys.ini")));
             qputenv("XDG_CONFIG_HOME", scratch->filePath(QStringLiteral("config")).toLocal8Bit());
         }
     }
