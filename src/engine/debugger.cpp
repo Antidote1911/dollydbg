@@ -4505,7 +4505,11 @@ void DebugSession::Impl::setPebDebugged(bool debugged, bool flags)
     if (!query || !hProcess) return;
     auto set = [&](uint64_t peb, uint64_t globalFlag) {
         const uint8_t value = debugged || underWine();
-        writeMem(peb + 2, &value, 1);
+        const bool written = writeMem(peb + 2, &value, 1);
+        uint8_t after = 0xFF;
+        const DWORD error = GetLastError();
+        readMem(peb + 2, &after, 1);
+        stealthLog("DIAGNOSTIC BeingDebugged " + std::to_string(value) + " : ok " + std::to_string(written) + ", erreur " + std::to_string(error) + ", relu " + std::to_string(after));
         uint32_t f = 0;
         if (flags && readMem(peb + globalFlag, &f, 4) && (f & 0x70)) {
             f &= ~0x70u;

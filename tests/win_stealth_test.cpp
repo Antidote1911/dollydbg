@@ -69,6 +69,46 @@ static void showPeb(const char* when, uint32_t pid)
     std::printf("     BeingDebugged %s : %s\n", when, got ? std::to_string(value).c_str() : "illisible");
 }
 
+// DIAGNOSTIC : effet de chaque appel sur BeingDebugged.
+static void probePeb(const char* when, uint32_t pid)
+{
+    using Query = LONG(WINAPI*)(HANDLE, ULONG, PVOID, ULONG, PULONG);
+    const auto query = reinterpret_cast<Query>(reinterpret_cast<void*>(GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtQueryInformationProcess")));
+    const HANDLE h = OpenProcess(PROCESS_ALL_ACCESS, FALSE, pid);
+    void* basic[6] = {};
+    if (!h || query(h, 0, basic, sizeof basic, nullptr) < 0) return;
+    char* peb = static_cast<char*>(basic[1]);
+    const auto* k = reinterpret_cast<const unsigned char*>(0x7FFE0000);
+    std::printf("     -- %s : Windows %lu.%lu.%lu, PEB %p\n", when, *reinterpret_cast<const ULONG*>(k + 0x26C), *reinterpret_cast<const ULONG*>(k + 0x270), *reinterpret_cast<const ULONG*>(k + 0x260), static_cast<void*>(peb));
+    auto dump = [&](const char* what, BOOL ok = TRUE) {
+        const DWORD error = ok ? 0 : GetLastError();
+        unsigned char b[8] = {};
+        SIZE_T got = 0;
+        ReadProcessMemory(h, peb, b, 8, &got);
+        std::printf("        %-34s ok=%d err=%lu  %02x %02x %02x %02x %02x %02x %02x %02x\n", what, ok, error, b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]);
+    };
+    const unsigned char zero = 0, one = 1;
+    SIZE_T done = 0;
+    DWORD old = 0, unused = 0;
+    dump("avant");
+    dump("WriteProcessMemory(0)", WriteProcessMemory(h, peb + 2, &zero, 1, &done));
+    dump("relu");
+    Sleep(20);
+    dump("20 ms plus tard");
+    dump("VirtualProtectEx RWX", VirtualProtectEx(h, peb + 2, 1, PAGE_EXECUTE_READWRITE, &old));
+    std::printf("        protection d'origine : %lx\n", old);
+    dump("WriteProcessMemory(0) sous RWX", WriteProcessMemory(h, peb + 2, &zero, 1, &done));
+    dump("VirtualProtectEx d'origine", VirtualProtectEx(h, peb + 2, 1, old, &unused));
+    dump("FlushInstructionCache", FlushInstructionCache(h, peb + 2, 1));
+    dump("NtQueryInformationProcess", query(h, 0, basic, sizeof basic, nullptr) >= 0);
+    unsigned char head[8] = {};
+    ReadProcessMemory(h, peb, head, 8, &done);
+    head[2] = 0;
+    dump("WriteProcessMemory 8 octets", WriteProcessMemory(h, peb, head, 8, &done));
+    dump("remis à 1", WriteProcessMemory(h, peb + 2, &one, 1, &done));
+    CloseHandle(h);
+}
+
 static void show(const char* what, const std::map<std::string, std::string>& r)
 {
     std::printf("     %s :", what);
@@ -127,6 +167,7 @@ static void check(const std::string& probe, bool is64)
             return;
         }
         showPeb("au chargeur", pid);
+        if (!stealth) probePeb("figé au chargeur", pid);
         s.dbg.runToEntry();
         const auto entry = s.next();
         CHECK(entry && entry->reason != StopReason::Exited); // arrêté au point d'entrée
@@ -159,6 +200,7 @@ static void check(const std::string& probe, bool is64)
         CHECK(attached);
         if (!attached) std::printf("     %s\n", err.c_str());
         showPeb("après l'attachement", pi.dwProcessId);
+        probePeb("attaché, en marche", pi.dwProcessId);
         s.dbg.setStealth(true); // activé en cours de session
         for (int i = 0; i < 4; ++i) {
             Sleep(100);
