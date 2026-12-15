@@ -1,4 +1,5 @@
 #include "dollydbgplugin.h"
+#include "packer.h"
 #include "upx.h"
 
 #include <QDir>
@@ -28,24 +29,6 @@ QString outputPath(const QFileInfo& input)
         const QFileInfo candidate(input.dir(), stem + number + suffix);
         if (!candidate.exists() && !candidate.isSymLink()) return candidate.absoluteFilePath();
     }
-}
-
-// Signature UPX remplacée (« CMK! » au lieu de « UPX! »…) : upx -d refuse le fichier. L'en-tête de fin d'un
-// ELF compressé (32 octets, 36 octets avant la fin) commence par cette signature, suivie de la version, du
-// format, de la méthode et du niveau ; si ces champs sont plausibles et que la même signature figure aussi
-// au début du fichier (l_info), toutes ses occurrences sont remises à « UPX! ». Renvoie la signature trouvée.
-QByteArray repairUpxMagic(QByteArray& data)
-{
-    if (data.size() < 0x200 || !data.startsWith("\x7f" "ELF")) return {};
-    const qsizetype at = data.size() - 36;
-    const QByteArray magic = data.mid(at, 4);
-    const auto u8 = [&](qsizetype i) { return static_cast<unsigned char>(data[at + i]); };
-    if (magic == "UPX!" || magic.contains('\0')) return {};
-    if (u8(4) < 10 || u8(4) > 20 || u8(5) == 0 || u8(6) < 2 || u8(6) > 15 || u8(7) < 1 || u8(7) > 10) return {};
-    const qsizetype first = data.indexOf(magic);
-    if (first < 0 || first > 0x1000) return {};
-    data.replace(magic, "UPX!");
-    return magic;
 }
 
 class UnpackTool : public QWidget {
@@ -84,7 +67,7 @@ public:
             finish(repaired_.isEmpty()
                        ? tr("Fichier décompressé : %1").arg(QDir::toNativeSeparators(destination))
                        : tr("Signature UPX modifiée (« %1 ») réparée. Fichier décompressé : %2")
-                             .arg(QString::fromLatin1(repaired_), QDir::toNativeSeparators(destination)));
+                             .arg(repaired_, QDir::toNativeSeparators(destination)));
         });
     }
 
@@ -110,18 +93,18 @@ private:
         process_.start(upx, {"--no-env", "-q", "-d", "-o", staging_->filePath("output"), input_.absoluteFilePath()});
     }
 
-    // upx -d a refusé le fichier : second essai sur une copie dont la signature est réparée.
+    // upx -d a refusé le fichier : second essai sur une copie dont la signature (et les noms de sections d'un PE) est réparée.
     bool retryRepaired()
     {
         QFile in(input_.absoluteFilePath());
         if (!in.open(QIODevice::ReadOnly) || in.size() > (qint64(1) << 30)) return false;
         QByteArray data = in.readAll();
-        const QByteArray magic = repairUpxMagic(data);
-        if (magic.isEmpty()) return false;
+        const QString altered = repairUpxHeader(data);
+        if (altered.isEmpty()) return false;
         QFile copy(staging_->filePath("repaired"));
         if (!copy.open(QIODevice::WriteOnly) || copy.write(data) != data.size()) return false;
         copy.close();
-        repaired_ = magic;
+        repaired_ = altered;
         QFile::remove(staging_->filePath("output"));
         process_.start(upx_, {"--no-env", "-q", "-d", "-o", staging_->filePath("output"), copy.fileName()});
         return true;
@@ -140,7 +123,7 @@ private:
     std::unique_ptr<QTemporaryDir> staging_;
     QProcess process_;
     QString upx_;
-    QByteArray repaired_; // signature d'origine quand le fichier a dû être réparé
+    QString repaired_; // signature (et sections) d'origine quand le fichier a dû être réparé
 };
 } // namespace
 

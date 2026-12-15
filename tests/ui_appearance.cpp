@@ -1,6 +1,7 @@
 #include "updater.h"
 #include "stubform.h"
 #include "trainer.hpp"
+#include "packer.h"
 #include "upx.h"
 #include "mainwindow.h"
 #include "assistant.h"
@@ -2908,6 +2909,58 @@ static bool testUpxCompression()
     return true;
 }
 
+// Signature UPX modifiée, effacée, sections renommées : reconnu comme compressé, réparé à l'octet près, et accepté par
+// upx -d. ELF et PE (stubs des trainers).
+static bool testUpxRepair()
+{
+    auto fail = [](const QString& what) {
+        std::fprintf(stderr, "UPX repair: %s\n", qPrintable(what));
+        return false;
+    };
+    const QString upxExe = upx::find();
+    if (upxExe.isEmpty()) return true;
+    QTemporaryDir dir;
+    if (!dir.isValid()) return false;
+    auto load = [](const QString& path) {
+        QFile f(path);
+        return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+    };
+    auto save = [](const QString& path, const QByteArray& data) {
+        QFile f(path);
+        return f.open(QIODevice::WriteOnly) && f.write(data) == data.size();
+    };
+    for (const bool pe : {false, true}) {
+        const QString stub = StubForm::stubDirectory() + (pe ? "/trainer-stub-windows.exe" : "/trainer-stub-linux");
+        if (pe && !QFileInfo::exists(stub)) continue; // sans MinGW
+        const QString packedPath = dir.filePath("packed"), altered = dir.filePath("altered"), out = dir.filePath("out");
+        QFile::remove(packedPath);
+        QString error;
+        if (!upx::run(upxExe, {"-q", "-1", "-o", packedPath, stub}, &error)) return fail(error);
+        const QByteArray packed = load(packedPath), plain = load(stub);
+        QByteArray same = packed, clear = plain;
+        if (!repairUpxHeader(same).isEmpty() || same != packed) return fail("intact packed file changed");
+        if (!repairUpxHeader(clear).isEmpty() || clear != plain || !detectPacker(stub).isEmpty()) return fail("plain file taken for UPX");
+        std::vector<std::pair<QString, QByteArray>> cases;
+        cases.emplace_back("CMK!", QByteArray(packed).replace("UPX!", "CMK!"));
+        if (pe) {
+            cases.emplace_back("00 00 00 00", QByteArray(packed).replace("UPX!", QByteArray(4, '\0')));
+            cases.emplace_back(".text, .data", QByteArray(packed).replace(QByteArray("UPX0\0", 5), ".text").replace(QByteArray("UPX1\0", 5), ".data"));
+            cases.emplace_back("CMK!, .text, .data", QByteArray(cases.back().second).replace("UPX!", "CMK!"));
+        }
+        for (auto& [expected, data] : cases) {
+            if (!save(altered, data)) return fail("write");
+            if (detectPacker(altered) != "UPX") return fail("not detected: " + expected);
+            QFile::remove(out);
+            if (upx::run(upxExe, {"-q", "-d", "-o", out, altered}, &error)) return fail("upx accepts the altered file: " + expected);
+            if (const QString found = repairUpxHeader(data); found != expected) return fail("reported " + found + ", expected " + expected);
+            if (data != packed) return fail("not restored: " + expected);
+            QFile::remove(out);
+            if (!save(altered, data) || !upx::run(upxExe, {"-q", "-d", "-o", out, altered}, &error)) return fail("upx -d: " + error);
+        }
+    }
+    return true;
+}
+
 int runUiAppearanceTest(QApplication& app, const QString& elfPath)
 {
     QTemporaryDir settings;
@@ -2934,6 +2987,7 @@ int runUiAppearanceTest(QApplication& app, const QString& elfPath)
             {"testTraceDialog", [&] { return testTraceDialog(); }},
             {"testUpdater", [&] { return testUpdater(); }},
             {"testUpxCompression", [&] { return testUpxCompression(); }},
+            {"testUpxRepair", [&] { return testUpxRepair(); }},
             {"testHexCompare", [&] { return testHexCompare(window); }},
             {"testAssistantOpenAi", [&] { return testAssistantOpenAi(window); }},
             {"testServerDialog", [&] { return testServerDialog(); }},
