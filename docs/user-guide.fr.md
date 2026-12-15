@@ -112,7 +112,7 @@ les octets actualisés.
 
 ## Assistant
 
-Le panneau Assistant relie DollyDbg à un modèle de langage qui tourne sur ta machine. Les actions qui modifient le programme demandent d'abord confirmation.
+Le panneau Assistant relie DollyDbg à un modèle de langage, sur ta machine ou chez un service en ligne. Les actions qui modifient le programme demandent d'abord confirmation.
 
 Le bouton **Serveur…** accepte un serveur Ollama ou compatible OpenAI (`llama-server` de llama.cpp, reconnu
 automatiquement) : `http://hôte:port`, ou `unix:/chemin/du/socket` pour un socket local (Qt 6.8 ou plus).
@@ -126,15 +126,20 @@ mémoire que lit l'assistant sont envoyés à ce service.
 
 ### Suivre une séance
 
-- **Réflexion du modèle** : quand le modèle réfléchit avant d'agir, un lien « … réflexion du modèle » apparaît dans la
-  conversation. Clique dessus pour la lire dans le volet du bas, même pendant qu'elle s'écrit.
+- **Réflexion du modèle** : chaque phase de réflexion est une puce repliée, « ▸ réflexion du modèle (312 mots) », à sa
+  place dans la conversation. Un clic la déplie juste en dessous, même pendant qu'elle s'écrit ; un second clic la
+  replie. Le lien du résultat d'outil ouvert dans le volet du bas est surligné.
+- **Modèles** : avec un service en ligne, la liste des modèles est classée par fournisseur, avec les derniers choisis
+  en tête ; tape un fragment (« sonnet », « free ») pour la filtrer.
 - **Copier** : le bouton à côté d'**Effacer** copie toute la conversation, avec le contenu des résultats d'outils et
   des réflexions.
 - **Coût** : avec un service en ligne, la conversation affiche son coût (OpenRouter le donne), sinon le nombre de
   jetons consommés. Avec les modèles Claude, le début de la conversation est mis en cache, ce qui réduit fortement le
   coût des longues séances.
-- **Journal** : lancé avec `DOLLYDBG_AI_LOG=fichier`, DollyDbg écrit au fil de l'eau dans ce fichier les questions,
-  la réflexion, chaque appel d'outil avec son résultat et les réponses.
+- **Journal d'observation** : la case du même nom écrit au fil de l'eau dans
+  `~/.local/share/DollyDbg/assistant-session.log` les questions, la réflexion, chaque appel d'outil avec son résultat
+  et les réponses (vidé au-delà de 50 Mo). Il contient tout ce que lit l'assistant : laisse-la décochée pour un
+  programme confidentiel. La variable `DOLLYDBG_AI_LOG=fichier` choisit un autre fichier et passe avant la case.
 
 Un modèle en ligne a droit à 48 allers-retours d'outils par question, un modèle local à 16 ; **Serveur…** permet de changer ce nombre (« Appels d'outils par question »). Une fois le budget épuisé, le modèle répond avec ce qu'il a trouvé : écrire « continue » lui donne un budget neuf, sans perdre ce qu'il a déjà lu.
 
@@ -143,6 +148,10 @@ Un modèle en ligne a droit à 48 allers-retours d'outils par question, un modè
 Pour un défi (crackme, machine virtuelle, clé enchaînée d'un caractère à l'autre), l'assistant ne calcule pas de tête :
 il écrit un court script Lua qui lit la mémoire du programme et fait le calcul exact (outil `run_script`). Ce script
 ne peut que lire la mémoire et calculer : ni fichiers, ni système, ni débogueur, ni écriture, 3 secondes au plus.
+
+Deux outils l'aident à lire un interpréteur ou un `switch` : `jump_table` donne chaque cas d'une table de sauts, avec
+l'adresse et le code de son gestionnaire ; `memory_uses` dit quelles instructions d'une fonction écrivent, lisent ou
+suivent un tampon (case de pile ou adresse globale), pour savoir quelle boucle utilise vraiment quelles données.
 
 Si le programme cherche à détecter un débogueur (`ptrace`, `TracerPid`, `IsDebuggerPresent`…), l'assistant en est
 averti : sous DollyDbg, une bonne réponse peut être refusée exprès. Active **Débogage › Cacher le débogueur** pour
@@ -266,6 +275,9 @@ avec Python pour lire le signal enregistré, le PID, le TID sélectionné et le 
 - Interface en **français** ou en **anglais**.
 
 ## Installation
+
+**Windows : installateur.** Il installe DollyDbg pour toi seul, sans droits d'administrateur, et propose une entrée
+dans le menu Démarrer et un raccourci sur le bureau. Ces choix sont retenus par les mises à jour.
 
 **Windows : mises à jour.** Au démarrage (au plus une fois par jour), DollyDbg demande à GitHub la dernière release ;
 si elle est plus récente, **Installer** la télécharge et vérifie son empreinte SHA-256. La version installée lance le

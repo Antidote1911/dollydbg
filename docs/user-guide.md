@@ -106,7 +106,7 @@ Click **Explain instruction** again to use the updated bytes.
 
 ## Assistant
 
-The Assistant panel connects DollyDbg to a language model running on your machine. Actions that change the program ask for confirmation first.
+The Assistant panel connects DollyDbg to a language model, on your machine or at an online service. Actions that change the program ask for confirmation first.
 
 The **Server…** button accepts an Ollama server or an OpenAI-compatible one (llama.cpp `llama-server`, detected
 automatically): `http://host:port`, or `unix:/path/to/socket` for a local socket (Qt 6.8 or later).
@@ -120,14 +120,19 @@ sent to that service.
 
 ### Following a session
 
-- **Model reasoning**: when the model thinks before acting, a "… model reasoning" link appears in the conversation.
-  Click it to read the reasoning in the lower pane, even while it is being written.
+- **Model reasoning**: each reasoning phase is a folded bullet, "▸ model reasoning (312 words)", in its place in the
+  conversation. A click unfolds it just below, even while it is being written; a second click folds it. The link of
+  the tool result open in the lower pane is highlighted.
+- **Models**: with an online service, the model list is grouped by provider, with your recent choices first; type a
+  fragment ("sonnet", "free") to filter it.
 - **Copy**: the button next to **Clear** copies the whole conversation, with the contents of tool results and of the
   reasoning.
 - **Cost**: with an online service, the conversation shows its cost (OpenRouter reports it), otherwise the tokens
   used. With Claude models, the start of the conversation is cached, which greatly lowers the cost of long sessions.
-- **Log**: started with `DOLLYDBG_AI_LOG=file`, DollyDbg writes to that file, as it goes, the questions, the
-  reasoning, every tool call with its result, and the answers.
+- **Observation log**: the checkbox of that name writes, as it goes, to `~/.local/share/DollyDbg/assistant-session.log`
+  the questions, the reasoning, every tool call with its result, and the answers (emptied past 50 MB). It holds
+  everything the assistant reads: leave it unchecked for a confidential program. `DOLLYDBG_AI_LOG=file` picks another
+  file and takes precedence over the checkbox.
 
 An online model gets 48 tool round trips per question, a local model 16; **Server…** changes this number ("Tool calls per question"). Once the budget is used up, the model answers with what it found: writing "continue" gives it a fresh budget, without losing what it already read.
 
@@ -137,6 +142,10 @@ For a challenge (crackme, virtual machine, key chained from one character to the
 in its head: it writes a short Lua script that reads the program's memory and does the exact computation (the
 `run_script` tool). The script can only read memory and compute: no files, no system, no debugger, no writing,
 3 seconds at most.
+
+Two tools help it read an interpreter or a `switch`: `jump_table` gives every case of a jump table, with the address
+and code of its handler; `memory_uses` tells which instructions of a function write, read or follow a buffer (stack
+slot or global address), to know which loop really uses which data.
 
 If the program tries to detect a debugger (`ptrace`, `TracerPid`, `IsDebuggerPresent`…), the assistant is told so:
 under DollyDbg, a correct answer may be refused on purpose. Turn on **Debug › Hide the debugger** to hide `ptrace`
@@ -251,6 +260,9 @@ to the debugger. In Lua, use `ai.core(path)`, `ai.tool("gdb_core_summary")` and 
 - **English** or **French** interface (View › Language, or `--lang en`).
 
 ## Installation notes
+
+**Windows: installer.** It installs DollyDbg for you only, without administrator rights, and offers a Start menu
+entry and a desktop shortcut. The updates keep these choices.
 
 **Windows: updates.** At startup (at most once a day), DollyDbg asks GitHub for the latest release; when a newer
 one exists, **Install** downloads it and checks its SHA-256 checksum. The installed version runs the new installer

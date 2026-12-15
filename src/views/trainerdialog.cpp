@@ -1,4 +1,3 @@
-// Repris de CheatMagic (licence MIT).
 #include "trainerdialog.h"
 
 #include "stubform.h"

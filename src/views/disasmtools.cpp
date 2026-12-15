@@ -1,4 +1,3 @@
-// Repris de CheatMagic (licence MIT).
 #include "disasmtools.h"
 
 #include "process.hpp"

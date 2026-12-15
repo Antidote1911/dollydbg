@@ -1,4 +1,4 @@
-# Moteur (issu de CheatMagic, intégré à DollyDbg) : processus, débogueur, symboles, désassembleur,
+# Moteur : processus, débogueur, symboles, désassembleur,
 # assembleur, recherche de valeurs et de pointeurs, scripts, speedhack, trainers. Sans Qt.
 set(ENGINE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/src/engine)
 

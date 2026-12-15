@@ -1,4 +1,4 @@
-// Outils de triche (repris de la fenêtre principale de CheatMagic) : recherche de valeurs, table de
+// Outils de triche : recherche de valeurs, table de
 // triche, speedhack. Chacun est un panneau comme les autres.
 #pragma once
 

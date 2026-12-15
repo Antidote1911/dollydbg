@@ -5,7 +5,6 @@
 | [Qt 6](https://www.qt.io/) | LGPL-3.0 | Interface |
 | [Qt Advanced Docking System](https://github.com/githubuser0xFFFF/Qt-Advanced-Docking-System) 5.1.1 | LGPL-2.1 | Panneaux ancrables (lié statiquement ; sources publiques, relinkable) |
 | [Capstone](https://www.capstone-engine.org/) | BSD-3-Clause | Désassemblage x86 / x64 |
-| [CheatMagic](https://github.com/Antidote1911/cheatmagic) | MIT | Moteur (`src/engine`), speedhack (`src/speedhack`), modèle de trainer (`src/trainer`), vues et fenêtres (`src/views`, `src/ui/processdialog.*`), outils de triche (`src/tools/cheattools.*`), jeu d'exemple et tests. Copie intégrée, indépendante du projet d'origine |
 | [Lua](https://www.lua.org/) 5.4 / 5.5 | MIT | Console de scripts (bibliothèque du système, ou 5.4.7 téléchargé et compilé avec `DOLLYDBG_BUNDLED_LUA`) |
 | [elfutils](https://sourceware.org/elfutils/) libdw / libelf | LGPL-3.0-or-later ou GPL-2.0-or-later | Lignes de code source DWARF (facultatif, lié dynamiquement) |
 | [raw_pdb](https://github.com/MolecularMatters/raw_pdb) | BSD-2-Clause | Lecture des fichiers PDB (`third_party/raw_pdb`, copie non modifiée, voir `VERSION.txt`) |

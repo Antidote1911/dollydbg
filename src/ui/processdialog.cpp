@@ -1,4 +1,3 @@
-// Repris de CheatMagic (licence MIT).
 #include "processdialog.h"
 
 #include "process.hpp"

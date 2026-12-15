@@ -1,4 +1,3 @@
-// Repris de CheatMagic (licence MIT).
 #include "datatools.h"
 
 #include "expression.hpp"

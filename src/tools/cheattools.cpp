@@ -1,4 +1,4 @@
-// Outils de triche, repris de la fenêtre principale de CheatMagic (licence MIT).
+// Outils de triche.
 #include "cheattools.h"
 
 #include "cheattable.h"

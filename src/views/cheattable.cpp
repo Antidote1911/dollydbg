@@ -1,4 +1,3 @@
-// Repris de CheatMagic (licence MIT).
 #include "cheattable.h"
 
 #include "expression.hpp"
@@ -616,7 +615,7 @@ bool CheatTableModel::save(const QString& path, QString* error) const
         arr.append(o);
     }
     QJsonObject root;
-    root["format"] = "cheatmagic-table";
+    root["format"] = "dollydbg-table";
     root["version"] = 2; // 2 : groupes (kind "group", depth, collapsed) et signe des entiers
     root["process"] = processName;
     root["entries"] = arr;
@@ -646,7 +645,8 @@ bool CheatTableModel::load(const QString& path, QString* error)
     }
     QJsonParseError pe;
     auto doc = QJsonDocument::fromJson(f.readAll(), &pe);
-    if (doc.isNull() || doc.object().value("format").toString() != "cheatmagic-table") {
+    // « cheatmagic-table » : ancien nom du format, celui des tables déjà enregistrées.
+    if (doc.isNull() || !QStringList{"dollydbg-table", "cheatmagic-table"}.contains(doc.object().value("format").toString())) {
         if (error) *error = tr("Fichier de table invalide : %1").arg(pe.errorString());
         return false;
     }

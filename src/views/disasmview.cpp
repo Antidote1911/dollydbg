@@ -1,4 +1,4 @@
-// Désassembleur (repris de CheatMagic, licence MIT).
+// Désassembleur.
 #include "i18n.hpp"
 #include "disasmview.h"
 

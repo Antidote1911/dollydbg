@@ -1,4 +1,3 @@
-// Repris de CheatMagic (licence MIT).
 #include "pointerscandialog.h"
 
 #include "expression.hpp"

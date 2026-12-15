@@ -16,6 +16,7 @@
   <a href="https://github.com/Antidote1911/dollydbg/releases"><img src="https://img.shields.io/github/downloads/Antidote1911/dollydbg/total?label=downloads" alt="Downloads"></a>
   <a href="https://github.com/Antidote1911/dollydbg/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/Antidote1911/dollydbg/build.yml?event=push&label=build%20%2B%20tests" alt="Build + tests"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-orange" alt="License GPL-3.0"></a>
+  <a href="https://antidote1911.github.io/dollydbg/"><img src="https://img.shields.io/badge/documentation-site-2ea44f" alt="Documentation"></a>
   <img src="https://img.shields.io/badge/C%2B%2B20-Qt%206-blue" alt="C++20 / Qt 6">
 </p>
 
@@ -82,16 +83,15 @@ screenshots.
 
 ## Learn more
 
+- **[Documentation website](https://antidote1911.github.io/dollydbg/)**: features, downloads, first steps and tutorials.
 - [User guide](https://github.com/Antidote1911/dollydbg/blob/main/docs/user-guide.md): every feature in detail, the assistant, shortcuts and command line.
 - [Building from source](https://github.com/Antidote1911/dollydbg/blob/main/docs/building.md): Linux and Windows builds, CMake options, architecture and plugins.
-- [Website](https://antidote1911.github.io/dollydbg/).
 
 ## License and credits
 
 DollyDbg is free software under the [GPL-3.0](LICENSE) license, developed by
 [Antidote1911](https://github.com/Antidote1911).
 
-The engine, memory scanner and trainers come from [CheatMagic](https://github.com/Antidote1911/cheatmagic)
-(MIT), integrated into the project. The theme comes from [Hydra64](https://github.com/Antidote1911/Hydra64).
+The theme comes from [Hydra64](https://github.com/Antidote1911/Hydra64).
 DollyDbg uses Qt, Qt Advanced Docking System, Capstone, Lua, elfutils, raw_pdb and libxm: see
 [THIRD-PARTY.md](THIRD-PARTY.md). edb-debugger, ImHex and 010 Editor served as references only; no code was taken from them.

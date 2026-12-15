@@ -282,18 +282,20 @@
         <h3><span lang="fr">Débogage</span><span lang="en">Debugging</span></h3>
         <ul lang="fr">
           <li>Lancer un programme (arrêt au point d'entrée) ou <b>s'attacher</b> à un processus sans l'arrêter.</li>
-          <li>Pas à pas détaillé, principal, sortant, exécuter jusqu'au curseur.</li>
+          <li>Pas à pas détaillé, principal, sortant ; exécuter jusqu'au curseur, au <b>ret</b>, au <b>prochain saut</b>, au code du programme ou <b>jusqu'à une condition</b>.</li>
           <li>Points d'arrêt <b>logiciels, matériels, conditionnels</b>, sur les données, trace.</li>
           <li>Registres, pile, pile d'appels reconstruite <b>sans symboles</b>, threads, modules, carte mémoire.</li>
-          <li>Session par programme (commentaires, étiquettes, patchs) qui <b>survit à l'ASLR</b>.</li>
+          <li>Session par programme (commentaires, étiquettes, patchs, points d'arrêt) qui <b>survit à l'ASLR</b>, enregistrée au fil des modifications.</li>
+          <li>Relancer ou terminer le programme ; mode furtif qui cache le débogueur.</li>
           <li>Patcher ou loader autonome Linux / Windows généré depuis vos patchs.</li>
         </ul>
         <ul lang="en">
           <li>Launch a program (stops at its entry point) or <b>attach</b> to a running process without stopping it.</li>
-          <li>Step into, step over, step out, run to cursor.</li>
+          <li>Step into, over, out; run to cursor, to <b>ret</b>, to the <b>next jump</b>, to user code or <b>until a condition</b>.</li>
           <li><b>Software, hardware, conditional</b> and data breakpoints, tracing.</li>
           <li>Registers, stack, call stack rebuilt <b>without symbols</b>, threads, modules, memory map.</li>
-          <li>Per-program session (comments, labels, patches) that <b>survives ASLR</b>.</li>
+          <li>Per-program session (comments, labels, patches, breakpoints) that <b>survives ASLR</b>, saved as you work.</li>
+          <li>Restart or terminate the program; stealth mode that hides the debugger.</li>
           <li>Standalone Linux / Windows patcher or loader built from your patches.</li>
         </ul>
       </div>
@@ -361,14 +363,16 @@
         <div class="ic"><svg><use href="#i-ai"/></svg></div>
         <h3><span lang="fr">Assistant</span><span lang="en">Assistant</span></h3>
         <ul lang="fr">
-          <li>Panneau Assistant relié à un serveur <b>Ollama</b> ou compatible OpenAI (llama.cpp).</li>
-          <li>Explique l'instruction sélectionnée, pose un point d'arrêt, avance pas à pas — <b>toujours après confirmation</b>.</li>
+          <li>Panneau Assistant relié à un modèle <b>local</b> (Ollama, llama.cpp) ou <b>en ligne</b> (OpenRouter, OpenAI, Anthropic, DeepSeek).</li>
+          <li>Explique l'instruction sélectionnée, pose un point d'arrêt, avance pas à pas, <b>patche</b> — <b>toujours après confirmation</b>.</li>
+          <li>Calculs exacts par script Lua, tables de sauts, suivi des tampons ; réflexion du modèle et coût visibles.</li>
           <li>Rapport d'arrêt automatique, même sans modèle.</li>
           <li>Signature déclarée d'une fonction via Ghidra, analyse de fichiers core.</li>
         </ul>
         <ul lang="en">
-          <li>Assistant panel connected to an <b>Ollama</b> or OpenAI-compatible server (llama.cpp).</li>
-          <li>Explains the selected instruction, sets breakpoints, steps — <b>always after confirmation</b>.</li>
+          <li>Assistant panel connected to a <b>local</b> model (Ollama, llama.cpp) or an <b>online</b> one (OpenRouter, OpenAI, Anthropic, DeepSeek).</li>
+          <li>Explains the selected instruction, sets breakpoints, steps, <b>patches</b> — <b>always after confirmation</b>.</li>
+          <li>Exact computations through Lua scripts, jump tables, buffer tracking; model reasoning and cost shown.</li>
           <li>Automatic stop report, even without a model.</li>
           <li>Declared function signature through Ghidra, core file analysis.</li>
         </ul>
@@ -457,7 +461,7 @@
         <div class="os">Windows x64</div>
         <h3><span lang="fr">Installateur</span><span lang="en">Installer</span></h3>
         <div class="file">DollyDbg-&lt;version&gt;-windows-x64-setup.exe</div>
-        <p><span lang="fr">Installation pour l'utilisateur courant, sans droits d'administrateur. Mises à jour automatiques.</span><span lang="en">Installs for the current user, no administrator rights needed. Automatic updates.</span></p>
+        <p><span lang="fr">Installation pour l'utilisateur courant, sans droits d'administrateur. Menu Démarrer et bureau au choix. Mises à jour automatiques.</span><span lang="en">Installs for the current user, no administrator rights needed. Start menu and desktop shortcuts as you choose. Automatic updates.</span></p>
         <a class="btn primary" href="https://github.com/Antidote1911/dollydbg/releases/latest"><svg width="16" height="16"><use href="#i-down"/></svg>Setup</a>
       </div>
       <div class="card">
@@ -531,6 +535,8 @@
           <tr><td><span lang="fr">Continuer / sans le signal / pause</span><span lang="en">Continue / without the signal / pause</span></td><td><kbd>F9</kbd> / <kbd>⇧F9</kbd> / <kbd>F12</kbd></td></tr>
           <tr><td><span lang="fr">Pas détaillé / principal / sortant</span><span lang="en">Step into / over / out</span></td><td><kbd>F7</kbd> / <kbd>F8</kbd> / <kbd>⇧F8</kbd></td></tr>
           <tr><td><span lang="fr">Jusqu'au curseur / point d'arrêt</span><span lang="en">Run to cursor / breakpoint</span></td><td><kbd>F4</kbd> / <kbd>F5</kbd></td></tr>
+          <tr><td><span lang="fr">Jusqu'au ret / prochain saut / code du programme</span><span lang="en">Run to ret / next jump / user code</span></td><td><kbd>Ctrl</kbd>+<kbd>F9</kbd> / <kbd>Ctrl</kbd>+<kbd>F8</kbd> / <kbd>Alt</kbd>+<kbd>F9</kbd></td></tr>
+          <tr><td><span lang="fr">Jusqu'à une condition / relancer / terminer</span><span lang="en">Until a condition / restart / terminate</span></td><td><kbd>⇧F4</kbd> / <kbd>Ctrl</kbd>+<kbd>F2</kbd> / <kbd>Alt</kbd>+<kbd>F2</kbd></td></tr>
           <tr><td><span lang="fr">Réf. croisées / graphe / commentaire / étiquette</span><span lang="en">Xrefs / graph / comment / label</span></td><td><kbd>X</kbd> <kbd>G</kbd> <kbd>;</kbd> <kbd>N</kbd></td></tr>
           <tr><td><span lang="fr">Analyser un autre module</span><span lang="en">Analyze another module</span></td><td><kbd>Ctrl</kbd>+<kbd>⇧</kbd>+<kbd>A</kbd></td></tr>
           <tr><td><span lang="fr">Fichier dans l'éditeur hexa / exécuter un modèle</span><span lang="en">File in the hex editor / run a template</span></td><td><kbd>Ctrl</kbd>+<kbd>⇧</kbd>+<kbd>H</kbd> / <kbd>F5</kbd></td></tr>
@@ -648,8 +654,8 @@
   <div class="wrap">
     <div>
       <a class="brand" href="#top"><svg><use href="#logo"/></svg><span>Dolly<b>Dbg</b></span></a>
-      <p lang="fr">Publié sous licence <a href="https://github.com/Antidote1911/dollydbg/blob/main/LICENSE">GPL-3.0</a>. Le moteur, le scanner et les trainers viennent de <a href="https://github.com/Antidote1911/cheatmagic">CheatMagic</a> ; le thème de <a href="https://github.com/Antidote1911/Hydra64">Hydra64</a>. Utilise Qt, Qt Advanced Docking System, Capstone, Lua, elfutils, raw_pdb et libxm.</p>
-      <p lang="en">Released under the <a href="https://github.com/Antidote1911/dollydbg/blob/main/LICENSE">GPL-3.0</a> license. The engine, scanner and trainers come from <a href="https://github.com/Antidote1911/cheatmagic">CheatMagic</a>; the theme from <a href="https://github.com/Antidote1911/Hydra64">Hydra64</a>. Uses Qt, Qt Advanced Docking System, Capstone, Lua, elfutils, raw_pdb and libxm.</p>
+      <p lang="fr">Publié sous licence <a href="https://github.com/Antidote1911/dollydbg/blob/main/LICENSE">GPL-3.0</a>. Le thème vient de <a href="https://github.com/Antidote1911/Hydra64">Hydra64</a>. Utilise Qt, Qt Advanced Docking System, Capstone, Lua, elfutils, raw_pdb et libxm.</p>
+      <p lang="en">Released under the <a href="https://github.com/Antidote1911/dollydbg/blob/main/LICENSE">GPL-3.0</a> license. The theme comes from <a href="https://github.com/Antidote1911/Hydra64">Hydra64</a>. Uses Qt, Qt Advanced Docking System, Capstone, Lua, elfutils, raw_pdb and libxm.</p>
     </div>
     <div>
       <p><a href="https://github.com/Antidote1911/dollydbg">GitHub</a> · <a href="https://github.com/Antidote1911/dollydbg/releases">Releases</a> · <a href="https://github.com/Antidote1911/dollydbg/issues">Issues</a> · <a href="infos.html"><span lang="fr">Tutoriel</span><span lang="en">Tutorial</span></a></p>

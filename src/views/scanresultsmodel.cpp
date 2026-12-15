@@ -1,4 +1,3 @@
-// Repris de CheatMagic (licence MIT).
 #include "scanresultsmodel.h"
 
 #include "process.hpp"

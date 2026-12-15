@@ -1,4 +1,3 @@
-// Repris de CheatMagic (licence MIT).
 #include "patchdialog.h"
 
 #include "assembler.hpp"

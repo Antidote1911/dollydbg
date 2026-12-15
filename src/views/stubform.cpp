@@ -1,4 +1,3 @@
-// Repris de CheatMagic (licence MIT).
 #include "stubform.h"
 
 #include "trainer.hpp"

@@ -16,6 +16,7 @@
   <a href="https://github.com/Antidote1911/dollydbg/releases"><img src="https://img.shields.io/github/downloads/Antidote1911/dollydbg/total?label=t%C3%A9l%C3%A9chargements" alt="Téléchargements"></a>
   <a href="https://github.com/Antidote1911/dollydbg/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/Antidote1911/dollydbg/build.yml?event=push&label=build%20%2B%20tests" alt="Build + tests"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/licence-GPL--3.0-orange" alt="Licence GPL-3.0"></a>
+  <a href="https://antidote1911.github.io/dollydbg/"><img src="https://img.shields.io/badge/documentation-site-2ea44f" alt="Documentation"></a>
   <img src="https://img.shields.io/badge/C%2B%2B20-Qt%206-blue" alt="C++20 / Qt 6">
 </p>
 
@@ -85,18 +86,17 @@ Le [tutoriel](https://antidote1911.github.io/dollydbg/infos.html) refait pas à 
 
 ## En savoir plus
 
+- **[Site de documentation](https://antidote1911.github.io/dollydbg/)** : fonctions, téléchargements, premiers pas et tutoriels.
 - [Guide de DollyDbg](https://github.com/Antidote1911/dollydbg/blob/main/docs/user-guide.fr.md) : toutes les fonctions en détail, l'assistant, les raccourcis et la
   ligne de commande.
 - [Compiler DollyDbg](https://github.com/Antidote1911/dollydbg/blob/main/docs/building.fr.md) : compilation sous Linux et Windows, options CMake, architecture et
   greffons.
-- [Site web](https://antidote1911.github.io/dollydbg/).
 
 ## Licence et crédits
 
 DollyDbg est un logiciel libre sous licence [GPL-3.0](LICENSE), développé par
 [Antidote1911](https://github.com/Antidote1911).
 
-Le moteur, la recherche de valeurs et les trainers viennent de [CheatMagic](https://github.com/Antidote1911/cheatmagic)
-(MIT), intégré au projet. Le thème vient de [Hydra64](https://github.com/Antidote1911/Hydra64). DollyDbg
+Le thème vient de [Hydra64](https://github.com/Antidote1911/Hydra64). DollyDbg
 utilise Qt, Qt Advanced Docking System, Capstone, Lua, elfutils, raw_pdb et libxm : voir
 [THIRD-PARTY.md](THIRD-PARTY.md). edb-debugger, ImHex et 010 Editor ont servi de références ; aucun code n'en est repris.

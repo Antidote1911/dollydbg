@@ -1,4 +1,3 @@
-// Repris de CheatMagic (licence MIT).
 #include "debuggerpanels.h"
 
 #include "callstack.hpp"

@@ -1,4 +1,4 @@
-// Désassembleur (repris de CheatMagic, licence MIT) : flèches de saut, symboles, commentaires
+// Désassembleur : flèches de saut, symboles, commentaires
 // calculés, patchs et scripts de la table, points d'arrêt et instruction courante du débogueur.
 #pragma once
 

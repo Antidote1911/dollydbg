@@ -1,4 +1,3 @@
-// Repris de CheatMagic (licence MIT).
 #include "watchdialog.h"
 
 #include "patchdialog.h"

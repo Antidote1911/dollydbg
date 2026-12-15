@@ -1,5 +1,5 @@
 {
-    "format": "cheatmagic-table",
+    "format": "dollydbg-table",
     "version": 1,
     "process": "testgame",
     "entries": [
