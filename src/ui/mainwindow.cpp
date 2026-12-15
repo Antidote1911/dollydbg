@@ -1102,9 +1102,9 @@ void MainWindow::applyDefaultLayout(Page page)
         tabs(stack, {"callstack", "locals", "notes"});
         ads::CDockAreaWidget* hex = add(ads::BottomDockWidgetArea, "hex", center);
         ads::CDockAreaWidget* bps = add(ads::RightDockWidgetArea, "breakpoints", hex);
-        tabs(bps, {"threads", "log", "console", "assistant"});
+        tabs(bps, {"threads", "log", "console", "assistant", "output"});
         tabs(hex, {"memorymap", "modules", "patches"});
-        visible = {"registers", "stack", "callstack", "locals", "hex", "breakpoints", "threads", "notes", "patches", "log", "console", "assistant"};
+        visible = {"registers", "stack", "callstack", "locals", "hex", "breakpoints", "threads", "notes", "patches", "log", "console", "assistant", "output"};
         break;
     }
     case PageMemory: {

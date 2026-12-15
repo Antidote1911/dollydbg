@@ -502,7 +502,6 @@
 {"Impossible de lancer le programme.", "Could not launch the program."},
 {"Impossible d'ouvrir la fenêtre du loader.", "Could not open the loader window."},
 // ---- patcher ou loader depuis l'onglet Patchs
-{"Générer un patcher…", "Make a patcher…"},
 {"Exécutable autonome qui reproduit ces patchs : patcher (modifie le fichier) ou loader (lance le programme et le patche en mémoire).", "Standalone executable that reproduces these patches: patcher (changes the file) or loader (launches the program and patches it in memory)."},
 {"Générer un patcher ou un loader", "Make a patcher or a loader"},
 {"Un exécutable <b>sans aucune dépendance</b>, avec la même fenêtre que les trainers, qui reproduit les patchs cochés ci-dessous sur une autre machine.", "An executable <b>with no dependencies</b>, with the same window as trainers, that reproduces the patches checked below on another machine."},
@@ -730,7 +729,6 @@
 {"Lancer sous le débogueur…", "Launch under debugger…"},
 {"Ouvre aussi le visualiseur mémoire avec le débogueur attaché (points d'arrêt, pas à pas). Le jeu continue de tourner.", "Also opens the memory viewer with the debugger attached (breakpoints, stepping). The game keeps running."},
 {"Arrêté au point d'entrée du programme.", "Stopped at the program's entry point."},
-{"Impossible de lancer le programme.", "Could not start the program."},
 {"4 octets (hexa)", "4 bytes (hex)"},
 {"8 octets (hexa)", "8 bytes (hex)"},
 {"Accélère ou ralentit le jeu en modifiant le temps qu'il lit (clock_gettime, gettimeofday). Jeux Linux 64 bits natifs ; la bibliothèque libcmspeed.so est chargée dans le jeu au premier usage.", "Speeds the game up or slows it down by changing the time it reads (clock_gettime, gettimeofday). Native 64-bit Linux games; the libcmspeed.so library is loaded into the game on first use."},
@@ -2101,3 +2099,7 @@
 {"            ai.server([adresse]) → serveur de l'assistant (http://hôte:port, unix:/chemin)", "            ai.server([address]) → the assistant's server (http://host:port, unix:/path)"},
 {"            ui.filter(panneau, texte) : filtre de functions, strings ou results", "            ui.filter(panel, text): filter of functions, strings or results"},
 {"            ui.references(a), ui.fieldAccesses(décalage[, a[, taille]]), ui.results(titre, {a | {address, kind}…}) : panneau Résultats", "            ui.references(a), ui.fieldAccesses(offset[, a[, size]]), ui.results(title, {a | {address, kind}…}): Results panel"},
+// ---- sortie du programme
+{"Sortie du programme", "Program output"},
+{"Sorties standard et d'erreur du programme lancé (Linux) : elles s'affichent ici.", "Standard output and error of the launched program (Linux) are shown here."},
+{"            dbg.output() → texte : sorties du programme lancé (panneau Sortie du programme, Linux)", "            dbg.output() → text: output of the launched program (Program output panel, Linux)"},

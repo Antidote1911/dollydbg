@@ -370,6 +370,11 @@ Les scripts Lua ont `dbg.runToRet()`, `dbg.runToBranch()`, `dbg.runToUser()` et
 `dbg.runUntil(condition[, max[, parDessusLesCall]])`. L'assistant les utilise par l'action `step`
 (`to_ret`, `to_branch`, `to_user_code`, `until`), toujours avec votre accord.
 
+**Sortie du programme** (Linux) : ce qu'un programme lancé par DollyDbg écrit sur sa sortie standard et d'erreur
+s'affiche dans le panneau du même nom, vidé à chaque lancement (couleurs du terminal retirées, messages de débogage
+de Wine écartés). Le programme écrit dans un pseudo-terminal : il voit un terminal, et sa sortie arrive ligne par
+ligne. En Lua, `dbg.output()` renvoie ce texte.
+
 ## Raccourcis et ligne de commande
 
 | Action | Raccourci |

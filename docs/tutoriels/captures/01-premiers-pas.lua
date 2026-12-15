@@ -78,7 +78,7 @@ co = coroutine.create(function()
   -- 1. Lancer : arrêt au point d'entrée.
   local ev = run(launch, os.getenv("BUILD") .. "/testgame", {"--fast"})
   check(where(ev):match("^_start"), "arrêt au point d'entrée, pas en " .. where(ev))
-  while not ai.tool("list_functions", {filter = "main"}):match("^%x+") do sleep(200) end
+  while not ai.tool("list_functions", {filter = "main"}):match("^%x%x%x%x%x+%s") do sleep(200) end
   ui.code(ev.address)
   local cpu = crop(shot("entree-cpu", "cpu"), 1150, 560)
   local reg = crop(shot("entree-reg", "registers"), 536, 360)
@@ -164,7 +164,7 @@ co = coroutine.create(function()
   ev = run(dbg.kill)
   sleep(500)
   ev = run(launch, os.getenv("BUILD") .. "/testgame", {"--fast"})
-  while not ai.tool("list_functions", {filter = "main"}):match("^%x+") do sleep(200) end
+  while not ai.tool("list_functions", {filter = "main"}):match("^%x%x%x%x%x+%s") do sleep(200) end
   local again = describe(address("perdre_vie"))
   check(again:match("^perdre_vie"), "étiquette retrouvée : " .. again)
   local notes = crop(shot("session-notes", "notes"), 690, 120)

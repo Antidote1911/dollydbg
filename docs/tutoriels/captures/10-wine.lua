@@ -57,7 +57,7 @@ dbg.onStop(function(ev)
     phase = "analyse"
     local timer
     timer = every(300, function()
-      if not ai.tool("list_functions", {filter = "takeDamage"}):match("^%x+") then return end
+      if not ai.tool("list_functions", {filter = "takeDamage"}):match("^%x%x%x%x%x+%s") then return end
       stopTimer(timer)
       ui.code(ev.address)
       later(600, function()

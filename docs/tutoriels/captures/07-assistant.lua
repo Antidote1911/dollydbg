@@ -1,9 +1,10 @@
 -- Captures du tutoriel 07 « L'assistant d'analyse » : une vraie séance avec un modèle local, sur le crackme.
 -- scripts/tutorial-captures.sh docs/tutoriels/captures/07-assistant.lua
 --
--- Le panneau Assistant ne se pilote pas depuis Lua (ai.ask parle à un autre assistant, sans panneau). Ce script lance
--- donc un second DollyDbg, AVEC fenêtre, sur l'écran virtuel (Xvfb) de tutorial-captures.sh, et le pilote au clavier et
--- à la souris avec xdotool : question tapée, dialogues de confirmation capturés puis acceptés (Entrée).
+-- Les captures montrent les dialogues de confirmation tels que l'utilisateur les voit : ce script lance donc un second
+-- DollyDbg, AVEC fenêtre, sur l'écran virtuel (Xvfb) de tutorial-captures.sh, et le pilote au clavier et à la souris
+-- avec xdotool : question tapée, dialogues capturés puis acceptés (Entrée). (Sans ces dialogues, ai.ask(q, f,
+-- {panel = true, onAction = …}) pose la question dans le panneau directement depuis Lua.)
 -- Ce second DollyDbg a ses propres réglages (dossier temporaire), avec le serveur et le modèle donnés par :
 --   TUTO_AI_URL    adresse du serveur de modèles, obligatoire (serveur local : Ollama ou llama.cpp)
 --   TUTO_AI_MODEL  modèle

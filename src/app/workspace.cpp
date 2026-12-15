@@ -21,8 +21,16 @@
 #include <QMetaObject>
 #include <QSettings>
 #include <QThread>
+#include <QRegularExpression>
+#include <QSocketNotifier>
 #include <QTimer>
 #include <QtConcurrent>
+
+#include <cerrno>
+#include <utility>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 #ifndef _WIN32
 #include <signal.h>
@@ -234,8 +242,10 @@ bool Workspace::launch(const QString& path, QString* error, const LaunchOptions&
 {
     closeProcess();
     std::string err;
+    cm::LaunchOptions launchOptions = options;
+    launchOptions.captureOutput = true; // panneau Sortie du programme (Linux)
     const uint32_t pid = debugger()->launch(QDir::toNativeSeparators(path).toStdString(),
-                                            QFileInfo(path).absolutePath().toStdString(), &err, options);
+                                            QFileInfo(path).absolutePath().toStdString(), &err, launchOptions);
     if (!pid) {
         if (error) *error = QString::fromStdString(err);
         return false;
@@ -247,6 +257,7 @@ bool Workspace::launch(const QString& path, QString* error, const LaunchOptions&
         return false;
     }
     launchedPid_ = pid;
+    startProgramOutput();
     lastLaunchPath_ = path;
     lastLaunchOptions_ = options;
     symbols_->clear();
@@ -794,4 +805,82 @@ void Workspace::reportDebugInfo()
                 .arg(pdb->lines.size()));
     else
         log(tr("PDB introuvable pour %1 : %2 (Analyse › Dossiers de symboles PDB…)").arg(name, QString::fromStdString(cv->path)));
+}
+
+// ---- Sorties du programme lancé
+
+void Workspace::startProgramOutput()
+{
+    delete outputNotifier_;
+    outputNotifier_ = nullptr;
+    outputPending_.clear();
+    outputText_.clear();
+    emit programOutputCleared();
+    const int fd = debugger_ ? debugger_->programOutputFd() : -1;
+    if (fd < 0) return;
+    outputNotifier_ = new QSocketNotifier(fd, QSocketNotifier::Read, this);
+    connect(outputNotifier_, &QSocketNotifier::activated, this, &Workspace::readProgramOutput);
+    if (!outputFlush_) {
+        // Ligne sans fin (invite « Mot de passe : ») : montrée après un court délai.
+        outputFlush_ = new QTimer(this);
+        outputFlush_->setSingleShot(true);
+        outputFlush_->setInterval(200);
+        connect(outputFlush_, &QTimer::timeout, this, [this] {
+            const QByteArray rest = std::exchange(outputPending_, {});
+            emitProgramOutput(rest);
+        });
+    }
+}
+
+void Workspace::readProgramOutput()
+{
+#ifdef _WIN32
+    return; // pas de capture sous Windows (programOutputFd vaut -1)
+#else
+    const int fd = outputNotifier_ ? int(outputNotifier_->socket()) : -1;
+    if (fd < 0) return;
+    char buf[8192];
+    for (;;) {
+        const ssize_t n = ::read(fd, buf, sizeof buf);
+        if (n > 0) {
+            // Recopie dans la sortie de DollyDbg, comme avant la capture (terminal, scripts --headless).
+            (void)!::write(1, buf, static_cast<size_t>(n));
+            outputPending_.append(buf, n);
+            continue;
+        }
+        if (n < 0 && (errno == EAGAIN || errno == EINTR)) break;
+        // Fin (EIO : le programme et ses enfants ont fermé le terminal) : plus rien à lire.
+        outputNotifier_->setEnabled(false);
+        outputNotifier_->deleteLater();
+        outputNotifier_ = nullptr;
+        if (debugger_) debugger_->closeProgramOutput();
+        break;
+    }
+    const qsizetype last = outputPending_.lastIndexOf('\n');
+    if (last >= 0) {
+        emitProgramOutput(outputPending_.left(last + 1));
+        outputPending_.remove(0, last + 1);
+    }
+    if (!outputPending_.isEmpty()) outputFlush_->start();
+    else if (!outputNotifier_) outputFlush_->stop();
+    if (!outputNotifier_ && !outputPending_.isEmpty()) emitProgramOutput(std::exchange(outputPending_, {}));
+#endif
+}
+
+void Workspace::emitProgramOutput(const QByteArray& bytes)
+{
+    if (bytes.isEmpty()) return;
+    QString text = QString::fromUtf8(bytes);
+    // Séquences de terminal (couleurs, titre, effacement) et retours chariot retirés ; messages de débogage de
+    // Wine (« 0124:fixme:… ») écartés.
+    static const QRegularExpression escapes(QStringLiteral("\\x1b(\\[[0-9;?]*[ -/]*[@-~]|\\][^\\x07\\x1b]*(\\x07|\\x1b\\\\)|[@-Z\\\\-_])"));
+    static const QRegularExpression wine(QStringLiteral("^[0-9a-f]{4}:(fixme|err|warn|trace):[^\\n]*\\n?"),
+                                         QRegularExpression::MultilineOption);
+    text.remove(escapes);
+    text.remove(QLatin1Char('\r'));
+    text.remove(wine);
+    if (text.isEmpty()) return;
+    outputText_ += text;
+    if (outputText_.size() > (1 << 20)) outputText_.remove(0, outputText_.size() - (1 << 20));
+    emit programOutput(text);
 }

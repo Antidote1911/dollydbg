@@ -106,6 +106,9 @@ struct SignalInfo {
 struct LaunchOptions {
     std::vector<std::string> args;
     std::string stdinPath; // vide : entrée standard de DollyDbg
+    // Linux : sorties standard et d'erreur du programme sur un pseudo-terminal lu par DollyDbg (programOutputFd),
+    // au lieu de celles de DollyDbg.
+    bool captureOutput = false;
 };
 
 // Arrêt sur appel système (Linux x86-64), équivalent de « catch syscall ».
@@ -196,6 +199,10 @@ public:
     bool attached() const;
     // Identifie le dernier lancement ou attachement, y compris pendant la livraison de sa notification de fin.
     uint64_t sessionId() const;
+    // Côté lecture (non bloquant) des sorties du dernier programme lancé avec captureOutput ; -1 sinon. Reste
+    // ouvert jusqu'au lancement suivant (closeProgramOutput le ferme avant).
+    int programOutputFd() const;
+    void closeProgramOutput();
     // Vrai quand le jeu est arrêté et attend une commande.
     bool stopped() const;
 

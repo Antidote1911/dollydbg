@@ -16,65 +16,28 @@ défis de rétro-ingénierie, séances de l'assistant, tutoriels).
       empreinte vérifiée, rangé dans le dossier de données de l'utilisateur ; Windows et Linux.
 
 ## Défauts connus
-- [ ] **`lua_headless`** échoue de temps en temps à la fermeture : assertion dans le HPack HTTP/2 de Qt, pendant
-      une requête réseau encore en cours (environ une série sur cinq).
-- [ ] **`ld.so.cache`** apparaît comme « Module chargé » dans le journal au lancement d'un programme Linux :
-      fichier projeté par le chargeur, pas un module.
-- [ ] **Taille de `_fini` trop grande** (B0C dans testgame) : les données de `.rodata` qui suivent sont nommées
-      `_fini+…` (références, colonne Info des registres).
-- [ ] **Chaînes en double et nombre instable** : chaque chaîne réapparaît dans la page du segment RW (`+3004…`,
-      0 référence), et leur nombre change d'un lancement à l'autre (31 / 32 / 37 pour crackme ; de 1441 à 2878 pour
-      Chenille Néon : fausses chaînes lues dans les données ?).
-- [ ] **X dans le panneau Chaînes** ne fait rien (il faut « Code qui l'utilise » ou un double-clic).
-- [ ] **Appels PLT dans le graphe** : `call _init+…` au lieu de `strlen@plt` ; `describe()` donne `_init+70` pour
-      `fflush@plt` (le CPU, lui, nomme bien).
-- [ ] **Symboles de données dans le CPU** : `expected` affiché `crackme+2048` (l'outil `disassemble` le nomme).
-- [ ] **Fin du programme** : ni code de sortie ni sortie du programme dans l'interface (« Le processus s'est
-      terminé. », `ev.message` vide).
-- [ ] **`dbg.kill()` sur un programme arrêté**, parfois : « Le processus exécute maintenant … » et session rechargée,
-      comme un `execve`.
-- [ ] **Lua, manques** : appliquer un patch visible dans Patchs, Relancer / Terminer, générer un patcher, lancer un
-      scan, remplir les Résultats (références, accès au champ), régler le filtre d'un panneau ; `address()` refuse
-      les noms Rust complets (`<chenille_neon::game::Game>::update`) que le filtre accepte.
-- [ ] **Étiquette posée (N)** : le CPU revient sur rip, et Retour ne ramène pas à l'adresse (aussi par `set_label`).
-- [ ] **Étiquette qui déborde** : le remplissage `int3` entre deux fonctions est nommé `étiquette+661A` au lieu de
-      `module+décalage`.
-- [ ] **`--headless` reprend les réglages de l'utilisateur** (disposition, historique du journal, serveur et clé de
-      l'assistant) : voulu pour l'assistant, gênant pour des captures ou des tests ; une option `--clean-settings`
-      (réglages vierges) éviterait de passer par `XDG_CONFIG_HOME` comme `scripts/tutorial-captures.sh`.
-- [ ] **`QT_QPA_PLATFORM=offscreen` hérité** : un programme lancé depuis un DollyDbg `--headless` (dont un second
-      DollyDbg) n'a pas de fenêtre ; ne pas transmettre cette variable aux programmes lancés.
-- [ ] **Points d'arrêt jamais atteints avec `chenille-neon --auto`** (0 passage en 5 s, contre ~400 sans `--auto`) :
-      pilote automatique du jeu ou DollyDbg, à examiner.
-- [ ] **Scripts générés pour un saut** (« Ne jamais sauter ») : leur commentaire contient l'adresse absolue
-      (`// jbe 0x55f6…`), différente à chaque lancement.
-- [ ] **Dossier autorun** sous Linux : `~/.local/share/DollyDbg/DollyDbg/autorun` (« DollyDbg » deux fois).
-- [ ] **Lua et la triche** : pas de fonction pour charger une table, ajouter une ligne de script ou lancer une
-      recherche de valeurs.
-- [ ] **Image décompressée par UPX** (`/memfd:upx (deleted)`, r-x) : points d'arrêt logiciels et patchs refusés
-      (« Impossible d'écrire le point d'arrêt (int3) », sans proposer un point d'arrêt matériel) ; F8 sur un `call`
-      et Ctrl+F9 y laissent le programme aller jusqu'au bout (int3 temporaire impossible à poser).
-- [ ] **Relecture de la réponse (modèle local)** : peut basculer la réponse en anglais (« user's last message is
-      English ») ; consigne de langue à préciser.
-- [ ] **Assistant non pilotable depuis Lua** : `ai.ask` passe par un autre assistant que le panneau (pas de
-      question, réflexion ni confirmation visibles dans le panneau).
-- [ ] **Fin de fonction sans symbole** : la dernière fonction d'un segment s'étend jusqu'à sa fin (`sub_…280` :
-      0xD80 octets au lieu de 0x44, comme `_fini`) ; tableau `expected` annoncé « 4096 × 1 o » au lieu de 10.
-- [ ] **`ai.ask` sur un programme compressé** : pas de réponse en 10 minutes (`crackme.upx`, modèle local).
-- [ ] **Plantage à `quit()`** après un script qui a bloqué quelques secondes (`os.execute("sleep 5"); quit(0)` en
-      `--headless`) : « corrupted double-linked list », code 134 ; aussi depuis un minuteur.
-- [ ] **`hexTemplate` sur le mauvais document** : un fichier ouvert dans l'éditeur hexa reçoit le modèle destiné à
-      la mémoire (« Lecture impossible en 0x55…048 »).
-- [ ] **Ctrl+S n'enregistre pas un fichier hexa** : raccourci pris par « Enregistrer la table ».
-- [ ] **Lancer un fichier non exécutable** : « Impossible de lancer le programme. » sans parler des droits.
-- [ ] **Wine, symboles** : `address("fflush")` donne celle de la libc Linux, pas celle d'`ucrtbase.dll` ;
-      `kernel32.dll!Sleep` refusé ; noms douteux dans la pile d'appels (`operator new+1C`, `_msize+A9`).
-- [ ] **Trainer / patcher `--screenshot x.png`** écrit une image PPM malgré l'extension.
-- [ ] **Générer un patcher** : la fenêtre montre le chemin complet du fichier d'origine.
-- [ ] **Libellés** : le guide dit « Analyser un autre module », le menu « Analyser le module du CPU » ; colonne
-      Fonction trop étroite dans le panneau Fonctions.
+- [ ] **`dbg.kill()` pris pour un `execve`** (session rechargée), vu une fois pendant la rédaction des tutoriels :
+      jamais reproduit depuis (32 essais) ; course probable avec le contrôle d'identité pendant la mort du processus,
+      corrigée par précaution (chemin d'exécutable vide ou processus sans projection : pas un `execve`).
+- [ ] **Plantage à `quit()`** (« corrupted double-linked list ») : jamais reproduit ; cause probable corrigée
+      (`quit()` passe par la boucle Qt, sortie `_Exit` en `--headless`, plus de requête réseau sans fenêtre). À
+      surveiller.
+- [ ] **Étiquette dans une fonction sans symbole** (`sub_…`) : bornée par le symbole suivant (64 Kio au plus), pas
+      par la taille calculée par l'analyse ; un symbole sans taille au milieu de `.text` nomme encore le remplissage
+      qui le suit.
 
 ## Fait récemment
+- [x] **Sortie du programme** (Linux) : sorties standard et d'erreur du programme lancé sur un pseudo-terminal, dans
+      le panneau « Sortie du programme » (séquences de terminal et messages de Wine retirés) ; `dbg.output()` en Lua.
+- [x] **Défauts relevés par les tutoriels** (31) : modules de données (`ld.so.cache`), code de sortie, raison d'un
+      lancement refusé, `offscreen` non transmis, code UPX en memfd (points d'arrêt, patchs, F8, Ctrl+F9) ; taille
+      des fonctions et de `_fini`, tableaux bornés, chaînes stables et sans doublon, noms `@plt` et symboles de
+      données partout, étiquettes bornées, symboles Wine (`module!symbole`, priorité aux DLL) ; étiquette (N) sans
+      saut du CPU, X dans Chaînes et Fonctions, Ctrl+S de l'éditeur hexa, `hexTemplate` sur la mémoire, scripts de
+      saut en `module+décalage`, PNG des trainers, chemins `~` dans les générateurs, colonne Fonction, libellés ;
+      `--clean-settings`, `--ai-url`, `--ai-model`, dossier autorun, API Lua (patchs, `dbg.restart`/`terminate`, noms
+      complets, triche et recherche de valeurs, Résultats et filtres), assistant du panneau piloté depuis Lua, langue
+      de la relecture, `ai.ask` qui attendait sans fin un accord.
 - [x] **Exécution conditionnelle** : jusqu'au ret (Ctrl+F9), au prochain saut (Ctrl+F8), au code du programme
       (Alt+F9), jusqu'à une condition (Maj+F4) ; Lua `dbg.runToRet/runToBranch/runToUser/runUntil`, action `step`
       de l'assistant.

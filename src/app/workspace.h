@@ -64,6 +64,8 @@ public:
     bool openProcess(uint32_t pid, bool debug, QString* error);
     // Démarre un programme sous le débogueur, arrêté à son point d'entrée.
     bool launch(const QString& path, QString* error, const cm::LaunchOptions& options = {});
+    // Sorties reçues du dernier programme lancé (1 Mio au plus, les plus récentes).
+    QString programOutputText() const { return outputText_; }
     bool attach(QString* error);
     void detach();
     // Ferme la session (enregistrée). Programme lancé ici et encore sous le débogueur : il est terminé ;
@@ -198,6 +200,8 @@ signals:
     void processChanged();       // ouvert, fermé ou terminé
     void debugStateChanged();    // attaché, détaché, en cours, arrêté
     void debugEvent(const cm::StopEvent& e);
+    void programOutput(const QString& text); // sorties du programme lancé (texte nettoyé, lignes de Wine écartées)
+    void programOutputCleared();             // nouveau lancement
     // État d'arrêt à relire (registres, pile, instruction courante). newStop : nouvel arrêt (les
     // registres modifiés depuis l'arrêt précédent sont signalés) ; faux après un changement de thread
     // ou de registre. followIp : le désassembleur revient sur l'instruction courante (faux quand seuls des noms
@@ -251,6 +255,14 @@ private:
     QString sessionPath_;
     QByteArray lastSessionJson_; // dernier contenu écrit : pas de réécriture identique
     QTimer* autosave_ = nullptr; // enregistrement différé après une modification
+    // Sorties du programme lancé : lecture du pseudo-terminal, ligne en cours, texte reçu (limité).
+    class QSocketNotifier* outputNotifier_ = nullptr;
+    QTimer* outputFlush_ = nullptr;
+    QByteArray outputPending_;
+    QString outputText_;
+    void startProgramOutput();
+    void readProgramOutput();
+    void emitProgramOutput(const QByteArray& bytes);
     void autosaveSession();
     QString lastAutosaveError_; // une erreur d'écriture répétée n'est notée qu'une fois au journal
     std::vector<cm::ModuleInfo> modules_; // dernière liste connue (le processus terminé n'en a plus)

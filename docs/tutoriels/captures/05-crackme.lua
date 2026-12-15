@@ -72,8 +72,10 @@ os.execute("mkdir -p '" .. INPUT .. "'")
 writeFile(INPUT .. "/mauvais.txt", "0123456789\n")
 writeFile(INPUT .. "/bon.txt", "DOLLY-2026\n")
 
+-- Les symboles arrivent avant la fin de l'analyse : on attend aussi ses chaînes.
 local function waitAnalysis()
-  while not ai.tool("list_functions", {filter = "checkPassword"}):match("^%x+") do sleep(200) end
+  while not ai.tool("list_functions", {filter = "checkPassword"}):match("^%x%x%x%x%x+%s")
+        or not ai.tool("list_strings", {}):match("Bravo") do sleep(200) end
 end
 -- Lignes « adresse  instruction  ; commentaire » de la fonction désassemblée par l'outil de l'assistant.
 local function listing(a, count)
@@ -95,7 +97,7 @@ co = coroutine.create(function()
   waitAnalysis()
   local main = address("main")
   local base = address('"crackme"')
-  local check_ = address("0x" .. ai.tool("list_functions", {filter = "checkPassword"}):match("^(%x+)"))
+  local check_ = address("0x" .. ai.tool("list_functions", {filter = "checkPassword"}):match("^(%x%x%x%x%x+)%s"))
 
   ------------------------------------------------------------------ 2. Les chaînes
   local strings = ai.tool("list_strings", {})
@@ -212,9 +214,10 @@ return s]]):format(expectedAt - base)
   ------------------------------------------------------------------ 8. Le vrai mot de passe, sans patch
   ev = run(launch, BUILD .. "/crackme", {stdin = INPUT .. "/bon.txt"})
   waitAnalysis()
-  local chk = address("0x" .. ai.tool("list_functions", {filter = "checkPassword"}):match("^(%x+)"))
+  local chk = address("0x" .. ai.tool("list_functions", {filter = "checkPassword"}):match("^(%x%x%x%x%x+)%s"))
   dbg.breakpoint(chk)
-  ev = run(dbg.continue); check(ev.address == chk, "arrêt sur checkPassword")
+  ev = run(dbg.continue)
+  check(ev.address == chk, ("arrêt sur checkPassword (%X attendu, arrêt en %s)"):format(chk, where(ev)))
   ev = run(dbg.runToRet); check(disassemble(ev.address):match("^ret"), "Ctrl+F9 → ret")
   check(dbg.registers().rax == 1, "DOLLY-2026 : rax = 1")
   ui.page("debug")

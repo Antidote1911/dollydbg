@@ -36,6 +36,7 @@ void registerBuiltins()
     add({"patches", tr("Patchs"), "patch", memory, createPatchesTool});
     add({"notes", tr("Notes"), "note", process, createNotesTool});
     add({"log", tr("Journal"), "log", process, createLogTool});
+    add({"output", tr("Sortie du programme"), "log", process, createOutputTool});
     add({"console", tr("Console Lua"), "console", process, createConsoleTool});
     add({"assistant", tr("Assistant"), "console", process, createAssistantTool});
     add({"scanner", tr("Recherche de valeurs"), "search", cheat, [](Workspace& ws) { return new ScannerTool(ws); }});

@@ -12,6 +12,7 @@
 #include <QLineEdit>
 #include <QMenu>
 #include <QPlainTextEdit>
+#include <QScrollBar>
 #include <QRegularExpression>
 #include <QTableWidget>
 #include <QToolButton>
@@ -263,4 +264,34 @@ QWidget* createLogTool(Workspace& ws)
         menu->exec(log->viewport()->mapToGlobal(pos));
     });
     return log;
+}
+
+// Sorties standard et d'erreur du programme lancé (Linux), vidées à chaque lancement.
+QWidget* createOutputTool(Workspace& ws)
+{
+    auto* out = new QPlainTextEdit;
+    out->setReadOnly(true);
+    out->setFont(theme::monospaceFont());
+    out->setMaximumBlockCount(20000);
+    out->setPlaceholderText(QObject::tr("Sorties standard et d'erreur du programme lancé (Linux) : elles s'affichent ici."));
+    out->setPlainText(ws.programOutputText());
+    auto append = [out](const QString& text) {
+        // Ajout à la fin sans déplacer la sélection de l'utilisateur ; défilement suivi s'il était en bas.
+        QScrollBar* bar = out->verticalScrollBar();
+        const bool atEnd = bar->value() == bar->maximum();
+        QTextCursor c(out->document());
+        c.movePosition(QTextCursor::End);
+        c.insertText(text);
+        if (atEnd) bar->setValue(bar->maximum());
+    };
+    QObject::connect(&ws, &Workspace::programOutput, out, append);
+    QObject::connect(&ws, &Workspace::programOutputCleared, out, &QPlainTextEdit::clear);
+    out->setContextMenuPolicy(Qt::CustomContextMenu);
+    QObject::connect(out, &QWidget::customContextMenuRequested, out, [out](const QPoint& pos) {
+        std::unique_ptr<QMenu> menu(out->createStandardContextMenu(pos));
+        menu->addSeparator();
+        menu->addAction(QObject::tr("Effacer"), out, &QPlainTextEdit::clear);
+        menu->exec(out->viewport()->mapToGlobal(pos));
+    });
+    return out;
 }

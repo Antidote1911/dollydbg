@@ -489,9 +489,11 @@ void HexHub::registerEditor(HexEditor* e)
     connect(e, &HexEditor::findRequested, this, &HexHub::requestFind);
     connect(e, &HexEditor::findNextRequested, this, &HexHub::findNextRequested);
     connect(e, &HexEditor::openAsDocument, this, [this](const QString& name, const QByteArray& bytes) { newDocument(name, bytes); });
-    connect(e, &QObject::destroyed, this, [this, e] {
+    // Pendant destroyed, l'objet n'est plus un HexEditor : comparé comme QObject, sans conversion vers HexEditor*.
+    const QObject* gone = e;
+    connect(e, &QObject::destroyed, this, [this, gone] {
         editors_.removeAll(nullptr);
-        if (active_ == e || !active_) setActive(nullptr);
+        if (!active_ || static_cast<const QObject*>(active_.get()) == gone) setActive(nullptr);
     });
     if (!active_) setActive(e);
 }

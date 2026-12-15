@@ -430,6 +430,12 @@ int l_dbgStepOver(lua_State* L) { attachedDebugger(L).stepOver(); return 0; }
 int l_dbgStepOut(lua_State* L) { attachedDebugger(L).stepOut(); return 0; }
 int l_dbgRunToRet(lua_State* L) { attachedDebugger(L).runUntilReturn(); return 0; }
 int l_dbgRunToBranch(lua_State* L) { attachedDebugger(L).runUntilBranch(); return 0; }
+// dbg.output() → sorties standard et d'erreur reçues du programme lancé (Linux), depuis son lancement.
+int l_dbgOutput(lua_State* L)
+{
+    lua_pushstring(L, ws(L).programOutputText().toUtf8().constData());
+    return 1;
+}
 // dbg.runToUser() → vrai, ou faux et la raison : continue jusqu'au retour dans le module principal.
 int l_dbgRunToUser(lua_State* L)
 {
@@ -1494,6 +1500,7 @@ int l_help(lua_State* L)
         "Débogueur   dbg.pause(), dbg.continue(), dbg.step(), dbg.stepOver(), dbg.stepOut(), dbg.detach()",
         "            dbg.runToRet(), dbg.runToBranch() : arrêt sur le prochain ret / saut, avant qu'il ne s'exécute",
         "            dbg.runToUser() → ok[, raison] ; dbg.runUntil(condition[, max[, parDessusLesCall]]) → ok[, erreur]",
+        "            dbg.output() → texte : sorties du programme lancé (panneau Sortie du programme, Linux)",
         "            dbg.breakpoint(a[, matériel[, condition]]), dbg.removeBreakpoint(a), dbg.stopped(), dbg.registers()",
         "            condition : function(regs) … end, faux → le programme repart sans arrêt visible",
         "            dbg.condition(a, texte) : condition du dialogue (« rax == 5 », « lua: regs.rdi % 4 == 2 », vide : toujours)",
@@ -1888,6 +1895,7 @@ void LuaEngine::open()
         {"runToRet", l_dbgRunToRet},
         {"runToBranch", l_dbgRunToBranch},
         {"runToUser", l_dbgRunToUser},
+        {"output", l_dbgOutput},
         {"runUntil", l_dbgRunUntil},
         {"detach", l_dbgDetach},
         {"stealth", l_dbgStealth},

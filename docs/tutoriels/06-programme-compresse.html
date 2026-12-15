@@ -137,39 +137,27 @@ décalage (<code>crackme+1280</code> dans le programme non compressé). Le calcu
 façon. Pour vous y retrouver, donnez-lui son nom : <kbd>N</kbd> (étiquette) sur la première instruction.</p>
 
 <h2 id="arret"><span class="n">6</span>S'arrêter dans le contrôle</h2>
-<p>Sélectionnez la première instruction de la fonction (<code>push rbx</code>) et appuyez sur <kbd>F5</kbd>. Cette
-fois, DollyDbg refuse :</p>
-<pre>Point d'arrêt impossible en 7FC759DA2280 : Impossible d'écrire le point d'arrêt (int3) à cette adresse.</pre>
-<p>Un point d'arrêt ordinaire remplace un octet du code par <code>int3</code>. Or UPX 5 range le programme décompressé
-dans une zone en lecture et exécution seulement (<code>/memfd:upx</code> dans la carte mémoire), que le système interdit
-au débogueur de modifier. Le <strong>point d'arrêt matériel</strong> ne touche pas au code : il utilise les registres de
-débogage du processeur.</p>
-<ol>
-  <li>Clic droit sur <code>push rbx</code> › <span class="ui">Point d'arrêt matériel (exécution)</span>. Le panneau
-      Points d'arrêt affiche le type « Exécution (matériel) ».</li>
-  <li><kbd>F9</kbd> : le crackme lit le mot de passe du fichier et s'arrête dans le contrôle.</li>
-</ol>
+<p>Sélectionnez la première instruction de la fonction (<code>push rbx</code>), appuyez sur <kbd>F5</kbd>, puis sur
+<kbd>F9</kbd> : le crackme lit le mot de passe du fichier et s'arrête dans le contrôle.</p>
 <figure><a href="img/06-arret-controle.webp" target="_blank"><img src="img/06-arret-controle.webp" alt="Registres à l'entrée du contrôle : RDI pointe sur ABCDEFG"></a>
 <figcaption>Arrêt en <code>crackme.upx.mem+1280</code>. <code>RDI</code>, le premier argument, pointe sur le mot de passe
 lu : la colonne Info affiche <code>"ABCDEFG…"</code>.</figcaption></figure>
-<ol start="3">
-  <li>Pour voir le verdict, posez un second point d'arrêt matériel sur le <code>test al, al</code> qui suit l'appel dans
-      <code>main</code>, puis <kbd>F9</kbd>.</li>
-</ol>
+<p>Pour voir le verdict, <span class="ui">Exécuter jusqu'au ret</span> (<kbd>Ctrl</kbd>+<kbd>F9</kbd>) s'arrête sur le
+<code>ret</code> du contrôle, et un pas (<kbd>F7</kbd>) revient dans <code>main</code>, sur le <code>test al, al</code>
+qui suit l'appel.</p>
 <figure><a href="img/06-verdict.webp" target="_blank"><img src="img/06-verdict.webp" alt="CPU : arrêt sur test al, al après l'appel du contrôle"></a>
 <figcaption>Arrêt sur <code>test al, al</code> (<code>crackme.upx.mem+1117</code>). <code>RAX</code> vaut 0 : le
 contrôle a répondu « faux », le <code>jne</code> ne sautera pas et le programme affichera « Mot de passe incorrect. ».</figcaption></figure>
-<figure><a href="img/06-journal-arret.webp" target="_blank"><img src="img/06-journal-arret.webp" alt="Journal : le point d'arrêt int3 refusé, puis les deux arrêts matériels"></a>
-<figcaption>Le Journal garde la trace des trois étapes : l'<code>int3</code> refusé, puis les arrêts sur les deux
-points d'arrêt matériels.</figcaption></figure>
-<div class="card warn"><h4>Pas de F8 ni de Ctrl+F9 ici</h4>
-<p>Le pas à pas principal (<kbd>F8</kbd>) sur un <code>call</code>, <span class="ui">Exécuter jusqu'au ret</span>
-(<kbd>Ctrl</kbd>+<kbd>F9</kbd>) posent eux aussi un <code>int3</code> provisoire. Dans cette image, ils ne peuvent
-pas l'écrire et le programme <strong>file jusqu'à la fin</strong>, sans avertissement. Le pas à pas détaillé
-(<kbd>F7</kbd>) et le pas à pas sortant (<kbd>Maj</kbd>+<kbd>F8</kbd>) fonctionnent ; sinon, utilisez des points
-d'arrêt matériels (quatre au plus). Pour que <kbd>F5</kbd> en pose un directement :
-<span class="ui">Débogage › Points d'arrêt matériels par défaut</span>. Pour la même raison, les patchs en mémoire sont
-refusés dans <code>crackme.upx.mem</code> : patchez plutôt le fichier exporté (étape suivante).</p></div>
+<figure><a href="img/06-journal-arret.webp" target="_blank"><img src="img/06-journal-arret.webp" alt="Journal : les arrêts dans le contrôle et au retour"></a>
+<figcaption>Le Journal garde la trace des arrêts : le point d'arrêt dans le contrôle, le <code>ret</code>, puis le
+retour dans <code>main</code>.</figcaption></figure>
+<div class="card"><h4>Un code que le système protège</h4>
+<p>Un point d'arrêt ordinaire remplace un octet du code par <code>int3</code>. UPX 5 range le programme décompressé
+dans une zone partagée en lecture et exécution seulement (<code>/memfd:upx</code> dans la carte mémoire), que le
+système interdit d'ordinaire au débogueur de modifier. DollyDbg ajoute le droit d'écriture le temps de poser l'octet,
+puis le retire : points d'arrêt, pas à pas et patchs en mémoire fonctionnent comme ailleurs. Si l'écriture reste
+impossible (zone scellée), il le dit et propose un <strong>point d'arrêt matériel</strong>, qui ne touche pas au
+code (clic droit › <span class="ui">Point d'arrêt matériel (exécution)</span>, quatre au plus).</p></div>
 
 <h2 id="exporter"><span class="n">7</span>Exporter l'image décompressée</h2>
 <p>Pour ne plus repasser par l'amorce, enregistrez le programme décompressé dans un fichier :</p>
@@ -183,8 +171,7 @@ refusés dans <code>crackme.upx.mem</code> : patchez plutôt le fichier exporté
 $ echo DOLLY-2026 | ./crackme-decompresse.elf
 Mot de passe : Bravo, accès accordé !</pre>
 <p>Ouvert dans DollyDbg, il donne la même analyse que l'image en mémoire (<code>main</code>, <code>sub_…280</code>…),
-mais c'est un fichier ordinaire : <kbd>F5</kbd>, <kbd>F8</kbd> et les patchs y fonctionnent normalement. Vous pouvez
-donc y refaire tout le <a href="05-crackme.html">tutoriel 05</a> : patcher le saut qui décide, ou retrouver le mot de
+sans repasser par l'amorce, et ses patchs peuvent être écrits dans le fichier. Vous pouvez donc y refaire tout le <a href="05-crackme.html">tutoriel 05</a> : patcher le saut qui décide, ou retrouver le mot de
 passe à partir de la table.</p>
 <div class="card tip"><h4>En Lua</h4>
 <p><code>dumpModule(adresse, chemin)</code> enregistre le module qui contient <code>adresse</code> et renvoie sa
@@ -196,7 +183,7 @@ taille : <code>dumpModule(address("main"), "/tmp/crackme-decompresse.elf")</code
   <div><b>Exécuter jusqu'au programme décompressé</b><span>Débogage › Pas à pas ; en Lua <code>dbg.runToUnpacked()</code>.</span></div>
   <div><b>Module « .mem »</b><span>Le programme d'origine, analysé de nouveau : <code>main</code>, imports, chaînes.</span></div>
   <div><b>Pas de symboles</b><span>Les fonctions internes deviennent <code>sub_…</code> : partez des chaînes et de <code>main</code>.</span></div>
-  <div><b>Points d'arrêt matériels</b><span>Le code décompressé n'est pas modifiable : ni <code>int3</code>, ni patch en mémoire.</span></div>
+  <div><b>Points d'arrêt comme ailleurs</b><span>Le code décompressé est protégé ; DollyDbg l'ouvre le temps d'écrire. Repli : point d'arrêt matériel.</span></div>
   <div><b>Exporter en ELF</b><span>Analyse › Enregistrer le module du CPU en ELF… : un fichier normal, à patcher comme au tutoriel 05.</span></div>
 </div>
 

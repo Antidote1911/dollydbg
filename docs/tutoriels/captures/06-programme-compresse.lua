@@ -53,7 +53,7 @@ dbg.onStop(function(ev)
     -- 2. Le programme d'origine, décompressé en mémoire : nouvelle analyse.
     every(1500, function()
       if step ~= 2 then return end
-      local main = ai.tool("list_functions", {filter = "main"}):match("^(%x+)")
+      local main = ai.tool("list_functions", {filter = "main"}):match("^(%x%x%x%x%x+)%s")
       if not main then return end
       step = 2.5
       local mem = memModule()
@@ -75,8 +75,7 @@ dbg.onStop(function(ev)
       ui.page("debug")
       ui.code(check)
       shot("06-controle", "cpu")
-      dbg.breakpoint(check)        -- int3 : refusé, l'image décompressée n'est pas modifiable
-      dbg.breakpoint(check, true)  -- point d'arrêt matériel : accepté
+      assert(dbg.breakpoint(check), "point d'arrêt int3 dans l'image décompressée")
       step = 2
       dbg.continue()
     end)
@@ -87,10 +86,14 @@ dbg.onStop(function(ev)
     ui.page("debug")
     later(function()
       shot("06-arret-controle", "registers")
-      -- Retour dans main, sur « test al, al » : un second point matériel (F8 et Ctrl+F9 posent un int3, refusé ici).
-      dbg.breakpoint(memModule().base + 0x1117, true)
-      dbg.continue()
+      -- Retour dans main, sur « test al, al » : Ctrl+F9 jusqu'au ret, puis un pas.
+      step = 34 -- l'arrêt suivant ajoute 1 : 35
+      dbg.runToRet()
     end)
+  elseif step == 35 then
+    -- Arrêt sur le ret du contrôle : un pas (F7) revient dans main, sur « test al, al ».
+    step = 3 -- l'arrêt suivant ajoute 1 : 4
+    later(function() dbg.step() end)
   elseif step == 4 then
     local r = dbg.registers()
     print("retour", describe(r.rip), "rax", hex(r.rax))

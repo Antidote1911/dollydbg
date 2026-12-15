@@ -35,15 +35,20 @@ dbg.onStop(function(ev)
         if ev.code ~= 7 or not ev.message:find("7", 1, true) then
             return fail("code de sortie : " .. tostring(ev.code) .. " « " .. ev.message .. " »")
         end
+        -- Sorties standard et d'erreur reçues (panneau Sortie du programme), séquences de terminal retirées.
+        local out = dbg.output()
+        if not out:find("sortie standard", 1, true) or not out:find("sortie d'erreur", 1, true) or out:find("\27", 1, true) then
+            return fail("sortie du programme : « " .. out .. " »")
+        end
         phase, stops = "kill", 0
         launch("/bin/sh", {"-c", "sleep 30"})
     else
         if ev.code ~= nil or ev.signal ~= 9 or not ev.message:find("SIGKILL", 1, true) then
             return fail("fin par dbg.kill : " .. tostring(ev.code) .. " " .. tostring(ev.signal) .. " « " .. ev.message .. " »")
         end
-        print("PASS raison du lancement refusé, code de sortie et signal fatal")
+        print("PASS raison du lancement refusé, code de sortie, sorties du programme et signal fatal")
         quit(0)
     end
 end)
 every(15000, function() fail("délai dépassé (" .. phase .. ")") end)
-launch("/bin/sh", {"-c", 'test -z "$QT_QPA_PLATFORM" && exit 7 || exit 8'})
+launch("/bin/sh", {"-c", [[printf 'sortie standard\n\033[1msortie\033[0m '; echo "sortie d'erreur" >&2; test -z "$QT_QPA_PLATFORM" && exit 7 || exit 8]]})

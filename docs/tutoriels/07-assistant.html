@@ -234,7 +234,8 @@ l'état « conversation copiée » laissé par le bouton Copier.</figcaption></f
 <p><code>ai.ask(question, function(réponse, erreur) … end)</code> pose une question au modèle depuis un script, et
 <code>ai.tool("disassemble", {address = "main"})</code> appelle directement un outil de l'assistant. Personne n'étant là
 pour confirmer, les actions sont refusées dans un script, sauf après <code>ai.allowActions(true)</code>. Ces fonctions
-utilisent un assistant à part : la conversation n'apparaît pas dans le panneau. Voir le
+utilisent un assistant à part ; avec <code>ai.ask(question, fonction, {panel = true})</code>, la question est posée
+dans le panneau, réflexion, outils et demandes d'accord compris (<code>onAction</code> y répond). Voir le
 <a href="08-lua.html">tutoriel 08</a>.</p></div>
 
 <h2 id="retenir">À retenir</h2>

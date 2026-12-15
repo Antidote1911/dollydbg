@@ -36,6 +36,9 @@
 #else
 #include <dirent.h>
 #include <fcntl.h>
+#ifndef _WIN32
+#include <termios.h>
+#endif
 #include <time.h>
 #include <linux/audit.h>
 #include <signal.h>
@@ -288,6 +291,7 @@ struct DebugSession::Impl {
     DebugSession& self;
     Process& proc;
     uint32_t pid = 0;
+    int outputFd = -1; // pseudo-terminal des sorties du programme lancé (captureOutput)
     bool is64 = true;
 
     // Fil du débogueur et file de commandes.
@@ -1320,6 +1324,7 @@ uint32_t DebugSession::launch(const std::string& path, const std::string& workin
 {
     d->launchOptions = options;
     if (attached()) detach();
+    closeProgramOutput();
     if (d->worker.joinable()) d->worker.join();
     d->pid = 0;
     d->is64 = true;
@@ -1431,6 +1436,14 @@ void DebugSession::detach()
 
 bool DebugSession::attached() const { return d->isAttached; }
 uint64_t DebugSession::sessionId() const { return d->sessionId; }
+int DebugSession::programOutputFd() const { return d->outputFd; }
+void DebugSession::closeProgramOutput()
+{
+#ifndef _WIN32
+    if (d->outputFd >= 0) ::close(d->outputFd);
+#endif
+    d->outputFd = -1;
+}
 bool DebugSession::stopped() const { return d->isAttached && d->isStopped; }
 
 void DebugSession::setListener(std::function<void(const StopEvent&)> listener)
@@ -3540,6 +3553,25 @@ bool DebugSession::Impl::platformLaunch(const std::string& path, const std::stri
         *error = T("Entrée standard illisible : ") + launchOptions.stdinPath + " (" + std::strerror(errno) + ")";
         return false;
     }
+    // Sorties du programme : pseudo-terminal (le programme voit un terminal, donc une sortie ligne par ligne), sans
+    // traduction des fins de ligne. Le maître reste à DollyDbg (outputFd), l'esclave devient les fd 1 et 2.
+    int master = -1, slave = -1;
+    if (launchOptions.captureOutput && (master = ::posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC)) >= 0) {
+        const char* name = ::grantpt(master) == 0 && ::unlockpt(master) == 0 ? ::ptsname(master) : nullptr;
+        if (name) slave = ::open(name, O_RDWR | O_NOCTTY | O_CLOEXEC);
+        termios tio{};
+        if (slave >= 0 && ::tcgetattr(slave, &tio) == 0) {
+            tio.c_oflag &= ~static_cast<tcflag_t>(OPOST);
+            tio.c_lflag &= ~static_cast<tcflag_t>(ECHO);
+            ::tcsetattr(slave, TCSANOW, &tio);
+        }
+        if (slave < 0) {
+            ::close(master);
+            master = -1;
+        } else {
+            ::fcntl(master, F_SETFL, ::fcntl(master, F_GETFL) | O_NONBLOCK);
+        }
+    }
     // L'enfant s'arrête avant execve : on s'y attache (PTRACE_SEIZE), puis on le laisse exécuter le programme
     // jusqu'à l'événement EXEC, avant la première instruction de celui-ci. Un execve qui échoue écrit son errno
     // dans 'report' (fermé par un execve réussi).
@@ -3549,7 +3581,7 @@ bool DebugSession::Impl::platformLaunch(const std::string& path, const std::stri
     if (c < 0) {
         *error = std::string("fork : ") + std::strerror(errno);
         if (input >= 0) ::close(input);
-        for (int fd : report)
+        for (int fd : {report[0], report[1], master, slave})
             if (fd >= 0) ::close(fd);
         return false;
     }
@@ -3557,6 +3589,7 @@ bool DebugSession::Impl::platformLaunch(const std::string& path, const std::stri
         int err = 0;
         if (!cwd.empty() && ::chdir(cwd.c_str()) != 0) err = errno;
         else if (input >= 0 && ::dup2(input, 0) < 0) err = errno; // dup2 retire O_CLOEXEC de la copie
+        else if (slave >= 0 && (::dup2(slave, 1) < 0 || ::dup2(slave, 2) < 0)) err = errno;
         if (!err) {
             ::raise(SIGSTOP);
             ::execv(argv[0], argv.data());
@@ -3567,6 +3600,8 @@ bool DebugSession::Impl::platformLaunch(const std::string& path, const std::stri
     }
     if (input >= 0) ::close(input);
     if (report[1] >= 0) ::close(report[1]);
+    if (slave >= 0) ::close(slave);
+    outputFd = master;
     struct CloseReport {
         int fd;
         ~CloseReport()

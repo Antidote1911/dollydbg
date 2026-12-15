@@ -7,3 +7,4 @@ class Workspace;
 QWidget* createModulesTool(Workspace& ws);
 QWidget* createMemoryMapTool(Workspace& ws);
 QWidget* createLogTool(Workspace& ws);
+QWidget* createOutputTool(Workspace& ws);

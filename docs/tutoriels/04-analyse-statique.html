@@ -161,9 +161,6 @@ directement au code qui l'utilise (sinon, <kbd>X</kbd> les liste).</p>
 <figure><a href="img/04-chaine.webp" target="_blank"><img src="img/04-chaine.webp" alt="Le code qui affiche PARTIE TERMINÉE"></a>
 <figcaption>« PARTIE TERMINÉE » est chargée par <code>Gfx::draw+3759</code> (<code>lea rsi, [rip - …]</code>,
 commentaire <code>; [chenille-neon+15C70] = "PARTIE TERMINÉE"</code>), puis passée à <code>Gfx::text</code>.</figcaption></figure>
-<div class="card warn"><h4>Le nombre de chaînes</h4>
-<p>Le nombre de chaînes annoncé peut changer d'un lancement à l'autre (de 1440 à plus de 2800 dans nos essais), car
-l'analyse lit aussi des données du programme en mémoire. Les chaînes du jeu, elles, sont toujours là.</p></div>
 
 <h2 id="notes"><span class="n">9</span>Commentaires et étiquettes</h2>
 <p>Mettez vos découvertes par écrit, directement dans le code :</p>
@@ -185,10 +182,6 @@ dans les colonnes Fonction des Résultats (« chat_mort+16 ») et dans les scrip
 <figure><a href="img/04-notes.webp" target="_blank"><img src="img/04-notes.webp" alt="Le panneau Notes"></a>
 <figcaption>Le panneau Notes : une étiquette, deux commentaires, rangés en <code>module+décalage</code>.</figcaption></figure>
 <p>Tout est enregistré dans la session du programme : au prochain lancement, le Journal annonce « Session chargée : … note(s), 1 étiquette(s)… » et vos noms sont revenus.</p>
-<div class="card warn"><h4>Un petit défaut</h4>
-<p>Une étiquette « déborde » : les adresses qui la
-suivent, jusqu'au symbole suivant, sont nommées par rapport à elle, même au-delà de la fin de
-<code>Game::update</code>.</p></div>
 
 <h2 id="module"><span class="n">10</span>Analyser un autre module</h2>
 <p>Seul le programme est analysé au lancement. Pour une bibliothèque, affichez une de ses adresses dans le CPU (tapez
