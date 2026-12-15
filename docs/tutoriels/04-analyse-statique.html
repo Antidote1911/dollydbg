@@ -185,9 +185,8 @@ dans les colonnes Fonction des Résultats (« chat_mort+16 ») et dans les scrip
 <figure><a href="img/04-notes.webp" target="_blank"><img src="img/04-notes.webp" alt="Le panneau Notes"></a>
 <figcaption>Le panneau Notes : une étiquette, deux commentaires, rangés en <code>module+décalage</code>.</figcaption></figure>
 <p>Tout est enregistré dans la session du programme : au prochain lancement, le Journal annonce « Session chargée : … note(s), 1 étiquette(s)… » et vos noms sont revenus.</p>
-<div class="card warn"><h4>Deux petits défauts</h4>
-<p>Après avoir posé une étiquette, le CPU revient à l'instruction courante (<code>_start</code>) : tapez le nom de
-l'étiquette dans <span class="ui">Aller à</span> pour y retourner. Et une étiquette « déborde » : les adresses qui la
+<div class="card warn"><h4>Un petit défaut</h4>
+<p>Une étiquette « déborde » : les adresses qui la
 suivent, jusqu'au symbole suivant, sont nommées par rapport à elle, même au-delà de la fin de
 <code>Game::update</code>.</p></div>
 

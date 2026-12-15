@@ -444,7 +444,10 @@ std::optional<std::string> replaceScript(const Process& proc, uint64_t address, 
     auto sig = makeSignature(proc, address, &modName, error);
     if (!sig) return std::nullopt;
     const std::string name = "cm_patch_" + moduleOffsetName(proc, address);
-    std::string out = "// " + comment + "\n// " + proc.describeAddress(address) + " : " + ins->text() + "\n[ENABLE]\n";
+    // Cible d'un saut ou d'un appel nommée (symbole ou module+décalage) : commentaire stable d'un lancement à l'autre.
+    const std::string text = ins->relativeBranch && ins->target ? ins->mnemonic + " " + proc.describeAddress(*ins->target)
+                                                                : ins->text();
+    std::string out = "// " + comment + "\n// " + proc.describeAddress(address) + " : " + text + "\n[ENABLE]\n";
     out += modName.empty() ? "aobscan(" + name + ", " + *sig + ")\n"
                            : "aobscanmodule(" + name + ", " + modName + ", " + *sig + ")\n";
     out += "registersymbol(" + name + ")\n" + name + ":\n  db " + toHex(bytes.data(), bytes.size()) + "\n"

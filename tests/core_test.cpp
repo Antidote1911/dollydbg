@@ -24,6 +24,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <cctype>
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
@@ -981,6 +982,31 @@ int main(int argc, char** argv)
             CHECK(PatchScript::run(proc, skip, false, st2, &err));
             sleepMs(800);
             CHECK(readHealth() != before);
+        }
+    }
+
+    std::cout << "== Script de patch d'un saut : commentaire sans adresse absolue\n";
+    if (disassemblerAvailable()) {
+        std::optional<Instruction> jcc;
+        for (auto& i : disassemble(proc, mod->base + 0x1000, 4000))
+            if (i.relativeBranch && i.conditional && i.target && proc.moduleAt(*i.target)) {
+                jcc = i;
+                break;
+            }
+        CHECK(jcc.has_value());
+        if (jcc) {
+            auto bytes = jumpPatchBytes(*jcc, JumpPatch::Never, &err);
+            auto script = bytes ? replaceScript(proc, jcc->address, *bytes, "test", &err) : std::nullopt;
+            CHECK(script.has_value());
+            if (script) {
+                char abs[32];
+                std::snprintf(abs, sizeof abs, "%llx", static_cast<unsigned long long>(*jcc->target));
+                std::string lower = *script;
+                for (char& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                CHECK(lower.find(abs) == std::string::npos);
+                CHECK(script->find(jcc->mnemonic + " " + proc.describeAddress(*jcc->target)) != std::string::npos);
+                if (lower.find(abs) != std::string::npos) std::cout << *script;
+            }
         }
     }
 

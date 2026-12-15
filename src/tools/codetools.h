@@ -16,7 +16,7 @@ public:
 
 private:
     void gotoExpression();
-    void onDebugEvent();
+    void onDebugEvent(bool followIp = true);
     void needAnalysis(uint64_t address);
     Workspace& ws_;
     DisasmView* view_;

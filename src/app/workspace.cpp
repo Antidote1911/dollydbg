@@ -121,7 +121,7 @@ Workspace::Workspace(QObject* parent)
     connect(table_, &CheatTableModel::notesChanged, this, later);
     // Une étiquette renomme du code affiché partout (pile, registres, threads) : l'état est relu.
     connect(this, &Workspace::labelsChanged, this, [this] {
-        if (stopped()) refreshStopState();
+        if (stopped()) emit stopStateChanged(false, false);
     });
 }
 

@@ -659,6 +659,14 @@ public:
         connect(&ws_, &Workspace::templateRequested, this, [this](uint64_t address, const QString& text) {
             emit ws_.dataRequested(address);
             QTimer::singleShot(0, this, [this, address, text] {
+                // Adresse du processus : le modèle vise la mémoire, même si un fichier est le document actif
+                // (sans attendre que la vue mémoire reçoive le focus, ce qui n'arrive pas toujours).
+                HexEditor* memory = hub_->editorFor(hub_->memory());
+                if (!memory) {
+                    status_->setText(tr("Vue mémoire indisponible."));
+                    return;
+                }
+                hub_->setActive(memory);
                 templatePath_.clear();
                 base_->setText(QStringLiteral("0x%1").arg(address, 0, 16).toUpper().replace(QLatin1String("0X"), QLatin1String("0x")));
                 const QSignalBlocker block(code_);

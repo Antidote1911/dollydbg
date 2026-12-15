@@ -3,6 +3,7 @@
 
 #include "font8x16.hpp"
 #include "music.hpp"
+#include "png.hpp"
 #include "window.hpp"
 
 #include <algorithm>
@@ -370,23 +371,31 @@ private:
             draw(t);
             win_.present(cv_.px.data());
             if (!opt_.screenshot.empty() && ++frames_ == 60) {
-                savePpm(opt_.screenshot);
+                saveScreenshot(opt_.screenshot);
                 closed_ = true;
             }
         }
     }
 
-    void savePpm(const std::string& path)
+    // PNG, ou PPM si le nom finit par .ppm.
+    void saveScreenshot(const std::string& path)
     {
-        if (FILE* f = std::fopen(path.c_str(), "wb")) {
+        const bool ppm = path.size() >= 4 && (path.compare(path.size() - 4, 4, ".ppm") == 0 ||
+                                              path.compare(path.size() - 4, 4, ".PPM") == 0);
+        FILE* f = std::fopen(path.c_str(), "wb");
+        if (!f) return;
+        if (ppm) {
             std::fprintf(f, "P6\n%d %d\n255\n", cv_.w, cv_.h);
             for (uint32_t p : cv_.px) {
                 unsigned char c[3] = {static_cast<unsigned char>(p >> 16), static_cast<unsigned char>(p >> 8),
                                       static_cast<unsigned char>(p)};
                 std::fwrite(c, 1, 3, f);
             }
-            std::fclose(f);
+        } else {
+            const std::vector<unsigned char> data = cm::png::encodeRgb(cv_.px.data(), cv_.w, cv_.h);
+            std::fwrite(data.data(), 1, data.size(), f);
         }
+        std::fclose(f);
     }
 
     void draw(double t)

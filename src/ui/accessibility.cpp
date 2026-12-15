@@ -39,6 +39,9 @@ bool isControl(const QWidget* w)
                    qobject_cast<const QAbstractSpinBox*>(parent) || qobject_cast<const QComboBox*>(parent)))
         return false;
     if (qobject_cast<const QScrollBar*>(w)) return false;
+    // Bouton d'effacement d'un champ (setClearButtonEnabled) : pièce interne de Qt, hors de l'ordre du focus,
+    // visible dès que le champ a du texte.
+    if (w->inherits("QLineEditIconButton")) return false;
     return qobject_cast<const QAbstractButton*>(w) || qobject_cast<const QLineEdit*>(w) || qobject_cast<const QAbstractSpinBox*>(w) ||
            qobject_cast<const QComboBox*>(w) || qobject_cast<const QAbstractItemView*>(w) || qobject_cast<const QPlainTextEdit*>(w) ||
            qobject_cast<const QTextEdit*>(w) || qobject_cast<const QAbstractSlider*>(w);

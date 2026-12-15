@@ -4,6 +4,7 @@
 
 #include "workspace.h"
 
+#include <QHash>
 #include <QWidget>
 
 class QComboBox;
@@ -43,6 +44,8 @@ protected:
     AnalysisRowsModel* model_ = nullptr;
     AnalysisRowsProxy* proxy_ = nullptr;
     void setupList(const QStringList& headers, int sortColumn);
+    // Largeur maximale (en caractères) d'une colonne ajustée à son contenu ; au-delà, défilement horizontal.
+    QHash<int, int> maxChars_;
 
 private:
     void refreshModules(bool rebuildList);

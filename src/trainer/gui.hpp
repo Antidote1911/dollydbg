@@ -8,7 +8,7 @@
 
 struct GuiOptions {
     bool mute = false;
-    // Si non vide : enregistre une image PPM après ~1,5 s puis quitte (tests).
+    // Si non vide : enregistre une capture (PNG, ou PPM si .ppm) après ~1,5 s puis quitte (tests).
     std::string screenshot;
 };
 

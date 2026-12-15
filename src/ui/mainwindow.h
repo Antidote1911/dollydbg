@@ -92,6 +92,9 @@ private:
     void toggleAttach();
     void startTrace();
     QAction* unpackedAct_ = nullptr; // « Exécuter jusqu'au programme décompressé » (Linux)
+    // Ctrl+S : la table de triche, ou le fichier hexa quand le focus est dans l'éditeur hexa (jamais les deux).
+    QAction *saveTableAct_ = nullptr, *saveHexAct_ = nullptr;
+    void updateSaveShortcut(QWidget* focus);
 
     // Triche.
     void newTable();

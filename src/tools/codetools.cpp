@@ -129,7 +129,7 @@ CpuTool::CpuTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws)
         if (ws_.isOpen()) view_->setAddress(ws_.defaultCodeAddress());
         else view_->viewport()->update();
     });
-    connect(&ws, &Workspace::stopStateChanged, this, [this] { onDebugEvent(); });
+    connect(&ws, &Workspace::stopStateChanged, this, [this](bool, bool followIp) { onDebugEvent(followIp); });
     connect(&ws, &Workspace::breakpointsChanged, view_->viewport(), qOverload<>(&QWidget::update));
     connect(&ws, &Workspace::registersSeen, view_, &DisasmView::setLastRegisters);
 
@@ -264,9 +264,9 @@ void CpuTool::gotoExpression()
     if (auto a = evaluate(this, ws_, goto_->text(), view_->selection())) view_->setAddress(*a);
 }
 
-void CpuTool::onDebugEvent()
+void CpuTool::onDebugEvent(bool followIp)
 {
-    if (ws_.stopped())
+    if (followIp && ws_.stopped())
         if (auto r = ws_.debugger()->registers(ws_.debugger()->currentThread())) view_->reveal(r->rip);
     view_->viewport()->update();
 }

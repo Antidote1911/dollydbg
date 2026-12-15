@@ -8,6 +8,7 @@
 #include "theme.h"
 #include "types.hpp"
 
+#include <QAction>
 #include <QApplication>
 #include <QClipboard>
 #include <QComboBox>
@@ -275,6 +276,14 @@ void AnalysisListTool::setupList(const QStringList& headers, int sortColumn)
     proxy_->setDynamicSortFilter(false);
     list_->setModel(proxy_);
     list_->setSortingEnabled(true);
+    // X : références à l'adresse de la ligne courante, comme dans le CPU.
+    auto* refs = new QAction(list_);
+    refs->setShortcut(Qt::Key_X);
+    refs->setShortcutContext(Qt::WidgetShortcut);
+    connect(refs, &QAction::triggered, this, [this] {
+        if (const uint64_t a = addressAt(list_->currentIndex())) analysisqueries::references(ws_, a);
+    });
+    list_->addAction(refs);
     list_->sortByColumn(sortColumn, Qt::AscendingOrder);
     layout()->addWidget(list_);
     showBusy();
@@ -315,8 +324,11 @@ void AnalysisListTool::rebuild()
     // Largeurs mesurées sur les lignes visibles seulement (QTreeView) : rapide même pour 50 000 lignes.
     auto* h = list_->header();
     for (int col = 0; col < model_->columnCount(); ++col)
-        if (h->sectionResizeMode(col) != QHeaderView::Stretch && !(h->stretchLastSection() && col == model_->columnCount() - 1))
+        if (h->sectionResizeMode(col) != QHeaderView::Stretch && !(h->stretchLastSection() && col == model_->columnCount() - 1)) {
             list_->resizeColumnToContents(col);
+            if (const int cap = maxChars_.value(col) * list_->fontMetrics().averageCharWidth(); cap > 0 && h->sectionSize(col) > cap)
+                h->resizeSection(col, cap);
+        }
     applyFilter();
 }
 
@@ -335,9 +347,10 @@ uint64_t AnalysisListTool::addressAt(const QModelIndex& index) const
 
 FunctionsTool::FunctionsTool(Workspace& ws, QWidget* parent) : AnalysisListTool(ws, parent)
 {
+    // Nom ajusté à son contenu (48 caractères au plus) : un panneau étroit défile au lieu de couper les noms,
+    // la dernière colonne prend la place restante.
+    maxChars_.insert(1, 48);
     setupList({tr("Adresse"), tr("Fonction"), tr("Taille"), tr("Appels")}, 0);
-    list_->header()->setStretchLastSection(false);
-    list_->header()->setSectionResizeMode(1, QHeaderView::Stretch);
     connect(list_, &QTreeView::activated, this, [this](const QModelIndex& i) {
         if (const uint64_t a = addressAt(i)) emit ws_.codeRequested(a);
     });
@@ -350,7 +363,7 @@ FunctionsTool::FunctionsTool(Workspace& ws, QWidget* parent) : AnalysisListTool(
         const QString name = full.isEmpty() ? nameIndex.data().toString() : full;
         QMenu m(this);
         m.addAction(tr("Afficher dans le CPU"), this, [this, a] { emit ws_.codeRequested(a); });
-        m.addAction(tr("Appelants et références"), this, [this, a] { analysisqueries::references(ws_, a); });
+        m.addAction(tr("Appelants et références"), this, [this, a] { analysisqueries::references(ws_, a); })->setShortcut(Qt::Key_X);
         m.addAction(tr("Copier le nom"), this, [name] { QApplication::clipboard()->setText(name); });
         m.exec(list_->viewport()->mapToGlobal(pos));
     });
@@ -399,7 +412,7 @@ StringsTool::StringsTool(Workspace& ws, QWidget* parent) : AnalysisListTool(ws, 
         const uint64_t a = addressAt(i);
         const QString text = i.siblingAtColumn(2).data().toString();
         QMenu m(this);
-        m.addAction(tr("Code qui l'utilise"), this, [this, a] { analysisqueries::references(ws_, a); });
+        m.addAction(tr("Code qui l'utilise"), this, [this, a] { analysisqueries::references(ws_, a); })->setShortcut(Qt::Key_X);
         m.addAction(tr("Afficher dans l'hexa"), this, [this, a] { emit ws_.dataRequested(a); });
         m.addAction(tr("Copier le texte"), this, [text] { QApplication::clipboard()->setText(text); });
         m.exec(list_->viewport()->mapToGlobal(pos));

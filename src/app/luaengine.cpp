@@ -940,7 +940,8 @@ int l_dataTables(lua_State* L)
     return 1;
 }
 
-// hexTemplate(a, texte) : éditeur hexa de la mémoire sur 'a', modèle 'texte' appliqué avec 'a' pour base.
+// hexTemplate(a, texte) : éditeur hexa de la mémoire sur 'a', modèle 'texte' appliqué avec 'a' pour base (toujours
+// à la mémoire du processus, même si un fichier ouvert dans l'éditeur hexa est le document actif).
 int l_hexTemplate(lua_State* L)
 {
     const uint64_t a = checkAddress(L, 1);
@@ -1161,7 +1162,7 @@ int l_help(lua_State* L)
         "            dbg.signal(nom | code[, {stop, pass}]) → {name, code, stop, pass} ; dbg.signal() → tous les signaux",
         "Analyse     functions([a]), xrefs(a), fieldUses(décalage[, a]), constants([a]) → {{address, name, data}…}",
         "            dataTables([a]) → {{address, elementSize, count, users, template}…} : tableaux indexés par le code",
-        "            hexTemplate(a, texte) : éditeur hexa sur a, modèle appliqué avec a pour base (« u32 K[8] @ 0; »)",
+        "            hexTemplate(a, texte) : mémoire du processus sur a dans l'éditeur hexa, modèle appliqué avec a pour base (« u32 K[8] @ 0; »)",
         "Assistant   ai.ask(question, function(réponse, erreur) … end) : question au modèle local (Ollama)",
         "            ai.tool(nom[, {arguments}]) → texte : outil de l'assistant (disassemble, list_functions, xrefs, debug_state…)",
         "            ai.model([nom]) → modèle utilisé, ai.context([jetons]) → taille du contexte, ai.clear() : nouvelle conversation",

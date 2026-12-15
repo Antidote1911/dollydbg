@@ -438,6 +438,14 @@ bool HexHub::saveDocument(HexDocument* doc, QWidget* parent, bool saveAs)
     return true;
 }
 
+bool HexHub::saveActive(QWidget* parent)
+{
+    HexDocument* doc = active_ && active_->document() != memory_ ? active_->document() : nullptr;
+    for (const auto& e : editors_)
+        if (!doc && e && e->isVisible() && e->document() != memory_ && files_.contains(e->document())) doc = e->document();
+    return doc && saveDocument(doc, parent);
+}
+
 bool HexHub::closeDocument(HexDocument* doc, QWidget* parent)
 {
     if (!doc || doc == memory_) return false;
@@ -600,11 +608,7 @@ public:
         connect(saveAsB_, &QToolButton::clicked, this, [this] {
             if (auto* d = current()) hub_->saveDocument(d, this, true);
         });
-        auto* saveSc = new QAction(this);
-        saveSc->setShortcut(QKeySequence::Save);
-        saveSc->setShortcutContext(Qt::WidgetWithChildrenShortcut);
-        connect(saveSc, &QAction::triggered, saveB_, &QToolButton::click);
-        addAction(saveSc);
+        // Ctrl+S : action de la fenêtre principale, active quand le focus est dans l'éditeur hexa.
         connect(tabs_, &QTabWidget::tabCloseRequested, this, [this](int i) {
             if (auto* p = pane(i)) hub_->closeDocument(p->document(), this);
         });
