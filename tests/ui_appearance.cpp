@@ -2845,8 +2845,17 @@ static bool testUpxCompression()
         std::fprintf(stderr, "UPX: %s\n", what);
         return false;
     };
-    if (upx::find().isEmpty()) {
-        qInfo("UPX: absent, compression non testée");
+    // UPX 5 ou plus récent (celui des versions officielles) : un UPX plus ancien installé sur la machine n'est pas
+    // celui que DollyDbg fournit, le test ne le juge pas.
+    const QString upxExe = upx::find();
+    QProcess version;
+    if (!upxExe.isEmpty()) {
+        version.start(upxExe, {QStringLiteral("--version")});
+        version.waitForFinished(5000);
+    }
+    const QByteArray v = version.readAllStandardOutput();
+    if (upxExe.isEmpty() || !v.startsWith("upx ") || v.mid(4, 1).toInt() < 5) {
+        std::fprintf(stderr, "UPX: absent ou trop ancien (%s), compression non testée\n", v.left(20).constData());
         return true;
     }
     QTemporaryDir dir;

@@ -45,11 +45,14 @@ dbg.onStop(function()
         local _, n = strs:gsub("Mot de passe incorrect", "")
         if not expect(n == 1, "chaînes : " .. strs) then return end
         -- Étiquette dans main : elle ne déborde pas sur le remplissage qui suit la fin de main.
+        -- Décalages tirés de la taille de main (elle change avec le compilateur).
         local main = address("main")
-        ai.tool("set_label", {address = string.format("%X", main + 0xB0), name = "lab"})
-        d = describe(main + 0xB8)
+        local size = tonumber(fns:match("size=(%d+) [^\n]* main\n") or "0")
+        if not expect(size > 0x20, "taille de main : " .. fns) then return end
+        ai.tool("set_label", {address = string.format("%X", main + size - 0x10), name = "lab"})
+        d = describe(main + size - 8)
         if not expect(d:find("^lab%+8 %("), "dans l'étiquette : " .. d) then return end
-        d = describe(main + 0xBE)
+        d = describe(main + size + 2)
         if not expect(not d:find("^lab"), "après la fin de main : " .. d) then return end
         finish(true, "noms des souches PLT, de _fini, des données et des étiquettes")
     end)
