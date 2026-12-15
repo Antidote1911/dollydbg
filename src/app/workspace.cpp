@@ -761,6 +761,7 @@ void Workspace::analyze(uint64_t address, bool force)
             self->analysisJobs_.remove(info.base);
             if (result) {
                 self->analyses_[info.base] = result;
+                self->symbols_->setFunctionRanges(info.base, result->functionRanges());
                 size_t named = 0;
                 for (auto& f : result->functions) named += f.named();
                 self->log(tr("Analyse de %1 : %2 fonctions (%3 nommées), %4 références, %5 switchs, %6 chaînes en %7 ms")
@@ -795,6 +796,7 @@ void Workspace::showResults(const QString& title, const QList<ResultRow>& rows)
 void Workspace::reloadSymbols()
 {
     symbols_->clear();
+    for (auto& [base, a] : analyses_) symbols_->setFunctionRanges(base, a->functionRanges()); // analyses gardées
     sources_->clear();
     emit labelsChanged();
 }

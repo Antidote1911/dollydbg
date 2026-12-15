@@ -17,6 +17,22 @@
 #include <sys/ptrace.h>
 #include <unistd.h>
 
+// Fonction assembleur sans taille dans la table des symboles, suivie de remplissage puis d'une autre fonction :
+// le test des noms vérifie que le remplissage n'est pas nommé d'après elle.
+__asm__(".text\n"
+        ".p2align 6\n"
+        ".globl nosize_probe\n"
+        ".type nosize_probe, @function\n"
+        "nosize_probe:\n"
+        "  xorl %eax, %eax\n"
+        "  ret\n"
+        ".p2align 6, 0x90\n"
+        ".globl sized_probe\n"
+        ".type sized_probe, @function\n"
+        "sized_probe:\n"
+        "  ret\n"
+        ".size sized_probe, .-sized_probe\n");
+
 static int tracerPid()
 {
     char buf[4096];

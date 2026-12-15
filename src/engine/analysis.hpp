@@ -111,6 +111,8 @@ public:
 
     bool contains(uint64_t a) const { return a >= module.base && a < module.end(); }
     const AnalyzedFunction* functionAt(uint64_t address) const;
+    // Plages [début, fin) des fonctions de taille connue, pour SymbolTable::setFunctionRanges.
+    std::vector<std::pair<uint64_t, uint64_t>> functionRanges() const;
     std::vector<CodeRef> refsTo(uint64_t address) const;
     size_t refCount(uint64_t address) const;
     std::vector<FieldUse> fieldUses(int64_t disp) const;

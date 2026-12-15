@@ -976,6 +976,13 @@ void SymbolTable::clear()
 {
     std::lock_guard lock(mtx_);
     modules_.clear();
+    functionRanges_.clear();
+}
+
+void SymbolTable::setFunctionRanges(uint64_t base, std::vector<std::pair<uint64_t, uint64_t>> ranges)
+{
+    std::lock_guard lock(mtx_);
+    functionRanges_[base] = std::move(ranges);
 }
 
 SymbolTable::Module* SymbolTable::moduleFor(uint64_t address)
@@ -1078,13 +1085,23 @@ std::optional<SymbolHit> SymbolTable::lookup(uint64_t address)
     std::lock_guard lock(mtx_);
     std::optional<SymbolHit> hit;
     Module* m = moduleFor(address);
+    // Fonctions du module trouvées par l'analyse, si elle a eu lieu.
+    static const std::vector<std::pair<uint64_t, uint64_t>> none;
+    const auto known = m ? functionRanges_.find(m->base) : functionRanges_.end();
+    const auto& ranges = known != functionRanges_.end() ? known->second : none;
+    auto rangeAfter = [&](uint64_t a) { return std::upper_bound(ranges.begin(), ranges.end(), std::make_pair(a, UINT64_MAX)); };
     if (m && !m->syms.empty()) {
         auto it = std::upper_bound(m->syms.begin(), m->syms.end(), address,
                                    [](uint64_t a, const Module::Sym& s) { return a < s.start; });
         if (it != m->syms.begin()) {
             const auto& s = *--it;
             const uint64_t off = address - s.start;
-            if (address < s.end) {
+            uint64_t end = s.end;
+            // Taille inconnue : celle que l'analyse a trouvée (le remplissage qui suit n'est pas nommé).
+            if (!s.size)
+                if (auto r = rangeAfter(s.start); r != ranges.begin() && std::prev(r)->first == s.start)
+                    end = std::min(end, std::prev(r)->second);
+            if (address < end) {
                 if (s.name.empty()) {
                     s.name = demangle(s.raw);
                     s.shortName = shortSymbolName(s.name);
@@ -1094,12 +1111,17 @@ std::optional<SymbolHit> SymbolTable::lookup(uint64_t address)
         }
     }
     // Étiquette de l'utilisateur plus proche que le symbole. Elle nomme le code qui la suit sans dépasser la
-    // fonction qui la contient ; hors de toute fonction, jusqu'au symbole suivant et à moins de 64 Kio.
+    // fonction qui la contient (symbole, ou fonction trouvée par l'analyse) ; hors de toute fonction, jusqu'au
+    // symbole ou à la fonction qui suit, et à moins de 64 Kio.
     if (auto l = labels_.upper_bound(address); l != labels_.begin()) {
         --l;
         const uint64_t off = address - l->first;
         uint64_t end = l->first + 0x10000;
         if (m && l->first >= m->base && l->first < m->end) {
+            if (auto r = rangeAfter(l->first); r != ranges.begin() && l->first < std::prev(r)->second)
+                end = std::prev(r)->second;
+            else if (r != ranges.end())
+                end = std::min(end, r->first);
             auto next = std::upper_bound(m->syms.begin(), m->syms.end(), l->first,
                                          [](uint64_t a, const Module::Sym& s) { return a < s.start; });
             if (next != m->syms.end()) end = std::min(end, next->start);

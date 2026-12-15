@@ -1581,6 +1581,19 @@ int main(int argc, char** argv)
                 const auto mainAt = tsyms.addressOf("main");
                 const auto mod = tp.mainModule();
                 CHECK(mainAt && mod);
+                // Symbole sans taille au milieu de .text : jusqu'au symbole suivant, puis borné par l'analyse.
+                if (const auto bare = tsyms.addressOf("nosize_probe"); mod && bare) {
+                    CHECK(tsyms.lookup(*bare + 0x20) && tsyms.lookup(*bare + 0x20)->start == *bare);
+                    const auto tan = analyzeModule(tp, &tsyms, *mod);
+                    CHECK(tan != nullptr);
+                    if (tan) tsyms.setFunctionRanges(mod->base, tan->functionRanges());
+                    const auto inside = tsyms.lookup(*bare + 2);
+                    CHECK(inside && inside->shortName == "nosize_probe" && inside->offset == 2);
+                    CHECK(!tsyms.lookup(*bare + 3) && !tsyms.lookup(*bare + 0x20));
+                    CHECK(tsyms.lookup(*bare + 0x40) && tsyms.lookup(*bare + 0x40)->shortName == "sized_probe");
+                } else {
+                    CHECK(!"nosize_probe introuvable");
+                }
                 if (mainAt && mod) {
                     CHECK(td.addBreakpoint(*mainAt, WatchKind::Execute, 1, false, &terr) != 0);
                     td.resume();
@@ -1916,6 +1929,18 @@ int main(int argc, char** argv)
                         // main reste entière : aucun de ses blocs n'est pris pour une fonction.
                         const AnalyzedFunction* m = uan->functionAt(atEntry->address + (nm["main"] - nm["_start"]));
                         CHECK(m && m->start == atEntry->address + (nm["main"] - nm["_start"]) && m->size >= 400);
+                        // Étiquette dans une fonction sans symbole : elle s'arrête à la fin trouvée par l'analyse.
+                        if (m) {
+                            const uint64_t label = m->start + 0x10, end = m->start + m->size;
+                            usyms.setUserLabels({{label, "lab"}});
+                            CHECK(usyms.lookup(end) && usyms.lookup(end)->start == label); // avant l'analyse : 64 Kio
+                            usyms.setFunctionRanges(image->base, uan->functionRanges());
+                            const auto last = usyms.lookup(end - 1);
+                            CHECK(last && last->name == "lab" && last->offset == end - 1 - label);
+                            const auto after = usyms.lookup(end);
+                            CHECK(!after || after->start != label);
+                            usyms.setUserLabels({});
+                        }
                     }
                 }
                 // Trace depuis _start : octets de chaque instruction et accès mémoire (pop rsi lit argc, push rax écrit rax).

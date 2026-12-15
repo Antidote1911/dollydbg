@@ -11,6 +11,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "delphi.hpp"
@@ -83,8 +84,11 @@ public:
     std::optional<DelphiClass> delphiClassAt(uint64_t vmt);
     // Oublie tout (processus changé, modules rechargés). Les étiquettes de l'utilisateur sont conservées.
     void clear();
+    // Fonctions trouvées par l'analyse du module chargé à 'base' : [début, fin), triées par début. Elles bornent
+    // les étiquettes et les symboles sans taille ; oubliées par clear().
+    void setFunctionRanges(uint64_t base, std::vector<std::pair<uint64_t, uint64_t>> ranges);
     // Étiquettes de l'utilisateur (adresse -> nom) : prioritaires sur les symboles du module, elles
-    // nomment le code qui les suit jusqu'au prochain symbole ou à la prochaine étiquette.
+    // nomment le code qui les suit jusqu'à la fin de leur fonction, au prochain symbole ou à la prochaine étiquette.
     void setUserLabels(std::map<uint64_t, std::string> labels);
     std::optional<std::string> userLabelAt(uint64_t address);
 
@@ -96,6 +100,7 @@ private:
     std::mutex mtx_;
     std::map<std::string, std::unique_ptr<Module>> modules_; // clé : chemin + base
     std::map<uint64_t, std::string> labels_;
+    std::map<uint64_t, std::vector<std::pair<uint64_t, uint64_t>>> functionRanges_; // base du module → fonctions
 };
 
 // Nom lisible d'un symbole décoré (Rust v0 « _R… », Rust ancien « _ZN…17h…E », C++ Itanium, C++ MSVC « ?… »,

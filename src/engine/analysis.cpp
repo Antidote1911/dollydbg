@@ -39,6 +39,15 @@ std::string AnalyzedFunction::displayName() const
     return buf;
 }
 
+std::vector<std::pair<uint64_t, uint64_t>> ModuleAnalysis::functionRanges() const
+{
+    std::vector<std::pair<uint64_t, uint64_t>> out;
+    out.reserve(functions.size());
+    for (const AnalyzedFunction& f : functions)
+        if (f.size) out.emplace_back(f.start, f.start + f.size);
+    return out;
+}
+
 const AnalyzedFunction* ModuleAnalysis::functionAt(uint64_t address) const
 {
     auto it = std::upper_bound(functions.begin(), functions.end(), address,
