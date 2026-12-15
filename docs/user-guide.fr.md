@@ -23,7 +23,10 @@ Toutes les fonctions de DollyDbg en détail. Pour le compiler, voir [building.fr
 - Signaux et exceptions (SIGSEGV, violation d'accès…) avec l'adresse fautive, réglables un par un.
 - Registres, pile, pile d'appels reconstruite sans informations de débogage, threads, modules, carte mémoire.
 - Session par programme : commentaires, étiquettes, marque-pages, points d'arrêt et patchs enregistrés,
-  valables malgré l'ASLR.
+  valables malgré l'ASLR. Elle est enregistrée au fil des modifications : un plantage ne fait rien perdre.
+- **Débogage › Exécution › Relancer** (Ctrl+F2) relance le programme avec les mêmes arguments ;
+  **Terminer le programme** (Alt+F2) le tue. **Fermer le processus** termine un programme lancé depuis DollyDbg,
+  mais laisse tourner un processus auquel le débogueur s'est attaché.
 - Depuis l'onglet Patchs, **patcher ou loader autonome** Linux ou Windows : le patcher reporte les patchs dans le
   fichier du module, le loader lance le programme et les écrit en mémoire (programme compressé, plusieurs
   modules), seulement si les octets d'origine y sont.

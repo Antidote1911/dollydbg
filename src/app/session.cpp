@@ -437,6 +437,18 @@ bool Workspace::restorePatch(uint64_t address, QString* error, bool keep)
     return true;
 }
 
+void Workspace::snapshotPatches()
+{
+    if (!proc_->isOpen() || !proc_->isAlive()) return;
+    std::map<uint64_t, std::vector<uint8_t>> now;
+    for (auto& [a, orig] : patches_) {
+        std::vector<uint8_t> cur(orig.size());
+        if (proc_->readExact(a, cur.data(), cur.size())) now[a] = std::move(cur);
+        else if (auto it = patchedBytes_.find(a); it != patchedBytes_.end()) now[a] = it->second;
+    }
+    patchedBytes_ = std::move(now);
+}
+
 void Workspace::notifyPatchesChanged()
 {
     savedPatches_.removeIf([this](const SavedPatch& p) {
@@ -509,7 +521,9 @@ void Workspace::restoreBreakpoints()
 void Workspace::loadSession()
 {
     sessionPath_.clear();
+    lastSessionJson_.clear();
     patches_.clear();
+    patchedBytes_.clear();
     savedPatches_.clear();
     labels_.clear();
     graphLayouts_.clear();
@@ -636,7 +650,12 @@ bool Workspace::saveSession(QString* error)
     // Patchs appliqués : octets d'origine et octets actuels (lus pendant que le processus vit encore).
     for (auto& [a, orig] : patches_) {
         std::vector<uint8_t> cur(orig.size());
-        if (!proc_->isOpen() || !proc_->isAlive() || !proc_->readExact(a, cur.data(), cur.size())) continue;
+        if (!proc_->isOpen() || !proc_->isAlive() || !proc_->readExact(a, cur.data(), cur.size())) {
+            // Programme déjà terminé : octets relevés quand il vivait.
+            const auto known = patchedBytes_.find(a);
+            if (known == patchedBytes_.end() || known->second.size() != orig.size()) continue;
+            cur = known->second;
+        }
         const QString expr = addressExpression(a);
         if (!expr.startsWith('"')) continue;
         patches.append(QJsonObject{{"address", expr}, {"original", hexBytes(toBytes(orig))}, {"patched", hexBytes(toBytes(cur))}});
@@ -661,11 +680,15 @@ bool Workspace::saveSession(QString* error)
     root["patches"] = patches;
     root["graphLayouts"] = layouts;
 
+    // Enregistrée au fil des modifications : le fichier n'est réécrit que si son contenu change.
+    const QByteArray json = QJsonDocument(root).toJson();
+    if (json == lastSessionJson_ && QFile::exists(sessionPath_)) return true;
     QDir().mkpath(QFileInfo(sessionPath_).absolutePath());
     QSaveFile f(sessionPath_);
-    if (!f.open(QIODevice::WriteOnly) || f.write(QJsonDocument(root).toJson()) < 0 || !f.commit()) {
+    if (!f.open(QIODevice::WriteOnly) || f.write(json) < 0 || !f.commit()) {
         if (error) *error = tr("Session non enregistrée (%1) : %2").arg(sessionPath_, f.errorString());
         return false;
     }
+    lastSessionJson_ = json;
     return true;
 }

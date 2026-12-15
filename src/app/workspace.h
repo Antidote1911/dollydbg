@@ -28,6 +28,7 @@ class ModuleAnalysis;
 class SymbolTable;
 } // namespace cm
 class CheatTableModel;
+class QTimer;
 
 class Workspace : public QObject {
     Q_OBJECT
@@ -65,7 +66,16 @@ public:
     bool launch(const QString& path, QString* error, const cm::LaunchOptions& options = {});
     bool attach(QString* error);
     void detach();
+    // Ferme la session (enregistrée). Programme lancé ici et encore sous le débogueur : il est terminé ;
+    // processus auquel on s'est attaché (ou détaché avant) : le débogueur se détache, il continue.
     void closeProcess(const QString& reason = {});
+    // Programme lancé par DollyDbg (launch), pas un processus existant auquel on s'est attaché.
+    bool launchedHere() const { return launchedPid_ != 0; }
+    // Termine le programme (SIGKILL) ; la session est enregistrée et se ferme comme à sa fin.
+    void terminateProgram();
+    // Relance le dernier programme lancé, avec les mêmes arguments (l'actuel est terminé d'abord).
+    bool canRestart() const { return !lastLaunchPath_.isEmpty(); }
+    bool restart(QString* error);
 
     // Adresse de la première instruction intéressante (rip si arrêté, sinon début du module principal).
     uint64_t defaultCodeAddress() const;
@@ -222,6 +232,8 @@ private:
     void loadSession();
     void snapshotModules();
     void snapshotBreakpoints();
+    void snapshotPatches();
+    void killProgram();
     void restoreBreakpoints();
     void applyLabels();
     struct SavedBreakpoint {
@@ -232,6 +244,10 @@ private:
         QString logMessage;
     };
     QString sessionPath_;
+    QByteArray lastSessionJson_; // dernier contenu écrit : pas de réécriture identique
+    QTimer* autosave_ = nullptr; // enregistrement différé après une modification
+    void autosaveSession();
+    QString lastAutosaveError_; // une erreur d'écriture répétée n'est notée qu'une fois au journal
     std::vector<cm::ModuleInfo> modules_; // dernière liste connue (le processus terminé n'en a plus)
     std::map<uint64_t, std::vector<uint8_t>> patches_;
     QList<SavedPatch> savedPatches_;
@@ -252,6 +268,11 @@ private:
     std::vector<cm::SyscallCatch> syscallCatches_;
     CheatTableModel* table_;
     uint32_t launchedPid_ = 0;
+    QString lastLaunchPath_;
+    cm::LaunchOptions lastLaunchOptions_;
+    // Octets actuels des patchs appliqués, relevés tant que le programme vit : la session les garde aussi
+    // quand le programme se termine avant d'être fermé (fenêtre fermée, plantage, Terminer).
+    std::map<uint64_t, std::vector<uint8_t>> patchedBytes_;
     uint64_t codeCursor_ = 0;
     // État vu au dernier relevé : les commandes (continuer, pas…) sont asynchrones et un départ en
     // exécution n'est pas un événement du moteur. Un minuteur signale chaque changement.

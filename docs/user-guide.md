@@ -22,7 +22,11 @@ Every feature of DollyDbg in detail. To build it from source, see [building.md](
 - Software, hardware, conditional and data breakpoints, "set registers here" breakpoints, tracing.
 - Signals and exceptions (SIGSEGV, access violation…) with the faulting address, configurable one by one.
 - Registers, stack, call stack rebuilt without debug information, threads, modules, memory map.
-- Per-program session: comments, labels, bookmarks, breakpoints and patches are saved and survive ASLR.
+- Per-program session: comments, labels, bookmarks, breakpoints and patches are saved and survive ASLR. It is
+  saved as you make changes, so a crash loses nothing.
+- **Debug › Execution › Restart** (Ctrl+F2) starts the program again with the same arguments; **Terminate the
+  program** (Alt+F2) kills it. **Close process** terminates a program launched from DollyDbg, but leaves running a
+  process the debugger attached to.
 - From the Patches tab, a **standalone patcher or loader** for Linux or Windows: the patcher writes the patches
   into the module's file, the loader launches the program and writes them in memory (packed program, several
   modules), only where the original bytes are found.

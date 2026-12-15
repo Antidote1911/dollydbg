@@ -18,11 +18,15 @@
 #include <QFileInfo>
 #include <QMetaObject>
 #include <QSettings>
+#include <QThread>
 #include <QTimer>
 #include <QtConcurrent>
 
 #ifndef _WIN32
+#include <signal.h>
 #include <sys/wait.h>
+#else
+#include <windows.h>
 #endif
 
 using namespace cm;
@@ -94,9 +98,25 @@ Workspace::Workspace(QObject* parent)
     connect(snap, &QTimer::timeout, this, [this] {
         snapshotModules();
         snapshotBreakpoints();
+        snapshotPatches();
+        autosaveSession(); // changements sans signal (case d'un point d'arrêt, condition, graphe) : réécrit s'il diffère
     });
     snap->start(2000);
     connect(this, &Workspace::breakpointsChanged, this, [this] { snapshotBreakpoints(); });
+    connect(this, &Workspace::patchesChanged, this, [this] { snapshotPatches(); });
+    // Session enregistrée au fil des modifications (patchs, points d'arrêt, notes, étiquettes), et pas
+    // seulement à la fermeture : un plantage de DollyDbg ne fait rien perdre. Regroupées sur 300 ms.
+    autosave_ = new QTimer(this);
+    autosave_->setSingleShot(true);
+    autosave_->setInterval(300);
+    connect(autosave_, &QTimer::timeout, this, [this] { autosaveSession(); });
+    auto later = [this] {
+        if (!sessionPath_.isEmpty()) autosave_->start();
+    };
+    connect(this, &Workspace::patchesChanged, this, later);
+    connect(this, &Workspace::breakpointsChanged, this, later);
+    connect(this, &Workspace::labelsChanged, this, later);
+    connect(table_, &CheatTableModel::notesChanged, this, later);
     // Une étiquette renomme du code affiché partout (pile, registres, threads) : l'état est relu.
     connect(this, &Workspace::labelsChanged, this, [this] {
         if (stopped()) refreshStopState();
@@ -225,6 +245,8 @@ bool Workspace::launch(const QString& path, QString* error, const LaunchOptions&
         return false;
     }
     launchedPid_ = pid;
+    lastLaunchPath_ = path;
+    lastLaunchOptions_ = options;
     symbols_->clear();
     sources_->clear();
     table_->processChanged();
@@ -267,6 +289,54 @@ void Workspace::detach()
     emit breakpointsChanged();
 }
 
+void Workspace::autosaveSession()
+{
+    if (sessionPath_.isEmpty() || !proc_->isOpen()) return;
+    QString err;
+    if (!saveSession(&err) && !err.isEmpty() && err != lastAutosaveError_) log(err);
+    lastAutosaveError_ = err;
+}
+
+void Workspace::killProgram()
+{
+    const uint32_t pid = proc_->pid();
+#ifndef _WIN32
+    if (pid) ::kill(static_cast<pid_t>(pid), SIGKILL);
+    // Programme Windows 32 bits : Wine l'a relancé dans un autre processus que celui lancé.
+    if (launchedPid_ && launchedPid_ != pid) ::kill(static_cast<pid_t>(launchedPid_), SIGKILL);
+#else
+    if (HANDLE h = ::OpenProcess(PROCESS_TERMINATE, FALSE, pid)) {
+        ::TerminateProcess(h, 1);
+        ::CloseHandle(h);
+    }
+#endif
+}
+
+void Workspace::terminateProgram()
+{
+    if (!proc_->isOpen()) return;
+    snapshotPatches();
+    if (!attached()) {
+        killProgram();
+        closeProcess(tr("Programme terminé."));
+        return;
+    }
+    // Sous le débogueur : sa fin est vue par le moteur, et la session se ferme comme à une fin normale.
+    killProgram();
+    log(tr("Programme terminé."));
+}
+
+bool Workspace::restart(QString* error)
+{
+    if (lastLaunchPath_.isEmpty()) {
+        if (error) *error = tr("Aucun programme lancé à relancer.");
+        return false;
+    }
+    const QString path = lastLaunchPath_;
+    const LaunchOptions options = lastLaunchOptions_;
+    return launch(path, error, options);
+}
+
 void Workspace::closeProcess(const QString& reason)
 {
     if (!proc_->isOpen()) return;
@@ -276,7 +346,14 @@ void Workspace::closeProcess(const QString& reason)
     QString sessionError;
     if (!saveSession(&sessionError)) log(sessionError);
     cancelAnalyses();
+    // Lancé ici et encore sous le débogueur : terminé (comme dans les autres débogueurs). Détaché d'abord :
+    // le moteur retire ses points d'arrêt et rend la main proprement, puis le programme est tué.
+    const bool kill = launchedPid_ && attached() && proc_->isAlive();
     if (attached()) debugger_->detach();
+    if (kill) {
+        killProgram();
+        log(tr("Programme terminé."));
+    }
     // Scripts actifs désactivés proprement si le processus vit encore.
     if (proc_->isAlive())
         for (int r = 0; r < table_->rowCount(); ++r) {
@@ -292,6 +369,7 @@ void Workspace::closeProcess(const QString& reason)
     table_->processChanged();
     sessionPath_.clear();
     patches_.clear();
+    patchedBytes_.clear();
     savedPatches_.clear();
     labels_.clear();
     breakpoints_.clear();
@@ -304,7 +382,12 @@ void Workspace::closeProcess(const QString& reason)
     // Enfant lancé ici : récupéré s'il est déjà terminé (sinon il resterait zombie).
     if (launchedPid_) {
         int st = 0;
-        ::waitpid(static_cast<pid_t>(launchedPid_), &st, WNOHANG);
+        // Tué à l'instant : il lui faut quelques millisecondes pour finir.
+        for (int i = 0; i < (kill ? 100 : 1); ++i) {
+            const pid_t r = ::waitpid(static_cast<pid_t>(launchedPid_), &st, WNOHANG);
+            if (r != 0) break;
+            QThread::msleep(10);
+        }
         launchedPid_ = 0;
     }
 #endif
@@ -426,6 +509,7 @@ void Workspace::onEvent(StopEvent e, uint64_t session)
         proc_->close();
         if (!proc_->open(e.threadId)) {
             patches_.clear();
+            patchedBytes_.clear();
             savedPatches_.clear();
             sessionPath_.clear();
             emit patchesChanged();

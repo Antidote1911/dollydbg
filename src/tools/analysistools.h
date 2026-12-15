@@ -15,7 +15,14 @@ class QTreeWidgetItem;
 // Nom « fonction+décalage » d'une adresse : symbole, étiquette ou fonction trouvée par l'analyse.
 QString codeLocation(Workspace& ws, uint64_t address);
 
-// Base commune : module analysé choisi, filtre, liste triable.
+class AnalysisRowsModel;
+class AnalysisRowsProxy;
+class QProgressBar;
+class QTreeView;
+
+// Base commune : module analysé choisi, filtre, liste triable. Modèle de données (pas un objet par ligne) :
+// des dizaines de milliers de fonctions ou de chaînes (programme Delphi) se listent et se trient sans
+// figer l'interface ; le texte d'une adresse n'est calculé qu'à l'affichage de sa ligne.
 class AnalysisListTool : public QWidget {
     Q_OBJECT
 public:
@@ -26,14 +33,20 @@ protected:
     void rebuild();
     std::shared_ptr<const cm::ModuleAnalysis> current() const;
     void applyFilter();
+    uint64_t addressAt(const QModelIndex& index) const;
     Workspace& ws_;
     QComboBox* module_;
     QLineEdit* filter_;
     QLabel* count_;
-    QTreeWidget* list_;
+    QProgressBar* busy_;
+    QTreeView* list_ = nullptr;
+    AnalysisRowsModel* model_ = nullptr;
+    AnalysisRowsProxy* proxy_ = nullptr;
+    void setupList(const QStringList& headers, int sortColumn);
 
 private:
-    void refreshModules();
+    void refreshModules(bool rebuildList);
+    void showBusy();
 };
 
 class FunctionsTool : public AnalysisListTool {
@@ -52,7 +65,6 @@ protected:
     void fill(const cm::ModuleAnalysis& a) override;
 };
 
-// Résultats de la dernière recherche (références, champ, instructions).
 class ResultsTool : public QWidget {
 public:
     explicit ResultsTool(Workspace& ws, QWidget* parent = nullptr);

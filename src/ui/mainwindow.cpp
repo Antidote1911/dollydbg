@@ -51,6 +51,7 @@
 #include <QHBoxLayout>
 #include <QInputDialog>
 #include <QLabel>
+#include <QProgressBar>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMenuBar>
@@ -150,6 +151,42 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), ws_(new Workspace
     addToolBar(Qt::BottomToolBarArea, pageToolbar);
 
     statusBar()->setSizeGripEnabled(false);
+    // Analyse en arrière-plan : indicateur permanent (les messages du journal passent par-dessus le texte).
+    auto* analysisBox = new QWidget;
+    analysisBox->setObjectName("AnalysisIndicator");
+    auto* analysisLay = new QHBoxLayout(analysisBox);
+    analysisLay->setContentsMargins(0, 0, 6, 0);
+    analysisLay->setSpacing(6);
+    auto* analysisText = new QLabel;
+    analysisText->setObjectName("Dim");
+    auto* analysisBar = new QProgressBar;
+    analysisBar->setRange(0, 0);
+    analysisBar->setTextVisible(false);
+    analysisBar->setFixedSize(70, 8);
+    analysisLay->addWidget(analysisText);
+    analysisLay->addWidget(analysisBar);
+    analysisBox->hide();
+    statusBar()->addPermanentWidget(analysisBox);
+    auto pending = std::make_shared<QStringList>();
+    connect(ws_, &Workspace::analysisStarted, analysisBox, [analysisBox, analysisText, pending](const QString& m) {
+        pending->removeAll(m);
+        pending->append(m);
+        analysisText->setText(tr("Analyse de %1…").arg(pending->join(QStringLiteral(", "))));
+        analysisBox->show();
+    });
+    connect(ws_, &Workspace::analysisFinished, analysisBox, [this, analysisBox, analysisText, pending] {
+        if (!ws_->analyzing()) {
+            pending->clear();
+            analysisBox->hide();
+            return;
+        }
+        analysisText->setText(tr("Analyse en cours…"));
+    });
+    connect(ws_, &Workspace::processChanged, analysisBox, [this, analysisBox, pending] {
+        if (ws_->analyzing()) return;
+        pending->clear();
+        analysisBox->hide();
+    });
     processLabel_ = new QLabel;
     statusBar()->addPermanentWidget(processLabel_);
 
@@ -297,6 +334,9 @@ void MainWindow::createActions()
     fileMenu->addAction(tr("Lancer avec des arguments…"), QKeySequence(tr("Ctrl+Shift+L")), this, &MainWindow::launchWithArguments);
     launchAct_->setToolTip(tr("Démarre un programme sous le débogueur, arrêté à son point d'entrée."));
     closeAct_ = fileMenu->addAction(theme::icon("close"), tr("Fermer le processus"), this, [this] { ws_->closeProcess(); });
+    closeAct_->setStatusTip(tr("Enregistre la session et la ferme. Programme lancé ici : il est terminé ; "
+                               "processus auquel le débogueur s'est attaché : il continue sans débogueur."));
+    closeAct_->setToolTip(closeAct_->statusTip());
     fileMenu->addSeparator();
     fileMenu->addAction(theme::icon("file"), tr("Explorer un ELF hors ligne…"), this, [this] {
         const auto path = QFileDialog::getOpenFileName(this, tr("Explorer un ELF hors ligne"), QSettings().value("hex/lastDir").toString());
@@ -337,6 +377,20 @@ void MainWindow::createActions()
                           updateActions();
                       });
     pauseAct_ = add(executionMenu, "pause", tr("Pause"), QKeySequence(Qt::Key_F12), tr("Arrête tous les threads."), [this] { ws_->debugger()->pause(); });
+    executionMenu->addSeparator();
+    restartAct_ = add(executionMenu, "restart", tr("Relancer"), QKeySequence(Qt::CTRL | Qt::Key_F2),
+                      tr("Termine le programme et le relance avec les mêmes arguments ; il s'arrête à son point d'entrée, "
+                         "la session (points d'arrêt, patchs, notes) est rechargée."),
+                      [this] {
+                          QString err;
+                          if (!ws_->restart(&err)) QMessageBox::warning(this, tr("Relancer"), err);
+                          updateActions();
+                      });
+    terminateAct_ = add(executionMenu, "stop", tr("Terminer le programme"), QKeySequence(Qt::ALT | Qt::Key_F2),
+                        tr("Tue le programme ; la session est enregistrée."), [this] {
+                            ws_->terminateProgram();
+                            updateActions();
+                        });
     stepIntoAct_ = add(steppingMenu, "stepInto", tr("Pas à pas détaillé"), QKeySequence(Qt::Key_F7), tr("Exécute une instruction, en entrant dans les call."), [this] {
         ws_->debugger()->stepInto();
         updateActions();
@@ -1114,6 +1168,8 @@ void MainWindow::updateActions()
 {
     const bool open = ws_->isOpen(), attached = ws_->attached(), stopped = ws_->stopped();
     closeAct_->setEnabled(open);
+    terminateAct_->setEnabled(open && ws_->process().isAlive());
+    restartAct_->setEnabled(ws_->canRestart());
     attachAct_->setEnabled(open);
     attachAct_->setText(attached ? tr("Détacher le débogueur") : tr("Attacher le débogueur"));
     attachAct_->setIcon(theme::icon(attached ? "detach" : "bug"));
@@ -1397,7 +1453,7 @@ void MainWindow::closeEvent(QCloseEvent* e)
     s.setValue("layout/version", LayoutVersion);
     s.setValue("layout/page", int(page_));
     for (int p = 0; p < PageCount; ++p) s.setValue(pageKey(p), pageStates_[p]);
-    ws_->closeProcess(); // détache proprement le débogueur : le programme continue
+    ws_->closeProcess(); // programme lancé ici : terminé ; processus attaché : détaché, il continue
     QMainWindow::closeEvent(e);
 }
 

@@ -122,6 +122,7 @@ private:
     QAction* passSigAct_ = nullptr;
     QAction *runAct_ = nullptr, *pauseAct_ = nullptr, *stepIntoAct_ = nullptr, *stepOverAct_ = nullptr,
             *stepOutAct_ = nullptr, *runToAct_ = nullptr, *bpAct_ = nullptr, *traceAct_ = nullptr;
+    QAction *terminateAct_ = nullptr, *restartAct_ = nullptr;
     QLabel* debugState_ = nullptr;
     QLabel* processLabel_ = nullptr;
     QString baseDockStyle_;

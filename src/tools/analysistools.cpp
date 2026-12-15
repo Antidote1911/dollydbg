@@ -19,8 +19,13 @@
 #include <QToolButton>
 #include <QTreeWidget>
 #include <QVBoxLayout>
+#include <QAbstractTableModel>
+#include <QProgressBar>
+#include <QSortFilterProxyModel>
+#include <QTreeView>
 
 #include <algorithm>
+#include <array>
 
 using namespace cm;
 
@@ -107,6 +112,99 @@ QString codeLocation(Workspace& ws, uint64_t address)
     return QString::fromStdString(ws.process().describeAddress(address));
 }
 
+// ====================================================================== modèle des listes
+
+// Une ligne : adresse, et par colonne un texte, une clé de tri numérique éventuelle et une bulle.
+// Texte vide en colonne 0 : l'adresse décrite (module+décalage) à la demande, puis gardée.
+struct AnalysisRow {
+    uint64_t address = 0;
+    std::array<QString, 4> text, tip;
+    std::array<uint64_t, 4> key{};
+    uint8_t keyed = 0;     // bit c : la colonne c se trie sur key[c]
+    int8_t dimColumn = -1; // colonne grisée (fonction sans nom, chaîne sans référence)
+    QString search;        // texte cherché en plus de celui affiché (nom complet)
+};
+
+class AnalysisRowsModel : public QAbstractTableModel {
+public:
+    AnalysisRowsModel(Workspace& ws, QStringList headers, QObject* parent)
+        : QAbstractTableModel(parent), ws_(ws), headers_(std::move(headers)) {}
+    void setRows(std::vector<AnalysisRow> rows)
+    {
+        beginResetModel();
+        rows_ = std::move(rows);
+        endResetModel();
+    }
+    int rowCount(const QModelIndex& p = {}) const override { return p.isValid() ? 0 : static_cast<int>(rows_.size()); }
+    int columnCount(const QModelIndex& p = {}) const override { return p.isValid() ? 0 : static_cast<int>(headers_.size()); }
+    QVariant headerData(int section, Qt::Orientation o, int role) const override
+    {
+        if (o == Qt::Horizontal && role == Qt::DisplayRole && section < headers_.size()) return headers_[section];
+        return {};
+    }
+    const QString& text(int row, int c) const
+    {
+        AnalysisRow& r = rows_[static_cast<size_t>(row)];
+        if (c == 0 && r.text[0].isEmpty()) r.text[0] = QString::fromStdString(ws_.process().describeAddress(r.address));
+        return r.text[static_cast<size_t>(c)];
+    }
+    const AnalysisRow& row(int r) const { return rows_[static_cast<size_t>(r)]; }
+    QVariant data(const QModelIndex& index, int role) const override
+    {
+        if (!index.isValid() || index.row() >= static_cast<int>(rows_.size())) return {};
+        const int c = index.column();
+        const AnalysisRow& r = rows_[static_cast<size_t>(index.row())];
+        switch (role) {
+        case Qt::DisplayRole: return text(index.row(), c);
+        case Qt::ToolTipRole: return r.tip[static_cast<size_t>(c)].isEmpty() ? QVariant() : QVariant(r.tip[static_cast<size_t>(c)]);
+        case Qt::ForegroundRole: return c == r.dimColumn ? QVariant(QColor(Colors::Dim)) : QVariant();
+        case AddressRole: return QVariant::fromValue<qulonglong>(r.address);
+        case SortRole: return (r.keyed >> c) & 1 ? QVariant::fromValue<qulonglong>(r.key[static_cast<size_t>(c)]) : QVariant();
+        case SearchRole: return r.search;
+        default: return {};
+        }
+    }
+
+private:
+    Workspace& ws_;
+    QStringList headers_;
+    mutable std::vector<AnalysisRow> rows_;
+};
+
+class AnalysisRowsProxy : public QSortFilterProxyModel {
+public:
+    using QSortFilterProxyModel::QSortFilterProxyModel;
+    void setNeedle(const QString& n)
+    {
+        beginFilterChange();
+        needle_ = n;
+        endFilterChange(QSortFilterProxyModel::Direction::Rows);
+    }
+
+protected:
+    bool lessThan(const QModelIndex& a, const QModelIndex& b) const override
+    {
+        const auto* m = static_cast<const AnalysisRowsModel*>(sourceModel());
+        const AnalysisRow& x = m->row(a.row());
+        const AnalysisRow& y = m->row(b.row());
+        const int c = a.column();
+        if ((x.keyed >> c) & 1 && (y.keyed >> c) & 1) return x.key[static_cast<size_t>(c)] < y.key[static_cast<size_t>(c)];
+        return m->text(a.row(), c).compare(m->text(b.row(), c), Qt::CaseInsensitive) < 0;
+    }
+    bool filterAcceptsRow(int row, const QModelIndex&) const override
+    {
+        if (needle_.isEmpty()) return true;
+        const auto* m = static_cast<const AnalysisRowsModel*>(sourceModel());
+        if (m->row(row).search.contains(needle_, Qt::CaseInsensitive)) return true;
+        for (int c = 0; c < m->columnCount(); ++c)
+            if (m->text(row, c).contains(needle_, Qt::CaseInsensitive)) return true;
+        return false;
+    }
+
+private:
+    QString needle_;
+};
+
 // ====================================================================== base
 
 AnalysisListTool::AnalysisListTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws)
@@ -127,25 +225,68 @@ AnalysisListTool::AnalysisListTool(Workspace& ws, QWidget* parent) : QWidget(par
     filter_->setPlaceholderText(tr("Filtrer…"));
     filter_->setClearButtonEnabled(true);
     bar->addWidget(filter_, 1);
+    // Analyse en cours (elle tourne en arrière-plan) : barre animée, la liste se remplit à la fin.
+    busy_ = new QProgressBar;
+    busy_->setObjectName("AnalysisBusy");
+    busy_->setRange(0, 0);
+    busy_->setTextVisible(false);
+    busy_->setFixedSize(60, 8);
+    busy_->setToolTip(tr("Analyse en cours : la liste se remplira à la fin."));
+    busy_->hide();
+    bar->addWidget(busy_);
     count_ = new QLabel;
     count_->setObjectName("Dim");
     bar->addWidget(count_);
-    list_ = nullptr; // créée par la classe dérivée
 
     connect(analyze, &QToolButton::clicked, this, [this] { ws_.analyze(ws_.codeCursor() ? ws_.codeCursor() : ws_.defaultCodeAddress()); });
     connect(filter_, &QLineEdit::textChanged, this, [this] { applyFilter(); });
     connect(module_, &QComboBox::currentIndexChanged, this, [this] { rebuild(); });
+    connect(&ws, &Workspace::analysisStarted, this, [this] { showBusy(); });
     connect(&ws, &Workspace::analysisFinished, this, [this](uint64_t base) {
-        refreshModules();
-        // Le module qui vient d'être analysé devient celui de la liste.
+        showBusy();
+        const uint64_t shown = module_->currentIndex() >= 0 ? module_->currentData().toULongLong() : 0;
+        refreshModules(false);
+        // Le module qui vient d'être analysé devient celui de la liste (une seule reconstruction).
         const int i = module_->findData(QVariant::fromValue<qulonglong>(base));
         if (i >= 0 && i != module_->currentIndex()) module_->setCurrentIndex(i);
-        else rebuild();
+        else if (base == shown || !model_->rowCount()) rebuild();
     });
-    connect(&ws, &Workspace::processChanged, this, [this] { refreshModules(); });
+    connect(&ws, &Workspace::processChanged, this, [this] {
+        showBusy();
+        refreshModules(true);
+    });
 }
 
-void AnalysisListTool::refreshModules()
+void AnalysisListTool::setupList(const QStringList& headers, int sortColumn)
+{
+    list_ = new QTreeView;
+    list_->setRootIsDecorated(false);
+    list_->setUniformRowHeights(true);
+    list_->setAlternatingRowColors(true);
+    list_->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    list_->setSelectionBehavior(QAbstractItemView::SelectRows);
+    list_->setContextMenuPolicy(Qt::CustomContextMenu);
+    list_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    list_->header()->setStretchLastSection(true);
+    list_->setFont(theme::monospaceFont());
+    model_ = new AnalysisRowsModel(ws_, headers, this);
+    proxy_ = new AnalysisRowsProxy(this);
+    proxy_->setSourceModel(model_);
+    proxy_->setDynamicSortFilter(false);
+    list_->setModel(proxy_);
+    list_->setSortingEnabled(true);
+    list_->sortByColumn(sortColumn, Qt::AscendingOrder);
+    layout()->addWidget(list_);
+    showBusy();
+    refreshModules(true); // outil ouvert après l'analyse : déjà rempli
+}
+
+void AnalysisListTool::showBusy()
+{
+    busy_->setVisible(ws_.analyzing());
+}
+
+void AnalysisListTool::refreshModules(bool rebuildList)
 {
     const QVariant keep = module_->currentData();
     QSignalBlocker block(module_);
@@ -155,7 +296,7 @@ void AnalysisListTool::refreshModules()
     const int i = module_->findData(keep);
     module_->setCurrentIndex(i >= 0 ? i : 0);
     block.unblock();
-    rebuild();
+    if (rebuildList) rebuild();
 }
 
 std::shared_ptr<const ModuleAnalysis> AnalysisListTool::current() const
@@ -166,78 +307,86 @@ std::shared_ptr<const ModuleAnalysis> AnalysisListTool::current() const
 
 void AnalysisListTool::rebuild()
 {
-    list_->setSortingEnabled(false);
-    list_->clear();
     if (auto a = current()) fill(*a);
-    list_->setSortingEnabled(true);
+    else model_->setRows({});
+    // Tri de la colonne choisie (les lignes arrivent dans l'ordre des adresses).
+    const int c = list_->header()->sortIndicatorSection();
+    proxy_->sort(c, list_->header()->sortIndicatorOrder());
+    // Largeurs mesurées sur les lignes visibles seulement (QTreeView) : rapide même pour 50 000 lignes.
+    auto* h = list_->header();
+    for (int col = 0; col < model_->columnCount(); ++col)
+        if (h->sectionResizeMode(col) != QHeaderView::Stretch && !(h->stretchLastSection() && col == model_->columnCount() - 1))
+            list_->resizeColumnToContents(col);
     applyFilter();
 }
 
-void AnalysisListTool::applyFilter() { filterList(list_, filter_->text(), count_); }
+void AnalysisListTool::applyFilter()
+{
+    proxy_->setNeedle(filter_->text().trimmed());
+    count_->setText(tr("%1 / %2").arg(proxy_->rowCount()).arg(model_->rowCount()));
+}
+
+uint64_t AnalysisListTool::addressAt(const QModelIndex& index) const
+{
+    return index.isValid() ? index.data(AddressRole).toULongLong() : 0;
+}
 
 // ====================================================================== fonctions
 
 FunctionsTool::FunctionsTool(Workspace& ws, QWidget* parent) : AnalysisListTool(ws, parent)
 {
-    list_ = makeList({tr("Adresse"), tr("Fonction"), tr("Taille"), tr("Appels")});
+    setupList({tr("Adresse"), tr("Fonction"), tr("Taille"), tr("Appels")}, 0);
     list_->header()->setStretchLastSection(false);
     list_->header()->setSectionResizeMode(1, QHeaderView::Stretch);
-    layout()->addWidget(list_);
-    list_->sortByColumn(0, Qt::AscendingOrder);
-    connect(list_, &QTreeWidget::itemActivated, this, [this](QTreeWidgetItem* it) {
-        emit ws_.codeRequested(it->data(0, AddressRole).toULongLong());
+    connect(list_, &QTreeView::activated, this, [this](const QModelIndex& i) {
+        if (const uint64_t a = addressAt(i)) emit ws_.codeRequested(a);
     });
     connect(list_, &QWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
-        auto* it = list_->itemAt(pos);
-        if (!it) return;
-        const uint64_t a = it->data(0, AddressRole).toULongLong();
+        const QModelIndex i = list_->indexAt(pos);
+        if (!i.isValid()) return;
+        const uint64_t a = addressAt(i);
+        const QModelIndex nameIndex = i.siblingAtColumn(1);
+        const QString full = nameIndex.data(Qt::ToolTipRole).toString();
+        const QString name = full.isEmpty() ? nameIndex.data().toString() : full;
         QMenu m(this);
         m.addAction(tr("Afficher dans le CPU"), this, [this, a] { emit ws_.codeRequested(a); });
         m.addAction(tr("Appelants et références"), this, [this, a] { analysisqueries::references(ws_, a); });
-        m.addAction(tr("Copier le nom"), this, [it] {
-            QApplication::clipboard()->setText(it->toolTip(1).isEmpty() ? it->text(1) : it->toolTip(1));
-        });
+        m.addAction(tr("Copier le nom"), this, [name] { QApplication::clipboard()->setText(name); });
         m.exec(list_->viewport()->mapToGlobal(pos));
     });
 }
 
 void FunctionsTool::fill(const ModuleAnalysis& a)
 {
-    QList<QTreeWidgetItem*> items;
-    items.reserve(static_cast<int>(a.functions.size()));
+    std::vector<AnalysisRow> rows;
+    rows.reserve(a.functions.size());
     for (auto& f : a.functions) {
-        auto* it = new SortItem;
-        it->setText(0, QString::fromStdString(ws_.process().describeAddress(f.start)));
-        it->setData(0, AddressRole, QVariant::fromValue<qulonglong>(f.start));
-        it->setData(0, SortRole, QVariant::fromValue<qulonglong>(f.start));
-        it->setText(1, QString::fromStdString(f.displayName()));
+        AnalysisRow r;
+        r.address = f.start;
+        r.key = {f.start, 0, f.size, static_cast<uint64_t>(f.callers)};
+        r.keyed = 0b1101;
+        r.text[1] = QString::fromStdString(f.displayName());
         if (f.named()) {
-            it->setToolTip(1, QString::fromStdString(f.name));
-            it->setData(1, SearchRole, it->toolTip(1));
+            r.tip[1] = QString::fromStdString(f.name);
+            r.search = r.tip[1];
+        } else {
+            r.dimColumn = 1;
         }
-        if (!f.named()) it->setForeground(1, Colors::Dim);
-        it->setText(2, hex(f.size));
-        it->setData(2, SortRole, QVariant::fromValue<qulonglong>(f.size));
-        it->setText(3, QString::number(f.callers));
-        it->setData(3, SortRole, QVariant::fromValue<qulonglong>(f.callers));
-        items << it;
+        r.text[2] = hex(f.size);
+        r.text[3] = QString::number(f.callers);
+        rows.push_back(std::move(r));
     }
-    list_->addTopLevelItems(items);
-    list_->resizeColumnToContents(0);
-    list_->resizeColumnToContents(2);
-    list_->resizeColumnToContents(3);
+    model_->setRows(std::move(rows));
 }
 
 // ====================================================================== chaînes
 
 StringsTool::StringsTool(Workspace& ws, QWidget* parent) : AnalysisListTool(ws, parent)
 {
-    list_ = makeList({tr("Adresse"), tr("Réf."), tr("Texte")});
-    layout()->addWidget(list_);
-    list_->sortByColumn(0, Qt::AscendingOrder);
+    setupList({tr("Adresse"), tr("Réf."), tr("Texte")}, 0);
     // Double-clic : le code qui l'utilise (s'il y en a), sinon la chaîne dans l'hexa.
-    connect(list_, &QTreeWidget::itemActivated, this, [this](QTreeWidgetItem* it) {
-        const uint64_t a = it->data(0, AddressRole).toULongLong();
+    connect(list_, &QTreeView::activated, this, [this](const QModelIndex& i) {
+        const uint64_t a = addressAt(i);
         auto an = current();
         auto refs = an ? an->refsTo(a) : std::vector<CodeRef>{};
         if (refs.size() == 1) emit ws_.codeRequested(refs.front().from);
@@ -245,38 +394,37 @@ StringsTool::StringsTool(Workspace& ws, QWidget* parent) : AnalysisListTool(ws, 
         else emit ws_.dataRequested(a);
     });
     connect(list_, &QWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
-        auto* it = list_->itemAt(pos);
-        if (!it) return;
-        const uint64_t a = it->data(0, AddressRole).toULongLong();
+        const QModelIndex i = list_->indexAt(pos);
+        if (!i.isValid()) return;
+        const uint64_t a = addressAt(i);
+        const QString text = i.siblingAtColumn(2).data().toString();
         QMenu m(this);
         m.addAction(tr("Code qui l'utilise"), this, [this, a] { analysisqueries::references(ws_, a); });
         m.addAction(tr("Afficher dans l'hexa"), this, [this, a] { emit ws_.dataRequested(a); });
-        m.addAction(tr("Copier le texte"), this, [it] { QApplication::clipboard()->setText(it->text(2)); });
+        m.addAction(tr("Copier le texte"), this, [text] { QApplication::clipboard()->setText(text); });
         m.exec(list_->viewport()->mapToGlobal(pos));
     });
 }
 
 void StringsTool::fill(const ModuleAnalysis& a)
 {
-    QList<QTreeWidgetItem*> items;
-    items.reserve(static_cast<int>(a.strings.size()));
+    std::vector<AnalysisRow> rows;
+    rows.reserve(a.strings.size());
     for (auto& s : a.strings) {
-        auto* it = new SortItem;
-        it->setText(0, QString::fromStdString(ws_.process().describeAddress(s.address)));
-        it->setData(0, AddressRole, QVariant::fromValue<qulonglong>(s.address));
-        it->setData(0, SortRole, QVariant::fromValue<qulonglong>(s.address));
+        AnalysisRow r;
+        r.address = s.address;
         const size_t refs = a.refCount(s.address);
-        it->setText(1, QString::number(refs));
-        it->setData(1, SortRole, QVariant::fromValue<qulonglong>(refs));
+        r.key = {s.address, refs, 0, 0};
+        r.keyed = 0b011;
+        r.text[1] = QString::number(refs);
         QString text = QString::fromUtf8(s.text.data(), static_cast<qsizetype>(s.text.size()));
         text.replace('\n', QStringLiteral("\\n")).replace('\r', QStringLiteral("\\r")).replace('\t', QStringLiteral("\\t"));
-        it->setText(2, s.wide ? QStringLiteral("L\"%1\"").arg(text) : QStringLiteral("\"%1\"").arg(text));
-        it->setToolTip(2, text.left(2000));
-        if (!refs) it->setForeground(2, Colors::Dim);
-        items << it;
+        r.text[2] = s.wide ? QStringLiteral("L\"%1\"").arg(text) : QStringLiteral("\"%1\"").arg(text);
+        r.tip[2] = text.left(2000);
+        if (!refs) r.dimColumn = 2;
+        rows.push_back(std::move(r));
     }
-    list_->addTopLevelItems(items);
-    list_->resizeColumnToContents(0);
+    model_->setRows(std::move(rows));
 }
 
 // ====================================================================== résultats

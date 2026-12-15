@@ -3,6 +3,8 @@
 #include "assistant.h"
 #include "assistanttool.h"
 #include "cheattable.h"
+#include "analysistools.h"
+#include "analysis.hpp"
 #include "debugger.hpp"
 #include "debuggerpanels.h"
 #include "debugtools.h"
@@ -40,6 +42,7 @@
 #include <QButtonGroup>
 #include <QComboBox>
 #include <QCompleter>
+#include <QTreeView>
 #include <QPlainTextEdit>
 #include <QProcess>
 #include <QScopeGuard>
@@ -65,6 +68,9 @@
 #include <QToolButton>
 
 #include <algorithm>
+#include <cerrno>
+#include <functional>
+#include <signal.h>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
@@ -1217,6 +1223,61 @@ static bool testExecReplacement(Workspace& ws, const QString& game)
 // Boucle de l'assistant contre un faux serveur Ollama qui rejoue une conversation écrite d'avance : appel d'outil
 // déclaré, appel écrit en JSON dans le texte, action annoncée sans appel (relance), premier jet puis passe de
 // vérification, enfin erreur du serveur.
+// Relancer, Terminer, Fermer : le programme lancé ici ne survit pas ; un patch appliqué reste dans la session
+// même quand le programme meurt avant la fermeture (octets relevés tant qu'il vivait).
+static bool testRestartAndClose(MainWindow& window)
+{
+    auto* ws = window.findChild<Workspace*>();
+    const QString game = qEnvironmentVariable("TESTGAME");
+    if (!ws || game.isEmpty()) return true;
+    auto fail = [](const char* what) {
+        std::fprintf(stderr, "\nRelancer / terminer : %s\n", what);
+        return false;
+    };
+    auto waitFor = [](const std::function<bool()>& ok) {
+        QElapsedTimer t;
+        t.start();
+        while (!ok() && t.elapsed() < 5000) QApplication::processEvents(QEventLoop::AllEvents, 20);
+        return ok();
+    };
+    auto gone = [](uint32_t pid) { return ::kill(static_cast<pid_t>(pid), 0) != 0 && errno == ESRCH; };
+    QString err;
+    if (!ws->launch(game, &err) || !waitFor([&] { return ws->stopped(); })) return fail("lancement");
+    const auto main = ws->resolve(QStringLiteral("main"));
+    const auto ins = main ? cm::disassembleOne(ws->process(), *main) : std::nullopt;
+    if (!ins) return fail("main introuvable");
+    const std::vector<uint8_t> nops(ins->bytes.size(), 0x90);
+    QFile::remove(ws->sessionPath()); // fichier laissé par un test précédent : la preuve doit venir de ce patch
+    if (!writeCodePatch(ws->process(), *ws->patches(), *main, nops, &err)) return fail("patch");
+    ws->notifyPatchesChanged();
+    // Enregistré au fil des modifications, sans attendre la fermeture (plantage de DollyDbg).
+    const QString nopsHex = QString::fromLatin1(QByteArray(static_cast<qsizetype>(nops.size()), char(0x90)).toHex(' ').toUpper());
+    auto sessionHasPatch = [&] {
+        QFile f(ws->sessionPath());
+        return f.open(QIODevice::ReadOnly) && QString::fromUtf8(f.readAll()).contains(nopsHex);
+    };
+    if (!waitFor(sessionHasPatch)) return fail("patch absent du fichier de session avant la fermeture");
+    const uint32_t first = ws->process().pid();
+    // Terminer sous le débogueur : la fin est vue par le moteur, la session se ferme après la mort du programme.
+    ws->terminateProgram();
+    if (!waitFor([&] { return !ws->isOpen(); }) || !waitFor([&] { return gone(first); })) return fail("Terminer n'a pas tué le programme");
+    if (!ws->canRestart() || !ws->restart(&err) || !waitFor([&] { return ws->stopped(); })) return fail("Relancer");
+    const uint32_t second = ws->process().pid();
+    const auto main2 = ws->resolve(QStringLiteral("main")); // autre adresse de chargement (ASLR)
+    const bool kept = std::any_of(ws->savedPatches().cbegin(), ws->savedPatches().cend(), [&](const Workspace::SavedPatch& p) {
+        return main2 && ws->resolve(p.address) == *main2 && p.patched == QByteArray(static_cast<qsizetype>(nops.size()), char(0x90));
+    });
+    if (second == first || !kept) return fail("patch perdu à la fin du programme, ou même processus");
+    // Relancer encore : l'instance en cours est tuée.
+    if (!ws->restart(&err) || !waitFor([&] { return ws->stopped(); }) || !waitFor([&] { return gone(second); }))
+        return fail("Relancer n'a pas tué l'instance précédente");
+    // Fermer le processus : lancé ici, il est tué.
+    const uint32_t third = ws->process().pid();
+    ws->closeProcess();
+    if (!waitFor([&] { return gone(third); })) return fail("Fermer n'a pas tué le programme lancé");
+    return true;
+}
+
 static bool testAssistantLoop(MainWindow& window)
 {
     auto* ws = window.findChild<Workspace*>();
@@ -1813,6 +1874,56 @@ static bool testEditedStop(Workspace& ws, const Assistant& assistant, const QLab
     return ws.stopped() && ws.process().readExact(address, restored.data(), restored.size()) && restored == initial;
 }
 
+// Liste des fonctions (modèle) : une ligne par fonction de l'analyse, filtre, tri par nom, adresse à l'activation.
+static bool testFunctionsList(Workspace& ws, uint64_t address)
+{
+    QElapsedTimer wait;
+    wait.start();
+    ws.analyze(address);
+    while (!ws.analysis(address) && wait.elapsed() < 10000) QApplication::processEvents(QEventLoop::AllEvents, 25);
+    const auto analysis = ws.analysis(address);
+    if (!analysis || analysis->functions.empty()) {
+        std::fprintf(stderr, "\n%s\n", "Functions list: no analysis of the module");
+        return false;
+    }
+    FunctionsTool tool(ws);
+    auto* view = tool.findChild<QTreeView*>();
+    auto* filter = tool.findChild<QLineEdit*>();
+    if (!view || !filter) {
+        std::fprintf(stderr, "\n%s\n", "Functions list: view or filter missing");
+        return false;
+    }
+    // Outil ouvert après l'analyse : rempli dès sa création, sur le module de l'analyse.
+    if (auto* combo = tool.findChild<QComboBox*>())
+        combo->setCurrentIndex(combo->findData(QVariant::fromValue<qulonglong>(analysis->module.base)));
+    auto* m = view->model();
+    if (m->rowCount() != static_cast<int>(analysis->functions.size())) {
+        std::fprintf(stderr, "\nFunctions list: %d rows for %zu functions\n", m->rowCount(), analysis->functions.size());
+        return false;
+    }
+    filter->setText(QStringLiteral("main"));
+    bool found = false;
+    for (int r = 0; r < m->rowCount(); ++r)
+        found = found || (m->index(r, 1).data().toString() == QLatin1String("main") &&
+                          m->index(r, 0).data(Qt::UserRole).toULongLong() == address);
+    if (!found || m->rowCount() >= static_cast<int>(analysis->functions.size())) {
+        std::fprintf(stderr, "\nFunctions list: filter on main, %d rows\n", m->rowCount());
+        return false;
+    }
+    filter->clear();
+    view->sortByColumn(1, Qt::DescendingOrder);
+    for (int r = 1; r < m->rowCount(); ++r)
+        if (m->index(r - 1, 1).data().toString().compare(m->index(r, 1).data().toString(), Qt::CaseInsensitive) < 0) {
+            std::fprintf(stderr, "\nFunctions list: not sorted by name\n");
+            return false;
+        }
+    if (m->index(0, 0).data().toString().isEmpty()) { // adresse décrite à la demande
+        std::fprintf(stderr, "\n%s\n", "Functions list: empty address text");
+        return false;
+    }
+    return true;
+}
+
 // Notes : la corbeille de la colonne 0 retire la note de sa ligne ; « Tout retirer » vide la liste.
 static bool testNotesBin(Workspace& ws, uint64_t address)
 {
@@ -2016,6 +2127,7 @@ static bool testStopLink(Workspace& ws)
     }
     if (!testPatchList(ws, *main)) return false;
     if (!testNotesBin(ws, *main)) return false;
+    if (!testFunctionsList(ws, *main)) return false;
     ws.debugger()->stepInto();
     wait.restart();
     while ((report->isHidden() || report->text().contains(needle)) && wait.elapsed() < 5000)
@@ -2436,7 +2548,7 @@ int runUiAppearanceTest(QApplication& app, const QString& elfPath)
         const bool ok = elfPath.isEmpty()
             ? testTitleBar(window) && testAppearance(window) && testCenterTools(window) && testKeyboardAccess(window) &&
               testOfflineElf(window, qEnvironmentVariable("TESTGAME"), "takeDamage(Player*, int)") &&
-              testTraceDialog() && testUpdater() && testHexCompare(window) && testAssistantOpenAi(window) && testServerDialog() && testAssistantPanel(window) && testAssistantLoop(window) && testAssistantMarkdown() && testDialogNames(window)
+              testTraceDialog() && testUpdater() && testHexCompare(window) && testAssistantOpenAi(window) && testServerDialog() && testAssistantPanel(window) && testAssistantLoop(window) && testRestartAndClose(window) && testAssistantMarkdown() && testDialogNames(window)
             : testOfflineElf(window, elfPath, qEnvironmentVariable("DOLLYDBG_TEST_ELF_FUNCTION"));
         settings.remove();
         // Comme le smoke test ADS, quitter avant la destruction des conteneurs flottants hors écran.

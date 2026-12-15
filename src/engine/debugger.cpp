@@ -569,10 +569,15 @@ struct DebugSession::Impl {
 #ifndef _WIN32
                 idlePolls = busy ? 0 : std::min(idlePolls + 1, 1000);
                 const bool quick = !peWatch.empty() || unpackWatch || ((followSyscalls() || mode == Mode::Trace) && idlePolls < 200);
+                // Appels système suivis (mode furtif…) : chaque appel arrête le programme. Une attente de 1 ms après
+                // un calme rendrait les programmes à beaucoup d'appels (Wine : des milliers par fenêtre) si lents que
+                // leurs propres délais expirent (explorer de Wine ne démarre pas, le programme quitte sans fenêtre).
+                const int idleWait = followSyscalls() ? 100 : 1000;
 #else
                 const bool quick = !peWatch.empty();
+                const int idleWait = 1000;
 #endif
-                if (!busy) waitForCommandFor(std::chrono::microseconds(quick ? 20 : 1000));
+                if (!busy) waitForCommandFor(std::chrono::microseconds(quick ? 20 : idleWait));
             }
         }
         {
