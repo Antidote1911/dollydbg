@@ -40,7 +40,7 @@ dbg.onStop(function(ev)
     local ok, err = dbg.runUntil("rip == " .. tallyAt, 200000, false)
     if not ok then return fail(7, "condition refusée : " .. tostring(err)) end
   elseif stage == 5 then
-    if not describe(ev.address):find("tally") or not ev.message:find("Condition vraie") then return fail(8, "condition pas atteinte") end
+    if not describe(ev.address):find("tally") or not ev.message:find(tallyAt:sub(3), 1, true) then return fail(8, "condition pas atteinte") end
     local bad = dbg.runUntil("rip ==== 1")
     if bad then return fail(9, "condition invalide acceptée") end
     local ok, why = dbg.runToUser()

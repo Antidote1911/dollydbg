@@ -1,5 +1,6 @@
 #include "scriptsandbox.h"
 
+#include <QString>
 #include <QElapsedTimer>
 
 #include <algorithm>
@@ -82,7 +83,7 @@ uint64_t addressArg(lua_State* L, int i)
 
 void readOrFail(lua_State* L, uint64_t a, void* buffer, size_t n)
 {
-    if (!(*box(L).read)(a, buffer, n)) luaL_error(L, "memory at 0x%llX (%d bytes) is not readable", static_cast<unsigned long long>(a), int(n));
+    if (!(*box(L).read)(a, buffer, n)) luaL_error(L, "memory at 0x%s (%d bytes) is not readable", QString::number(a, 16).toUpper().toUtf8().constData(), int(n)); // %llX : pas en Lua 5.4
 }
 
 template <typename T>
