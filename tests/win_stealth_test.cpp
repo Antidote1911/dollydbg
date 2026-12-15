@@ -31,11 +31,11 @@ static std::map<std::string, std::string> results(const std::string& path)
 }
 
 struct Session {
-    Process proc;
-    DebugSession dbg{proc};
-    std::mutex m;
+    std::mutex m; // avant dbg : sa destruction peut encore annoncer une fin de session
     std::condition_variable cv;
     std::deque<StopEvent> events;
+    Process proc;
+    DebugSession dbg{proc};
     Session()
     {
         dbg.setListener([this](const StopEvent& e) {
@@ -71,6 +71,28 @@ static bool clean(std::map<std::string, std::string> r, bool is64)
            r["pid"] == "1";
 }
 
+// Base de gs (64 bits) ou de fs (32 bits) : le TEB, qui contient sa propre adresse ; accès par ce préfixe relevés.
+static void checkSegments(Session& s, bool is64)
+{
+    const auto regs = s.dbg.registers(s.dbg.currentThread());
+    CHECK(regs.has_value());
+    if (!regs) return;
+    const uint64_t teb = is64 ? regs->gsBase : regs->fsBase;
+    uint64_t self = 0;
+    CHECK(teb && s.proc.read(teb + (is64 ? 0x30 : 0x18), &self, is64 ? 8 : 4) == (is64 ? 8u : 4u) && self == teb);
+    s.dbg.trace(3000, false);
+    const auto done = s.next(60);
+    CHECK(done && done->reason != StopReason::Exited);
+    size_t accesses = 0, inTeb = 0;
+    for (const auto& e : s.dbg.traceLog()) {
+        if (!e.memSize || e.bytes[0] != (is64 ? 0x65 : 0x64)) continue;
+        ++accesses;
+        inTeb += e.memAddress >= teb && e.memAddress < teb + 0x2000;
+    }
+    std::printf("     TEB %llx, accès par %s : %zu, dans le TEB : %zu\n", static_cast<unsigned long long>(teb), is64 ? "gs" : "fs", accesses, inTeb);
+    CHECK(accesses && inTeb == accesses);
+}
+
 static void check(const std::string& probe, bool is64)
 {
     char dir[MAX_PATH];
@@ -93,6 +115,7 @@ static void check(const std::string& probe, bool is64)
         s.dbg.runToEntry();
         const auto entry = s.next();
         CHECK(entry && entry->reason != StopReason::Exited); // arrêté au point d'entrée
+        checkSegments(s, is64);
         s.dbg.resume();
         auto end = s.next();
         while (end && end->reason == StopReason::Signal) { // exception du descripteur invalide, sans mode furtif

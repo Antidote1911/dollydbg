@@ -1211,6 +1211,7 @@ struct DebugSession::Impl {
 #else
     HANDLE hProcess = nullptr;
     std::map<DWORD, HANDLE> threads;
+    std::map<DWORD, uint64_t> tebs, wowTebs; // thread → TEB (base de gs), et TEB 32 bits (base de fs)
     DWORD firstThread = 0;
     bool wow = false;
     bool eventPending = false;
@@ -1224,6 +1225,7 @@ struct DebugSession::Impl {
     std::set<DWORD> silentContinue;        // pas pour franchir un int3, puis reprise sans arrêt
 
     bool getContext(DWORD tid, CpuRegisters& out);
+    uint64_t tebOf(DWORD tid);
     bool setContextFlags(DWORD tid, uint64_t setFlags, uint64_t clearFlags);
     bool setIp(DWORD tid, uint64_t ip);
     void applyDrAll();
@@ -4640,6 +4642,24 @@ void DebugSession::Impl::applyStealth(bool on)
     else if (first) stealthLog(T("Mode furtif : débogueur masqué (PEB, NtQueryInformationProcess, ThreadHideFromDebugger)."));
 }
 
+// Base du segment des données du thread. 64 bits : annoncée à la création du thread. 32 bits : descripteur du
+// sélecteur fs, lu une fois par thread.
+uint64_t DebugSession::Impl::tebOf(DWORD tid)
+{
+    auto it = tebs.find(tid);
+    if (it == tebs.end() || !wow) return it != tebs.end() ? it->second : 0;
+    if (auto known = wowTebs.find(tid); known != wowTebs.end()) return known->second;
+    // Programme 32 bits : second TEB, à WowTebOffset du premier (0x2000 avant Windows 10), reconnu à son adresse en 0x18.
+    int32_t offset = 0;
+    readMem(it->second + 0x180C, &offset, 4);
+    for (const int64_t o : {int64_t(offset), int64_t(0x2000)}) {
+        const uint64_t teb = it->second + static_cast<uint64_t>(o);
+        uint32_t self = 0;
+        if (o && readMem(teb + 0x18, &self, 4) && self == teb) return wowTebs[tid] = teb;
+    }
+    return 0;
+}
+
 bool DebugSession::Impl::getContext(DWORD tid, CpuRegisters& out)
 {
     auto it = threads.find(tid);
@@ -4648,13 +4668,14 @@ bool DebugSession::Impl::getContext(DWORD tid, CpuRegisters& out)
         WOW64_CONTEXT c{};
         c.ContextFlags = WOW64_CONTEXT_FULL;
         if (!Wow64GetThreadContext(it->second, &c)) return false;
-        out = CpuRegisters{c.Eax, c.Ebx, c.Ecx, c.Edx, c.Esi, c.Edi, c.Ebp, c.Esp, 0, 0, 0, 0, 0, 0, 0, 0, c.Eip, c.EFlags};
+        out = CpuRegisters{c.Eax, c.Ebx, c.Ecx, c.Edx, c.Esi, c.Edi, c.Ebp, c.Esp, 0, 0, 0, 0, 0, 0, 0, 0, c.Eip, c.EFlags,
+                           c.SegCs & 0xFFFF, tebOf(tid), 0};
     } else {
         CONTEXT c{};
         c.ContextFlags = CONTEXT_FULL;
         if (!GetThreadContext(it->second, &c)) return false;
         out = CpuRegisters{c.Rax, c.Rbx, c.Rcx, c.Rdx, c.Rsi, c.Rdi, c.Rbp, c.Rsp, c.R8,  c.R9,
-                           c.R10, c.R11, c.R12, c.R13, c.R14, c.R15, c.Rip, c.EFlags};
+                           c.R10, c.R11, c.R12, c.R13, c.R14, c.R15, c.Rip, c.EFlags, c.SegCs, 0, tebOf(tid)};
     }
     return true;
 }
@@ -4741,6 +4762,8 @@ bool DebugSession::Impl::platformAttach(std::string* error)
     stepping.clear();
     silentContinue.clear();
     resetStealth();
+    tebs.clear();
+    wowTebs.clear();
     if (!DebugActiveProcess(pid)) {
         *error = T("DebugActiveProcess a échoué (code ") + std::to_string(GetLastError()) + ").\n" +
                  T("Une surveillance « Qu'est-ce qui écrit » ou un autre débogueur est peut-être déjà attaché.") +
@@ -4793,6 +4816,8 @@ bool DebugSession::Impl::platformLaunch(const std::string& path, const std::stri
     stepping.clear();
     silentContinue.clear();
     resetStealth();
+    tebs.clear();
+    wowTebs.clear();
     auto wide = [](const std::string& u) {
         std::wstring w(static_cast<size_t>(MultiByteToWideChar(CP_UTF8, 0, u.c_str(), -1, nullptr, 0)), L'\0');
         if (!w.empty()) MultiByteToWideChar(CP_UTF8, 0, u.c_str(), -1, w.data(), static_cast<int>(w.size()));
@@ -5056,7 +5081,19 @@ bool DebugSession::Impl::pollEvent()
 {
     if (eventPending) return false;
     DEBUG_EVENT ev;
-    if (!WaitForDebugEvent(&ev, 5)) return false;
+    if (!WaitForDebugEvent(&ev, 5)) {
+        // Un thread caché au débogueur (ThreadHideFromDebugger) qui termine le programme n'envoie pas d'événement.
+        if (!hProcess || WaitForSingleObject(hProcess, 0) != WAIT_OBJECT_0) return false;
+        DWORD code = 0;
+        if (GetExitCodeProcess(hProcess, &code)) exitCode = static_cast<int>(code);
+        threads.clear();
+        tebs.clear();
+        wowTebs.clear();
+        CloseHandle(hProcess);
+        hProcess = nullptr;
+        notifyEnd(StopReason::Exited);
+        return true;
+    }
     pending = ev;
     eventPending = true;
     switch (ev.dwDebugEventCode) {
@@ -5064,17 +5101,25 @@ bool DebugSession::Impl::pollEvent()
         if (ev.u.CreateProcessInfo.hFile) CloseHandle(ev.u.CreateProcessInfo.hFile);
         entryPoint = reinterpret_cast<uint64_t>(ev.u.CreateProcessInfo.lpStartAddress);
         threads[ev.dwThreadId] = ev.u.CreateProcessInfo.hThread;
+        if (ev.u.CreateProcessInfo.lpThreadLocalBase)
+            tebs[ev.dwThreadId] = reinterpret_cast<uint64_t>(ev.u.CreateProcessInfo.lpThreadLocalBase);
         if (!firstThread) firstThread = ev.dwThreadId;
         hwChanged = true;
         continueEvent(DBG_CONTINUE);
         break;
     case CREATE_THREAD_DEBUG_EVENT:
         threads[ev.dwThreadId] = ev.u.CreateThread.hThread;
+        tebs.erase(ev.dwThreadId);
+        wowTebs.erase(ev.dwThreadId);
+        if (ev.u.CreateThread.lpThreadLocalBase)
+            tebs[ev.dwThreadId] = reinterpret_cast<uint64_t>(ev.u.CreateThread.lpThreadLocalBase);
         hwChanged = true;
         continueEvent(DBG_CONTINUE);
         break;
     case EXIT_THREAD_DEBUG_EVENT:
         threads.erase(ev.dwThreadId);
+        tebs.erase(ev.dwThreadId);
+        wowTebs.erase(ev.dwThreadId);
         stepping.erase(ev.dwThreadId);
         continueEvent(DBG_CONTINUE);
         break;

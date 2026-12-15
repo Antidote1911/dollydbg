@@ -160,7 +160,7 @@ std::string formatLogMessage(const Process& proc, std::string message, uint64_t 
 // sont à partir de l'entrée 'seed'. Vers l'arrière : instructions dont dépend ce que lit l'entrée 'seed'.
 // 'throughAddresses' : une valeur suivie qui sert d'adresse (indice de table) transmet la dépendance.
 // Renvoie les indices des entrées retenues, dans l'ordre de la trace. Limites : les drapeaux comptent comme un
-// registre ; les accès mémoire non relevés dans la trace (chaînes répétées, fs / gs sous Windows) ne sont pas suivis.
+// registre ; les accès mémoire non relevés dans la trace (chaînes répétées) ne sont pas suivis.
 // Accès SSE / AVX : suivis sur toute leur taille (memSpan), valeurs relevées sur 8 octets.
 // 'control' (vers l'avant) : dépendances de contrôle en plus. Un saut conditionnel vers l'avant qui dépend de la
 // valeur suivie rend dépendant ce qu'il fait exécuter, jusqu'à ce que les deux chemins se rejoignent (sa cible
