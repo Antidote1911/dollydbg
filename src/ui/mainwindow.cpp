@@ -837,7 +837,8 @@ void MainWindow::openGuide(const QString& fragment)
 {
     const QString app = QCoreApplication::applicationDirPath();
     // Aide des panneaux (F1) ; sans fragment, l'index des tutoriels installés avec DollyDbg.
-    const QString page = fragment.isEmpty() ? QStringLiteral("tutoriels/index.html") : QStringLiteral("aide.html");
+    const QString tutorials = cm::language() == cm::Lang::English ? QStringLiteral("tutorials/index.html") : QStringLiteral("tutoriels/index.html");
+    const QString page = fragment.isEmpty() ? tutorials : QStringLiteral("aide.html");
     const QStringList candidates = {app + QStringLiteral("/docs/") + page, QDir::cleanPath(app + QStringLiteral("/../docs/") + page),
                                     QDir::cleanPath(app + QStringLiteral("/../share/doc/dollydbg/") + page)};
     for (const QString& path : candidates)

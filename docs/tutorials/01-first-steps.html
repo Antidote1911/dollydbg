@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DollyDbg — tutorial 01: first steps</title>
+<link rel="stylesheet" href="../tutoriels/tuto.css">
+<link rel="alternate" hreflang="fr" href="../tutoriels/01-premiers-pas.html">
+</head>
+<body>
+<header>
+  <div class="bar"><a class="logo" href="../">DOLLY<b>DBG</b></a><span>Tutorials · 01 · First steps</span></div>
+</header>
+<div class="crumbs"><a href="index.html">Tutorials</a> › 01 · <a href="../tutoriels/01-premiers-pas.html" lang="fr">Français</a></div>
+
+<div class="layout">
+<nav>
+  <p>Steps</p>
+  <a href="#needs">What you need</a>
+  <a href="#launch">1 · Launch testgame</a>
+  <a href="#panels">2 · A tour of the panels</a>
+  <a href="#function">3 · Find takeDamage</a>
+  <a href="#break">4 · Breakpoint and F9</a>
+  <a href="#read">5 · Registers and stacks</a>
+  <a href="#step">6 · Stepping</a>
+  <a href="#ret">7 · To the ret, to a jump</a>
+  <a href="#condition">8 · Until a condition</a>
+  <a href="#libc">9 · Back from libc</a>
+  <a href="#restart">10 · Restart, terminate</a>
+  <a href="#session">11 · The session</a>
+  <a href="#remember">Key points</a>
+</nav>
+
+<main>
+<h1>First steps</h1>
+<p class="lead">This first tutorial covers the basic moves of DollyDbg on a small demonstration program: launch it under
+the debugger, find your way around the Debug page, stop inside a function, advance one instruction at a time, then use
+the commands that run “until” something happens. At the end, you will see that your notes are kept from one run to the
+next.</p>
+
+<div class="card tip" id="needs"><h4>What you need</h4>
+<ul>
+  <li>DollyDbg on Linux (the screenshots were taken on Linux x86-64; on Windows, the commands are the same).</li>
+  <li>The <code>testgame</code> program, supplied with DollyDbg: source <code>examples/testgame.cpp</code>, built by
+      <code>cmake --build build</code> as <code>build/testgame</code>. It is a small game loop in the console: a hero
+      loses 7 health points every third turn, earns gold, mana… The <code>--fast</code> option plays a turn every
+      100 ms instead of every second.</li>
+  <li>No prior knowledge of DollyDbg. Knowing what a register is helps, but is not essential.</li>
+</ul></div>
+<div class="card warn"><h4>The addresses in this tutorial</h4>
+<p>Absolute addresses (<code>0x55…</code>) change at every launch (ASLR). Offsets such as <code>testgame+13C0</code> or
+<code>main+191</code> match the binary in the screenshots: with another compiler, they may differ. Follow the function
+names and the instructions; the screenshots show what to look for.</p></div>
+
+<h2 id="launch"><span class="n">1</span>Launch testgame under DollyDbg</h2>
+<p>There are two ways to launch a program under the debugger, in the <span class="ui">File</span> menu:</p>
+<ul>
+  <li><span class="ui">Launch a program…</span> (<kbd>Ctrl</kbd>+<kbd>L</kbd>): choose the file, it starts without
+      arguments. For <code>testgame</code>, that means one turn per second, which is enough.</li>
+  <li><span class="ui">Launch with arguments…</span> (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd>): a small window asks
+      for the <span class="ui">Program</span>, the <span class="ui">Arguments</span> and, if needed, a file for the
+      <span class="ui">Standard input</span>. Enter <code>build/testgame</code> and the argument <code>--fast</code>,
+      then click <span class="ui">Launch</span>.</li>
+</ul>
+<p>In both cases, the program is created and then <strong>stopped at its entry point</strong>, before it has executed a
+single instruction of its own. The Log says “Stopped at the program's entry point.” and the toolbar shows
+<span class="ui">Stopped: step</span>. Meanwhile, DollyDbg analyzes the module (functions, references, strings):
+“Analysis of testgame: 20 functions (20 named)…”.</p>
+<figure><a href="img/01-point-entree.webp" target="_blank"><img src="img/01-point-entree.webp" alt="The CPU stopped on _start, and the registers panel"></a>
+<figcaption>On the left, the CPU: the highlighted line, marked with a triangle, is the next instruction to execute
+(<code>_start</code>, the entry point). On the right, the registers at that moment.</figcaption></figure>
+<div class="card tip"><h4>Where does the program's text go?</h4>
+<p><code>testgame</code> writes to the console: its text appears in the terminal from which you started DollyDbg. Start
+DollyDbg from a terminal to watch it scroll alongside.</p></div>
+
+<h2 id="panels"><span class="n">2</span>A tour of the Debug page</h2>
+<p>The pages are at the bottom of the window: <span class="ui">Debug</span>, <span class="ui">Memory</span>,
+<span class="ui">Cheat</span>, <span class="ui">Analysis</span> and <span class="ui">Hex</span> (<kbd>Shift</kbd>+<kbd>1</kbd>
+to <kbd>5</kbd>). Each page has its own layout, and every panel can be moved, docked as a tab or closed; the
+<span class="ui">Display</span> menu brings them back. On the Debug page you will find:</p>
+<table>
+  <tr><th>Panel</th><th>What it shows</th></tr>
+  <tr><td>CPU</td><td>The disassembled code: address (function name + offset), bytes, instruction, comments (strings,
+      calls, “← 1 ref.” when a jump lands here). The arrows in the margin link jumps to their destination. The
+      <span class="ui">Go to</span> field accepts an address, a name (<code>main</code>) or <code>main+191</code>.</td></tr>
+  <tr><td>Registers</td><td>The registers of the stopped thread. In red: what has changed since the previous stop. The
+      Info column tells what the value points to (a string, a module…). Double-click to edit a value.</td></tr>
+  <tr><td>Stack, Call stack</td><td>The contents of the stack around <code>rsp</code>, and the chain of calling
+      functions, recovered even without debug information.</td></tr>
+  <tr><td>Breakpoints, Patches, Notes</td><td>The lists of what you set: breakpoints (with their hit count), code
+      changes, comments and labels.</td></tr>
+  <tr><td>Log</td><td>The events: launch, loaded modules, stops, end of the program.</td></tr>
+  <tr><td>Lua console, Assistant, Hex (memory)</td><td>Scripts (<a href="../tutoriels/08-lua.html">tutorial 08</a>, in
+      French), the analysis assistant (<a href="../tutoriels/07-assistant.html">tutorial 07</a>, in French), memory in
+      hexadecimal.</td></tr>
+</table>
+<p>The debugger's commands are in the <span class="ui">Debug</span> menu, sorted into three submenus:
+<span class="ui">Execution</span> (continue, pause, restart, terminate), <span class="ui">Stepping</span> and
+<span class="ui">Breakpoints</span>. The most common ones also have a toolbar button.</p>
+
+<h2 id="function"><span class="n">3</span>Find the function that takes health away</h2>
+<ol>
+  <li><span class="ui">Analysis › Functions</span> (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd>) opens the list of the
+      module's functions. Type <code>take</code> in the <span class="ui">Filter…</span> field.</li>
+  <li>Two lines appear: <code>takeDamage</code> and <code>takeDamage [clone .constprop.0]</code>. Look at the
+      <span class="ui">Calls</span> column (the number of places that call the function): 1 for the clone, 0 for the
+      other.</li>
+</ol>
+<figure><a href="img/01-fonctions.webp" target="_blank"><img src="img/01-fonctions.webp" alt="The Functions panel for testgame"></a>
+<figcaption>The 20 functions of <code>testgame</code>. <code>takeDamage [clone .constprop.0]</code> is called once,
+<code>takeDamage</code> never.</figcaption></figure>
+<p>The compiler noticed that <code>takeDamage</code> is always called with 7: it made a specialized copy, the “clone”,
+where 7 is hard-coded. That copy is the one the program executes. A breakpoint on the other would never trigger: the
+Calls column saves you from this trap.</p>
+
+<h2 id="break"><span class="n">4</span>Set a breakpoint and continue</h2>
+<ol>
+  <li>Double-click <code>takeDamage [clone .constprop.0]</code>: the CPU shows its code.</li>
+  <li>The first instruction is selected. Press <kbd>F5</kbd> (<span class="ui">Debug › Breakpoints › Breakpoint</span>, or
+      right-click › <span class="ui">Breakpoint</span>). A red dot appears in the margin and the Breakpoints panel shows
+      the line <code>testgame+13C0</code>, of type <span class="ui">Execute (int3)</span>.</li>
+  <li>Press <kbd>F9</kbd> (<span class="ui">Debug › Execution › Continue</span>). The program starts, prints its first
+      lines, then stops as soon as it enters the function. The toolbar shows <span class="ui">Stopped: breakpoint</span>,
+      and the Log “Breakpoint hit at testgame+13C0”.</li>
+</ol>
+<figure><a href="img/01-point-arret.webp" target="_blank"><img src="img/01-point-arret.webp" alt="Stopped on the breakpoint in takeDamage: CPU, registers and call stack"></a>
+<figcaption>Stopped at the start of the <code>takeDamage</code> clone: the red dot (the breakpoint) and the triangle (the
+next instruction) are on the same line. The registers are at the top right, the call stack below.</figcaption></figure>
+
+<h2 id="read"><span class="n">5</span>Read the registers and the stacks</h2>
+<p>The first instruction is <code>mov eax, dword ptr [rdi + 0x10]</code>. On Linux, a function's first argument arrives in
+<code>rdi</code>: here, the pointer to the player. The Info column of the <code>RDI</code> register shows
+<code>"Heros"</code>, the name stored at the start of the structure. At offset <code>+0x10</code> is the health.</p>
+<p>The <span class="ui">Call stack</span> reads from top to bottom: frame 0, the stopped function; frame 1,
+<code>main+1D0</code>, where <code>main</code> will resume on return; then the program's startup code in libc. Grayed
+frames are “likely” (found by reading the stack); the <span class="ui">Likely frames</span> box hides them.</p>
+<figure><a href="img/01-pile.webp" target="_blank"><img src="img/01-pile.webp" alt="The Stack panel: RSP holds the return to main+1D0"></a>
+<figcaption>The Stack panel: the word that <code>RSP</code> points to is the return address, which DollyDbg spells out
+(“return to main+1D0”).</figcaption></figure>
+
+<h2 id="step"><span class="n">6</span>Step through the code</h2>
+<p>The basic commands, in <span class="ui">Debug › Stepping</span>:</p>
+<table>
+  <tr><th>Command</th><th>Key</th><th>Effect</th></tr>
+  <tr><td>Step into</td><td><kbd>F7</kbd></td><td>Executes one instruction; on a <code>call</code>, enters the called function.</td></tr>
+  <tr><td>Step over</td><td><kbd>F8</kbd></td><td>Executes one instruction; a <code>call</code> is executed whole.</td></tr>
+  <tr><td>Step out</td><td><kbd>Shift</kbd>+<kbd>F8</kbd></td><td>Continues until the current function returns.</td></tr>
+  <tr><td>Run to cursor</td><td><kbd>F4</kbd></td><td>Continues to the instruction selected in the CPU.</td></tr>
+</table>
+<ol>
+  <li><kbd>F7</kbd>: <code>mov eax, [rdi + 0x10]</code> executes, <code>RAX</code> is now <code>0x64</code> (100, the
+      health) and turns red.</li>
+  <li><kbd>F7</kbd>: <code>sub eax, 7</code> executes, <code>RAX</code> is <code>0x5D</code> (93).</li>
+  <li><kbd>F8</kbd>: <code>mov dword ptr [rdi + 0x10], eax</code> stores the new health in the structure. There is no
+      <code>call</code> here, so <kbd>F8</kbd> and <kbd>F7</kbd> do the same thing.</li>
+</ol>
+
+<h2 id="ret"><span class="n">7</span>Run to the ret, to the next jump</h2>
+<p>The bottom of the <span class="ui">Debug › Stepping</span> menu offers commands that advance on their own and stop
+<strong>on</strong> an instruction, before it executes.</p>
+<h3>Run to ret (<kbd>Ctrl</kbd>+<kbd>F9</kbd>)</h3>
+<p>The program advances (executing <code>call</code>s whole) and stops on the current function's <code>ret</code>. Unlike
+with <kbd>Shift</kbd>+<kbd>F8</kbd>, you are still inside the function: the return value, in <code>rax</code>, can still
+be changed (double-click <code>RAX</code> in the registers).</p>
+<figure><a href="img/01-jusquau-ret.webp" target="_blank"><img src="img/01-jusquau-ret.webp" alt="Stopped on the ret of takeDamage, RAX = 5D"></a>
+<figcaption>After <kbd>Ctrl</kbd>+<kbd>F9</kbd>: stopped on the <code>ret</code> (<code>+D</code>), past the
+<code>if (p->health &lt;= 0)</code> test. <code>RAX</code> is still <code>0x5D</code>. The comment
+<code>testgame.cpp:42</code> comes from the program's debug information.</figcaption></figure>
+<h3>Run to the next jump (<kbd>Ctrl</kbd>+<kbd>F8</kbd>)</h3>
+<p>Press <kbd>F7</kbd>: the <code>ret</code> executes and you are in <code>main</code>, on a <code>jmp</code>
+(<code>main+1D0</code>). <kbd>Ctrl</kbd>+<kbd>F8</kbd> executes it, then advances to the next <code>jmp</code>,
+conditional jump or <code>ret</code>: here, the <code>ja</code> at <code>main+143</code> (the “earn gold every fifth turn”
+test). The flags in the Registers panel tell whether it will jump, and you can still change them to force the other
+path.</p>
+
+<h2 id="condition"><span class="n">8</span>Run until a condition</h2>
+<ol>
+  <li><kbd>F9</kbd>: the program resumes and stops again at the start of <code>takeDamage</code>. The health is now
+      93.</li>
+  <li><span class="ui">Debug › Stepping › Run until a condition…</span> (<kbd>Shift</kbd>+<kbd>F4</kbd>). In
+      <span class="ui">Condition</span>, type <code>rax &lt; #90</code>. Leave <span class="ui">At most
+      (instructions)</span> at 1,000,000 and <span class="ui">Execute calls whole</span> checked, then click
+      <span class="ui">OK</span>.</li>
+</ol>
+<p>DollyDbg advances one instruction at a time and checks the condition after each one. After the <code>mov</code>,
+<code>rax</code> is 93: false. After <code>sub eax, 7</code>, it is 86: true, stop. The Log notes “Condition true:
+rax &lt; #90”.</p>
+<figure><a href="img/01-condition.webp" target="_blank"><img src="img/01-condition.webp" alt="Stopped after sub eax, 7 thanks to the condition rax < #90"></a>
+<figcaption>Stopped right after <code>sub eax, 7</code>: the health, in <code>rax</code>, has just dropped below
+90.</figcaption></figure>
+<div class="card tip"><h4>Writing a condition</h4>
+<ul>
+  <li>Numbers are <strong>hexadecimal</strong> by default: <code>90</code> is 144. The <code>#</code> prefix makes a number
+      decimal (<code>#90</code>), <code>0x</code> makes hexadecimal explicit.</li>
+  <li>Comparisons <code>==</code> <code>!=</code> <code>&lt;</code> <code>&gt;</code> <code>&lt;=</code> <code>&gt;=</code>,
+      joined by <code>&amp;&amp;</code> and <code>||</code>; <code>[address]</code> reads 8 bytes from memory, for example
+      <code>[rbp-0x14] == 1</code>; <code>rip == main+191</code> stops at an address.</li>
+  <li>This is slower than a conditional breakpoint, but the condition is checked everywhere, not in a single place.</li>
+  <li>Start from the function you are interested in. From the entry point, with <span class="ui">Execute calls
+      whole</span>, all of <code>main</code> runs inside a single <code>call</code> (the one to
+      <code>__libc_start_main</code>): the condition would never be checked inside it.</li>
+</ul></div>
+<p>To leave the function, press <kbd>Shift</kbd>+<kbd>F8</kbd> (step out): you are back in <code>main</code>, right after
+the <code>call</code>.</p>
+
+<h2 id="libc"><span class="n">9</span>Back from libc: run to user code</h2>
+<p>With <kbd>F7</kbd>, it is easy to enter a library and get lost in it. <span class="ui">Run to user code</span>
+(<kbd>Alt</kbd>+<kbd>F9</kbd>) brings you back to the main module.</p>
+<ol>
+  <li>Remove the breakpoint on <code>takeDamage</code>: select its line in the CPU and press <kbd>F5</kbd> again.</li>
+  <li>In the CPU's <span class="ui">Go to</span> field, type <code>main</code>. Scroll down to the second
+      <code>call … ; → fflush@plt</code>, the one in the loop (<code>main+191</code>), just before
+      <code>nanosleep@plt</code>. Set a breakpoint there (<kbd>F5</kbd>) and press <kbd>F9</kbd>.</li>
+  <li>Remove this breakpoint (<kbd>F5</kbd>), then press <kbd>F7</kbd> twice: the first enters the small
+      <code>fflush@plt</code> trampoline, the second the real <code>fflush</code> function, deep inside libc.</li>
+</ol>
+<figure><a href="img/01-libc.webp" target="_blank"><img src="img/01-libc.webp" alt="Call stack stopped in libc's fflush"></a>
+<figcaption>Stopped in <code>fflush</code>, a libc function. Frame 1 shows where the program will resume:
+<code>main+196</code>.</figcaption></figure>
+<ol start="4">
+  <li><kbd>Alt</kbd>+<kbd>F9</kbd>. DollyDbg looks in the stack for the return address to the main module and runs until
+      there. The Log announces it: “Run to user code: return expected at testgame+1236.”</li>
+</ol>
+<figure><a href="img/01-code-programme.webp" target="_blank"><img src="img/01-code-programme.webp" alt="Back in main, right after the call to fflush"></a>
+<figcaption>Back in <code>main</code>, on the instruction that follows <code>call fflush</code>: <code>fflush</code> has
+done its work.</figcaption></figure>
+<p>This is also the command to know when a breakpoint on a library function (<code>printf</code>, <code>strcmp</code>…)
+stops you far from your own code: it takes you straight back to the caller.</p>
+
+<h2 id="restart"><span class="n">10</span>Restart, terminate</h2>
+<p>In <span class="ui">Debug › Execution</span>:</p>
+<ul>
+  <li><span class="ui">Restart</span> (<kbd>Ctrl</kbd>+<kbd>F2</kbd>) terminates the program and launches it again with the
+      same arguments (and the same standard input). It stops at the entry point again; breakpoints, patches and notes are
+      reloaded. This also works when the program has already exited.</li>
+  <li><span class="ui">Terminate the program</span> (<kbd>Alt</kbd>+<kbd>F2</kbd>) kills it. The Log notes “Program
+      terminated.” then “The process has exited.”; the session is saved.</li>
+</ul>
+<p><span class="ui">File › Close process</span> also terminates a program launched from DollyDbg, but leaves running a
+process to which the debugger was only attached.</p>
+
+<h2 id="session"><span class="n">11</span>The session: comments and labels</h2>
+<p>What you learn about a program can be noted directly in the CPU:</p>
+<ol>
+  <li>Select <code>sub eax, 7</code> in the <code>takeDamage</code> clone and press <kbd>;</kbd>
+      (<span class="ui">Comment…</span>). Type <code>health drops by 7</code>.</li>
+  <li>Select the first line of the function and press <kbd>N</kbd> (<span class="ui">Label…</span>). Type
+      <code>lose_health</code>: letters, digits and <code>_</code>, no spaces. The name replaces the old one everywhere: in
+      the CPU as well as in the Registers panel (Info column, thread selector).</li>
+  <li>Terminate the program (<kbd>Alt</kbd>+<kbd>F2</kbd>) and restart it (<kbd>Ctrl</kbd>+<kbd>F2</kbd>), or close
+      DollyDbg and come back tomorrow.</li>
+</ol>
+<p>At the next launch, the Log says “Session loaded: 1 note(s), 1 label(s), 0 breakpoint(s), 0 patch(es) to reapply.” Type
+<code>lose_health</code> in <span class="ui">Go to</span>: everything is there.</p>
+<figure><a href="img/01-session.webp" target="_blank"><img src="img/01-session.webp" alt="The comment and the label, found again at the next launch"></a>
+<figcaption>After a new launch: the <code>lose_health</code> label and the comment are back, and the Notes panel lists
+them. Double-click a note to go there.</figcaption></figure>
+<p>Each program has its own session, saved as you make changes: a crash loses nothing. Addresses are stored as
+<code>module+offset</code>, so they stay correct despite ASLR. The session also keeps breakpoints, bookmarks
+(<kbd>Ctrl</kbd>+<kbd>B</kbd>) and patches.</p>
+
+<h2 id="remember">Key points</h2>
+<div class="summary">
+  <div><b>Ctrl+L, Ctrl+Shift+L</b><span>Launch under the debugger, without or with arguments and standard input: stops at the entry point.</span></div>
+  <div><b>F5 then F9</b><span>Breakpoint, then continue. The Calls column in Functions tells which copy is really called.</span></div>
+  <div><b>F7, F8, Shift+F8, F4</b><span>Step into, over, out; run to cursor.</span></div>
+  <div><b>Ctrl+F9, Ctrl+F8</b><span>Stop on the next <code>ret</code>, on the next jump, before it executes.</span></div>
+  <div><b>Shift+F4</b><span>Until a condition: <code>rax &lt; #90</code>, checked after each instruction.</span></div>
+  <div><b>Alt+F9</b><span>From a library, back to the program's code.</span></div>
+  <div><b>Ctrl+F2, Alt+F2</b><span>Restart with the same arguments; terminate the program.</span></div>
+  <div><b>; and N</b><span>Comment and label, kept in the program's session.</span></div>
+</div>
+
+<div class="pager">
+  <span></span>
+  <a href="../tutoriels/02-table-de-triche.html">02 · A complete cheat table (in French) →</a>
+</div>
+</main>
+</div>
+<footer>DollyDbg — free software under the GPL-3.0 license · <a href="https://github.com/Antidote1911/dollydbg">github.com/Antidote1911/dollydbg</a></footer>
+</body>
+</html>

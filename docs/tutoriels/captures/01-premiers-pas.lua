@@ -7,9 +7,12 @@
 -- personnels, ne sont jamais capturés).
 
 local SHOTS = os.getenv("SHOTS")
+local EN = os.getenv("TUTO_LANG") == "en"
 local TMP = SHOTS .. "/morceaux"
 os.execute("mkdir -p '" .. TMP .. "'")
 every(120000, function() print("ERREUR : délai dépassé"); quit(1) end)
+
+local LABEL = EN and "lose_health" or "perdre_vie"
 
 -- Déroulement linéaire : une coroutine qui attend les arrêts du débogueur et les minuteries.
 local co, waiting, pending
@@ -91,7 +94,9 @@ co = coroutine.create(function()
   end
   check(clone and plain, "deux fonctions takeDamage")
   check(clone.callers == 1 and plain.callers == 0, "appelants : clone 1, takeDamage 0")
-  final("01-fonctions", crop(shot("fonctions", "functions"), 536, 400))
+  ui.page("analysis") -- sur sa page : ajouté à la page Débogage, le panneau y écraserait les registres
+  final("01-fonctions", crop(shot("fonctions", "functions"), 620, 400))
+  ui.page("debug")
 
   -- 3. Point d'arrêt sur le clone (F5), Continuer (F9).
   check(dbg.breakpoint(clone.address), "point d'arrêt")
@@ -157,20 +162,20 @@ co = coroutine.create(function()
   final("01-code-programme", crop(shot("programme-cpu", "cpu"), 1150, 240))
 
   -- 8. Session : commentaire (;) et étiquette (N), retrouvés au lancement suivant.
-  check(ai.tool("set_comment", {address = ("0x%X"):format(clone.address + 3), text = "la vie baisse de 7"}):match("^done"), "commentaire")
-  check(ai.tool("set_label", {address = ("0x%X"):format(clone.address), name = "perdre_vie"}):match("^done"), "étiquette")
+  check(ai.tool("set_comment", {address = ("0x%X"):format(clone.address + 3), text = EN and "health drops by 7" or "la vie baisse de 7"}):match("^done"), "commentaire")
+  check(ai.tool("set_label", {address = ("0x%X"):format(clone.address), name = LABEL}):match("^done"), "étiquette")
   sleep(500)
   -- Le programme se termine (Alt+F2 dans l'interface) ; la session est enregistrée.
   ev = run(dbg.kill)
   sleep(500)
   ev = run(launch, os.getenv("BUILD") .. "/testgame", {"--fast"})
   while not ai.tool("list_functions", {filter = "main"}):match("^%x%x%x%x%x+%s") do sleep(200) end
-  local again = describe(address("perdre_vie"))
-  check(again:match("^perdre_vie"), "étiquette retrouvée : " .. again)
+  local again = describe(address(LABEL))
+  check(again:match("^" .. LABEL), "étiquette retrouvée : " .. again)
   local notes = crop(shot("session-notes", "notes"), 690, 120)
   ui.show("cpu")
   sleep(1000)
-  ui.code(address("perdre_vie"))
+  ui.code(address(LABEL))
   cpu = crop(shot("session-cpu"), 1150, 330)
   compose("01-session", cpu, {notes})
 
