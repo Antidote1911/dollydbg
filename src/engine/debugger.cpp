@@ -43,6 +43,7 @@
 #include <elf.h>
 #include <sys/prctl.h>
 #include <sys/ptrace.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/user.h>
 #include <sys/wait.h>
@@ -381,6 +382,9 @@ struct DebugSession::Impl {
     bool traceOverCalls = false;
     uint64_t traceLo = 0, traceHi = 0; // trace limitée à [traceLo, traceHi) : le reste est franchi d'un coup
     uint64_t runUntil = 0;             // prochain issueStep : point d'arrêt temporaire ici au lieu d'un pas
+    // Fin du processus : code de sortie, ou signal qui l'a tué (relevés sur le thread principal).
+    std::optional<int> exitCode;
+    int exitSignal = 0;
     uint64_t dr[4] = {};
     uint64_t dr7 = 0;
     bool hwChanged = true;
@@ -601,13 +605,16 @@ struct DebugSession::Impl {
         std::lock_guard lock(mtx);
         return swRefs.count(a) != 0;
     }
+    // Écriture de code (int3, octets d'origine) : aussi dans une projection partagée sans droit d'écriture
+    // (memfd d'UPX), si tous les threads sont arrêtés. Fil du débogueur seulement.
+    bool writeCode(uint64_t a, const void* buffer, size_t size);
     bool insertSw(uint64_t a)
     {
         std::lock_guard lock(mtx);
         if (int& n = swRefs[a]; n++ > 0) return true;
         uint8_t orig = 0;
         const uint8_t cc = 0xCC;
-        if (proc.readRaw(a, &orig, 1) != 1 || !proc.writeRaw(a, &cc, 1)) {
+        if (proc.readRaw(a, &orig, 1) != 1 || !writeCode(a, &cc, 1)) {
             swRefs.erase(a);
             return false;
         }
@@ -620,26 +627,28 @@ struct DebugSession::Impl {
         auto it = swRefs.find(a);
         if (it == swRefs.end() || --it->second > 0) return;
         swRefs.erase(it);
-        proc.writeRaw(a, &swOrig[a], 1);
+        writeCode(a, &swOrig[a], 1);
         swOrig.erase(a);
     }
     // Octet d'origine remis le temps d'un pas (le thread exécute l'instruction réelle).
     void liftSw(uint64_t a)
     {
         std::lock_guard lock(mtx);
-        if (auto it = swOrig.find(a); it != swOrig.end()) proc.writeRaw(a, &it->second, 1);
+        if (auto it = swOrig.find(a); it != swOrig.end()) writeCode(a, &it->second, 1);
     }
     void dropSw(uint64_t a)
     {
         std::lock_guard lock(mtx);
         if (swOrig.count(a)) {
             const uint8_t cc = 0xCC;
-            proc.writeRaw(a, &cc, 1);
+            writeCode(a, &cc, 1);
         }
     }
-    void insertTemp(uint64_t a, uint32_t tid)
+    bool insertTemp(uint64_t a, uint32_t tid)
     {
-        if (insertSw(a)) temps.emplace_back(a, tid);
+        if (!insertSw(a)) return false;
+        temps.emplace_back(a, tid);
+        return true;
     }
     void clearTemps()
     {
@@ -779,6 +788,24 @@ struct DebugSession::Impl {
         std::function<void(const StopEvent&)> l;
         StopEvent e;
         e.reason = reason;
+        if (reason == StopReason::Exited) {
+            char text[160] = {};
+            if (exitCode) {
+                e.exitCode = exitCode;
+                std::snprintf(text, sizeof text, T("Le processus s'est terminé (code de sortie %d)."), *exitCode);
+            } else if (exitSignal) {
+                e.signal = static_cast<uint32_t>(exitSignal);
+#ifndef _WIN32
+                const std::string name = exitSignal == SIGKILL ? "SIGKILL" : DebugSession::signalName(e.signal);
+#else
+                const std::string name = DebugSession::signalName(e.signal);
+#endif
+                std::snprintf(text, sizeof text, T("Le processus s'est terminé : tué par le signal %s."), name.c_str());
+            }
+            e.message = text;
+        }
+        exitCode.reset();
+        exitSignal = 0;
         {
             std::lock_guard lock(mtx);
             for (auto& [id, b] : bps)
@@ -1088,7 +1115,12 @@ struct DebugSession::Impl {
     void runToCmd(uint64_t address)
     {
         if (!isStopped) return;
-        insertTemp(address, 0);
+        if (!insertTemp(address, 0)) {
+            // Code où l'int3 ne s'écrit pas : le programme partirait jusqu'au bout.
+            report(StopReason::Step, current, 0, T("Impossible d'écrire le point d'arrêt (int3) à cette adresse.") + std::string(" ") +
+                                                     T("Essayez un point d'arrêt matériel : il n'écrit rien dans le code."));
+            return;
+        }
         mode = Mode::RunTo;
         isStopped = false;
         hideEnd();
@@ -1165,6 +1197,8 @@ struct DebugSession::Impl {
     void applyDr(pid_t tid);
     void pollStoppedExits();
     pid_t waitThread(int* status, bool block);
+    pid_t unknownStatus = 0; // waitThread : thread déjà récupéré ailleurs, statut inconnu
+    void noteExit(pid_t tid, int status);
     void discardReplacedImage(pid_t tid);
     void onStoppedWhileStopping(pid_t tid, int status);
     void handleTrap(pid_t tid);
@@ -1745,7 +1779,9 @@ int DebugSession::addBreakpoint(uint64_t address, WatchKind kind, int length, bo
                 if (!b.info.hardware && b.info.address == address && b.info.action == action) return id;
         }
         if (!hardware && !d->insertSw(address)) {
-            if (error) *error = T("Impossible d'écrire le point d'arrêt (int3) à cette adresse.");
+            if (error)
+                *error = T("Impossible d'écrire le point d'arrêt (int3) à cette adresse.") + std::string(" ") +
+                         T("Essayez un point d'arrêt matériel : il n'écrit rien dans le code.");
             return 0;
         }
         int id;
@@ -1891,13 +1927,24 @@ void DebugSession::maskRead(uint64_t address, void* buffer, size_t size) const
 bool DebugSession::writeThrough(uint64_t address, const void* buffer, size_t size)
 {
     std::vector<uint8_t> data(static_cast<const uint8_t*>(buffer), static_cast<const uint8_t*>(buffer) + size);
-    std::lock_guard lock(d->mtx);
+    std::unique_lock lock(d->mtx);
     const auto first = d->swOrig.lower_bound(address);
     const auto end = size > UINT64_MAX - address ? d->swOrig.end() : d->swOrig.lower_bound(address + size);
     for (auto it = first; it != end; ++it)
         data[it->first - address] = 0xCC;
-    if (!d->proc.writeRaw(address, data.data(), data.size())) return false;
-    for (auto it = first; it != end; ++it)
+    if (!d->proc.writeRaw(address, data.data(), data.size())) {
+        // Projection partagée sans droit d'écriture (memfd d'UPX) : écriture par le fil du débogueur.
+        lock.unlock();
+        if (!d->call([&] {
+                std::lock_guard relock(d->mtx);
+                for (auto it = d->swOrig.lower_bound(address); it != d->swOrig.end() && it->first - address < size; ++it)
+                    data[it->first - address] = 0xCC;
+                return d->writeCode(address, data.data(), data.size());
+            }))
+            return false;
+        lock.lock();
+    }
+    for (auto it = d->swOrig.lower_bound(address); it != d->swOrig.end() && it->first - address < size; ++it)
         it->second = static_cast<const uint8_t*>(buffer)[it->first - address];
     return true;
 }
@@ -3428,9 +3475,44 @@ void DebugSession::Impl::switchToForeign(pid_t tgid)
     report(StopReason::NewProcess, pid, 0, T("Le programme Windows s'exécute dans un nouveau processus : la session le suit."));
 }
 
+namespace {
+
+// Raison d'un échec du lancement (errno de execve), en clair.
+std::string launchFailure(int err)
+{
+    switch (err) {
+    case ENOENT: return T("fichier introuvable (ou interpréteur du script, chargeur ELF absent)");
+    case EACCES: return T("droits d'exécution manquants (chmod +x), ou dossier monté sans exécution (noexec)");
+    case ENOEXEC: return T("format non reconnu : ni programme ELF pour ce système, ni script commençant par #!");
+    case ETXTBSY: return T("fichier en cours d'écriture par un autre programme");
+    default: return std::strerror(err);
+    }
+}
+
+std::string launchError(const std::string& path, int err)
+{
+    return T("Impossible de lancer le programme : ") + launchFailure(err) + " (" + path + ").";
+}
+
+} // namespace
+
 bool DebugSession::Impl::platformLaunch(const std::string& path, const std::string& cwd, std::string* error)
 {
     threads.clear();
+    // Fichier absent, dossier, sans droit d'exécution : dit avant tout (un .exe passe par wine, sans ce droit).
+    struct stat sb {};
+    if (::stat(path.c_str(), &sb) != 0) {
+        *error = launchError(path, errno);
+        return false;
+    }
+    if (S_ISDIR(sb.st_mode)) {
+        *error = T("Impossible de lancer le programme : c'est un dossier (") + path + ").";
+        return false;
+    }
+    if (!isPeFile(path) && ::access(path.c_str(), X_OK) != 0) {
+        *error = launchError(path, EACCES);
+        return false;
+    }
     // Programme Windows (en-tête MZ) : lancé par wine, arrêt au point d'entrée du .exe une fois chargé.
     std::string wine, exePath = path;
     if (isPeFile(path)) {
@@ -3459,24 +3541,47 @@ bool DebugSession::Impl::platformLaunch(const std::string& path, const std::stri
         return false;
     }
     // L'enfant s'arrête avant execve : on s'y attache (PTRACE_SEIZE), puis on le laisse exécuter le programme
-    // jusqu'à l'événement EXEC, avant la première instruction de celui-ci.
+    // jusqu'à l'événement EXEC, avant la première instruction de celui-ci. Un execve qui échoue écrit son errno
+    // dans 'report' (fermé par un execve réussi).
+    int report[2] = {-1, -1};
+    if (::pipe2(report, O_CLOEXEC) != 0) report[0] = report[1] = -1;
     const pid_t c = ::fork();
     if (c < 0) {
         *error = std::string("fork : ") + std::strerror(errno);
         if (input >= 0) ::close(input);
+        for (int fd : report)
+            if (fd >= 0) ::close(fd);
         return false;
     }
     if (c == 0) {
-        if (!cwd.empty() && ::chdir(cwd.c_str()) != 0) ::_exit(126);
-        if (input >= 0 && ::dup2(input, 0) < 0) ::_exit(126); // dup2 retire O_CLOEXEC de la copie
-        ::raise(SIGSTOP);
-        ::execv(argv[0], argv.data());
+        int err = 0;
+        if (!cwd.empty() && ::chdir(cwd.c_str()) != 0) err = errno;
+        else if (input >= 0 && ::dup2(input, 0) < 0) err = errno; // dup2 retire O_CLOEXEC de la copie
+        if (!err) {
+            ::raise(SIGSTOP);
+            ::execv(argv[0], argv.data());
+            err = errno;
+        }
+        if (report[1] >= 0) (void)!::write(report[1], &err, sizeof err);
         ::_exit(127);
     }
     if (input >= 0) ::close(input);
+    if (report[1] >= 0) ::close(report[1]);
+    struct CloseReport {
+        int fd;
+        ~CloseReport()
+        {
+            if (fd >= 0) ::close(fd);
+        }
+    } closeReport{report[0]};
+    auto childError = [&] {
+        int err = 0;
+        const bool got = report[0] >= 0 && ::read(report[0], &err, sizeof err) == static_cast<ssize_t>(sizeof err);
+        return got && err ? launchError(path, err) : T("Impossible de lancer le programme.") + std::string(" (") + path + ")";
+    };
     int st = 0;
     if (::waitpid(c, &st, WUNTRACED) != c || !WIFSTOPPED(st)) {
-        *error = T("Impossible de lancer le programme.");
+        *error = childError();
         return false;
     }
     // .exe : les processus créés par Wine sont suivis (le .exe 32 bits tourne dans un nouveau processus).
@@ -3503,7 +3608,7 @@ bool DebugSession::Impl::platformLaunch(const std::string& path, const std::stri
             continue;
         }
         if (w < 0 || WIFEXITED(st) || WIFSIGNALED(st)) {
-            *error = T("Impossible de lancer le programme.") + std::string(" (") + path + ")";
+            *error = childError();
             return false;
         }
         if (!WIFSTOPPED(st)) continue;
@@ -3551,7 +3656,7 @@ void DebugSession::Impl::platformDetach()
     dropShield();
     {
         std::lock_guard lock(mtx);
-        for (auto& [a, b] : swOrig) proc.writeRaw(a, &b, 1);
+        for (auto& [a, b] : swOrig) writeCode(a, &b, 1);
         swOrig.clear();
         swRefs.clear();
     }
@@ -3636,6 +3741,7 @@ void DebugSession::Impl::discardReplacedImage(pid_t tid)
 void DebugSession::Impl::onStoppedWhileStopping(pid_t tid, int st)
 {
     if (WIFEXITED(st) || WIFSIGNALED(st)) {
+        noteExit(tid, st);
         threads.erase(tid);
         return;
     }
@@ -3742,12 +3848,20 @@ pid_t DebugSession::Impl::waitThread(int* status, bool block)
             if (r == tid) return tid;
             if (r < 0 && errno == ECHILD) {
                 *status = 0; // WIFEXITED
+                unknownStatus = tid;
                 return tid;
             }
         }
         if (!block || round > 15000) return 0; // ~3 s
         ::usleep(200);
     }
+}
+
+void DebugSession::Impl::noteExit(pid_t tid, int status)
+{
+    if (std::exchange(unknownStatus, 0) == tid || static_cast<uint32_t>(tid) != pid) return;
+    if (WIFEXITED(status)) exitCode = WEXITSTATUS(status);
+    else if (WIFSIGNALED(status)) exitSignal = WTERMSIG(status);
 }
 
 // SIGKILL peut terminer un programme même en arrêt ptrace. N'attendre que les TID
@@ -3764,6 +3878,7 @@ void DebugSession::Impl::pollStoppedExits()
             int status = 0;
             const auto reaped = ::waitpid(tid, &status, __WALL | WNOHANG);
             gone = reaped == tid || (reaped < 0 && errno == ECHILD);
+            if (reaped == tid) noteExit(tid, status);
         }
         if (!gone) {
             ++it;
@@ -3820,6 +3935,7 @@ void DebugSession::Impl::stepOverSoftware(pid_t tid)
         int st = 0;
         if (::waitpid(tid, &st, __WALL) != tid) break;
         if (WIFEXITED(st) || WIFSIGNALED(st)) {
+            noteExit(tid, st);
             threads.erase(tid);
             dropSw(at);
             return;
@@ -3934,9 +4050,9 @@ void DebugSession::Impl::issueStep(uint32_t utid, bool overCalls)
     lastWasRet = ins && ins->isRet;
     if (hideFrom) --hiddenNs; // temps caché : chaque pas compte pour 1 ns, une horloge figée se remarquerait
     const uint64_t until = std::exchange(runUntil, 0);
-    if (until || (overCalls && ins && ins->isCall)) {
-        // Par-dessus l'appel : point d'arrêt temporaire après le call (ou à l'adresse demandée), pour ce thread.
-        insertTemp(until ? until : ins->end(), utid);
+    // Par-dessus l'appel : point d'arrêt temporaire après le call (ou à l'adresse demandée), pour ce thread. S'il
+    // ne s'écrit pas, un simple pas (dans l'appel) : le programme ne doit pas partir jusqu'au bout.
+    if ((until || (overCalls && ins && ins->isCall)) && insertTemp(until ? until : ins->end(), utid)) {
         if (swAt(r.rip)) stepOverSoftware(tid);
         else if (hwExecAt(r.rip)) {
             r.eflags |= kRF;
@@ -4050,6 +4166,7 @@ bool DebugSession::Impl::pollEvent()
     const pid_t w = waitThread(&st, false);
     if (w <= 0) return false;
     if (WIFEXITED(st) || WIFSIGNALED(st)) {
+        noteExit(w, st);
         threads.erase(w);
         if (threads.empty() && (foreign.empty() || peWatch.empty())) notifyEnd(StopReason::Exited);
         else if (mode != Mode::None && static_cast<uint32_t>(w) == stepTid) {
@@ -4231,6 +4348,25 @@ std::optional<uint64_t> DebugSession::Impl::syscall(long nr, const std::array<ui
     silentResume();
     if (!r && error) *error = T("échec de l'appel système dans le processus");
     return r;
+}
+
+bool DebugSession::Impl::writeCode(uint64_t a, const void* buffer, size_t size)
+{
+    if (proc.writeRaw(a, buffer, size)) return true;
+    // ptrace : depuis le fil du débogueur seulement, et sur un thread arrêté (sans relancer les autres).
+    if (std::this_thread::get_id() != workerId || threads.empty()) return false;
+    for (const auto& [tid, t] : threads)
+        if (!t.stopped) return false;
+    const pid_t tid = threads.count(static_cast<pid_t>(current)) ? static_cast<pid_t>(current) : mainThread();
+    const uint64_t gadget = ptraceutil::findSyscallGadget(pid, {{a & ~0xFFFull, (a + size + 0xFFF) & ~0xFFFull}});
+    if (!gadget) return false;
+    return ptraceutil::writeShared(pid, a, buffer, size, [&](long nr, const std::array<uint64_t, 6>& args) {
+        long pending = 0;
+        auto r = ptraceutil::syscallOnStoppedThread(tid, gadget, nr, args, &pending);
+        clearDr6(tid);
+        if (pending) threads[tid].pendingSig = static_cast<int>(pending);
+        return r;
+    });
 }
 
 #else
@@ -4651,6 +4787,7 @@ bool DebugSession::Impl::pollEvent()
         continueEvent(DBG_CONTINUE);
         break;
     case EXIT_PROCESS_DEBUG_EVENT:
+        exitCode = static_cast<int>(ev.u.ExitProcess.dwExitCode);
         continueEvent(DBG_CONTINUE);
         threads.clear();
         if (hProcess) CloseHandle(hProcess);
@@ -4729,6 +4866,8 @@ std::optional<uint64_t> DebugSession::Impl::syscall(long, const std::array<uint6
     if (error) *error = T("Appel système à distance non disponible sous Windows.");
     return std::nullopt;
 }
+
+bool DebugSession::Impl::writeCode(uint64_t a, const void* buffer, size_t size) { return proc.writeRaw(a, buffer, size); }
 
 #endif
 

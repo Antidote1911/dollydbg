@@ -116,6 +116,10 @@ int main(int argc, char** argv)
     // Sans interface : la fenêtre est construite hors écran, les scripts pilotent tout et finissent par quit().
     bool headless = false;
     for (int i = 1; i < argc; ++i) headless = headless || std::strcmp(argv[i], "--headless") == 0;
+    // Valeur d'origine gardée : elle est rendue après la création de l'application, pour que les programmes
+    // lancés depuis DollyDbg (débogués, trainers, second DollyDbg) aient une fenêtre.
+    const bool hadPlatform = qEnvironmentVariableIsSet("QT_QPA_PLATFORM");
+    const QByteArray userPlatform = qgetenv("QT_QPA_PLATFORM");
     if (headless) qputenv("QT_QPA_PLATFORM", "offscreen");
     // Sans interface, les réglages de l'utilisateur sont lus (serveur et modèle de l'assistant…) mais ce que le
     // script change (journal, disposition, sessions avec leurs points d'arrêt) part dans un dossier temporaire.
@@ -133,6 +137,10 @@ int main(int argc, char** argv)
         }
     }
     QApplication app(argc, argv);
+    if (headless) {
+        if (hadPlatform) qputenv("QT_QPA_PLATFORM", userPlatform);
+        else qunsetenv("QT_QPA_PLATFORM");
+    }
     if (scratch && scratch->isValid()) app.setProperty("dollydbg.sessionsDir", scratch->filePath(QStringLiteral("sessions")));
     QApplication::setApplicationName(QStringLiteral("DollyDbg"));
     QApplication::setOrganizationName(QStringLiteral("DollyDbg"));

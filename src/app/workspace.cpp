@@ -576,7 +576,9 @@ void Workspace::onEvent(StopEvent e, uint64_t session)
         emit debugEvent(e);
         if (session != currentDebugSession()) return; // le rappel a pu ouvrir un autre programme
         emit stopStateChanged(true);
-        if (session == currentDebugSession()) closeProcess(tr("Le processus s'est terminé."));
+        // Code de sortie ou signal fatal, décrit par le moteur.
+        if (session == currentDebugSession())
+            closeProcess(e.message.empty() ? tr("Le processus s'est terminé.") : QString::fromStdString(e.message));
         return;
     case StopReason::Detached:
         log(tr("Débogueur détaché."));

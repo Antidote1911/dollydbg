@@ -3,6 +3,7 @@
 #include <vector>
 #include <utility>
 #include <array>
+#include <functional>
 #include <optional>
 
 #include "process.hpp"
@@ -24,6 +25,11 @@ uint64_t findSyscallGadget(uint32_t pid, const std::vector<std::pair<uint64_t, u
 // un signal reçu entre-temps est rangé dans *pending.
 std::optional<uint64_t> syscallOnStoppedThread(int tid, uint64_t gadget, long nr, const std::array<uint64_t, 6>& args,
                                                long* pending);
+// Écriture dans une projection partagée sans droit d'écriture (memfd r-xs d'UPX) : /proc/PID/mem et
+// PTRACE_POKEDATA la refusent (FOLL_FORCE ne copie que les pages privées). Les pages reçoivent le droit
+// d'écriture le temps de l'écriture, par l'appel système 'syscall' exécuté dans le processus.
+using RemoteSyscall = std::function<std::optional<uint64_t>(long nr, const std::array<uint64_t, 6>& args)>;
+bool writeShared(uint32_t pid, uint64_t address, const void* buffer, size_t size, const RemoteSyscall& syscall);
 } // namespace ptraceutil
 #endif
 

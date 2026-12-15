@@ -1902,7 +1902,9 @@ void Assistant::executeAction()
                              .arg(log.size())
                              .arg(hex(log.front().address), hex(log.back().address));
         } else if (e.reason == StopReason::Exited) {
-            result = QStringLiteral("the program exited.");
+            result = e.exitCode ? QStringLiteral("the program exited with code %1.").arg(*e.exitCode)
+                     : e.signal ? QStringLiteral("the program was killed by signal %1.").arg(e.signal)
+                                : QStringLiteral("the program exited.");
         } else if (e.reason == StopReason::Detached) {
             result = QStringLiteral("the debugger detached.");
         } else {
@@ -1928,7 +1930,7 @@ void Assistant::executeAction()
             break;
         default: break;
         }
-        if (!e.message.empty()) result += QStringLiteral(" (") + QString::fromStdString(e.message) + QStringLiteral(")");
+        if (!e.message.empty() && e.reason != StopReason::Exited) result += QStringLiteral(" (") + QString::fromStdString(e.message) + QStringLiteral(")");
         if (actionName_ == QLatin1String("step")) {
             QJsonObject observation{{"kind", actionArgs_.value("kind").toString(QStringLiteral("over"))}, {"stop_reason", e.reasonName()},
                                     {"from_thread", qint64(actionThread_)}, {"from_pc", "0x" + hex(*actionPc_)}};

@@ -1730,7 +1730,7 @@
 // ---- Lua : régions, surveillances, arrêts, mode sans interface
 {"            regions() → {{base, size, read, write, exec, image, shared, file}…}, launch(chemin) → pid, dbg.kill()", "            regions() → {{base, size, read, write, exec, image, shared, file}…}, launch(path) → pid, dbg.kill()"},
 {"            dbg.watch(a[, taille[, \"w\" | \"rw\"]]), dbg.unwatch(a) : point d'arrêt matériel sur des données", "            dbg.watch(a[, size[, \"w\" | \"rw\"]]), dbg.unwatch(a): hardware breakpoint on data"},
-{"            dbg.onStop(function(ev) … end) ; ev : {reason, address, thread, message, signal, breakpoint}", "            dbg.onStop(function(ev) … end); ev: {reason, address, thread, message, signal, breakpoint}"},
+{"            dbg.onStop(function(ev) … end) ; ev : {reason, address, thread, message, signal, breakpoint, code}", "            dbg.onStop(function(ev) … end); ev: {reason, address, thread, message, signal, breakpoint, code}"},
 {"Divers      print(…), log(texte) → Journal, help(), quit([code]) : ferme DollyDbg (scripts --headless)", "Misc        print(…), log(text) → Log, help(), quit([code]): closes DollyDbg (--headless scripts)"},
 {"taille de surveillance : 1, 2, 4 ou 8 octets", "watch size: 1, 2, 4 or 8 bytes"},
 {"mode de surveillance : \"w\" ou \"rw\"", "watch mode: \"w\" or \"rw\""},
@@ -2053,3 +2053,13 @@
 {"Compression UPX : impossible de remplacer le fichier, laissé non compressé.", "UPX compression: cannot replace the file, left uncompressed."},
 {"Compressé avec UPX : %1 Ko au lieu de %2 Ko.", "Compressed with UPX: %1 KB instead of %2 KB."},
 {"UPX est introuvable : décompression impossible.", "UPX could not be found: cannot decompress."},
+// ---- moteur et processus
+{"Le processus s'est terminé (code de sortie %d).", "The process exited (exit code %d)."},
+{"Le processus s'est terminé : tué par le signal %s.", "The process exited: killed by signal %s."},
+{"Essayez un point d'arrêt matériel : il n'écrit rien dans le code.", "Try a hardware breakpoint: it writes nothing into the code."},
+{"fichier introuvable (ou interpréteur du script, chargeur ELF absent)", "file not found (or missing script interpreter or ELF loader)"},
+{"droits d'exécution manquants (chmod +x), ou dossier monté sans exécution (noexec)", "missing execute permission (chmod +x), or folder mounted without execution (noexec)"},
+{"format non reconnu : ni programme ELF pour ce système, ni script commençant par #!", "unrecognized format: neither an ELF program for this system nor a script starting with #!"},
+{"fichier en cours d'écriture par un autre programme", "file is being written by another program"},
+{"Impossible de lancer le programme : ", "Cannot launch the program: "},
+{"Impossible de lancer le programme : c'est un dossier (", "Cannot launch the program: it is a folder ("},

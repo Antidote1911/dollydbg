@@ -198,6 +198,11 @@ aussi lui demander « Quels points d’arrêt et de surveillance sont configuré
 Si le programme ouvert est compressé par UPX, l’assistant le sait. Sous Linux, avec le programme arrêté
 à son point d’entrée, il propose de le faire tourner jusqu’à sa décompression en mémoire, après
 confirmation, puis lit les chaînes et le code du programme d’origine.
+UPX 4 place le code décompressé dans une mémoire partagée sans droit d’écriture (`/memfd:upx`) :
+DollyDbg y pose quand même les points d’arrêt logiciels, les patchs et les arrêts temporaires du pas
+par-dessus (F8) et du retour (Ctrl+F9), en ouvrant l’écriture le temps de les écrire, programme arrêté.
+Si l’écriture reste impossible, le message propose un point d’arrêt matériel, et F8 devient un pas entrant
+plutôt que de laisser le programme partir jusqu’au bout.
 
 ### Pas à pas
 
@@ -232,6 +237,13 @@ Si le processus recharge son ELF ou exécute un autre programme sous le même PI
 DollyDbg annule la confirmation en attente et retire les points d’arrêt de l’ancienne image.
 Si le même ELF est rechargé, les modifications enregistrées dans sa session restent disponibles
 pour une réapplication manuelle.
+
+À la fin du programme, le journal donne son code de sortie, ou le signal qui l’a tué. Pour un script
+Lua, l’événement `exited` porte ce texte dans `ev.message`, le code dans `ev.code` (absent si le
+programme a été tué) et le signal dans `ev.signal`. Un lancement refusé donne sa raison : fichier
+introuvable, droits d’exécution manquants (`chmod +x`), format non reconnu.
+Les programmes lancés depuis un DollyDbg `--headless` ne reçoivent pas le `QT_QPA_PLATFORM=offscreen`
+qu’il pose pour lui-même (une valeur déjà présente dans l’environnement est transmise).
 
 Un script Lua peut lancer le programme suivant depuis `dbg.onStop` lorsqu’il reçoit
 `exited`. Le nouveau programme s’arrête à son propre point d’entrée. L’assistant

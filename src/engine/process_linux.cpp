@@ -203,14 +203,17 @@ bool Process::refreshIdentity(const std::function<void()>& beforeChange)
     if (!d->opened) return false;
     std::string name, path;
     processName(d->pid, name, path);
-    if (name.empty()) return false;
+    // Processus en train de mourir (SIGKILL) : sa mémoire est déjà libérée, /proc/PID/exe et cmdline sont
+    // vides alors qu'il n'est pas encore zombie. Ce n'est pas un execve, qui donne toujours un exécutable.
+    if (name.empty() || path.empty()) return false;
     if (name == d->name && path == d->path) {
         // Une lecture non vide de l'ancien /proc/PID/mem renvoie EOF si son espace
         // d'adressage a disparu. Une adresse non mappée dans l'image vivante renvoie EIO.
         char probe;
         if (d->identityFd < 0 || ::pread(d->identityFd, &probe, 1, 0) != 0) return false;
     }
-    if (!isAlive()) return false;
+    // Mémoire de l'ancien programme disparue : execve, ou fin en cours (aucune projection alors).
+    if (!isAlive() || readMaps(d->pid).empty()) return false;
     if (beforeChange) beforeChange();
     d->name = name;
     d->path = path;
@@ -291,6 +294,10 @@ size_t Process::readRaw(uint64_t address, void* buffer, size_t size) const
     return 0;
 }
 
+namespace {
+std::optional<uint64_t> remoteSyscall(pid_t pid, long nr, const std::array<uint64_t, 6>& args, std::string* error);
+} // namespace
+
 bool Process::writeRaw(uint64_t address, const void* buffer, size_t size)
 {
     if (!d->opened || size == 0) return false;
@@ -307,7 +314,16 @@ bool Process::writeRaw(uint64_t address, const void* buffer, size_t size)
             if (r == static_cast<ssize_t>(size)) return true;
         }
     }
-    d->setError(std::string(T("Écriture impossible : ")) + std::strerror(errno));
+    const int err = errno;
+    // Projection partagée sans droit d'écriture (code décompressé par UPX dans un memfd). Débogueur attaché :
+    // c'est lui qui s'en charge, depuis son propre fil (seul le traceur peut utiliser ptrace).
+    if (!debugHooksFor(d->pid) &&
+        ptraceutil::writeShared(d->pid, address, buffer, size, [this](long nr, const std::array<uint64_t, 6>& args) {
+            std::string ignored;
+            return remoteSyscall(static_cast<pid_t>(d->pid), nr, args, &ignored);
+        }))
+        return true;
+    d->setError(std::string(T("Écriture impossible : ")) + std::strerror(err));
     return false;
 }
 
@@ -446,6 +462,18 @@ std::vector<ModuleInfo> Process::platformModules() const
                 lastWritable = false;
                 continue;
             }
+            if (it == index.end() && m.fileOffset == 0 && m.perms[0] == 'r') {
+                // Fichier de données projeté (ld.so.cache du chargeur, locale-archive, polices…) : pas une
+                // image ELF ni PE, donc pas un module.
+                char magic[4] = {};
+                iovec local{magic, sizeof magic}, remote{reinterpret_cast<void*>(m.start), sizeof magic};
+                if (::process_vm_readv(static_cast<pid_t>(d->pid), &local, 1, &remote, 1, 0) == sizeof magic &&
+                    std::memcmp(magic, "\x7f" "ELF", 4) != 0 && std::memcmp(magic, "MZ", 2) != 0) {
+                    last = -1;
+                    lastWritable = false;
+                    continue;
+                }
+            }
             lastFile = static_cast<long>(it == index.end() ? mods.size() : it->second);
             if (it == index.end()) {
                 ModuleInfo mi;
@@ -533,6 +561,25 @@ std::optional<uint64_t> syscallOnStoppedThread(pid_t tid, uint64_t gadget, long 
     }
     ::ptrace(PTRACE_SETREGS, tid, nullptr, &saved);
     return result;
+}
+
+bool writeShared(uint32_t pid, uint64_t address, const void* buffer, size_t size, const RemoteSyscall& syscall)
+{
+    if (!size || address + size < address) return false;
+    const uint64_t lo = address & ~0xFFFull, hi = (address + size + 0xFFF) & ~0xFFFull;
+    for (const auto& m : readMaps(pid)) {
+        if (address < m.start || address >= m.end) continue;
+        if (address + size > m.end || m.perms[3] != 's' || m.perms[1] == 'w') return false;
+        const uint64_t prot = (m.perms[0] == 'r' ? 1 : 0) | (m.perms[2] == 'x' ? 4 : 0); // PROT_READ, PROT_EXEC
+        constexpr long kMprotect = 10;
+        auto r = syscall(kMprotect, {lo, hi - lo, prot | 2 /* PROT_WRITE */, 0, 0, 0});
+        if (!r || *r != 0) return false; // memfd scellé, fichier ouvert en lecture seule…
+        iovec local{const_cast<void*>(buffer), size}, remote{reinterpret_cast<void*>(address), size};
+        const bool ok = ::process_vm_writev(static_cast<pid_t>(pid), &local, 1, &remote, 1, 0) == static_cast<ssize_t>(size);
+        syscall(kMprotect, {lo, hi - lo, prot, 0, 0, 0});
+        return ok;
+    }
+    return false;
 }
 
 } // namespace ptraceutil

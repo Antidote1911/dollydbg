@@ -340,6 +340,11 @@ if(DOLLYDBG_BUILD_TESTS)
                      COMMAND ${CMAKE_COMMAND} -E env QT_QPA_PLATFORM=offscreen TARGET=$<TARGET_FILE:core_worker>
                              $<TARGET_FILE:dollydbg> --headless --no-plugins --script ${CMAKE_SOURCE_DIR}/tests/assistant/stopped_exit.lua)
             set_tests_properties(stopped_thread_exit PROPERTIES TIMEOUT 10)
+            # Sans QT_QPA_PLATFORM : celui que --headless pose ne doit pas passer au programme lancé.
+            add_test(NAME launch_exit
+                     COMMAND ${CMAKE_COMMAND} -E env --unset=QT_QPA_PLATFORM
+                             $<TARGET_FILE:dollydbg> --headless --no-plugins --script ${CMAKE_SOURCE_DIR}/tests/assistant/launch_exit.lua)
+            set_tests_properties(launch_exit PROPERTIES TIMEOUT 30)
             find_program(GDB_EXECUTABLE gdb)
             find_package(Python3 QUIET COMPONENTS Interpreter)
             if(GDB_EXECUTABLE AND Python3_Interpreter_FOUND)
@@ -422,6 +427,13 @@ if(DOLLYDBG_BUILD_TESTS)
                      COMMAND ${CMAKE_COMMAND} -E env QT_QPA_PLATFORM=offscreen TARGET=${TESTGAME_UPX} EXPECT=TestGame
                              $<TARGET_FILE:dollydbg> --headless --no-plugins --script ${CMAKE_SOURCE_DIR}/tests/assistant/packed_tools.lua)
             set_tests_properties(assistant_packed PROPERTIES TIMEOUT 30)
+        endif()
+        if(UPX_FOR_CRACKME AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            # Code décompressé dans un memfd partagé r-xs : points d'arrêt logiciels, F8, Ctrl+F9, code de sortie.
+            add_test(NAME packed_breakpoints
+                     COMMAND ${CMAKE_COMMAND} -E env QT_QPA_PLATFORM=offscreen TARGET=${CMAKE_BINARY_DIR}/crackme.upx
+                             $<TARGET_FILE:dollydbg> --headless --no-plugins --script ${CMAKE_SOURCE_DIR}/tests/assistant/packed_breakpoints.lua)
+            set_tests_properties(packed_breakpoints PROPERTIES TIMEOUT 30)
         endif()
         add_test(NAME engine COMMAND core_test $<TARGET_FILE:testgame> $<TARGET_FILE:stealthprobe> $<TARGET_FILE:timeprobe> ${TESTGAME_UPX})
         set_tests_properties(engine PROPERTIES TIMEOUT 90)
