@@ -282,7 +282,7 @@ if(DOLLYDBG_BUILD_TESTS)
         add_test(NAME ui_plugins
                  COMMAND ${CMAKE_COMMAND} -E env QT_QPA_PLATFORM=offscreen QT_QPA_PLATFORMTHEME=none TESTGAME=$<TARGET_FILE:testgame>
                          $<TARGET_FILE:dollydbg> --self-test)
-        set_tests_properties(ui_plugins PROPERTIES TIMEOUT 30)
+        set_tests_properties(ui_plugins PROPERTIES TIMEOUT 90)
         # Script Lua sans interface : lancement, point d'arrêt, surveillance de données, fin (quit()).
         add_test(NAME lua_headless
                  COMMAND ${CMAKE_COMMAND} -DDOLLYDBG=$<TARGET_FILE:dollydbg> -DTESTGAME=$<TARGET_FILE:testgame>

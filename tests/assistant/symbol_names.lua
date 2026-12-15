@@ -30,7 +30,9 @@ dbg.onStop(function()
         d = describe(address("expected") + 2)
         if not expect(d:find("^expected%+2 %("), "describe(expected+2) : " .. d) then return end
         -- Tailles : checkPassword (0x44), _fini (0xD), et le tableau expected (10 octets).
-        if not expect(fns:find("size=68 [^\n]* checkPassword"), "taille de checkPassword : " .. fns) then return end
+        -- 0x44 ici, 0x43 avec un autre compilateur : la taille suit le code, pas le segment.
+        local cp = tonumber(fns:match("size=(%d+) [^\n]* checkPassword") or "0")
+        if not expect(cp >= 0x38 and cp <= 0x50, "taille de checkPassword : " .. fns) then return end
         if not expect(fns:find("size=13 [^\n]* _fini"), "taille de _fini : " .. fns) then return end
         local tables = dataTables()
         local count

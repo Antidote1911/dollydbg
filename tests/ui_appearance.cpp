@@ -46,6 +46,7 @@
 #include <QKeyEvent>
 #include <QLineEdit>
 #include <QLabel>
+#include <vector>
 #include <QApplication>
 #include <QCheckBox>
 #include <QClipboard>
@@ -80,7 +81,6 @@
 
 #include <algorithm>
 #include <cerrno>
-#include <functional>
 #include <signal.h>
 #include <cstdio>
 #include <cstdlib>
@@ -2912,11 +2912,42 @@ int runUiAppearanceTest(QApplication& app, const QString& elfPath)
     MainWindow window;
     window.show();
     QTimer::singleShot(0, &window, [&] {
-        const bool ok = elfPath.isEmpty()
-            ? testTitleBar(window) && testAppearance(window) && testCenterTools(window) && testKeyboardAccess(window) && testSaveShortcut(window) && testPngEncoder() && testStubPaths() &&
-              testOfflineElf(window, qEnvironmentVariable("TESTGAME"), "takeDamage(Player*, int)") &&
-              testTraceDialog() && testUpdater() && testUpxCompression() && testHexCompare(window) && testAssistantOpenAi(window) && testServerDialog() && testAssistantPanel(window) && testAssistantLoop(window) && testScriptAssistant(window) && testRestartAndClose(window) && testAssistantMarkdown() && testDialogNames(window)
-            : testOfflineElf(window, elfPath, qEnvironmentVariable("DOLLYDBG_TEST_ELF_FUNCTION"));
+        // Chaque étape annoncée sur stderr (non tamponnée) : un test qui bloque se voit dans le journal de la CI.
+        const std::vector<std::pair<const char*, std::function<bool()>>> steps = {
+            {"testTitleBar", [&] { return testTitleBar(window); }},
+            {"testAppearance", [&] { return testAppearance(window); }},
+            {"testCenterTools", [&] { return testCenterTools(window); }},
+            {"testKeyboardAccess", [&] { return testKeyboardAccess(window); }},
+            {"testSaveShortcut", [&] { return testSaveShortcut(window); }},
+            {"testPngEncoder", [&] { return testPngEncoder(); }},
+            {"testStubPaths", [&] { return testStubPaths(); }},
+            {"testOfflineElf", [&] { return testOfflineElf(window, qEnvironmentVariable("TESTGAME"), "takeDamage(Player*, int)"); }},
+            {"testTraceDialog", [&] { return testTraceDialog(); }},
+            {"testUpdater", [&] { return testUpdater(); }},
+            {"testUpxCompression", [&] { return testUpxCompression(); }},
+            {"testHexCompare", [&] { return testHexCompare(window); }},
+            {"testAssistantOpenAi", [&] { return testAssistantOpenAi(window); }},
+            {"testServerDialog", [&] { return testServerDialog(); }},
+            {"testAssistantPanel", [&] { return testAssistantPanel(window); }},
+            {"testAssistantLoop", [&] { return testAssistantLoop(window); }},
+            {"testScriptAssistant", [&] { return testScriptAssistant(window); }},
+            {"testRestartAndClose", [&] { return testRestartAndClose(window); }},
+            {"testAssistantMarkdown", [&] { return testAssistantMarkdown(); }},
+            {"testDialogNames", [&] { return testDialogNames(window); }},
+        };
+        bool ok = true;
+        if (elfPath.isEmpty()) {
+            QElapsedTimer clock;
+            for (const auto& [name, run] : steps) {
+                std::fprintf(stderr, "[self-test] %s\n", name);
+                clock.start();
+                ok = run();
+                std::fprintf(stderr, "[self-test] %s : %s (%lld ms)\n", name, ok ? "ok" : "ÉCHEC", static_cast<long long>(clock.elapsed()));
+                if (!ok) break;
+            }
+        } else {
+            ok = testOfflineElf(window, elfPath, qEnvironmentVariable("DOLLYDBG_TEST_ELF_FUNCTION"));
+        }
         settings.remove();
         // Comme le smoke test ADS, quitter avant la destruction des conteneurs flottants hors écran.
         // _Exit et non exit : les routines de sortie de Qt détruiraient les conteneurs ADS laissés en
