@@ -1,7 +1,9 @@
 #include "stubform.h"
 
 #include "trainer.hpp"
+#include "upx.h"
 
+#include <QCheckBox>
 #include <QColorDialog>
 #include <QComboBox>
 #include <QCoreApplication>
@@ -19,6 +21,8 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QSettings>
+#include <QTemporaryDir>
 
 using namespace cm;
 
@@ -100,6 +104,13 @@ StubForm::StubForm(const QString& caption, const QString& title, const QString& 
     form->addRow(tr("Couleur d'accent :"), accentBtn_);
     form->addRow(tr("Plateforme cible :"), platform_);
     form->addRow(tr("Fichier de sortie :"), outRow);
+    upx_ = new QCheckBox(tr("Compresser avec UPX"));
+    upx_->setObjectName(QStringLiteral("upxCompress"));
+    upx_->setToolTip(tr("Exécutable plus petit (souvent deux à trois fois). Sous Windows, des antivirus signalent "
+                        "à tort les programmes compressés par UPX : à éviter pour un fichier à distribuer."));
+    upx_->setChecked(QSettings().value(QStringLiteral("stub/upx"), false).toBool());
+    connect(upx_, &QCheckBox::toggled, this, [](bool on) { QSettings().setValue(QStringLiteral("stub/upx"), on); });
+    form->addRow(QString(), upx_);
 
     // Entrée valide le dialogue, pas le premier « Parcourir… ».
     for (auto* b : findChildren<QPushButton*>()) b->setAutoDefault(false);
@@ -221,13 +232,60 @@ bool StubForm::fill(TrainerConfig& cfg)
     return true;
 }
 
+StubForm::~StubForm() = default;
+
 std::string StubForm::stub()
 {
     const QString path = platform_->currentData().toStringList().value(0);
-    if (QFileInfo::exists(path)) return QDir::toNativeSeparators(path).toStdString();
+    upxExe_.clear();
+    upxNote_.clear();
+    packed_.reset();
+    if (QFileInfo::exists(path)) {
+        if (!upx_->isChecked()) return QDir::toNativeSeparators(path).toStdString();
+        upxExe_ = upx::ensure(this);
+        if (upxExe_.isEmpty()) {
+            upxNote_ = tr("UPX est introuvable : fichier non compressé.");
+            return QDir::toNativeSeparators(path).toStdString();
+        }
+        if (platform_->currentData().toStringList().value(1) == QLatin1String(".exe")) return QDir::toNativeSeparators(path).toStdString();
+        // ELF : UPX perd les données ajoutées après l'exécutable ; le stub est donc compressé avant.
+        packed_ = std::make_unique<QTemporaryDir>();
+        QString err;
+        const QString packed = packed_->isValid() ? packed_->filePath(QStringLiteral("stub")) : QString();
+        if (!packed.isEmpty() && upx::compress(upxExe_, path, packed, &err)) {
+            upxNote_ = tr("Compressé avec UPX.");
+            return QDir::toNativeSeparators(packed).toStdString();
+        }
+        upxNote_ = tr("Compression UPX impossible (%1) : fichier non compressé.").arg(err.isEmpty() ? packed_->errorString() : err);
+        packed_.reset();
+        upxExe_.clear();
+        return QDir::toNativeSeparators(path).toStdString();
+    }
     QMessageBox::warning(this, caption_,
                          tr("Stub introuvable :\n%1\n\nCompilez la cible « trainer-stub » (et, sous Linux, le stub "
                             "Windows avec MinGW).")
                              .arg(path));
     return {};
+}
+
+QString StubForm::finishCompression(const QString& out)
+{
+    packed_.reset();
+    if (upxExe_.isEmpty() || !out.endsWith(QLatin1String(".exe"), Qt::CaseInsensitive)) return upxNote_;
+    // PE : compressé après coup (UPX garde les données ajoutées), dans une copie qui ne remplace l'original
+    // qu'une fois vérifiée.
+    const QString packed = out + QStringLiteral(".upx-tmp");
+    QString err;
+    const qint64 before = QFileInfo(out).size();
+    if (!upx::compress(upxExe_, out, packed, &err))
+        return tr("Compression UPX impossible (%1) : fichier non compressé.").arg(err);
+    const QString original = out + QStringLiteral(".orig-tmp");
+    QFile::remove(original);
+    if (!QFile::rename(out, original) || !QFile::rename(packed, out)) {
+        if (!QFileInfo::exists(out)) QFile::rename(original, out);
+        QFile::remove(packed);
+        return tr("Compression UPX : impossible de remplacer le fichier, laissé non compressé.");
+    }
+    QFile::remove(original);
+    return tr("Compressé avec UPX : %1 Ko au lieu de %2 Ko.").arg(QFileInfo(out).size() / 1024).arg(before / 1024);
 }

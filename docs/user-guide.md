@@ -52,6 +52,13 @@ Every feature of DollyDbg in detail. To build it from source, see [building.md](
 - Patch templates: NOP, invert or redirect a jump, code injection, capture a register into a pointer, with
   an automatically generated unique signature.
 - Speedhack (64-bit Linux games) and **standalone trainer** generator for Linux and Windows.
+- **Compress with UPX** (trainers, patchers, loaders): an executable two to three times smaller, checked with
+  `upx -t` (on failure, the file stays uncompressed). Unchecked by default: on Windows, some antivirus programs
+  wrongly flag UPX-packed programs.
+- **UPX** ships with the official builds (Windows archive, installer, AppImage). When it can't be found (a build of
+  your own…), DollyDbg offers to download it: version 5.3.1 from the official release, SHA-256 checked, stored in
+  `~/.local/share/DollyDbg/upx` (`%LOCALAPPDATA%\DollyDbg\upx` on Windows). Nothing is downloaded without your
+  consent.
 
 ## Hex editor
 
@@ -252,7 +259,7 @@ to the debugger. In Lua, use `ai.core(path)`, `ai.tool("gdb_core_summary")` and 
   `scripts/tutorial-captures.sh`.
 - Qt **plugins** that add their own panels. Four are bundled:
   - **UPX Unpack** — choose a UPX-packed executable to write a decompressed copy next to it
-    (for example, `game.unpacked.exe`). Requires `upx` on the PATH.
+    (for example, `game.unpacked.exe`). Uses the bundled, downloaded or installed UPX (see above).
   - **Call tracer** — logs calls to chosen functions (malloc, fopen, CreateFileW…) with their arguments and
     caller, without stopping the program.
   - **Binary security** — a module's protections (PIE, NX, RELRO, canary, FORTIFY, CET; ASLR, DEP, CFG, SafeSEH),

@@ -52,6 +52,13 @@ Toutes les fonctions de DollyDbg en détail. Pour le compiler, voir [building.fr
 - Modèles de patch : NOP, inverser ou rediriger un saut, injection de code, capture d'un registre dans un
   pointeur, signature unique générée automatiquement.
 - Speedhack (jeux Linux 64 bits) et générateur de **trainers autonomes** Linux et Windows.
+- **Compresser avec UPX** (trainers, patchers, loaders) : exécutable deux à trois fois plus petit, vérifié par
+  `upx -t` (en cas d'échec, le fichier reste non compressé). Décochée par défaut : sous Windows, des antivirus
+  signalent à tort les programmes compressés par UPX.
+- **UPX** est fourni avec les versions officielles (archive Windows, installateur, AppImage). Introuvable (version
+  compilée soi-même…), DollyDbg propose de le télécharger : version 5.3.1 de la release officielle, empreinte
+  SHA-256 vérifiée, rangée dans `~/.local/share/DollyDbg/upx` (`%LOCALAPPDATA%\DollyDbg\upx` sous Windows). Rien
+  n'est téléchargé sans ton accord.
 
 ## Éditeur hexadécimal
 
@@ -266,7 +273,7 @@ avec Python pour lire le signal enregistré, le PID, le TID sélectionné et le 
   produites ainsi : `scripts/tutorial-captures.sh`.
 - **Greffons** Qt qui ajoutent leurs propres panneaux. Quatre sont fournis :
   - **UPX Unpack** — choisir un exécutable compressé avec UPX pour obtenir une copie décompressée à côté
-    de l’original (par exemple `jeu.unpacked.exe`). Nécessite `upx` dans le PATH.
+    de l’original (par exemple `jeu.unpacked.exe`). Utilise l'UPX fourni, téléchargé ou installé (voir plus haut).
   - **Traceur d'appels** — note les appels à des fonctions choisies (malloc, fopen, CreateFileW…) avec leurs
     arguments et l'appelant, sans arrêter le programme.
   - **Fiche de sécurité** — les protections d'un module (PIE, NX, RELRO, canari, FORTIFY, CET ; ASLR, DEP, CFG,

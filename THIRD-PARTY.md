@@ -9,6 +9,7 @@
 | [elfutils](https://sourceware.org/elfutils/) libdw / libelf | LGPL-3.0-or-later ou GPL-2.0-or-later | Lignes de code source DWARF (facultatif, lié dynamiquement) |
 | [raw_pdb](https://github.com/MolecularMatters/raw_pdb) | BSD-2-Clause | Lecture des fichiers PDB (`third_party/raw_pdb`, copie non modifiée, voir `VERSION.txt`) |
 | [libxm](https://github.com/Artefact2/libxm) | WTFPL v2 | Musique des trainers (`third_party/libxm`) |
+| [UPX](https://upx.github.io/) 5.3.1 | GPL-2.0 ou ultérieure, avec l'exception UPX | Exécutable séparé, fourni avec les versions officielles (`upx`, `upx.exe`) et téléchargé à la demande : compression des trainers, patchers et loaders, décompression sur disque. Licence dans `licenses/upx` |
 | [DejaVu Sans](https://dejavu-fonts.github.io/) | Licence Bitstream Vera / DejaVu (libre) | Police du jeu d'exemple Chenille Néon (`examples/chenille-neon/assets/font.ttf`) |
 | [macroquad](https://github.com/not-fl3/macroquad), [gilrs](https://gitlab.com/gilrs-project/gilrs) | MIT ou Apache-2.0 | Jeu d'exemple Chenille Néon (dépendances Cargo, non incluses dans DollyDbg) |
 | Thème de [Hydra64](https://github.com/Antidote1911/Hydra64) | GPL-3.0 | Palette, feuille de style, icônes (`src/ui/theme.*`, `resources/style`) |

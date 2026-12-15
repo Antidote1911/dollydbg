@@ -67,7 +67,7 @@ jobs:
         with:
           msystem: UCRT64
           update: true
-          install: git
+          install: git curl unzip
           pacboy: >-
             gcc:p cmake:p ninja:p pkgconf:p
             qt6-base:p qt6-svg:p qt6-translations:p capstone:p nsis:p
@@ -105,6 +105,15 @@ jobs:
             done
           done
           test -e "$dist/platforms/qwindows.dll"
+          # UPX (release officielle, empreinte vérifiée) : compression des trainers et décompression sur disque.
+          upx=upx-5.3.1-win64
+          curl -sSfLo "$upx.zip" "https://github.com/upx/upx/releases/download/v5.3.1/$upx.zip"
+          echo "9ff51d1646153b33e8c595b02a4f042fe76be6e7f0abcb752918373ac1f9af04  $upx.zip" | sha256sum -c -
+          unzip -q "$upx.zip"
+          cp "$upx/upx.exe" "$dist/"
+          mkdir -p "$dist/licenses/upx"
+          cp "$upx/COPYING" "$upx/LICENSE" "$dist/licenses/upx/"
+          "$dist/upx.exe" --version | head -1
           # HTTPS (assistant, mise à jour) : un module TLS de Qt doit accompagner l'exécutable.
           compgen -G "$dist/tls/q*backend*.dll" || { echo "module TLS de Qt absent" >&2; exit 1; }
           ls "$dist" "$dist/stubs"
@@ -210,10 +219,19 @@ jobs:
           rm -f AppDir/.DirIcon
           cp resources/icons/dollydbg.png AppDir/.DirIcon
           mv keep/stubs AppDir/usr/lib/dollydbg/
+          # UPX (release officielle, empreinte vérifiée), à côté des stubs : binaire statique, hors linuxdeploy.
+          upx=upx-5.3.1-amd64_linux
+          wget -q "https://github.com/upx/upx/releases/download/v5.3.1/$upx.tar.xz"
+          echo "a559745c9de96101f77cab4a71c396556181b748fcade73e51cc5a6268dcecad  $upx.tar.xz" | sha256sum -c -
+          tar -xf "$upx.tar.xz"
+          install -m 755 "$upx/upx" AppDir/usr/lib/dollydbg/upx
+          install -Dm 644 "$upx/COPYING" AppDir/usr/share/licenses/dollydbg/upx/COPYING
+          install -Dm 644 "$upx/LICENSE" AppDir/usr/share/licenses/dollydbg/upx/LICENSE
           mv keep/libcmspeed.so AppDir/usr/lib/dollydbg/
           chmod +x AppDir/usr/lib/dollydbg/stubs/trainer-stub-linux
           ARCH=x86_64 ./appimagetool-x86_64.AppImage AppDir DollyDbg-x86_64.AppImage
           QT_QPA_PLATFORM=offscreen ./DollyDbg-x86_64.AppImage --version
+          AppDir/usr/lib/dollydbg/upx --version | head -1
 
       - uses: actions/upload-artifact@v5
         with:

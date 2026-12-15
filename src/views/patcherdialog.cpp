@@ -103,10 +103,12 @@ void PatcherDialog::generate()
         QMessageBox::critical(this, tr("Patcher"), QString::fromStdString(err));
         return;
     }
+    const QString packed = form_->finishCompression(out);
     QMessageBox::information(this, tr("Patcher généré"),
                              tr("Patcher créé :\n%1\n\n%2 plage(s) modifiée(s). Placez-le à côté de « %3 » et lancez-le.")
-                                 .arg(out)
-                                 .arg(cfg.chunks.size())
-                                 .arg(QString::fromStdString(cfg.targetName)));
+                                     .arg(out)
+                                     .arg(cfg.chunks.size())
+                                     .arg(QString::fromStdString(cfg.targetName)) +
+                                 (packed.isEmpty() ? QString() : QStringLiteral("\n\n") + packed));
     accept();
 }

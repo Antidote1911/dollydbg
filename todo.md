@@ -8,11 +8,11 @@ défis de rétro-ingénierie, séances de l'assistant, tutoriels).
       script (`scripts/tutorial-captures.sh`, table Lua `ui`) : premiers pas, table de triche, patch et patcher
       autonome, analyse statique, crackme, programme compressé, assistant, Lua, éditeur hexa, Wine. En rédaction.
 - [ ] **Tutoriels en anglais** : le site est bilingue, les tutoriels seulement en français.
-- [ ] **UPX fourni** : exécutable officiel (empreinte SHA-256 vérifiée) joint au zip, à l'installateur et à
+- [x] **UPX fourni** : exécutable officiel (empreinte SHA-256 vérifiée) joint au zip, à l'installateur et à
       l'AppImage ; cherché à côté de `dollydbg`, puis dans le PATH ; licence dans `THIRD-PARTY.md`.
-- [ ] **Compresser les patchers, loaders et trainers** avec UPX : case décochée par défaut (faux positifs des
+- [x] **Compresser les patchers, loaders et trainers** avec UPX : case décochée par défaut (faux positifs des
       antivirus sous Windows), vérification par `upx -t`, version non compressée gardée en cas d'échec.
-- [ ] **Télécharger UPX** quand il est introuvable (compilation maison, paquet de distribution) : version fixée,
+- [x] **Télécharger UPX** quand il est introuvable (compilation maison, paquet de distribution) : version fixée,
       empreinte vérifiée, rangé dans le dossier de données de l'utilisateur ; Windows et Linux.
 
 ## Défauts connus

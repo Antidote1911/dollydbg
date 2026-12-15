@@ -31,7 +31,11 @@ bool writeWithPayload(const std::string& stubPath, const std::string& outPath, c
     }
     std::vector<uint8_t> stub((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     // Le stub contient la magie qu'il cherche : absente, il date d'avant ce format et ignorerait les données.
-    if (std::search(stub.begin(), stub.end(), magic, magic + 8) == stub.end()) {
+    // Un stub compressé par UPX (copie faite par DollyDbg du stub fourni) ne la montre plus : accepté.
+    static const char upxMagic[] = "UPX!";
+    const bool packed = std::search(stub.begin(), stub.begin() + std::min<size_t>(stub.size(), 4096), upxMagic, upxMagic + 4) !=
+                        stub.begin() + std::min<size_t>(stub.size(), 4096);
+    if (!packed && std::search(stub.begin(), stub.end(), magic, magic + 8) == stub.end()) {
         if (error) *error = T("Ce stub est trop ancien, recompilez la cible « trainer-stub » : ") + stubPath;
         return false;
     }

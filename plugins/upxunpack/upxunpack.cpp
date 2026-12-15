@@ -1,4 +1,5 @@
 #include "dollydbgplugin.h"
+#include "upx.h"
 
 #include <QDir>
 #include <QFile>
@@ -90,9 +91,9 @@ public:
 private:
     void unpack(const QString& path)
     {
-        const QString upx = QStandardPaths::findExecutable("upx");
+        const QString upx = upx::ensure(this); // fourni, téléchargé (avec accord) ou installé
         if (upx.isEmpty()) {
-            status_->setText(tr("UPX est introuvable. Installez upx et ajoutez-le au PATH."));
+            status_->setText(tr("UPX est introuvable : décompression impossible."));
             return;
         }
         input_ = QFileInfo(path);

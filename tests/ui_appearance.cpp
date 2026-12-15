@@ -1,4 +1,7 @@
 #include "updater.h"
+#include "stubform.h"
+#include "trainer.hpp"
+#include "upx.h"
 #include "mainwindow.h"
 #include "assistant.h"
 #include "assistanttool.h"
@@ -38,6 +41,7 @@
 #include <QLineEdit>
 #include <QLabel>
 #include <QApplication>
+#include <QCheckBox>
 #include <QClipboard>
 #include <QButtonGroup>
 #include <QComboBox>
@@ -56,6 +60,7 @@
 #include <QPushButton>
 #include <QTemporaryDir>
 #include <QEventLoop>
+#include <QThread>
 #include <QTimer>
 #include <QSettings>
 #include <functional>
@@ -2532,6 +2537,68 @@ static bool testUpdater()
     return true;
 }
 
+// Case « Compresser avec UPX » : trainer Linux (stub compressé avant l'ajout de la configuration) et Windows
+// (fichier compressé après coup) ; la configuration reste lisible et le fichier rétrécit.
+static bool testUpxCompression()
+{
+    auto fail = [](const char* what) {
+        std::fprintf(stderr, "UPX: %s\n", what);
+        return false;
+    };
+    if (upx::find().isEmpty()) {
+        qInfo("UPX: absent, compression non testée");
+        return true;
+    }
+    QTemporaryDir dir;
+    if (!dir.isValid()) return false;
+    auto* target = new QLineEdit(QStringLiteral("game"));
+    StubForm form(QStringLiteral("Trainer"), QStringLiteral("Essai"), QStringLiteral("Processus :"), target, QStringLiteral("trainer"), dir.path());
+    auto* box = form.findChild<QCheckBox*>(QStringLiteral("upxCompress"));
+    if (!box || box->isChecked()) return fail("checkbox missing or checked by default");
+    box->setChecked(true);
+    cm::TrainerConfig cfg;
+    cfg.title = "Essai UPX";
+    cfg.processName = "game";
+    for (const bool windows : {false, true}) {
+        form.setWindows(windows);
+        const std::string stub = form.stub();
+        if (stub.empty()) {
+            if (windows) continue; // stub Windows non construit (sans MinGW)
+            return fail("stub");
+        }
+        const QString out = dir.filePath(windows ? QStringLiteral("t.exe") : QStringLiteral("t"));
+        std::string err;
+        if (!cm::buildTrainer(stub, QDir::toNativeSeparators(out).toStdString(), cfg, &err)) return fail(err.c_str());
+        const QString note = form.finishCompression(out);
+        const qint64 size = QFileInfo(out).size();
+        const qint64 plain = QFileInfo(StubForm::stubDirectory() + (windows ? "/trainer-stub-windows.exe" : "/trainer-stub-linux")).size();
+        const auto back = cm::loadEmbeddedTrainer(out.toStdString());
+        // Message traduit (anglais en test) : la taille suffit à montrer la compression.
+        if (note.isEmpty() || size <= 0 || size >= plain || !back || back->title != cfg.title ||
+            back->processName != "game") {
+            std::fprintf(stderr, "UPX: %s: note « %s », %lld / %lld octets\n", windows ? "windows" : "linux", qPrintable(note), size, plain);
+            return false;
+        }
+        if (!windows) {
+            QProcess run; // le stub compressé démarre et lit sa configuration (pas de processus « game » : il attend)
+            run.start(out, {QStringLiteral("--console")});
+            if (!run.waitForStarted(5000)) return fail("packed linux trainer does not start");
+            QThread::msleep(500);
+            const bool alive = run.state() == QProcess::Running;
+            run.kill();
+            run.waitForFinished(3000);
+            if (!alive && run.exitCode() != 0) return fail("packed linux trainer exited");
+        }
+    }
+    // Sans case cochée : rien n'est compressé, pas de remarque.
+    box->setChecked(false);
+    form.setWindows(false);
+    if (form.stub() != QDir::toNativeSeparators(StubForm::stubDirectory() + "/trainer-stub-linux").toStdString() ||
+        !form.finishCompression(dir.filePath("t")).isEmpty())
+        return fail("unchecked box still compresses");
+    return true;
+}
+
 int runUiAppearanceTest(QApplication& app, const QString& elfPath)
 {
     QTemporaryDir settings;
@@ -2548,7 +2615,7 @@ int runUiAppearanceTest(QApplication& app, const QString& elfPath)
         const bool ok = elfPath.isEmpty()
             ? testTitleBar(window) && testAppearance(window) && testCenterTools(window) && testKeyboardAccess(window) &&
               testOfflineElf(window, qEnvironmentVariable("TESTGAME"), "takeDamage(Player*, int)") &&
-              testTraceDialog() && testUpdater() && testHexCompare(window) && testAssistantOpenAi(window) && testServerDialog() && testAssistantPanel(window) && testAssistantLoop(window) && testRestartAndClose(window) && testAssistantMarkdown() && testDialogNames(window)
+              testTraceDialog() && testUpdater() && testUpxCompression() && testHexCompare(window) && testAssistantOpenAi(window) && testServerDialog() && testAssistantPanel(window) && testAssistantLoop(window) && testRestartAndClose(window) && testAssistantMarkdown() && testDialogNames(window)
             : testOfflineElf(window, elfPath, qEnvironmentVariable("DOLLYDBG_TEST_ELF_FUNCTION"));
         settings.remove();
         // Comme le smoke test ADS, quitter avant la destruction des conteneurs flottants hors écran.

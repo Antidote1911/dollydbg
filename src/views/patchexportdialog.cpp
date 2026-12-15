@@ -269,11 +269,13 @@ bool PatchExportDialog::generateLoader(const QList<Patch>& patches)
         QMessageBox::critical(this, tr("Loader"), QString::fromStdString(err));
         return false;
     }
+    const QString packed = form_->finishCompression(out);
     QMessageBox::information(this, tr("Loader généré"),
                              tr("Loader créé :\n%1\n\n%2 patch(s). Placez-le à côté de « %3 » et lancez-le à la place du programme.")
-                                 .arg(out)
-                                 .arg(cfg.patches.size())
-                                 .arg(QString::fromStdString(cfg.targetName)));
+                                     .arg(out)
+                                     .arg(cfg.patches.size())
+                                     .arg(QString::fromStdString(cfg.targetName)) +
+                                 (packed.isEmpty() ? QString() : QStringLiteral("\n\n") + packed));
     return true;
 }
 
@@ -362,10 +364,12 @@ bool PatchExportDialog::generatePatcher(const QList<Patch>& all)
         QMessageBox::critical(this, tr("Patcher"), QString::fromStdString(err));
         return false;
     }
+    const QString packed = form_->finishCompression(out);
     QMessageBox::information(this, tr("Patcher généré"),
                              tr("Patcher créé :\n%1\n\n%2 plage(s) modifiée(s). Placez-le à côté de « %3 » et lancez-le.")
-                                 .arg(out)
-                                 .arg(cfg.chunks.size())
-                                 .arg(QString::fromStdString(cfg.targetName)));
+                                     .arg(out)
+                                     .arg(cfg.chunks.size())
+                                     .arg(QString::fromStdString(cfg.targetName)) +
+                                 (packed.isEmpty() ? QString() : QStringLiteral("\n\n") + packed));
     return true;
 }

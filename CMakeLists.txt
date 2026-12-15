@@ -147,7 +147,7 @@ qt_add_executable(dollydbg WIN32
     src/tools/consoletool.cpp src/tools/consoletool.h
     src/app/luaengine.cpp src/app/luaengine.h
     src/app/assistant.cpp src/app/assistant.h
-    src/app/packer.cpp src/app/packer.h
+    src/app/packer.cpp src/app/packer.h src/app/upx.cpp src/app/upx.h
     src/app/scriptsandbox.cpp src/app/scriptsandbox.h
     src/app/corereport.cpp src/app/corereport.h
     src/app/ghidrajob.cpp src/app/ghidrajob.h

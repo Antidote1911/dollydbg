@@ -143,11 +143,13 @@ void TrainerDialog::generate()
         QMessageBox::critical(this, tr("Trainer"), QString::fromStdString(err));
         return;
     }
+    const QString packed = form_->finishCompression(out);
     QMessageBox::information(
         this, tr("Trainer généré"),
         tr("Trainer créé :\n%1\n\n%2 cheat(s). Lancez-le puis démarrez le jeu.%3")
-            .arg(out)
-            .arg(cfg.cheats.size())
-            .arg(out.endsWith(".exe") ? QString() : tr("\nSous Linux : sudo %1 (accès mémoire + raccourcis globaux).").arg(out)));
+                .arg(out)
+                .arg(cfg.cheats.size())
+                .arg(out.endsWith(".exe") ? QString() : tr("\nSous Linux : sudo %1 (accès mémoire + raccourcis globaux).").arg(out)) +
+            (packed.isEmpty() ? QString() : QStringLiteral("\n\n") + packed));
     accept();
 }
