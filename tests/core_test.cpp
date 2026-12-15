@@ -1098,10 +1098,13 @@ int main(int argc, char** argv)
             const AnalyzedFunction* finiFn = fini ? an->functionAt(*fini) : nullptr;
             CHECK(fini && syms.lookup(*fini) && !syms.lookup(*fini + 0x40) && finiFn && finiFn->size < 0x40 && !an->functionAt(*fini + 0x40));
             // Souche PLT : symbole « printf@plt », de la taille d'une entrée ; même nom pour l'analyse et describe.
-            const auto plt = syms.addressOf("printf@plt");
+            // (printf devient __printf_chk avec _FORTIFY_SOURCE, selon les options de compilation.)
+            std::string pltName = "printf@plt";
+            if (!syms.addressOf(pltName)) pltName = "__printf_chk@plt";
+            const auto plt = syms.addressOf(pltName);
             const auto stub = plt ? syms.lookup(*plt + 2) : std::nullopt;
-            CHECK(stub && stub->shortName == "printf@plt" && stub->offset == 2 && stub->size == 16);
-            CHECK(plt && symbolicName(&syms, an.get(), *plt + 2) == "printf@plt+2");
+            CHECK(stub && stub->shortName == pltName && stub->offset == 2 && stub->size == 16);
+            CHECK(plt && symbolicName(&syms, an.get(), *plt + 2) == pltName + "+2");
             CHECK(gWorld && symbolicName(&syms, an.get(), *gWorld + 4) == "g_world+4");
         }
         // « module!symbole » : ce module seulement, nom avec ou sans extension.
