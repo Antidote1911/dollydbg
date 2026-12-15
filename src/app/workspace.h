@@ -126,6 +126,7 @@ public:
 
     // Étiquettes de l'utilisateur (noms d'adresses), visibles partout où un symbole l'est.
     void setLabel(uint64_t address, const QString& name); // vide : supprime
+    void removeLabel(const QString& expression); // par son expression : même si le module est absent
     QString labelAt(uint64_t address) const;
     const QMap<QString, QString>& labels() const { return labels_; }
 

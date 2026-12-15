@@ -598,50 +598,91 @@ QWidget* createPatchesTool(Workspace& ws)
 
 QWidget* createNotesTool(Workspace& ws)
 {
-    auto* t = makeTable({QObject::tr("Type"), QObject::tr("Adresse"), QObject::tr("Texte")});
-    t->horizontalHeader()->resizeSection(0, 110);
-    t->horizontalHeader()->resizeSection(1, 220);
+    // Colonne 0 : petite corbeille (retirer la note), comme dans les points d'arrêt et les patchs.
+    auto* t = makeTable({QString(), QObject::tr("Type"), QObject::tr("Adresse"), QObject::tr("Texte")});
+    t->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+    t->horizontalHeader()->resizeSection(1, 110);
+    t->horizontalHeader()->resizeSection(2, 220);
     t->setToolTip(QObject::tr("Commentaires (;), marque-pages (Ctrl+B) et étiquettes (N) posés dans le CPU.\n"
-                              "Double-clic : y aller · Suppr : retirer."));
+                              "Double-clic : y aller · Corbeille ou Suppr : retirer · Clic droit : tout retirer."));
     enum Kind { Comment, Bookmark, Label };
     auto fill = [t, &ws] {
+        const int keep = t->currentRow();
         t->setRowCount(0);
         auto add = [&](int kind, const QString& expr, const QString& text) {
             const int row = t->rowCount();
             t->insertRow(row);
             static const QString names[] = {QObject::tr("Commentaire"), QObject::tr("Marque-page"), QObject::tr("Étiquette")};
+            auto* bin = item(QString());
+            bin->setIcon(theme::icon(QStringLiteral("trash")));
+            bin->setToolTip(QObject::tr("Retirer"));
+            t->setItem(row, 0, bin);
             auto* k = item(names[kind], kind == Label ? theme::Accent : QColor());
             k->setData(Qt::UserRole, kind);
             k->setData(Qt::UserRole + 1, expr);
-            t->setItem(row, 0, k);
+            t->setItem(row, 1, k);
             const auto a = ws.resolve(expr);
-            t->setItem(row, 1, item(a ? QString::fromStdString(ws.process().describeAddress(*a)) : expr, theme::code::Address));
-            t->setItem(row, 2, item(text, kind == Comment ? theme::code::Note : QColor()));
+            t->setItem(row, 2, item(a ? QString::fromStdString(ws.process().describeAddress(*a)) : expr, theme::code::Address));
+            t->setItem(row, 3, item(text, kind == Comment ? theme::code::Note : QColor()));
         };
         const auto& labels = ws.labels();
         for (auto it = labels.cbegin(); it != labels.cend(); ++it) add(Label, it.key(), it.value());
         for (auto& n : ws.table()->bookmarks()) add(Bookmark, n.address, n.text);
         for (auto& n : ws.table()->comments()) add(Comment, n.address, n.text);
+        if (keep >= 0 && t->rowCount()) t->setCurrentCell(std::min(keep, t->rowCount() - 1), 1);
     };
     QObject::connect(&ws, &Workspace::labelsChanged, t, fill);
     QObject::connect(ws.table(), &CheatTableModel::notesChanged, t, fill);
     QObject::connect(&ws, &Workspace::processChanged, t, fill);
-    QObject::connect(t, &QTableWidget::cellDoubleClicked, t, [t, &ws](int row) {
-        if (auto a = ws.resolve(t->item(row, 0)->data(Qt::UserRole + 1).toString())) emit ws.codeRequested(*a);
+    auto removeNote = [&ws](int kind, const QString& expr) {
+        if (kind == Comment) ws.table()->setComment(expr, QString());
+        else if (kind == Bookmark) ws.table()->removeBookmark(expr);
+        else ws.removeLabel(expr);
+    };
+    // Différé : la liste est reconstruite pendant le retrait, pas pendant le signal de sa propre ligne.
+    auto remove = [t, removeNote](int row) {
+        const auto* k = row >= 0 ? t->item(row, 1) : nullptr;
+        if (!k) return;
+        const int kind = k->data(Qt::UserRole).toInt();
+        const QString expr = k->data(Qt::UserRole + 1).toString();
+        QMetaObject::invokeMethod(t, [removeNote, kind, expr] { removeNote(kind, expr); }, Qt::QueuedConnection);
+    };
+    auto removeAll = [t, removeNote] {
+        std::vector<std::pair<int, QString>> all;
+        for (int r = 0; r < t->rowCount(); ++r)
+            if (const auto* k = t->item(r, 1)) all.emplace_back(k->data(Qt::UserRole).toInt(), k->data(Qt::UserRole + 1).toString());
+        QMetaObject::invokeMethod(t, [removeNote, all] {
+            for (const auto& [kind, expr] : all) removeNote(kind, expr);
+        }, Qt::QueuedConnection);
+    };
+    QObject::connect(t, &QTableWidget::cellClicked, t, [remove](int row, int c) {
+        if (c == 0) remove(row);
+    });
+    QObject::connect(t, &QTableWidget::cellDoubleClicked, t, [t, &ws](int row, int c) {
+        if (c == 0 || !t->item(row, 1)) return;
+        if (auto a = ws.resolve(t->item(row, 1)->data(Qt::UserRole + 1).toString())) emit ws.codeRequested(*a);
     });
     auto* del = new QAction(t);
     del->setShortcut(QKeySequence::Delete);
     del->setShortcutContext(Qt::WidgetShortcut);
-    QObject::connect(del, &QAction::triggered, t, [t, &ws] {
-        const int row = t->currentRow();
-        if (row < 0) return;
-        const int kind = t->item(row, 0)->data(Qt::UserRole).toInt();
-        const QString expr = t->item(row, 0)->data(Qt::UserRole + 1).toString();
-        if (kind == Comment) ws.table()->setComment(expr, QString());
-        else if (kind == Bookmark) ws.table()->removeBookmark(expr);
-        else if (auto a = ws.resolve(expr)) ws.setLabel(*a, QString());
-    });
+    QObject::connect(del, &QAction::triggered, t, [t, remove] { remove(t->currentRow()); });
     t->addAction(del);
+    t->setContextMenuPolicy(Qt::CustomContextMenu);
+    QObject::connect(t, &QWidget::customContextMenuRequested, t, [t, remove, removeAll, &ws](const QPoint& pos) {
+        const QModelIndex idx = t->indexAt(pos);
+        const int row = idx.isValid() ? idx.row() : -1;
+        QMenu m(t);
+        if (const auto* k = row >= 0 ? t->item(row, 1) : nullptr) {
+            const auto a = ws.resolve(k->data(Qt::UserRole + 1).toString());
+            m.addAction(theme::icon(QStringLiteral("cpu")), QObject::tr("Afficher dans le code"), t, [a, &ws] {
+                if (a) emit ws.codeRequested(*a);
+            })->setEnabled(a.has_value());
+            m.addAction(theme::icon(QStringLiteral("trash")), QObject::tr("Retirer"), t, [remove, row] { remove(row); });
+            m.addSeparator();
+        }
+        m.addAction(QObject::tr("Tout retirer"), t, removeAll)->setEnabled(t->rowCount() > 0);
+        m.exec(t->viewport()->mapToGlobal(pos));
+    });
     fill();
     return t;
 }

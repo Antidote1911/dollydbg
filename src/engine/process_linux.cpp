@@ -431,13 +431,22 @@ std::vector<ModuleInfo> Process::platformModules() const
     std::vector<ModuleInfo> mods;
     if (!d->pid) return mods;
     std::unordered_map<std::string, size_t> index;
-    long last = -1;
+    long last = -1, lastFile = -1;
     bool lastWritable = false;
     const std::vector<MapLine> maps = readMaps(d->pid);
     for (auto& m : maps) {
         bool isFile = !m.path.empty() && m.path[0] == '/' && m.path.rfind("/dev/", 0) != 0;
         if (isFile) {
             auto it = index.find(m.path);
+            if (it != index.end() && static_cast<long>(it->second) != lastFile) {
+                // Même fichier projeté une seconde fois, plus loin, après un autre fichier (Wine projette ses .nls
+                // plusieurs fois) : l'étendre engloberait les modules entre les deux. Les segments d'une même
+                // image ne sont jamais séparés par un autre fichier ; cette projection n'est pas rattachée.
+                last = -1;
+                lastWritable = false;
+                continue;
+            }
+            lastFile = static_cast<long>(it == index.end() ? mods.size() : it->second);
             if (it == index.end()) {
                 ModuleInfo mi;
                 mi.path = m.path;

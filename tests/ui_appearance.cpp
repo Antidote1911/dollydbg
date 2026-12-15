@@ -2,6 +2,7 @@
 #include "mainwindow.h"
 #include "assistant.h"
 #include "assistanttool.h"
+#include "cheattable.h"
 #include "debugger.hpp"
 #include "debuggerpanels.h"
 #include "debugtools.h"
@@ -1812,6 +1813,43 @@ static bool testEditedStop(Workspace& ws, const Assistant& assistant, const QLab
     return ws.stopped() && ws.process().readExact(address, restored.data(), restored.size()) && restored == initial;
 }
 
+// Notes : la corbeille de la colonne 0 retire la note de sa ligne ; « Tout retirer » vide la liste.
+static bool testNotesBin(Workspace& ws, uint64_t address)
+{
+    std::unique_ptr<QWidget> tool(createNotesTool(ws));
+    auto* t = qobject_cast<QTableWidget*>(tool.get());
+    if (!t) return false;
+    const QString expr = ws.addressExpression(address), expr2 = ws.addressExpression(address + 1);
+    ws.table()->setComment(expr, QStringLiteral("note à retirer"));
+    ws.table()->setComment(expr2, QStringLiteral("seconde note"));
+    ws.setLabel(address + 2, QStringLiteral("etiquette_test"));
+    auto rowOf = [&](const QString& text) {
+        for (int r = 0; r < t->rowCount(); ++r)
+            if (t->item(r, 3) && t->item(r, 3)->text() == text) return r;
+        return -1;
+    };
+    const int row = rowOf(QStringLiteral("note à retirer"));
+    if (row < 0 || t->item(row, 0)->icon().isNull()) {
+        qCritical("Notes: comment row or bin icon missing");
+        return false;
+    }
+    emit t->cellClicked(row, 0);
+    for (int i = 0; i < 3; ++i) QApplication::processEvents();
+    const bool gone = rowOf(QStringLiteral("note à retirer")) < 0 && rowOf(QStringLiteral("seconde note")) >= 0;
+    if (!gone) {
+        qCritical("Notes: the bin did not remove only its own row");
+        return false;
+    }
+    // Étiquette retirée par son expression ; puis la liste se vide.
+    for (int r = t->rowCount() - 1; r >= 0; --r) emit t->cellClicked(r, 0);
+    for (int i = 0; i < 3; ++i) QApplication::processEvents();
+    if (t->rowCount() != 0 || !ws.labels().isEmpty() || !ws.table()->comments().empty()) {
+        qCritical("Notes: rows left after removing every one");
+        return false;
+    }
+    return true;
+}
+
 // Liste des patchs : décocher remet le code d'origine sans retirer la ligne, recocher réécrit le patch,
 // « Oublier » sur un patch appliqué le restaure puis le retire.
 static bool testPatchList(Workspace& ws, uint64_t address)
@@ -1977,6 +2015,7 @@ static bool testStopLink(Workspace& ws)
         return false;
     }
     if (!testPatchList(ws, *main)) return false;
+    if (!testNotesBin(ws, *main)) return false;
     ws.debugger()->stepInto();
     wait.restart();
     while ((report->isHidden() || report->text().contains(needle)) && wait.elapsed() < 5000)

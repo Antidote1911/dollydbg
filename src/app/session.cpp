@@ -76,6 +76,11 @@ void Workspace::setLabel(uint64_t address, const QString& name)
     applyLabels();
 }
 
+void Workspace::removeLabel(const QString& expression)
+{
+    if (labels_.remove(expression)) applyLabels();
+}
+
 QString Workspace::labelAt(uint64_t address) const
 {
     return labels_.value(addressExpression(address));

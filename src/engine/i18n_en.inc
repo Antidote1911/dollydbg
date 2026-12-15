@@ -864,7 +864,7 @@
 {"Clic droit sur une valeur de la table › « Historique de la valeur »", "Right-click a value in the table › “Value history”"},
 {"Code Lua — Entrée : exécuter, Maj+Entrée : nouvelle ligne, help() : l'API", "Lua code — Enter: run, Shift+Enter: new line, help(): the API"},
 {"Code qui l'utilise", "Code that uses it"},
-{"Commentaires (;), marque-pages (Ctrl+B) et étiquettes (N) posés dans le CPU.\nDouble-clic : y aller · Suppr : retirer.", "Comments (;), bookmarks (Ctrl+B) and labels (N) set in the CPU.\nDouble-click: go there · Del: remove."},
+{"Commentaires (;), marque-pages (Ctrl+B) et étiquettes (N) posés dans le CPU.\nDouble-clic : y aller · Corbeille ou Suppr : retirer · Clic droit : tout retirer.", "Comments (;), bookmarks (Ctrl+B) and labels (N) set in the CPU.\nDouble-click: go there · Bin or Del: remove · Right-click: remove all."},
 {"Console Lua", "Lua console"},
 {"Contenu", "Contents"},
 {"Continue jusqu'à l'instruction sélectionnée dans le CPU.", "Runs until the instruction selected in the CPU."},

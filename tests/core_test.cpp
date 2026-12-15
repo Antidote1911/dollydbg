@@ -17,7 +17,9 @@
 #include "trainer.hpp"
 #include "watcher.hpp"
 
+#include <fcntl.h>
 #include <signal.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -261,6 +263,34 @@ static void loaderTests()
         f.seekg(static_cast<std::streamoff>(*at));
         f.read(reinterpret_cast<char*>(disk.data()), 32);
         CHECK(self.readExact(code, mem.data(), 32) && mem == disk);
+    }
+    {
+        // Fichier projeté deux fois, de part et d'autre d'un autre fichier (Wine et ses .nls) : le second
+        // fichier reste un module à part, pas englobé dans le premier.
+        const std::string a = "/tmp/cm_twice_a_" + std::to_string(getpid()), b = "/tmp/cm_twice_b_" + std::to_string(getpid());
+        const long page = ::sysconf(_SC_PAGESIZE);
+        for (const auto& path : {a, b}) {
+            std::ofstream f(path, std::ios::binary);
+            f << std::string(static_cast<size_t>(page), 'x');
+        }
+        const int fa = ::open(a.c_str(), O_RDONLY), fb = ::open(b.c_str(), O_RDONLY);
+        auto* area = static_cast<char*>(::mmap(nullptr, static_cast<size_t>(page) * 5, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+        CHECK(fa >= 0 && fb >= 0 && area != MAP_FAILED);
+        if (fa >= 0 && fb >= 0 && area != MAP_FAILED) {
+            ::mmap(area, static_cast<size_t>(page), PROT_READ, MAP_PRIVATE | MAP_FIXED, fa, 0);
+            ::mmap(area + page * 2, static_cast<size_t>(page), PROT_READ, MAP_PRIVATE | MAP_FIXED, fb, 0);
+            ::mmap(area + page * 4, static_cast<size_t>(page), PROT_READ, MAP_PRIVATE | MAP_FIXED, fa, 0);
+            self.modules(true);
+            const auto mb = self.moduleAt(reinterpret_cast<uint64_t>(area + page * 2));
+            CHECK(mb && mb->path == b);
+            const auto ma = self.moduleAt(reinterpret_cast<uint64_t>(area));
+            CHECK(ma && ma->path == a && ma->size == static_cast<uint64_t>(page));
+            ::munmap(area, static_cast<size_t>(page) * 5);
+        }
+        if (fa >= 0) ::close(fa);
+        if (fb >= 0) ::close(fb);
+        std::remove(a.c_str());
+        std::remove(b.c_str());
     }
     // Données initialisées, puis écriture par le loader (module repéré par son nom).
     const auto data = reinterpret_cast<uint64_t>(g_loaderBytes);
