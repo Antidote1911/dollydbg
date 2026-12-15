@@ -10,7 +10,7 @@
 <header>
   <div class="bar"><a class="logo" href="../">DOLLY<b>DBG</b></a><span>Tutoriels · 07 · L'assistant d'analyse</span></div>
 </header>
-<div class="crumbs"><a href="index.html">Tutoriels</a> › 07</div>
+<div class="crumbs"><a href="index.html">Tutoriels</a> › 07 · <a href="../tutorials/07-assistant.html" lang="en">English</a></div>
 
 <div class="layout">
 <nav>
@@ -117,8 +117,8 @@ reste affiché, la réponse vérifiée arrive dessous.</p>
 <figure><a href="img/07-reponse.webp" target="_blank"><img src="img/07-reponse.webp" alt="La réponse de l'assistant : le mot de passe et sa justification"></a>
 <figcaption>La réponse, après vérification : un mot de passe, la longueur exigée par <code>checkPassword</code>
 (<code>cmp rax, 0xa</code>), la table lue en mémoire, la formule <code>(input[i] + i) ^ 0x5A</code> et son inversion,
-calculée par un petit script Lua (<code>run_script</code>). Tout a l'air solide… et pourtant, dans la séance capturée
-ici, le mot de passe annoncé est faux (étape 4).</figcaption></figure>
+calculée par un petit script Lua (<code>run_script</code>). Un second script refait le calcul dans l'autre sens avec
+<code>DOLLY-2026</code>. Ici la réponse est juste, mais ce n'est pas toujours le cas (étape 4).</figcaption></figure>
 <p>Le modèle ne calcule pas de tête : pour inverser la formule, il écrit un court script Lua que DollyDbg exécute
 (outil <code>run_script</code>). Ce script ne peut que lire la mémoire et calculer : ni fichiers, ni système, ni
 écriture, 3 secondes au plus.</p>
@@ -136,12 +136,11 @@ oubliait le <code>^ 0x5A</code> et répondait <code>false</code>), puis s'en est
 corrigé. Rien de tout cela n'apparaît dans la réponse finale : seule la réflexion le montre.</p>
 
 <h2 id="verifier"><span class="n">4</span>Vérifier la réponse</h2>
-<p>Le panneau le dit lui-même : « Ses réponses peuvent être fausses : vérifiez les adresses qu'il cite ». La séance des
-captures en est un bon exemple. Le modèle a tout lu correctement : la table, la formule, et même le résultat de son
-inversion, <code>44 4F 4C 4C 59 2D 32 30 32 36</code>. Mais en recopiant ces octets en texte, il a écrit
-<code>COLLY-2026</code> au lieu de <code>DOLLY-2026</code> (<code>0x44</code> est un <code>D</code>), puis il a
-« vérifié » ce mauvais mot de passe et conclu qu'« aucun point ne reste ouvert ». Dans nos autres séances, le même
-modèle a trouvé <code>DOLLY-2026</code>.</p>
+<p>Le panneau le dit lui-même : « Ses réponses peuvent être fausses : vérifiez les adresses qu'il cite ». Dans la séance
+des captures, le modèle a trouvé le bon mot de passe. Dans une autre, le même modèle avait tout lu correctement : la
+table, la formule, et même le résultat de son inversion, <code>44 4F 4C 4C 59 2D 32 30 32 36</code>. Mais en recopiant ces
+octets en texte, il a écrit <code>COLLY-2026</code> au lieu de <code>DOLLY-2026</code> (<code>0x44</code> est un
+<code>D</code>), puis il a « vérifié » ce mauvais mot de passe et conclu qu'« aucun point ne reste ouvert ».</p>
 <p>Le contrôle le plus sûr est le plus simple : essayer.</p>
 <pre>$ echo COLLY-2026 | ./crackme
 Mot de passe : Mot de passe incorrect.
@@ -151,9 +150,8 @@ Mot de passe : Bravo, accès accordé !</pre>
 raisonnement du <a href="05-crackme.html">tutoriel 05</a>. Méfiez-vous en particulier :</p>
 <ul>
   <li>de ce qu'il <strong>recopie ou convertit</strong> : octets en texte (comme ci-dessus), adresses en décalages. Dans
-      la réponse au patch, il a écrit <code>crackme+2280</code> pour <code>checkPassword</code> (dans une autre séance
-      <code>crackme+280</code>) au lieu de <code>crackme+1280</code> : l'adresse absolue citée à côté était juste, le
-      décalage faux ;</li>
+      d'autres séances, il a écrit <code>crackme+2280</code> ou <code>crackme+280</code> pour <code>checkPassword</code> au
+      lieu de <code>crackme+1280</code> : l'adresse absolue citée à côté était juste, le décalage faux ;</li>
   <li>de ce qu'il n'a <strong>pas exécuté</strong>. Un bon modèle le dit (« vérification d'exécution : non observée ») ;
       un moins bon présente une déduction comme un fait ;</li>
   <li>de la <strong>langue</strong> : après la vérification, il est arrivé qu'un modèle local réponde en anglais à une
@@ -174,8 +172,9 @@ jusqu'à une adresse, trace, exécution jusqu'au programme décompressé (<a hre
 La lecture (désassemblage, mémoire, chaînes) n'en demande pas. Après votre réponse, la conversation note
 « action autorisée » ou « action refusée ».</p>
 <figure><a href="img/07-reponse-patch.webp" target="_blank"><img src="img/07-reponse-patch.webp" alt="Réponse après le patch"></a>
-<figcaption>Après l'accord : l'appel <code>apply_patch</code>, puis la réponse et sa vérification (octets relus en
-mémoire). Le modèle précise que le patch n'a pas encore été exécuté.</figcaption></figure>
+<figcaption>Après l'accord : la réponse, puis sa vérification (le code patché est relu avec <code>disassemble</code>). Deux
+détails à relever : le modèle compte « 6 octets » pour les trois instructions remplacées, qui en font 9 ; et il affirme
+que tout mot de passe passera alors que le programme, toujours arrêté, n'a pas encore exécuté le patch.</figcaption></figure>
 <p>Le patch va dans l'onglet <span class="ui">Patchs</span>, comme un patch fait à la main : vous pouvez le désactiver,
 le restaurer ou l'exporter (patcher autonome, <a href="03-patch-et-patcher.html">tutoriel 03</a>). Il reste dans la
 session, et un commentaire rappelle sa raison à son adresse dans le CPU.</p>

@@ -8,8 +8,13 @@
 -- fonctions que les touches ; et N du CPU, qu'un script ne peut pas presser.
 
 local SHOTS = os.getenv("SHOTS")
+local EN = os.getenv("TUTO_LANG") == "en"
 local TMP = SHOTS .. "/morceaux"
 os.execute("mkdir -p '" .. TMP .. "'")
+-- Étiquette et commentaires posés pendant le tutoriel, dans la langue des captures.
+local LABEL = EN and "dead_cat" or "chat_mort"
+local ONE_LESS = EN and "one life fewer" or "une vie de moins"
+local BONUS = EN and "bonus life" or "vie bonus"
 every(120000, function() print("ERREUR : délai dépassé"); pcall(dbg.kill); quit(1) end)
 
 -- Déroulement linéaire dans une coroutine, réveillée par les minuteries et les arrêts du débogueur.
@@ -45,6 +50,7 @@ local function shot(name, panel)
   local path = TMP .. "/" .. name .. ".png"
   local ok, why = ui.screenshot(path, panel)
   check(ok, "capture " .. name .. " : " .. tostring(why))
+  sh(("magick '%s' -background '#212124' -flatten '%s'"):format(path, path)) -- fond transparent des barres : couleur des panneaux
   return path
 end
 -- Recadre (largeur, hauteur, x, y) et range l'image sous son nom définitif.
@@ -107,7 +113,7 @@ co = coroutine.create(function()
   -- Le cas « mort » est une destination de switch : le jmp rax le plus proche avant lui, précédé de la lecture
   -- de l'état (movzx eax, byte ptr [r13 + 0x201]).
   local cases = xrefs(dying)
-  check(#cases >= 1 and cases[1].kind == "cas de switch", "le cas « mort » est un cas de switch")
+  check(#cases >= 1 and cases[1].kind == (EN and "switch case" or "cas de switch"), "le cas « mort » est un cas de switch")
   local switchJmp = 0
   for _, r in ipairs(cases) do if r.from < dying and r.from > switchJmp then switchJmp = r.from end end
   local stateRead
@@ -159,7 +165,7 @@ co = coroutine.create(function()
   check(ui.screenshot(page), "capture de la page Analyse")
   final("04-analyse", page)
   -- Fenêtre plus grande pour les panneaux seuls : CPU plus haut, colonnes entières.
-  ui.resize(2400, 2200)
+  ui.resize(2400, 2450)
   -- Graphe d'une petite fonction, en entier.
   ui.graph(fn("Game::primary_action"))
   final("04-graphe", shot("graphe", "graph"))
@@ -172,12 +178,12 @@ co = coroutine.create(function()
   final("04-chaine", shot("chaine", "cpu"), 1160, 440)
 
   ------------------------------------------------------------------ 8. Commentaires et étiquettes
-  check(ai.tool("set_label", {address = hexa(dying), name = "chat_mort"}):match("^done"), "étiquette chat_mort")
-  check(ai.tool("set_comment", {address = hexa(livesSub), text = "une vie de moins"}):match("^done"), "commentaire")
-  check(ai.tool("set_comment", {address = hexa(bonus), text = "vie bonus"}):match("^done"), "commentaire vie bonus")
+  check(ai.tool("set_label", {address = hexa(dying), name = LABEL}):match("^done"), "étiquette " .. LABEL)
+  check(ai.tool("set_comment", {address = hexa(livesSub), text = ONE_LESS}):match("^done"), "commentaire")
+  check(ai.tool("set_comment", {address = hexa(bonus), text = BONUS}):match("^done"), "commentaire vie bonus")
   sleep(500)
-  check(describe(livesSub):match("^chat_mort%+"), "l'étiquette renomme les adresses qui suivent")
-  check(address("chat_mort") == dying, "l'étiquette s'utilise comme adresse")
+  check(describe(livesSub):match("^" .. LABEL .. "%+"), "l'étiquette renomme les adresses qui suivent")
+  check(address(LABEL) == dying, "l'étiquette s'utilise comme adresse")
   ui.code(dying)
   final("04-etiquette", shot("etiquette", "cpu"), 1160, 440)
   ui.code(bonus)

@@ -9,6 +9,38 @@
 -- Coordonnées : disposition par défaut, fenêtre de 1600 × 1000, page Triche.
 
 local SHOTS, BUILD, CHENILLE = os.getenv("SHOTS"), os.getenv("BUILD"), os.getenv("CHENILLE")
+local EN = os.getenv("TUTO_LANG") == "en"
+
+-- Noms des lignes de la table et commentaires des scripts, en anglais (TUTO_LANG=en) ; les mêmes dans les tutoriels 02 et 08.
+local ENGLISH = {
+    ["Pointeur vers la partie"] = "Pointer to the game",
+    ["Valeurs de la partie"] = "Game values",
+    ["Vies"] = "Lives",
+    ["Prochaine vie bonus"] = "Next bonus life",
+    ["Record"] = "High score",
+    ["Niveau"] = "Level",
+    ["État de la partie"] = "Game state",
+    ["Minuteur d'invincibilité"] = "Invincibility timer",
+    ["Chenille assommée"] = "Stunned caterpillar",
+    ["Combo de spores"] = "Spore combo",
+    ["Triches"] = "Cheats",
+    ["Vies infinies"] = "Infinite lives",
+    ["Invulnérable : la tête"] = "Invulnerable: the head",
+    ["Invulnérable : les spores"] = "Invulnerable: the spores",
+}
+local function L(fr) return EN and ENGLISH[fr] or fr end
+-- Traduit une table .cmt : descriptions, puis commentaires que DollyDbg écrit dans les scripts générés.
+local function translateTable(text)
+    if not EN then return text end
+    text = text:gsub('("description": ")([^"]+)', function(head, name) return head .. L(name) end)
+    for fr, en in pairs({["Injection de code à "] = "Code injection at ",
+                         ["Les valeurs de la structure s'écrivent "] = "Structure values are written ",
+                         ["%+décalage"] = "+offset", ["Saut jamais pris"] = "Jump never taken",
+                         ["Saut redirigé"] = "Jump redirected"}) do
+        text = text:gsub(fr, en)
+    end
+    return text
+end
 local T = io.popen("mktemp -d"):read("l")
 local deadline = os.time() + 900
 every(900000, function() print("captures 08 : délai dépassé"); quit(1) end) -- sécurité
@@ -133,12 +165,13 @@ local function startInner(extra, envExtra, waitCode)
     f:write(innerScript)
     f:close()
     sh("mkdir -p " .. T .. "/home")
+    -- Thème de plateforme imposé : police et ordre des boutons (coordonnées ci-dessous) indépendants du bureau.
     local env = string.format("env -u WAYLAND_DISPLAY HOME=%s/home XDG_CONFIG_HOME=%s/home/.config XDG_DATA_HOME=%s/home/.local/share "
-                              .. "XDG_CACHE_HOME=%s/home/.cache QT_QPA_PLATFORM=xcb T02=%s %s", T, T, T, T, T, envExtra or "")
+                              .. "XDG_CACHE_HOME=%s/home/.cache QT_QPA_PLATFORM=xcb QT_QPA_PLATFORMTHEME=gtk3 T02=%s %s", T, T, T, T, T, envExtra or "")
     -- Commande simple en arrière-plan, sorties redirigées : io.popen rend la main tout de suite.
     local runOpt = "--run " .. CHENILLE
-    pid = out(string.format("cd %s; %s %s/dollydbg --lang fr --no-plugins %s %s --script %s/inner.lua "
-                            .. "</dev/null >%s/inner.log 2>&1 & echo $!", T, env, BUILD, runOpt, extra or "", T, T))
+    pid = out(string.format("cd %s; %s %s/dollydbg --lang %s --no-plugins %s %s --script %s/inner.lua "
+                            .. "</dev/null >%s/inner.log 2>&1 & echo $!", T, env, BUILD, EN and "en" or "fr", runOpt, extra or "", T, T))
     main = waitWindow("^DollyDbg", 30)
     xdo("windowsize " .. main .. " 1600 1000")
     xdo("windowmove " .. main .. " 0 0")
@@ -197,8 +230,27 @@ local tableFile = [==[
 ]==]
 
 
--- Le script de démarrage montré dans le tutoriel (étape 7), tel quel.
-local startupScript = [==[
+-- Le script de démarrage montré dans le tutoriel (étape 7), tel quel, dans la langue de la page.
+local startupScript = EN and [==[
+-- chenille.lua: get Chenille Néon ready at launch
+--   dollydbg --run ./chenille-neon --table chenille-neon.cmt --script chenille.lua
+deaths = 0
+local ready = false
+every(200, function()
+  if ready or not dbg.stopped() then return end
+  if not pcall(address, "Game::update+3808") then return end -- analysis not finished yet
+  ready = true
+  setActive("Pointer to the game")
+  dbg.breakpoint("Game::update+3808", false, function(regs)
+    deaths = deaths + 1
+    log("Death no. " .. deaths)
+    return false
+  end)
+  dbg.logpoint("Game::add_score", "+{esi:d} points")
+  log("Chenille Néon ready: pointer active, deaths counted")
+  dbg.continue()
+end)
+]==] or [==[
 -- chenille.lua : préparer Chenille Néon au lancement
 --   dollydbg --run ./chenille-neon --table chenille-neon.cmt --script chenille.lua
 morts = 0
@@ -228,8 +280,11 @@ local function bigDock()
 end
 local function console() inner('ui.show("console"); return 1'); raiseMain(); click(1260, 800) end
 local function journal() inner('ui.show("log"); return 1'); raiseMain() end
-local function journalEnd() journal(); click(1260, 500); key("ctrl+End"); sleep(0.6) end
-local function clearConsole() click(1478, 243); click(1260, 800) end
+local function journalEnd()
+    journal(); click(1260, 500)
+    xdo("click --repeat 60 --delay 15 5"); sleep(0.6) -- molette : Ctrl+Fin est sans effet dans le Journal
+end
+local function clearConsole() click(EN and 1520 or 1478, 243); click(1260, 800) end -- Effacer / Clear
 -- Une ligne de code : tapée puis Entrée. Plusieurs lignes : Maj+Entrée entre elles, Ctrl+Entrée pour exécuter.
 local function run(lines)
     for i, line in ipairs(lines) do
@@ -248,6 +303,20 @@ local function play(seconds)
 end
 local DOCK = "680x790+920+195" -- panneau de droite agrandi de la page Triche (console, journal)
 
+-- Le code tapé, dans la langue de la page : textes d'abord, puis noms de variables.
+local CODE = {
+    {"Pointeur vers la partie", "Pointer to the game"}, {'getValue%("Vies"%)', 'getValue("Lives")'}, {'"Score : "', '"Score: "'},
+    {'"Mort " .. morts .. " : il restait "', '"Death " .. deaths .. ": there were "'}, {'" vies"', '" lives left"'},
+    {"score avant : ", "score before: "}, {'" en "', '" at "'}, {'", morts : "', '", deaths: "'},
+    {"%f[%w]vies%f[%W]", "lives"}, {"%f[%w]dernier%f[%W]", "last"}, {"%f[%w]suivi%f[%W]", "tracker"},
+    {"%f[%w]gel%f[%W]", "freeze"}, {"%f[%w]morts%f[%W]", "deaths"},
+}
+local function P(code)
+    if not EN then return code end
+    for _, c in ipairs(CODE) do code = code:gsub(c[1], c[2]) end
+    return code
+end
+
 local function phaseA()
     startInner("--table " .. T .. "/chenille-neon.cmt")
     gameKey("Return")
@@ -260,27 +329,28 @@ local function phaseA()
     key("Escape"); key("ctrl+a"); key("BackSpace")
     -- Lire et écrire : le pointeur de la table du tutoriel 02.
     clearConsole()
-    run({'setActive("Pointeur vers la partie")'})
-    run({'vies = address("[p_13BFBD]+190")'})
-    run({'print(hex(vies), readInteger(vies))'})
-    run({'writeInteger(vies, 9)'})
-    run({'print(getValue("Vies"))'})
+    run({P'setActive("Pointeur vers la partie")'})
+    run({P'vies = address("[p_13BFBD]+190")'})
+    run({P'print(hex(vies), readInteger(vies))'})
+    run({P'writeInteger(vies, 9)'})
+    run({P'print(getValue("Vies"))'})
     sleep(1)
     shotScreen("08-memoire", DOCK)
     -- every() : le score au journal, les vies gelées.
     clearConsole()
-    run({'score = address("[p_13BFBD]+18C")', 'dernier = -1', 'suivi = every(500, function()',
-         '  local s = readInteger(score)', '  if s ~= dernier then log("Score : " .. s); dernier = s end', 'end)'})
-    run({'gel = every(100, function()', '  if readInteger(vies) < 3 then writeInteger(vies, 3) end', 'end)'})
+    run({'score = address("[p_13BFBD]+18C")', P'dernier = -1', P'suivi = every(500, function()',
+         '  local s = readInteger(score)', P'  if s ~= dernier then log("Score : " .. s); dernier = s end', 'end)'})
+    run({P'gel = every(100, function()', P'  if readInteger(vies) < 3 then writeInteger(vies, 3) end', 'end)'})
     -- Compter les morts sans s'arrêter, journaliser les points.
-    run({'morts = 0', 'dbg.breakpoint("Game::update+3808", false, function(regs)', '  morts = morts + 1',
-         '  log("Mort " .. morts .. " : il restait " .. readInteger(regs.r13 + 0x190) .. " vies")', '  return false', 'end)'})
-    run({'dbg.logpoint("Game::add_score", "+{esi:d} points, score avant : {[rdi+0x18c]:4d}")'})
-    run({'dbg.onStop(function(ev)', '  print(ev.reason .. " en " .. describe(ev.address) .. ", morts : " .. morts)', 'end)'})
+    run({P'morts = 0', 'dbg.breakpoint("Game::update+3808", false, function(regs)', P'  morts = morts + 1',
+         P'  log("Mort " .. morts .. " : il restait " .. readInteger(regs.r13 + 0x190) .. " vies")', '  return false', 'end)'})
+    run({P'dbg.logpoint("Game::add_score", "+{esi:d} points, score avant : {[rdi+0x18c]:4d}")'})
+    run({'dbg.onStop(function(ev)', P'  print(ev.reason .. " en " .. describe(ev.address) .. ", morts : " .. morts)', 'end)'})
     -- Le chat ne bouge pas : la chenille l'attrape (deux morts, les vies restent gelées).
-    waitFor("return morts >= 2", 90)
+    waitFor(P"return morts >= 2", 90)
     -- Puis, invulnérable (scripts de la table), il se déplace et marque des points.
-    inner('setActive("Invulnérable : la tête"); setActive("Invulnérable : les spores"); return 1')
+    inner(string.format('setActive("%s"); setActive("%s"); return 1', L("Invulnérable : la tête"), L("Invulnérable : les spores")))
+    -- Les gains varient d'une partie à l'autre : vérifier que la légende (+150, puis +500) correspond à l'image.
     local stop = os.time() + 120
     repeat
         check()
@@ -311,13 +381,13 @@ local function phaseB()
     f:write(startupScript)
     f:close()
     startInner("--table " .. T .. "/chenille-neon.cmt --script " .. T .. "/chenille.lua", "NOCONT=1",
-               'return morts ~= nil and not dbg.stopped()')
+               P'return morts ~= nil and not dbg.stopped()')
     gameKey("Return")
     local stop = os.time() + 150
     repeat
         check()
         play(6)
-    until inner("return morts >= 1 and #tableEntries() > 0") == "true" or os.time() > stop
+    until inner(P"return morts >= 1 and #tableEntries() > 0") == "true" or os.time() > stop
     gameKey("p")
     bigDock()
     journalEnd()
@@ -330,7 +400,7 @@ local driver = coroutine.create(function()
     sh(string.format("cp '%s' %s/chenille-neon", CHENILLE, T))
     CHENILLE = T .. "/chenille-neon"
     local f = io.open(T .. "/chenille-neon.cmt", "w")
-    f:write(tableFile)
+    f:write(translateTable(tableFile))
     f:close()
     phaseA()
     phaseB()

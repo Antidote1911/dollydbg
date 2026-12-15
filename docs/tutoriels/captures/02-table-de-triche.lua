@@ -11,6 +11,38 @@
 -- Les coordonnées sont celles de la disposition par défaut, fenêtre de 1600 × 1000.
 
 local SHOTS, BUILD, CHENILLE = os.getenv("SHOTS"), os.getenv("BUILD"), os.getenv("CHENILLE")
+local EN = os.getenv("TUTO_LANG") == "en"
+
+-- Noms des lignes de la table et commentaires des scripts, en anglais (TUTO_LANG=en) ; les mêmes dans les tutoriels 02 et 08.
+local ENGLISH = {
+    ["Pointeur vers la partie"] = "Pointer to the game",
+    ["Valeurs de la partie"] = "Game values",
+    ["Vies"] = "Lives",
+    ["Prochaine vie bonus"] = "Next bonus life",
+    ["Record"] = "High score",
+    ["Niveau"] = "Level",
+    ["État de la partie"] = "Game state",
+    ["Minuteur d'invincibilité"] = "Invincibility timer",
+    ["Chenille assommée"] = "Stunned caterpillar",
+    ["Combo de spores"] = "Spore combo",
+    ["Triches"] = "Cheats",
+    ["Vies infinies"] = "Infinite lives",
+    ["Invulnérable : la tête"] = "Invulnerable: the head",
+    ["Invulnérable : les spores"] = "Invulnerable: the spores",
+}
+local function L(fr) return EN and ENGLISH[fr] or fr end
+-- Traduit une table .cmt : descriptions, puis commentaires que DollyDbg écrit dans les scripts générés.
+local function translateTable(text)
+    if not EN then return text end
+    text = text:gsub('("description": ")([^"]+)', function(head, name) return head .. L(name) end)
+    for fr, en in pairs({["Injection de code à "] = "Code injection at ",
+                         ["Les valeurs de la structure s'écrivent "] = "Structure values are written ",
+                         ["%+décalage"] = "+offset", ["Saut jamais pris"] = "Jump never taken",
+                         ["Saut redirigé"] = "Jump redirected"}) do
+        text = text:gsub(fr, en)
+    end
+    return text
+end
 local T = io.popen("mktemp -d"):read("l")
 local deadline = os.time() + 900
 every(900000, function() print("captures 02 : délai dépassé"); quit(1) end) -- sécurité
@@ -136,11 +168,12 @@ local function startInner(extra)
     f:write(innerScript)
     f:close()
     sh("mkdir -p " .. T .. "/home")
+    -- Thème de plateforme imposé : police et ordre des boutons (coordonnées ci-dessous) indépendants du bureau.
     local env = string.format("env -u WAYLAND_DISPLAY HOME=%s/home XDG_CONFIG_HOME=%s/home/.config XDG_DATA_HOME=%s/home/.local/share "
-                              .. "XDG_CACHE_HOME=%s/home/.cache QT_QPA_PLATFORM=xcb T02=%s", T, T, T, T, T)
+                              .. "XDG_CACHE_HOME=%s/home/.cache QT_QPA_PLATFORM=xcb QT_QPA_PLATFORMTHEME=gtk3 T02=%s", T, T, T, T, T)
     -- Commande simple en arrière-plan, sorties redirigées : io.popen rend la main tout de suite.
-    pid = out(string.format("cd %s; %s %s/dollydbg --lang fr --no-plugins --run %s %s --script %s/inner.lua "
-                            .. "</dev/null >%s/inner.log 2>&1 & echo $!", T, env, BUILD, CHENILLE, extra or "", T, T))
+    pid = out(string.format("cd %s; %s %s/dollydbg --lang %s --no-plugins --run %s %s --script %s/inner.lua "
+                            .. "</dev/null >%s/inner.log 2>&1 & echo $!", T, env, BUILD, EN and "en" or "fr", CHENILLE, extra or "", T, T))
     main = waitWindow("^DollyDbg", 30)
     xdo("windowsize " .. main .. " 1600 1000")
     xdo("windowmove " .. main .. " 0 0")
@@ -194,7 +227,7 @@ local function phaseA()
     end
     if not row then error("adresse des vies absente des résultats") end
     click(54, 139 + 21 * row, 3); keys("Down", 2); key("Return")
-    local watch = waitWindow("^Qu.est-ce qui écrit")
+    local watch = waitWindow(EN and "^What writes to" or "^Qu.est-ce qui écrit")
     waitLives(0)
     xdo("windowraise " .. watch)
     shotWindow(watch, "02-qui-ecrit")
@@ -209,14 +242,14 @@ local function phaseA()
     code("debug", "Game::update+3811")
     raiseMain()
     click(600, 184); key("F2")
-    local dlg = waitWindow("^Modifier l.instruction")
+    local dlg = waitWindow(EN and "^Edit instruction" or "^Modifier l.instruction")
     xdo("windowfocus --sync " .. dlg); key("ctrl+a"); type_("sub eax, 0"); sleep(0.8)
     shotWindow(dlg, "02-modifier")
     clickIn(dlg, 349, 173); sleep(1) -- Créer un script : nouvelle ligne de la table (page Triche)
     raiseMain()
     click(200, 647); xdo("click --repeat 2 1") -- double-clic sur la description : l'éditeur du script
-    local ed = waitWindow("^Éditeur de script")
-    clickIn(ed, 400, 23); key("ctrl+a"); type_("Vies infinies"); clickIn(ed, 715, 534)
+    local ed = waitWindow(EN and "^Script editor" or "^Éditeur de script")
+    clickIn(ed, 400, 23); key("ctrl+a"); type_(L("Vies infinies")); clickIn(ed, 715, 534)
     inner('setActive(1); return 1')
     code("debug", "Game::update+3808")
     shotWindow(main, "02-vies", "1180x300+0+80")
@@ -226,8 +259,8 @@ local function phaseA()
     click(600, 184, 3); keys("Down", 4); key("Right"); keys("Down", 2); sleep(0.6)
     shotScreen("02-menu-script")
     key("Return")
-    ed = waitWindow("^Éditeur de script")
-    clickIn(ed, 400, 23); key("ctrl+a"); type_("Pointeur vers la partie"); sleep(0.4)
+    ed = waitWindow(EN and "^Script editor" or "^Éditeur de script")
+    clickIn(ed, 400, 23); key("ctrl+a"); type_(L("Pointeur vers la partie")); sleep(0.4)
     shotWindow(ed, "02-pointeur")
     clickIn(ed, 715, 534)
     -- Les chemins vers la mort : références au bloc qui passe l'état à 3.
@@ -273,21 +306,26 @@ local tableFile = [==[
 
 local function phaseB()
     local f = io.open(T .. "/chenille-neon.cmt", "w")
-    f:write(tableFile)
+    f:write(translateTable(tableFile))
     f:close()
     startInner("--table " .. T .. "/chenille-neon.cmt")
     for _, name in ipairs({"Pointeur vers la partie", "Vies infinies", "Invulnérable : la tête",
                            "Invulnérable : les spores", "Score ×10"}) do
-        inner(string.format('setActive("%s"); return 1', name))
+        inner(string.format('setActive("%s"); return 1', L(name)))
     end
     gameKey("Return")
     sleep(3)
     -- Quelques déplacements : le chat croque des anneaux, la tête de la chenille le touche sans le tuer.
-    for _, k in ipairs({"Right", "Up", "Right", "Up", "Left", "Up", "Right", "Down", "Left", "Up"}) do
-        gameKey(k)
-        sleep(1.2)
-    end
-    waitFor("return readInteger(jeu + 0x18C) > 0", 60)
+    -- (recommencés tant qu'aucun point n'est marqué : la partie n'est jamais deux fois la même).
+    local stop = os.time() + 180
+    repeat
+        check()
+        if os.time() > stop then error("aucun point marqué") end
+        for _, k in ipairs({"Right", "Up", "Right", "Up", "Left", "Up", "Right", "Down", "Left", "Up"}) do
+            gameKey(k)
+            sleep(1.2)
+        end
+    until inner("return readInteger(jeu + 0x18C) > 0") == "true"
     gameKey("p")
     inner('ui.page("cheat"); return 1')
     raiseMain()

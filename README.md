@@ -78,7 +78,7 @@ system setting: see the [installation notes](https://github.com/Antidote1911/dol
 2. Set a breakpoint with **F5**, continue with **F9**, step with **F7** and **F8**.
 3. Press **F1** to open the guide at the panel you are working in.
 
-Ten step-by-step [tutorials](https://antidote1911.github.io/dollydbg/tutoriels/) (in French), with screenshots: first
+Ten step-by-step [tutorials](https://antidote1911.github.io/dollydbg/tutorials/), with screenshots: first
 steps, crackme, patch and standalone patcher, cheat table, static analysis, packed program, assistant, Lua, hex editor
 and Windows programs under Wine. They use the example programs of the [`examples`](examples) folder, including the
 game Chenille Néon.

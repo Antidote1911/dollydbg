@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DollyDbg — tutorial 02: a complete cheat table</title>
+<link rel="stylesheet" href="../tutoriels/tuto.css">
+<link rel="alternate" hreflang="fr" href="../tutoriels/02-table-de-triche.html">
+</head>
+<body>
+<header>
+  <div class="bar"><a class="logo" href="../">DOLLY<b>DBG</b></a><span>Tutorials · 02 · A complete cheat table</span></div>
+</header>
+<div class="crumbs"><a href="index.html">Tutorials</a> › 02 · <a href="../tutoriels/02-table-de-triche.html" lang="fr">Français</a></div>
+
+<div class="layout">
+<nav>
+  <p>Steps</p>
+  <a href="#needs">What you need</a>
+  <a href="#goal">What you will get</a>
+  <a href="#launch">1 · Launch the game</a>
+  <a href="#lives">2 · Find the lives</a>
+  <a href="#infinite">3 · Infinite lives</a>
+  <a href="#pointer">4 · Pointer to the game</a>
+  <a href="#values">5 · The values</a>
+  <a href="#invulnerable">6 · Invulnerability</a>
+  <a href="#score">7 · Score ×10</a>
+  <a href="#finish">8 · Organize, save, reopen</a>
+  <a href="#method">The method in brief</a>
+  <a href="#remember">Key points</a>
+</nav>
+
+<main>
+<h1>A complete cheat table</h1>
+<p class="lead">This tutorial builds, step by step, a cheat table for the game Chenille Néon (“Neon Caterpillar”) without
+reading its source code: only by observing its memory and machine code. You will find the lives, then the code that takes
+them away, a pointer to the current game and the game's other values, and finally scripts that make you invincible and
+multiply the score. The table reloads at every launch, even when the game is placed at another address (ASLR).</p>
+
+<div class="card tip" id="needs"><h4>What you need</h4>
+<ul>
+  <li>DollyDbg on Linux (the game is a 64-bit Linux program).</li>
+  <li>The game <strong>Chenille Néon</strong>, supplied with DollyDbg: Rust source in <code>examples/chenille-neon</code>.
+      To build it: <code>cargo build --release --manifest-path examples/chenille-neon/Cargo.toml</code>; the
+      program is <code>examples/chenille-neon/target/release/chenille-neon</code>.</li>
+  <li>Having done <a href="01-first-steps.html">tutorial 01</a> helps: it covers the pages, the CPU and breakpoints.</li>
+  <li>In the game: <kbd>Enter</kbd> starts a game, the arrow keys steer the cat, <kbd>P</kbd> pauses.</li>
+</ul></div>
+
+<h2 id="goal">What you will get</h2>
+<div class="summary">
+  <div><b>Infinite lives</b><span>The counter no longer drops when you die.</span></div>
+  <div><b>Invulnerability</b><span>Neither the caterpillar's head nor the spores kill the cat.</span></div>
+  <div><b>Score ×10</b><span>Every point earned counts ten times.</span></div>
+  <div><b>Pointer to the game</b><span>Gives access to all the game's values.</span></div>
+  <div><b>9 values</b><span>Score, lives, high score, level, state, timers, combo…</span></div>
+</div>
+<p>The scripts rely on <strong>signatures</strong> (AOB, a sequence of bytes with wildcards): each time they are
+activated, they find their code again in the module, wherever it is loaded.</p>
+<div class="card warn"><h4>The addresses in this tutorial</h4>
+<p>Offsets such as <code>chenille-neon+13EE78</code> or <code>Game::update+3808</code> are those of the binary used for the
+screenshots. If you build the game differently (another version of Rust, other options), they change: follow the method,
+each step tells you how to find the place again.</p></div>
+
+<h2 id="launch"><span class="n">1</span>Launch the game under DollyDbg</h2>
+<ol>
+  <li><span class="ui">File › Launch a program…</span> (<kbd>Ctrl</kbd>+<kbd>L</kbd>) and choose
+      <code>chenille-neon</code>. On the command line: <code>dollydbg --run ./chenille-neon</code>.</li>
+  <li>The game stops at its entry point. Meanwhile, DollyDbg <strong>analyzes the module</strong>: the Log announces
+      “1534 functions (1534 named) … switches … strings” in a fraction of a second.</li>
+  <li>Press <kbd>F9</kbd> (Continue): the game window opens on the title screen. <kbd>Enter</kbd> starts a game with
+      3 lives.</li>
+</ol>
+<div class="card tip"><h4>Why launch rather than attach?</h4>
+<p>On Linux, <code>ptrace_scope</code> is often 1: you can only debug your own child processes. Launching the game from
+DollyDbg avoids this restriction. For a game that is already open, <span class="ui">File › Open process…</span>
+(<kbd>Ctrl</kbd>+<kbd>O</kbd>) works if <code>ptrace_scope</code> is 0 or if DollyDbg has the
+<code>CAP_SYS_PTRACE</code> capability.</p></div>
+<p>The pages are at the bottom of the window: <span class="ui">Debug</span>, <span class="ui">Memory</span>,
+<span class="ui">Cheat</span>, <span class="ui">Analysis</span> and <span class="ui">Hex</span>. This tutorial mostly uses
+Cheat and Analysis.</p>
+
+<h2 id="lives"><span class="n">2</span>Find the lives</h2>
+<h3>With the value scanner</h3>
+<ol>
+  <li>In the game, start a game and pause it (<kbd>P</kbd>): you have <strong>3 lives</strong>.</li>
+  <li><span class="ui">Cheat</span> page. In <span class="ui">Value to search for</span>, enter <code>3</code>, leave the
+      value type on <span class="ui">4 bytes</span>, then click <span class="ui">First scan</span>. Thousands of addresses
+      contain 3.</li>
+  <li>Resume the game and let the caterpillar catch you (all you have to do is not move). With <strong>2 lives</strong>,
+      pause again, enter <code>2</code> and click <span class="ui">Next scan</span>. When the screenshots were taken,
+      three addresses were still left.</li>
+  <li>Lose another life, then <span class="ui">Next scan</span> with <code>1</code>.</li>
+</ol>
+<figure><a href="img/02-scan.webp" target="_blank"><img src="img/02-scan.webp" alt="Cheat page: a single result after the third scan"></a>
+<figcaption>After the third scan, a single address is left. It changes at every launch: do not write it down, you are about
+to find something better.</figcaption></figure>
+<ol start="5">
+  <li>Right-click the result › <span class="ui">What writes to this address?</span> A window opens: “Watching (hardware
+      breakpoint)… Play to trigger the access.”</li>
+  <li>Resume the game and lose your last life. The instruction that wrote appears in the window.</li>
+</ol>
+<div class="card warn"><h4>A value that keeps changing</h4>
+<p>If you start watching a wrong address (an internal counter of the graphics driver, for example), the window fills with
+hundreds of hits in a library (<code>libgallium…</code>) before you even play. Stop it and do one more scan.</p></div>
+<figure><a href="img/02-qui-ecrit.webp" target="_blank"><img src="img/02-qui-ecrit.webp" alt="What writes to window: mov dword ptr [r13 + 0x190], eax"></a>
+<figcaption>A single instruction writes the lives: <code>mov dword ptr [r13 + 0x190], eax</code>. At the bottom, the
+registers at the last hit: <code>r13</code> plus <code>0x190</code> does give the address found by the scan.</figcaption></figure>
+<p>You now know two things: the lives are at <strong>offset <code>+0x190</code></strong> of a structure, and
+<code>r13</code> points to this structure, the current game. Click <span class="ui">Show in disassembler</span>, then
+<span class="ui">Stop</span> to remove the watch.</p>
+
+<h3>All accesses to this field</h3>
+<p>In the CPU, right-click the instruction › <span class="ui">Accesses to the same field (+0x190)</span>. DollyDbg lists
+every read and write of this field in the module, without executing anything. The list opens in the
+<span class="ui">Results</span> panel of the Analysis page:</p>
+<figure><a href="img/02-champ.webp" target="_blank"><img src="img/02-champ.webp" alt="Analysis page: the accesses to field +0x190"></a>
+<figcaption>Five accesses: the loss of a life (<code>Game::update+3808</code> to <code>+3817</code>), the bonus life
+(<code>inc</code> in <code>Game::add_score</code>), the display (<code>Gfx::draw</code>). The fifth is a false friend:
+another <code>+0x190</code>, in the rendering engine.</figcaption></figure>
+<p>Double-click the first line: the CPU shows the code that takes a life away.</p>
+<pre>Game::update+3808   mov   eax, dword ptr [r13 + 0x190]   <span class="c">; lives</span>
+Game::update+380F   xor   ecx, ecx
+Game::update+3811   sub   eax, 1                         <span class="c">; one life less</span>
+Game::update+3814   cmovb eax, ecx                       <span class="c">; not below 0</span>
+Game::update+3817   mov   dword ptr [r13 + 0x190], eax</pre>
+<p>A little higher up, DollyDbg has annotated <code>case 3</code>: this code is branch “3” of a switch. We will come back to
+it in step 4.</p>
+
+<h2 id="infinite"><span class="n">3</span>Infinite lives</h2>
+<ol>
+  <li>Select <code>sub eax, 1</code> and press <kbd>F2</kbd> (<span class="ui">Edit instruction…</span>).</li>
+  <li>Enter <code>sub eax, 0</code>. DollyDbg assembles the instruction, shows its bytes and checks that it has the same
+      size as the original.</li>
+  <li>Click <span class="ui">Create script</span> rather than <span class="ui">Apply</span>: the patch becomes a line of the
+      cheat table (Cheat page), with a signature that finds it again at every launch.</li>
+</ol>
+<figure><a href="img/02-modifier.webp" target="_blank"><img src="img/02-modifier.webp" alt="Edit instruction dialog: sub eax, 0"></a>
+<figcaption>“Same size as the original instruction”: nothing else is overwritten.</figcaption></figure>
+<p>The line is called “Patch: sub eax, 0”. Double-click its description: the script editor opens, and you can rename it
+<em>Infinite lives</em>. The generated script looks like this:</p>
+<pre>[ENABLE]
+<span class="c">// sub eax, 1  ->  sub eax, 0</span>
+<span class="k">aobscanmodule</span>(cm_222e81, chenille-neon, 83 E8 01 0F 42 C1)
+<span class="k">registersymbol</span>(cm_222e81)
+<span class="l">cm_222e81:</span>
+  db 83 E8 00
+
+[DISABLE]
+<span class="l">cm_222e81:</span>
+  db 83 E8 01
+<span class="k">unregistersymbol</span>(cm_222e81)</pre>
+<p><code>aobscanmodule</code> looks for the bytes <code>83 E8 01 0F 42 C1</code> (<code>sub eax, 1</code> followed by
+<code>cmovb</code>) in the <code>chenille-neon</code> module and names the place it finds. DollyDbg chose the shortest
+signature that is unique in the module. The symbol name (<code>cm_222e81</code>) comes from the address: yours may be
+different.</p>
+<p>Check the line's box: the CPU marks the modified instruction and shows the name of the script.</p>
+<figure><a href="img/02-vies.webp" target="_blank"><img src="img/02-vies.webp" alt="Instruction modified by a script, highlighted in the CPU"></a>
+<figcaption>The purple bar in the margin, the bytes <code>83 E8 00</code> and the comment <code>[Infinite lives]</code>
+point out the code modified by the table. Uncheck the box: the original instruction comes back.</figcaption></figure>
+
+<h2 id="pointer"><span class="n">4</span>A pointer to the game</h2>
+<p>The game's values are in a structure whose address changes at every launch. You need a <strong>pointer</strong> that
+follows it. The simplest way: copy the register that points to it, at a place executed <strong>on every frame</strong>. The
+lives code only runs when you die: it will not do.</p>
+<h3>Choose the place</h3>
+<p>The <code>case 3</code> seen above belongs to the switch that advances the game according to its state. To find it, go in
+the CPU to <code>Game::update+94D</code> (<span class="ui">Go to</span> field above the CPU, or
+<span class="ui">Functions</span> panel of the Analysis page, then scroll down in <code>Game::update</code>). It
+reads:</p>
+<pre>Game::update+94D   movzx eax, byte ptr [r13 + 0x201]   <span class="c">; the state of the game</span>
+Game::update+955   lea   rcx, [rip - 0x124dcc]
+Game::update+95C   movsxd rax, dword ptr [rcx + rax*4]
+Game::update+960   add   rax, rcx
+Game::update+96B   jmp   rax                           <span class="c">; switch: 6 case(s)</span>
+Game::update+96D   lea   r15, [r13 + 0x88]             <span class="c">; case 0</span></pre>
+<p>DollyDbg recognizes the jump table and annotates the <code>jmp rax</code> “switch: 6 case(s)”, then each destination
+“case N”. The byte read, <code>[r13 + 0x201]</code>, is the state of the game; this instruction runs on every frame and
+<code>r13</code> holds the address of the game there.</p>
+<h3>Generate the script</h3>
+<ol>
+  <li>Right-click <code>movzx eax, byte ptr [r13 + 0x201]</code> › <span class="ui">Script for the table</span> ›
+      <span class="ui">Capture r13 into a pointer (structure at [r13+201])</span>.</li>
+  <li>The editor opens, already filled in; click <span class="ui">OK</span>. The script is added to the table.</li>
+</ol>
+<figure><a href="img/02-menu-script.webp" target="_blank"><img src="img/02-menu-script.webp" alt="Script for the table menu"></a>
+<figcaption>The submenu also offers removing the instruction (NOP), code injection and capturing another register. On a
+conditional jump, it adds “Invert the jump”, “Always jump”, “Never jump” and “Redirect the jump to…”.</figcaption></figure>
+<figure><a href="img/02-pointeur.webp" target="_blank"><img src="img/02-pointeur.webp" alt="Generated script that captures r13"></a>
+<figcaption>The injected code copies <code>r13</code> into <code>p_13BFBD</code>, then executes the original instruction.
+The symbol is registered: the structure's values are written <code>[p_13BFBD]+offset</code>.</figcaption></figure>
+<p>Rename the line <em>Pointer to the game</em> and check it. The symbol name depends on the address of the instruction:
+from here on, replace <code>p_13BFBD</code> with yours.</p>
+
+<h2 id="values"><span class="n">5</span>The values</h2>
+<p>With the pointer active, add each value with the <span class="ui">Add address…</span> button above the table (or
+<span class="ui">Cheat › Search and memory › Add address…</span>). In the dialog, enter a description, the address
+<code>[p_13BFBD]+190</code> and the type: the <span class="ui">Current value</span> line immediately shows the computed
+address and what it contains.</p>
+<table>
+  <tr><th>Value</th><th>Address</th><th>Type</th><th>How to find it</th></tr>
+  <tr><td>Score</td><td><code>[p_13BFBD]+18C</code></td><td>4 bytes</td><td><code>Game::add_score</code>: <code>add esi, dword ptr [rdi + 0x18c]</code></td></tr>
+  <tr><td>Lives</td><td><code>[p_13BFBD]+190</code></td><td>4 bytes</td><td>Step 2</td></tr>
+  <tr><td>Next bonus life</td><td><code>[p_13BFBD]+194</code></td><td>4 bytes</td><td>Set to 10000 (<code>0x2710</code>) at the start of a game, compared with the score in <code>add_score</code> just before the <code>inc</code> of the lives</td></tr>
+  <tr><td>High score</td><td><code>[p_13BFBD]+198</code></td><td>4 bytes</td><td>Updated in <code>add_score</code> when the score exceeds it; passed to <code>Game::save_record</code></td></tr>
+  <tr><td>Level</td><td><code>[p_13BFBD]+188</code></td><td>4 bytes</td><td>Read by <code>Game::start_level</code>, incremented (<code>inc</code>) at the end of a level</td></tr>
+  <tr><td>Game state</td><td><code>[p_13BFBD]+201</code></td><td>Byte</td><td>The switch of step 4: 0 title, 1 ready, 2 playing, 3 dead, 4 level finished, 5 game over</td></tr>
+  <tr><td>Invincibility timer</td><td><code>[p_13BFBD]+1CC</code></td><td>Float</td><td>Compared with 0 just before death (step 6)</td></tr>
+  <tr><td>Stunned caterpillar</td><td><code>[p_13BFBD]+B4</code></td><td>Float</td><td>Set to <code>2.5f</code> when the head touches an invincible cat (step 6)</td></tr>
+  <tr><td>Spore combo</td><td><code>[p_13BFBD]+1D4</code></td><td>4 bytes</td><td>Incremented for each spore eaten; the points are <code>0x64</code> shifted by this count (200, 400, 800, 1600)</td></tr>
+</table>
+<p>To find these fields, the same method works every time: right-click an instruction that touches the structure ›
+<span class="ui">Accesses to the same field</span>. From the <code>movzx</code> of step 4, for example,
+<span class="ui">Accesses to the same field (+0x201)</span> lists every write of the state: <code>mov byte ptr [r13 + 0x201], 2</code>,
+<code>…, 5</code>, and <code>mov byte ptr [r14 + 0x201], 3</code>, which you will need in a moment.</p>
+<p>To organize the values, select them (click, then <kbd>Shift</kbd>+click), then right-click ›
+<span class="ui">Group selection…</span> and give the group a name.</p>
+<div class="card tip"><h4>Finding a field from the code</h4>
+<p>The <span class="ui">Functions</span> panel of the Analysis page lists the game's 1534 functions; type
+<code>Game::</code> in its filter. The Rust names are readable there (<code>Game::add_score</code>,
+<code>Game::save_record</code>…). In the CPU, constants are decoded (<code>40200000 = 2.5f</code>) and the jumps that
+land on an instruction are counted (“← 4 ref.”).</p></div>
+
+<h2 id="invulnerable"><span class="n">6</span>Invulnerability</h2>
+<p>Instead of looking for everything that can kill the cat, look for <strong>how the game enters the “dead” state</strong>
+(state 3).</p>
+<h3>Find the paths to death</h3>
+<ol>
+  <li>In the list of accesses to field <code>+0x201</code>, double-click <code>mov byte ptr [r14 + 0x201], 3</code>
+      (<code>Game::update+7D5A</code>).</li>
+  <li>Just above, the block starts with <code>mov r14, qword ptr [rsp + 8]</code> (<code>Game::update+7D55</code>).
+      Select this line and press <kbd>X</kbd> (<span class="ui">References to this address…</span>).</li>
+</ol>
+<figure><a href="img/02-refs.webp" target="_blank"><img src="img/02-refs.webp" alt="The two jumps that lead to the dead state"></a>
+<figcaption>Only two conditional jumps lead to death: a <code>jbe</code> at <code>Game::update+7844</code> and a
+<code>jne</code> at <code>Game::update+7B73</code>.</figcaption></figure>
+
+<h3>Contact with the caterpillar's head</h3>
+<p>Double-click the first reference. Just before it, the game compares the invincibility timer with 0:</p>
+<pre>Game::update+7835   movss   xmm0, dword ptr [r14 + 0x1cc]   <span class="c">; invincibility timer</span>
+Game::update+783E   xorps   xmm1, xmm1
+Game::update+7841   ucomiss xmm0, xmm1
+Game::update+7844   jbe     …                               <span class="c">; expired: death</span>
+Game::update+784A   mov     r14, qword ptr [rsp + 8]
+Game::update+784F   mov     dword ptr [r14 + 0xb4], 0x40200000   <span class="c">; otherwise, caterpillar stunned for 2.5 s</span></pre>
+<ol>
+  <li>Right-click the <code>jbe</code> › <span class="ui">Script for the table</span> › <span class="ui">Never jump</span>.</li>
+  <li>The editor opens (“Jump never taken: Game::update+7844”): rename it <em>Invulnerable: the head</em>, then
+      <span class="ui">OK</span>.</li>
+</ol>
+<p>The script replaces the six bytes of the <code>jbe</code> with <code>nop</code>s. Its signature,
+<code>0F 86 ?? ?? ?? ?? 4C 8B 74 24 08</code>, puts wildcards in place of the jump offset, which changes as soon as the code
+is recompiled.</p>
+
+<h3>Contact with a spore</h3>
+<p>Second reference: a <code>jne</code> to death, right after a <code>jbe</code> that jumps to “no contact”:</p>
+<pre>Game::update+7B65   ucomiss xmm5, xmm0
+Game::update+7B68   jbe     …                         <span class="c">; too far: next spore</span>
+Game::update+7B6E   cmp     byte ptr [rax + r14], 1   <span class="c">; is the spore scared?</span>
+Game::update+7B73   jne     …                         <span class="c">; no: death</span></pre>
+<p>Here, “Never jump” is not enough: the code that follows handles the scared spore (the cat eats it). Instead,
+<strong>redirect</strong> the <code>jne</code> to the same destination as the <code>jbe</code>.</p>
+<ol>
+  <li>Select the <code>jbe</code> above, right-click › <span class="ui">Follow jump / call</span>: the CPU margin gives its
+      destination, <code>Game::update+7A50</code>. Come back with the ← arrow to the left of the
+      <span class="ui">Go to</span> field.</li>
+  <li>Right-click the <code>jne</code> › <span class="ui">Script for the table</span> ›
+      <span class="ui">Redirect the jump to…</span>, enter <code>Game::update+7A50</code>, then <span class="ui">OK</span>.
+      Rename the script <em>Invulnerable: the spores</em>.</li>
+</ol>
+<p>The script rewrites the <code>jne</code> with a new offset (<code>0F 85 D7 FE FF FF</code>): both jumps now lead to the
+same place. Once both scripts are checked, the CPU shows the <code>nop</code>s in place of the jump to death:</p>
+<figure><a href="img/02-invuln.webp" target="_blank"><img src="img/02-invuln.webp" alt="The jump to death replaced with NOPs"></a>
+<figcaption>Six <code>nop</code>s in place of the <code>jbe</code>: the game always takes the “invincible” path, which
+stuns the caterpillar (<code>mov [r14 + 0xb4], 0x40200000</code>, annotated <code>2.5f</code>).</figcaption></figure>
+
+<h2 id="score"><span class="n">7</span>Score ×10</h2>
+<ol>
+  <li>Analysis page, <span class="ui">Functions</span> panel: filter on <code>add_score</code> and double-click
+      <code>Game::add_score</code>.</li>
+  <li>The start of the function adds the points (<code>esi</code>) to the score:
+<pre>Game::add_score+11   mov  r14, rdi
+Game::add_score+14   add  esi, dword ptr [rdi + 0x18c]
+Game::add_score+1A   mov  dword ptr [rdi + 0x18c], esi</pre></li>
+  <li>Right-click <code>mov r14, rdi</code> › <span class="ui">Script for the table</span> ›
+      <span class="ui">Code injection…</span>. The template moves the first two instructions into an allocated area
+      (<code>newmem</code>), jumps to it, then comes back.</li>
+  <li>Below <code>newmem:</code>, in place of the comment “your code here”, add two lines that multiply
+      <code>esi</code> by 5, then by 2:</li>
+</ol>
+<pre><span class="l">newmem:</span>
+  lea  esi, [rsi+rsi*4]     <span class="c">// points × 5</span>
+  add  esi, esi             <span class="c">// × 2</span>
+
+<span class="l">code:</span>
+  mov  r14, rdi             <span class="c">// original code</span>
+  add  esi, dword ptr [rdi + 0x18c]
+  jmp  return</pre>
+<p>The editor's <span class="ui">Check</span> button answers “[ENABLE] section is valid: every address resolves.” Click
+<span class="ui">OK</span>, rename the script <em>Score ×10</em> and check it: each ring eaten earns 1000 instead of
+100.</p>
+
+<h2 id="finish"><span class="n">8</span>Organize, save, reopen</h2>
+<ol>
+  <li>Put the scripts in a group, like the values (<span class="ui">Group selection…</span>).</li>
+  <li>Check the scripts: the Value column shows <code>&lt;script active&gt;</code> and the values update live during the
+      game.</li>
+  <li><span class="ui">Cheat › Tables › Save table</span> (<kbd>Ctrl</kbd>+<kbd>S</kbd>): a <code>.cmt</code> file, in the
+      <code>dollydbg-table</code> JSON format. To reopen it:
+      <span class="ui">Cheat › Tables › Open table…</span> (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>O</kbd>), or directly at
+      launch: <code>dollydbg --run ./chenille-neon --table chenille-neon.cmt</code>.</li>
+  <li>For a player without DollyDbg: <span class="ui">Cheat › Trainer › Generate standalone trainer…</span>
+      (<kbd>Ctrl</kbd>+<kbd>T</kbd>).</li>
+</ol>
+<figure><a href="img/02-table.webp" target="_blank"><img src="img/02-table.webp" alt="The complete table, scripts active and values read live"></a>
+<figcaption>The table reopened at the next launch (the game is loaded elsewhere in memory): the signatures found their code
+again, the scripts are active and the values are read live.</figcaption></figure>
+
+<h2 id="method">The method in brief</h2>
+<table>
+  <tr><th>Question</th><th>DollyDbg tool</th></tr>
+  <tr><td>Where is this value?</td><td>Value scanner (Cheat page): first scan, next scan</td></tr>
+  <tr><td>Which code changes it?</td><td>Right-click the result › What writes to this address?</td></tr>
+  <tr><td>What else touches this field?</td><td>Right-click in the CPU › Accesses to the same field (+X)</td></tr>
+  <tr><td>What jumps here?</td><td><kbd>X</kbd> · References to this address</td></tr>
+  <tr><td>What does this function do?</td><td>Functions panel, decoded Rust and C++ names, annotated switches and constants</td></tr>
+  <tr><td>How do I patch it for good?</td><td><kbd>F2</kbd> › Create script, or right-click › Script for the table (NOP, jumps, injection, pointer)</td></tr>
+  <tr><td>How does this value evolve?</td><td>Right-click a value in the table › Value history</td></tr>
+  <tr><td>And without clicking?</td><td>The Lua console: see <a href="08-lua.html">tutorial 08</a></td></tr>
+</table>
+
+<h2 id="remember">Key points</h2>
+<div class="summary">
+  <div><b>First scan, next scan</b><span>Change the value in the game between two scans until a single address is left.</span></div>
+  <div><b>What writes?</b><span>Hardware breakpoint: the instruction, its offset and its base register.</span></div>
+  <div><b>Accesses to the same field</b><span>Every read and write of a field, without executing anything.</span></div>
+  <div><b>F2 › Create script</b><span>A patch that becomes a table line, found again by signature.</span></div>
+  <div><b>Capture r13 into a pointer</b><span>A symbol that follows the structure: <code>[p_…]+offset</code>.</span></div>
+  <div><b>X</b><span>The jumps that lead to a block: here, the two paths to death.</span></div>
+  <div><b>Never jump, redirect, inject</b><span>The script templates, restored when you uncheck.</span></div>
+  <div><b>Ctrl+S, --table</b><span>A <code>.cmt</code> table reloaded despite ASLR.</span></div>
+</div>
+
+<div class="pager">
+  <a href="01-first-steps.html">← 01 · First steps</a>
+  <a href="03-patch-and-patcher.html">03 · From bug to standalone patcher →</a>
+</div>
+</main>
+</div>
+<footer>DollyDbg — free software under the GPL-3.0 license · <a href="https://github.com/Antidote1911/dollydbg">github.com/Antidote1911/dollydbg</a></footer>
+</body>
+</html>

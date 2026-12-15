@@ -10,7 +10,7 @@
 <header>
   <div class="bar"><a class="logo" href="../">DOLLY<b>DBG</b></a><span>Tutoriels · 06 · Un programme compressé</span></div>
 </header>
-<div class="crumbs"><a href="index.html">Tutoriels</a> › 06</div>
+<div class="crumbs"><a href="index.html">Tutoriels</a> › 06 · <a href="../tutorials/06-packed-program.html" lang="en">English</a></div>
 
 <div class="layout">
 <nav>
@@ -53,15 +53,15 @@ chercher.</p></div>
       petit fichier texte qui contient un mot de passe faux de 10 caractères, par exemple <code>ABCDEFGHIJ</code> : le
       crackme le lira à la place du clavier. Cliquez sur <span class="ui">Lancer</span>.</li>
   <li>Le programme s'arrête à son point d'entrée et DollyDbg l'analyse. Le Journal annonce :
-      « Analyse de crackme.upx : 13 fonctions (1 nommées), 348 références, 0 switchs, 9 chaînes ».</li>
+      « Analyse de crackme.upx : 15 fonctions (1 nommées), 348 références, 0 switchs, 9 chaînes ».</li>
   <li>Passez sur la page <span class="ui">Analyse</span> (<kbd>Maj</kbd>+<kbd>4</kbd>) et regardez le panneau
       <span class="ui">Fonctions</span>.</li>
 </ol>
-<figure><a href="img/06-amorce-fonctions.webp" target="_blank"><img src="img/06-amorce-fonctions.webp" alt="Page Analyse : treize fonctions sans nom dans crackme.upx"></a>
-<figcaption>Le programme compressé, arrêté au point d'entrée : 13 fonctions, toutes nommées <code>sub_…</code> sauf
+<figure><a href="img/06-amorce-fonctions.webp" target="_blank"><img src="img/06-amorce-fonctions.webp" alt="Page Analyse : quinze fonctions sans nom dans crackme.upx"></a>
+<figcaption>Le programme compressé, arrêté au point d'entrée : 15 fonctions, toutes nommées <code>sub_…</code> sauf
 <code>_start</code>. Ni <code>main</code>, ni <code>checkPassword</code>. Le graphe montre le début de l'amorce.</figcaption></figure>
 <p>Pour comparer : le même crackme non compressé (<code>build/crackme</code>) donne 16 fonctions, toutes nommées, et
-31 chaînes. Ouvrez l'onglet <span class="ui">Chaînes</span>, à côté de <span class="ui">Fonctions</span> :</p>
+26 chaînes. Ouvrez l'onglet <span class="ui">Chaînes</span>, à côté de <span class="ui">Fonctions</span> :</p>
 <figure><a href="img/06-amorce-chaines.webp" target="_blank"><img src="img/06-amorce-chaines.webp" alt="Panneau Chaînes : neuf fragments sans intérêt"></a>
 <figcaption>Neuf fragments sans sens (<code>"2RF!d"</code>, <code>"vpr\ttf"</code>…). Les messages du crackme
 (« Mot de passe incorrect. ») n'y sont pas : ils sont compressés.</figcaption></figure>
@@ -104,7 +104,7 @@ d'entrée, comme au début du tutoriel 05.</p>
 <p>Retournez sur la page <span class="ui">Analyse</span>. Le panneau Fonctions affiche maintenant le module
 <code>crackme.upx.mem</code> (liste déroulante en haut du panneau) :</p>
 <figure><a href="img/06-programme-fonctions.webp" target="_blank"><img src="img/06-programme-fonctions.webp" alt="Page Analyse : main et les fonctions importées du programme décompressé"></a>
-<figcaption>14 fonctions, dont 9 nommées : <code>main</code>, <code>_start</code> et les appels à la bibliothèque C
+<figcaption>16 fonctions, dont 9 nommées : <code>main</code>, <code>_start</code> et les appels à la bibliothèque C
 (<code>printf@plt</code>, <code>strlen@plt</code>, <code>fgets@plt</code>…). Le graphe montre le début de
 <code>main</code>.</figcaption></figure>
 <figure><a href="img/06-programme-chaines.webp" target="_blank"><img src="img/06-programme-chaines.webp" alt="Panneau Chaînes : les messages du crackme sont lisibles"></a>
@@ -148,9 +148,9 @@ qui suit l'appel.</p>
 <figure><a href="img/06-verdict.webp" target="_blank"><img src="img/06-verdict.webp" alt="CPU : arrêt sur test al, al après l'appel du contrôle"></a>
 <figcaption>Arrêt sur <code>test al, al</code> (<code>crackme.upx.mem+1117</code>). <code>RAX</code> vaut 0 : le
 contrôle a répondu « faux », le <code>jne</code> ne sautera pas et le programme affichera « Mot de passe incorrect. ».</figcaption></figure>
-<figure><a href="img/06-journal-arret.webp" target="_blank"><img src="img/06-journal-arret.webp" alt="Journal : les arrêts dans le contrôle et au retour"></a>
-<figcaption>Le Journal garde la trace des arrêts : le point d'arrêt dans le contrôle, le <code>ret</code>, puis le
-retour dans <code>main</code>.</figcaption></figure>
+<figure><a href="img/06-journal-arret.webp" target="_blank"><img src="img/06-journal-arret.webp" alt="Journal : l'arrêt dans le contrôle"></a>
+<figcaption>Le Journal garde la trace de ce qui s'est passé : la décompression, l'analyse du programme décompressé, puis
+l'arrêt sur le point d'arrêt dans le contrôle.</figcaption></figure>
 <div class="card"><h4>Un code que le système protège</h4>
 <p>Un point d'arrêt ordinaire remplace un octet du code par <code>int3</code>. UPX 5 range le programme décompressé
 dans une zone partagée en lecture et exécution seulement (<code>/memfd:upx</code> dans la carte mémoire), que le

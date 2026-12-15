@@ -6,6 +6,8 @@
 --   XDG_CONFIG_HOME          : dossier vide, pour la disposition des panneaux par défaut (pas celle de l'utilisateur).
 -- Un préfixe neuf demande une dizaine de secondes de préparation à Wine.
 
+local LANG = os.getenv("TUTO_LANG") or "fr" -- langue de l'interface (« en » : docs/tutorials)
+
 if not os.getenv("DD_TUTO10") then
   -- Le second DollyDbg tourne en arrière-plan et ce script attend son code de sortie sans bloquer : un script
   -- resté bloqué plusieurs secondes (os.execute) fait parfois planter DollyDbg à quit().
@@ -15,9 +17,9 @@ if not os.getenv("DD_TUTO10") then
   os.execute(string.format("mkdir -p '%s/config' '%s'", tmp, prefix))
   os.execute(string.format(
     "(DD_TUTO10=1 WINEPREFIX='%s' WINEDLLOVERRIDES=winemenubuilder.exe=d XDG_CONFIG_HOME='%s/config' " ..
-    "'%s/dollydbg' --headless --no-plugins --lang fr --script '%s/docs/tutoriels/captures/10-wine.lua'; " ..
+    "'%s/dollydbg' --headless --no-plugins --lang %s --script '%s/docs/tutoriels/captures/10-wine.lua'; " ..
     "echo $? > '%s/rc'; %s) &",
-    prefix, tmp, os.getenv("BUILD"), os.getenv("SRC"), tmp, cleanup))
+    prefix, tmp, os.getenv("BUILD"), LANG, os.getenv("SRC"), tmp, cleanup))
   every(300, function()
     local f = io.open(tmp .. "/rc")
     if not f then return end

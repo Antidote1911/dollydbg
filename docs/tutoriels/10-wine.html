@@ -10,7 +10,7 @@
 <header>
   <div class="bar"><a class="logo" href="../">DOLLY<b>DBG</b></a><span>Tutoriels · 10 · Un programme Windows sous Wine</span></div>
 </header>
-<div class="crumbs"><a href="index.html">Tutoriels</a> › 10</div>
+<div class="crumbs"><a href="index.html">Tutoriels</a> › 10 · <a href="../tutorials/10-wine.html" lang="en">English</a></div>
 
 <div class="layout">
 <nav>
@@ -91,7 +91,7 @@ processus.</figcaption></figure>
 
 <h2 id="pdb"><span class="n">3</span>Les symboles du PDB</h2>
 <p>Au chargement, le Journal annonce « Symboles PDB de testgame.exe : … (292 fonction(s), 48 ligne(s) de code) », puis
-l'analyse du module : 504 fonctions dont 346 nommées. DollyDbg cherche le PDB à son chemin d'origine (inscrit dans le
+l'analyse du module : 493 fonctions dont 346 nommées. DollyDbg cherche le PDB à son chemin d'origine (inscrit dans le
 <code>.exe</code>), puis à côté du <code>.exe</code>, puis dans <span class="ui">Analyse › Dossiers de symboles
 PDB…</span> (un dossier par ligne, à plat ou au format symstore ; <code>_NT_SYMBOL_PATH</code> est lu aussi). Sans PDB,
 le Journal le dit (« PDB introuvable pour … ») et les fonctions gardent des noms <code>sub_…</code>.</p>
@@ -125,7 +125,7 @@ le Journal le dit (« PDB introuvable pour … ») et les fonctions gardent des 
 à droite.</figcaption></figure>
 <div class="card tip"><h4>Cadres « probables »</h4>
 <p>Dans la pile d'appels, certaines lignes sont grisées : ce sont des cadres <em>probables</em>, déduits d'adresses de
-retour trouvées sur la pile (par exemple <code>_msize+A9</code> ici). La case <span class="ui">Cadres probables</span>, en haut du
+retour trouvées sur la pile (par exemple <code>ucrtbase.dll+36049</code> ici). La case <span class="ui">Cadres probables</span>, en haut du
 panneau, les affiche ou les masque.</p></div>
 
 <h2 id="pas"><span class="n">5</span>Avancer pas à pas</h2>

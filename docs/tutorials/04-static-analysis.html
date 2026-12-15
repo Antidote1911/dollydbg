@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DollyDbg — tutorial 04: static analysis of a Rust binary</title>
+<link rel="stylesheet" href="../tutoriels/tuto.css">
+<link rel="alternate" hreflang="fr" href="../tutoriels/04-analyse-statique.html">
+</head>
+<body>
+<header>
+  <div class="bar"><a class="logo" href="../">DOLLY<b>DBG</b></a><span>Tutorials · 04 · Static analysis of a Rust binary</span></div>
+</header>
+<div class="crumbs"><a href="index.html">Tutorials</a> › 04 · <a href="../tutoriels/04-analyse-statique.html" lang="fr">Français</a></div>
+
+<div class="layout">
+<nav>
+  <p>Steps</p>
+  <a href="#needs">What you need</a>
+  <a href="#page">1 · The Analysis page</a>
+  <a href="#functions">2 · The Rust functions</a>
+  <a href="#graph">3 · The graph (G)</a>
+  <a href="#navigate">4 · Getting around</a>
+  <a href="#switch">5 · A switch</a>
+  <a href="#xrefs">6 · References (X)</a>
+  <a href="#field">7 · Accesses to a field</a>
+  <a href="#strings">8 · The strings</a>
+  <a href="#notes">9 · Comments, labels</a>
+  <a href="#module">10 · Another module</a>
+  <a href="#remember">Key points</a>
+</nav>
+
+<main>
+<h1>Static analysis of a Rust binary</h1>
+<p class="lead">You do not always need to run a program to understand it. This tutorial explores Chenille Néon, a game
+written in Rust, without executing a single instruction: the program stays stopped at its entry point, and all the work
+is done with DollyDbg's analysis. The goal: find, in the machine code, the logic of the lives that can be seen in the
+source.</p>
+
+<div class="card tip" id="needs"><h4>What you need</h4>
+<ul>
+  <li>DollyDbg on Linux (the screenshots were taken on Linux x86-64; on Windows, the menus are the same).</li>
+  <li>The game Chenille Néon, supplied with DollyDbg: Rust source in <code>examples/chenille-neon/src</code>. Build it
+      with <code>cargo build --release --manifest-path examples/chenille-neon/Cargo.toml</code>; the program is
+      <code>examples/chenille-neon/target/release/chenille-neon</code>.</li>
+  <li>Having done tutorial <a href="03-patch-and-patcher.html">03</a> helps: here you find again, through analysis, what
+      it found by playing.</li>
+</ul></div>
+<div class="card warn"><h4>The addresses in this tutorial</h4>
+<p>Offsets such as <code>Game::update+37CD</code> or <code>chenille-neon+15C70</code> are those of the binary in the
+screenshots. With another version of Rust or of the game, they may differ, and so may the counts (functions, switches…).
+The function names and the instructions stay the same: follow them.</p></div>
+
+<h2 id="page"><span class="n">1</span>The Analysis page</h2>
+<p>Launch the game (<span class="ui">File › Launch a program…</span>, <kbd>Ctrl</kbd>+<kbd>L</kbd>). DollyDbg stops at the
+entry point, <code>_start</code>, and analyzes the program right away. The status bar announces it:</p>
+<pre>Analysis of chenille-neon: 1534 functions (1534 named), 66779 references, 217 switches, 1427 strings in 180 ms</pre>
+<p>Do not press <kbd>F9</kbd>: the game does not need to run. Switch to the <span class="ui">Analysis</span> page
+(<kbd>Shift</kbd>+<kbd>4</kbd>, or the tab at the bottom of the window).</p>
+<figure><a href="img/04-analyse.webp" target="_blank"><img src="img/04-analyse.webp" alt="DollyDbg's Analysis page on Chenille Néon"></a>
+<figcaption>The Analysis page: on the left the Functions (and the Strings tab), in the center the graph of the selected
+function, on the right the CPU, at the bottom the Results and the Notes. At the very bottom, the status bar sums up the
+analysis.</figcaption></figure>
+
+<h2 id="functions"><span class="n">2</span>The functions, with their Rust names</h2>
+<p>The <span class="ui">Functions</span> panel lists all the functions of the module chosen at the top
+(<code>chenille-neon</code>), with four columns: <span class="ui">Address</span>, <span class="ui">Function</span>,
+<span class="ui">Size</span> and <span class="ui">Calls</span> (the number of places that call it). Click a header to
+sort.</p>
+<p>The binary is not “stripped”: it keeps its symbols, and DollyDbg decodes the Rust names. The displayed name is short:
+<code>Game::update</code>, <code>Game::add_score</code>, <code>Gfx::draw</code>. Rest the mouse on a name: the tooltip
+gives the full name, for example <code>&lt;chenille_neon::game::Game&gt;::update</code>, that is, the
+<code>update</code> method of the <code>Game</code> type defined in <code>src/game.rs</code>.</p>
+<p>Type <code>Game::</code> in <span class="ui">Filter…</span>: only about twenty lines remain (“25 / 1534” in the
+screenshots). The filter ignores case, and also searches the full name: a filter such as
+<code>chenille_neon::game</code> works too. The game's functions are there: <code>Game::new</code>,
+<code>Game::update</code>, <code>Game::add_score</code>, <code>Game::start_level</code>,
+<code>Game::save_record</code>… The rest comes from Rust's standard library (<code>RawVec::grow_one</code>,
+<code>format::format_inner</code>…).</p>
+<p>Double-clicking a function shows it in the CPU. The <span class="ui">Analysis › Functions</span> menu
+(<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd>) opens this panel directly.</p>
+
+<h2 id="graph"><span class="n">3</span>The graph of a function</h2>
+<p>In the CPU or the list, press <kbd>G</kbd> (right-click › <span class="ui">Function graph</span>): the function appears
+as blocks linked by arrows. Each block is a sequence of instructions with no jump in the middle.</p>
+<ul>
+  <li><b>Green</b> arrow: the conditional jump is taken; <b>red</b>: it is not; <b>orange</b>: unconditional jump.</li>
+  <li>At the top: <span class="ui">Fit</span> (the whole function in the window), <span class="ui">100 %</span>,
+      <span class="ui">Rearrange</span>, <span class="ui">Follow rip</span>, and the number of blocks and
+      instructions.</li>
+</ul>
+<figure><a href="img/04-graphe.webp" target="_blank"><img src="img/04-graphe.webp" alt="Graph of Game::primary_action"></a>
+<figcaption>The graph of <code>Game::primary_action</code> (14 blocks, 59 instructions), the function behind the Enter
+key. Block <code>+20</code> reads the state of the game, <code>byte ptr [rbx + 0x201]</code>, and the next one compares it
+with 5 (game over). You can see the call to <code>Game::start_level</code>.</figcaption></figure>
+<p>Large functions remain readable: <code>Game::update</code> has 1344 blocks and 7468 instructions;
+<span class="ui">Fit</span>, then the zoom, let you move around in it.</p>
+
+<h2 id="navigate"><span class="n">4</span>Getting around in the code</h2>
+<p>In the CPU, a few keys are enough:</p>
+<ul>
+  <li><kbd>Enter</kbd> on a <code>call</code> or a jump: follows the destination (for example from
+      <code>call … ; → Game::save_record</code> to <code>Game::save_record</code>).</li>
+  <li><kbd>Backspace</kbd> (or the ← arrow to the left of the bar): goes back to where you came from.</li>
+  <li>The <span class="ui">Go to</span> bar accepts an address, a name (<code>Game::update</code>), a module and an offset
+      (<code>chenille-neon+13EE81</code>), or <code>Game::update+3811</code>.</li>
+</ul>
+<p>The gray comments on the right are added by the analysis: destination of a call (<code>; → Game::save_record</code>),
+value of a constant read from memory (<code>; [chenille-neon+16AA8] = 1.8</code>), number of references
+(<code>← 4 ref.</code>).</p>
+
+<h2 id="switch"><span class="n">5</span>A switch: the state of the game</h2>
+<p>In the source, <code>Game::update</code> does a <code>match self.state</code> over six states (title, ready, playing,
+dead, level complete, game over). The compiler turned it into a <em>jump table</em>. Go to <code>Game::update</code> and
+look for <code>jmp rax</code> followed by the comment <code>; switch: 6 case(s)</code>:</p>
+<figure><a href="img/04-switch.webp" target="_blank"><img src="img/04-switch.webp" alt="The switch on the state of the game"></a>
+<figcaption>The switch: <code>movzx eax, byte ptr [r13 + 0x201]</code> reads the state, <code>lea rcx, [rip - …]</code>
+loads the address of the table (<code>chenille-neon+17200</code>), <code>movsxd</code> and <code>add</code> compute the
+destination, <code>jmp rax</code> jumps there. Right after it: “case 1” (a 2.2 s wait), then “case 3”,
+death.</figcaption></figure>
+<p>DollyDbg has read the table: it marks the start of each case (<code>; case 3 ← 4 ref.</code>). Case 3 is the one we are
+interested in: after 1.8 seconds (<code>[r13 + 0x184]</code> compared with <code>1.8</code>), it reads
+<code>[r13 + 0x190]</code>, subtracts 1 from it (<code>sub eax, 1</code>) and writes it back: this is the life counter. If
+the result is 0, it writes 5 to the state: game over. The analysis counted 217 switches in the whole program.</p>
+
+<h2 id="xrefs"><span class="n">6</span>Cross-references (X)</h2>
+<p>Click an address and press <kbd>X</kbd> (right-click › <span class="ui">References to this address…</span>). The
+<span class="ui">Results</span> panel lists everything that leads there, with a <span class="ui">Type</span> column:</p>
+<ul>
+  <li>on the first case 3 (<code>Game::update+37F2</code>): “References to … — 4 result(s)”, of type
+      <code>switch case</code> (<code>jmp rax</code>): four different switches of <code>Game::update</code> lead to
+      death;</li>
+  <li>on <code>Game::add_score</code>: 6 results of type <code>call</code>, all in <code>Game::update</code>.</li>
+</ul>
+<p>The panel's <span class="ui">Filter (function, instruction…)</span> field shortens the list; a double-click goes to the
+line.</p>
+
+<h2 id="field"><span class="n">7</span>All the accesses to a field</h2>
+<p>Where else does the program touch the lives? Right-click <code>mov eax, dword ptr [r13 + 0x190]</code> ›
+<span class="ui">Accesses to the same field (+0x190)</span>. DollyDbg searches the whole module for the instructions that
+read or write at <code>+0x190</code> from a register, with the same size:</p>
+<pre><span class="c">Accesses to field +0x190 (4 byte(s)) in chenille-neon — 5 result(s)</span>
+Game::update+3808                  read      mov eax, dword ptr [r13 + 0x190]
+Game::update+3817                  <span class="k">write</span>     mov dword ptr [r13 + 0x190], eax
+Game::add_score+C6                 <span class="k">write</span>     inc dword ptr [r14 + 0x190]
+Gfx::draw+2C2E                     read      mov eax, dword ptr [r14 + 0x190]
+mesh_rasterizer::render_command+…  <span class="k">write</span>     movss dword ptr [rsi + rdi*8 + 0x190], xmm3</pre>
+<p>You can recognize the loss of a life, the <b>bonus life</b> (<code>inc</code> in <code>Game::add_score</code>, when the
+score passes a threshold), and the drawing of the green dots in <code>Gfx::draw</code>. The last line is a “false
+friend”: another type of structure that also has something at <code>+0x190</code>. The search works on the offset, not on
+the type: it is up to you to sort them out.</p>
+<figure><a href="img/04-vie-bonus.webp" target="_blank"><img src="img/04-vie-bonus.webp" alt="The bonus life in Game::add_score"></a>
+<figcaption>The bonus life: <code>inc dword ptr [r14 + 0x190]</code> in <code>Game::add_score</code>, right after the
+score is compared with the threshold (<code>[r14 + 0x194]</code>), which is then raised by <code>0x3a98</code> (15,000).
+The “bonus life” comment was added in step 9.</figcaption></figure>
+
+<h2 id="strings"><span class="n">8</span>The strings</h2>
+<p>The <span class="ui">Strings</span> tab, next to Functions, lists the texts found in the program. Filter by
+<code>TERMIN</code>: “PARTIE TERMINÉE” (game over) and “NIVEAU TERMINÉ” (level complete). With <code>record</code>, you
+find <code>record.txt</code>, the high score file. Double-clicking a string that has only one reference takes you straight
+to the code that uses it (otherwise, <kbd>X</kbd> lists them).</p>
+<figure><a href="img/04-chaine.webp" target="_blank"><img src="img/04-chaine.webp" alt="The code that displays PARTIE TERMINÉE"></a>
+<figcaption>“PARTIE TERMINÉE” is loaded by <code>Gfx::draw+3759</code> (<code>lea rsi, [rip - …]</code>, comment
+<code>; [chenille-neon+15C70] = "PARTIE TERMINÉE"</code>), then passed to <code>Gfx::text</code>.</figcaption></figure>
+
+<h2 id="notes"><span class="n">9</span>Comments and labels</h2>
+<p>Write down your discoveries, directly in the code:</p>
+<ul>
+  <li><kbd>;</kbd> on a line of the CPU (right-click › <span class="ui">Comment…</span>): “Comment for
+      chenille-neon+13EE81 (empty to remove it)”. Type <code>one life fewer</code>.</li>
+  <li><kbd>N</kbd> (right-click › <span class="ui">Label…</span>) on the start of case 3: “Name for … (empty to remove the
+      label)”. Type <code>dead_cat</code>.</li>
+</ul>
+<p>Click the line in the CPU first: if the cursor is in the <span class="ui">Go to</span> bar, the <kbd>;</kbd> is typed
+there.</p>
+<figure><a href="img/04-etiquette.webp" target="_blank"><img src="img/04-etiquette.webp" alt="The dead_cat label in the CPU"></a>
+<figcaption>The label serves as a name everywhere: the lines are called <code>dead_cat+16</code>,
+<code>dead_cat+1F</code>…, the jump at <code>Game::update+37ED</code> shows <code>; → dead_cat+1C5</code>, and the comment
+“one life fewer” follows <code>sub eax, 1</code>.</figcaption></figure>
+<p>The effect is not limited to the CPU: <code>dead_cat</code> can be used in the <span class="ui">Go to</span> bar, in the
+Function columns of the Results (“dead_cat+16”) and in scripts. The <span class="ui">Notes</span> panel gathers
+everything; a double-click goes back there.</p>
+<figure><a href="img/04-notes.webp" target="_blank"><img src="img/04-notes.webp" alt="The Notes panel"></a>
+<figcaption>The Notes panel: one label, two comments, stored as <code>module+offset</code>.</figcaption></figure>
+<p>Everything is saved in the program's session: at the next launch, the Log says “Session loaded: … note(s), 1
+label(s)…” and your names are back.</p>
+
+<h2 id="module"><span class="n">10</span>Analyze another module</h2>
+<p>Only the program is analyzed at launch. For a library, show one of its addresses in the CPU (type <code>malloc</code> in
+<span class="ui">Go to</span>), then <span class="ui">Analysis › Analyze the CPU's module</span>
+(<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd>). A few hundred milliseconds later:</p>
+<pre>Analysis of libc.so.6: 3511 functions (2324 named), 91309 references, 77 switches, 4451 strings in 295 ms</pre>
+<p>The drop-down list of the Functions panel then offers <code>libc.so.6</code>. Functions without a symbol are named
+<code>sub_</code> followed by their address there, in gray.</p>
+
+<h2 id="remember">Key points</h2>
+<div class="summary">
+  <div><b>Shift+4</b><span>Analysis page: functions, strings, graph, results, without running the program.</span></div>
+  <div><b>Filter…</b><span>On the short or full name of Rust functions (<code>Game::</code>, <code>chenille_neon::game</code>).</span></div>
+  <div><b>G</b><span>Graph of the function: green taken, red not taken, orange unconditional.</span></div>
+  <div><b>Enter, Backspace</b><span>Follow a call or a jump; go back.</span></div>
+  <div><b>X</b><span>References: calls, jumps, switch cases, string reads.</span></div>
+  <div><b>Accesses to the same field</b><span>All the instructions that touch <code>+0x190</code> of a structure, in the whole module.</span></div>
+  <div><b>; and N</b><span>Comment and label, visible everywhere and kept in the session.</span></div>
+  <div><b>Ctrl+Shift+A</b><span>Analyze the module shown in the CPU (a library, for example).</span></div>
+</div>
+
+<div class="pager">
+  <a href="03-patch-and-patcher.html">← 03 · From bug to standalone patcher</a>
+  <a href="05-crackme.html">05 · A crackme step by step →</a>
+</div>
+</main>
+</div>
+<footer>DollyDbg — free software under the GPL-3.0 license · <a href="https://github.com/Antidote1911/dollydbg">github.com/Antidote1911/dollydbg</a></footer>
+</body>
+</html>

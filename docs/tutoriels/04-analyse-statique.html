@@ -10,7 +10,7 @@
 <header>
   <div class="bar"><a class="logo" href="../">DOLLY<b>DBG</b></a><span>Tutoriels · 04 · Analyse statique d'un binaire Rust</span></div>
 </header>
-<div class="crumbs"><a href="index.html">Tutoriels</a> › 04</div>
+<div class="crumbs"><a href="index.html">Tutoriels</a> › 04 · <a href="../tutorials/04-static-analysis.html" lang="en">English</a></div>
 
 <div class="layout">
 <nav>
@@ -53,7 +53,7 @@ Les noms de fonctions et les instructions, eux, restent : suivez-les.</p></div>
 <h2 id="page"><span class="n">1</span>La page Analyse</h2>
 <p>Lancez le jeu (<span class="ui">Fichier › Lancer un programme…</span>, <kbd>Ctrl</kbd>+<kbd>L</kbd>). DollyDbg
 s'arrête au point d'entrée, <code>_start</code>, et analyse aussitôt le programme. La barre d'état l'annonce :</p>
-<pre>Analyse de chenille-neon : 1534 fonctions (1534 nommées), 66779 références, 217 switchs, 1444 chaînes en 180 ms</pre>
+<pre>Analyse de chenille-neon : 1534 fonctions (1534 nommées), 66779 références, 217 switchs, 1427 chaînes en 180 ms</pre>
 <p>N'appuyez pas sur <kbd>F9</kbd> : le jeu n'a pas besoin de tourner. Passez à la page <span class="ui">Analyse</span>
 (<kbd>Maj</kbd>+<kbd>4</kbd>, ou l'onglet en bas de la fenêtre).</p>
 <figure><a href="img/04-analyse.webp" target="_blank"><img src="img/04-analyse.webp" alt="La page Analyse de DollyDbg sur Chenille Néon"></a>
@@ -89,8 +89,8 @@ fonction s'affiche en blocs reliés par des flèches. Chaque bloc est une suite 
 </ul>
 <figure><a href="img/04-graphe.webp" target="_blank"><img src="img/04-graphe.webp" alt="Graphe de Game::primary_action"></a>
 <figcaption>Le graphe de <code>Game::primary_action</code> (14 blocs, 59 instructions), la fonction de la touche
-Entrée. Le deuxième bloc lit l'état de la partie, <code>byte ptr [rbx + 0x201]</code>, puis le compare à 5 (partie
-terminée). On voit l'appel à <code>Game::start_level</code>.</figcaption></figure>
+Entrée. Le bloc <code>+20</code> lit l'état de la partie, <code>byte ptr [rbx + 0x201]</code>, et le suivant le compare à 5
+(partie terminée). On voit l'appel à <code>Game::start_level</code>.</figcaption></figure>
 <p>Les grosses fonctions restent lisibles : <code>Game::update</code> fait 1344 blocs et 7468 instructions ;
 <span class="ui">Ajuster</span> puis le zoom permettent de s'y promener.</p>
 

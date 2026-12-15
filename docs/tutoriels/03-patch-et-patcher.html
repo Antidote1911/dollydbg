@@ -10,7 +10,7 @@
 <header>
   <div class="bar"><a class="logo" href="../">DOLLY<b>DBG</b></a><span>Tutoriels · 03 · Du bug au patcher autonome</span></div>
 </header>
-<div class="crumbs"><a href="index.html">Tutoriels</a> › 03</div>
+<div class="crumbs"><a href="index.html">Tutoriels</a> › 03 · <a href="../tutorials/03-patch-and-patcher.html" lang="en">English</a></div>
 
 <div class="layout">
 <nav>
@@ -30,7 +30,7 @@
 
 <main>
 <h1>Du bug au patcher autonome</h1>
-<p class="lead">Dans Chenille Néon, chaque fois que le chat vous attrape, vous perdez une vie. Ce tutoriel part de ce
+<p class="lead">Dans Chenille Néon, chaque fois que la chenille vous attrape, vous perdez une vie. Ce tutoriel part de ce
 constat et va jusqu'au bout : trouver la variable des vies, trouver l'instruction qui la diminue, la neutraliser par un
 patch, puis fabriquer un petit programme autonome, un <em>patcher</em>, qui fait la même modification sans DollyDbg.</p>
 
@@ -56,7 +56,7 @@ la fenêtre du jeu pour commencer une partie. Les points verts en haut à gauche
 <ol>
   <li><span class="ui">Type de scan</span> : <span class="ui">Valeur exacte</span>, type <span class="ui">4 octets</span>,
       valeur <code>3</code>, puis <span class="ui">Premier scan</span>. Il y a des milliers de résultats.</li>
-  <li>Laissez le chat vous attraper une fois. Les vies passent à 2 : tapez <code>2</code> et cliquez sur
+  <li>Laissez la chenille vous attraper une fois. Les vies passent à 2 : tapez <code>2</code> et cliquez sur
       <span class="ui">Scan suivant</span>.</li>
   <li>Recommencez si besoin. Il ne reste vite qu'une adresse : celle des vies.</li>
 </ol>
@@ -72,7 +72,7 @@ montre comment.</p></div>
 résultat du scan (ou sur la ligne de la table) et choisissez <span class="ui">Qu'est-ce qui écrit à cette adresse ?</span>.
 DollyDbg pose un point d'arrêt matériel sur ces 4 octets et ouvre une fenêtre « Qu'est-ce qui écrit à … » :
 « Surveillance en cours (point d'arrêt matériel)… Jouez pour déclencher l'accès. »</p>
-<p>Retournez dans le jeu et laissez le chat vous attraper. La fenêtre se remplit d'une ligne :</p>
+<p>Retournez dans le jeu et laissez la chenille vous attraper. La fenêtre se remplit d'une ligne :</p>
 <pre><span class="c">Nombre  Adresse              Instruction</span>
 1       chenille-neon+13EE87 41 89 85 90 01 00 00   mov dword ptr [r13 + 0x190], eax</pre>
 <p>Le programme n'a pas été arrêté : cette fenêtre compte les écritures sans gêner le jeu, et montre les registres au
@@ -89,7 +89,7 @@ la fenêtre de surveillance) : il n'a plus d'utilité.</p>
 
 <h2 id="lire"><span class="n">3</span>Lire le code qui retire une vie</h2>
 <p>Remontez de quelques lignes dans le CPU. Le passage est court :</p>
-<pre>Game::update+37F2  movss   xmm0, dword ptr [r13 + 0x184]   <span class="c">; cas 3 : la chenille meurt</span>
+<pre>Game::update+37F2  movss   xmm0, dword ptr [r13 + 0x184]   <span class="c">; cas 3 : le chat (vous) meurt</span>
 Game::update+37FB  ucomiss xmm0, [chenille-neon+16AA8]     <span class="c">; = 1.8</span>
 Game::update+3802  jbe     …                               <span class="c">; pas encore 1,8 s : on attend</span>
 Game::update+3808  mov     eax, dword ptr [r13 + 0x190]    <span class="c">; eax = vies</span>
@@ -121,7 +121,7 @@ NOP</span>) : 7 octets <code>90</code>, même effet. Le changement d'un seul oct
 <figcaption>Après <span class="ui">Appliquer</span> : la ligne devient <code>83 E8 00 sub eax, 0 ; [modifié]</code>,
 avec une barre rouge dans la marge. En bas, l'onglet Patchs : <code>chenille-neon+13EE81</code>, appliqué,
 <code>83 E8 01</code> → <code>83 E8 00</code>.</figcaption></figure>
-<p>Faites <kbd>F9</kbd> et jouez : le chat vous attrape, « PRÊT ? » s'affiche, et vous avez toujours vos 3 vies.</p>
+<p>Faites <kbd>F9</kbd> et jouez : la chenille vous attrape, « PRÊT ? » s'affiche, et vous avez toujours vos 3 vies.</p>
 <figure><a href="img/03-jeu-avant.webp" target="_blank"><img src="img/03-jeu-avant.webp" alt="Le jeu après une mort, sans patch : deux vies"></a>
 <figcaption>Sans le patch, après une mort : il reste 2 points verts en haut à gauche.</figcaption></figure>
 <figure><a href="img/03-jeu.webp" target="_blank"><img src="img/03-jeu.webp" alt="Le jeu après une mort, avec le patch : trois vies"></a>

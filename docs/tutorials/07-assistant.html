@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DollyDbg — tutorial 07: the analysis assistant</title>
+<link rel="stylesheet" href="../tutoriels/tuto.css">
+<link rel="alternate" hreflang="fr" href="../tutoriels/07-assistant.html">
+</head>
+<body>
+<header>
+  <div class="bar"><a class="logo" href="../">DOLLY<b>DBG</b></a><span>Tutorials · 07 · The analysis assistant</span></div>
+</header>
+<div class="crumbs"><a href="index.html">Tutorials</a> › 07 · <a href="../tutoriels/07-assistant.html" lang="fr">Français</a></div>
+
+<div class="layout">
+<nav>
+  <p>Steps</p>
+  <a href="#needs">What you need</a>
+  <a href="#server">1 · Connect a server</a>
+  <a href="#question">2 · Ask a question</a>
+  <a href="#reasoning">3 · Follow the reasoning</a>
+  <a href="#verify">4 · Check the answer</a>
+  <a href="#patch">5 · “Patch it”</a>
+  <a href="#budget">6 · The tool budget</a>
+  <a href="#keep">7 · Keep a record</a>
+  <a href="#report">8 · The automatic stop report</a>
+  <a href="#remember">Key points</a>
+</nav>
+
+<main>
+<h1>The analysis assistant</h1>
+<p class="lead">The Assistant panel connects DollyDbg to a language model. The model does not guess: it calls DollyDbg's
+tools (disassembly, strings, memory, debugger state, small calculations in Lua) and you see each of these calls. In this
+tutorial, you have it find the crackme's password, then patch the crackme, while you keep control over everything that
+modifies the program.</p>
+
+<div class="card tip" id="needs"><h4>What you need</h4>
+<ul>
+  <li>The crackme: <code>examples/crackme.cpp</code>, built by <code>cmake --build build</code> as
+      <code>build/crackme</code>. It is the program from <a href="05-crackme.html">tutorial 05</a>: you will be able to
+      compare what the assistant finds with what you found yourself.</li>
+  <li>A <strong>model server</strong>. Local, on your machine: <a href="https://ollama.com">Ollama</a> or
+      <code>llama-server</code> from llama.cpp, with a model that can call tools. The screenshots were
+      taken with llama.cpp and the <code>qwen4-35b</code> model, on a local socket. Otherwise, an online service with an
+      API key (step 1).</li>
+  <li>Optional: Ghidra. If it is installed, the assistant uses it for an overview of the program
+      (<code>ghidra_program</code> tool).</li>
+</ul></div>
+<div class="card warn"><h4>Answers change from one session to the next</h4>
+<p>A language model never answers exactly the same way twice. The screenshots show a real session: yours will probably
+follow another path, with other tools, and your addresses will be different (ASLR).</p></div>
+
+<h2 id="server"><span class="n">1</span>Connect a server</h2>
+<p>The <span class="ui">Assistant</span> panel is a tab at the bottom of the Debug page (otherwise:
+<span class="ui">View › Process › Assistant</span>). It is small: double-click its tab to make it a floating window, which
+you can enlarge (this is what the screenshots show).</p>
+<ol>
+  <li>Click <span class="ui">Server…</span>, at the top of the panel.</li>
+  <li>In <span class="ui">Address</span>, choose or type the address of the server:
+    <ul>
+      <li>Ollama: <code>http://localhost:11434</code> (already in the list);</li>
+      <li>llama.cpp: the address of <code>llama-server</code>, for example <code>http://localhost:8080</code>, or its local
+          socket, <code>unix:/path/to/socket</code>. DollyDbg recognizes by itself that it is not Ollama.</li>
+    </ul></li>
+  <li>Leave <span class="ui">API key</span> empty for a local server, then <span class="ui">OK</span>. The
+      <span class="ui">Model</span> list, at the top left of the panel, fills with the server's models.</li>
+</ol>
+<figure><a href="img/07-serveur.webp" target="_blank"><img src="img/07-serveur.webp" alt="Model server dialog: address, API key, tool calls per question"></a>
+<figcaption>The <span class="ui">Server…</span> dialog: the address (here the local socket of llama.cpp), the API key (none
+for a local server) and the number of tool calls allowed per question (step 6).</figcaption></figure>
+<figure><a href="img/07-serveur-liste.webp" target="_blank"><img src="img/07-serveur-liste.webp" alt="The list of suggested addresses"></a>
+<figcaption>The list of addresses: those already used, Ollama, then the OpenAI-compatible online services (OpenRouter,
+OpenAI, Anthropic, DeepSeek).</figcaption></figure>
+
+<h3>An online service</h3>
+<p>Choose its address in the list (<code>https://openrouter.ai/api</code>, <code>https://api.openai.com</code>,
+<code>https://api.anthropic.com</code> or <code>https://api.deepseek.com</code>) and paste your API key. This tutorial does
+not use any, but here is what you should know before you do:</p>
+<ul>
+  <li><strong>What is sent.</strong> Everything the assistant reads goes to that service: disassembly, strings, bytes and
+      memory of the program, debugger state. The panel reminds you at the start of each conversation (“Online assistant
+      (…): the disassembly, strings, memory and debugger state it reads are sent to this service”). Do not study a
+      confidential program this way.</li>
+  <li><strong>The key.</strong> It is stored for this address only, in a separate file that only you can read
+      (<code>DollyDbg-keys.ini</code>, next to the settings), and is not sent to any other server. The
+      <code>DOLLYDBG_API_KEY</code> environment variable, if it exists, replaces it.</li>
+  <li><strong>The cost.</strong> Each question costs tokens. The panel shows the cost of the conversation (“conversation:
+      $0.0123”) when the service provides it, as OpenRouter does, otherwise the number of tokens used. With Claude models,
+      the beginning of the conversation is cached, which reduces the cost of long sessions.</li>
+  <li><strong>The models.</strong> With an online service, the list of models is sorted by provider, with the last ones
+      chosen at the top; type a fragment (“sonnet”, “free”) to filter it.</li>
+</ul>
+<p>With a local server, nothing leaves your machine: the panel says so at the top of the conversation (“Local assistant:
+the model runs on this machine […], nothing is sent elsewhere”).</p>
+
+<h2 id="question"><span class="n">2</span>Ask a question</h2>
+<ol>
+  <li>Launch the crackme: <span class="ui">File › Launch a program…</span> (<kbd>Ctrl</kbd>+<kbd>L</kbd>). It stops at its
+      entry point and DollyDbg analyzes it.</li>
+  <li>In the field at the bottom of the Assistant panel, type <code>Find the password of this program.</code> then
+      <kbd>Enter</kbd> (<kbd>Shift</kbd>+<kbd>Enter</kbd> starts a new line).</li>
+</ol>
+<p>The conversation fills up as the model works:</p>
+<figure><a href="img/07-q1-en-cours.webp" target="_blank"><img src="img/07-q1-en-cours.webp" alt="The assistant at work: reasoning bullets and tool calls"></a>
+<figcaption>During the search. Each line “→ name {arguments} (N lines) — time, thread” is a tool call; “▸ model reasoning”
+is a reasoning phase, collapsed. At the top right, the current state: “reasoning… (N words)”, “tool:
+read_memory”…</figcaption></figure>
+<ul>
+  <li>Click a tool line: its full result appears in a pane, below the conversation (visible in the following
+      screenshots).</li>
+  <li>The underlined addresses in the answers are links: a click shows the address in the CPU.</li>
+  <li><span class="ui">Stop</span> interrupts the model at any time.</li>
+</ul>
+<p>When the model has finished, DollyDbg asks it to <strong>check its answer</strong> before giving it as final
+(“checking the answer…”): it reads again, with the tools, what it had only assumed. The first draft stays on screen, the
+checked answer comes below.</p>
+<figure><a href="img/07-reponse.webp" target="_blank"><img src="img/07-reponse.webp" alt="The assistant's answer: the password and its justification"></a>
+<figcaption>The answer, after checking: a password, the length required by <code>checkPassword</code>
+(<code>cmp rax, 0xa</code>), the table read from memory, the formula <code>(input[i] + i) ^ 0x5A</code> and its inversion,
+computed by a small Lua script (<code>run_script</code>). Another script redoes the calculation the other way round with
+<code>DOLLY-2026</code>. Here the answer is right, but this is not always the case (step 4).</figcaption></figure>
+<p>The model does not calculate in its head: to invert the formula, it writes a short Lua script that DollyDbg runs
+(<code>run_script</code> tool). This script can only read memory and calculate: no files, no system, no writing, 3 seconds
+at most.</p>
+
+<h2 id="reasoning"><span class="n">3</span>Follow the reasoning</h2>
+<p>A click on “▸ model reasoning” expands the reasoning just below, even while it is being written; the title then shows its
+number of words. A second click collapses it.</p>
+<figure><a href="img/07-reflexion.webp" target="_blank"><img src="img/07-reflexion.webp" alt="An expanded reasoning phase"></a>
+<figcaption>The second reasoning phase, expanded: the model has read <code>checkPassword</code>, it writes down the formula
+to invert and decides to read the table from memory. Models often reason in English, even when they are asked a question
+in another language.</figcaption></figure>
+<p>This is where you see how the model reached its answer, and where it went wrong along the way. Look at the first
+<code>run_script</code> call, selected in this screenshot: its result, in the pane below, is only a row of dots. The model
+passed characters to a function that expects bytes. The reasoning that follows says “Hmm, the output is showing dots”, and a
+second script prints the characters one by one. The final answer mentions none of this: only the reasoning and the tool
+results show it.</p>
+
+<h2 id="verify"><span class="n">4</span>Check the answer</h2>
+<p>The panel says it itself: “Its answers can be wrong: check the addresses it quotes”. In the session in the screenshots,
+the model found the right password. In another one, the same model had read everything correctly: the table, the formula,
+and even the result of its inversion, <code>44 4F 4C 4C 59 2D 32 30 32 36</code>. But when copying these bytes as text, it
+wrote <code>COLLY-2026</code> instead of <code>DOLLY-2026</code> (<code>0x44</code> is a <code>D</code>), then it
+“verified” this wrong password and concluded that no point remained open.</p>
+<p>The safest check is the simplest: try it.</p>
+<pre>$ echo COLLY-2026 | ./crackme
+Mot de passe : Mot de passe incorrect.
+$ echo DOLLY-2026 | ./crackme
+Mot de passe : Bravo, accès accordé !</pre>
+<p>(“Wrong password.”, then “Well done, access granted!”.) For the details, go back over its addresses: a click on a link
+shows the code in the CPU, and you redo the reasoning of <a href="05-crackme.html">tutorial 05</a>. Be especially wary:</p>
+<ul>
+  <li>of what it <strong>copies or converts</strong>: bytes to text (as above), addresses to offsets. In other
+      sessions, it wrote <code>crackme+2280</code> or <code>crackme+280</code> for <code>checkPassword</code> instead of
+      <code>crackme+1280</code>: the absolute address quoted next to it was right, the offset wrong;</li>
+  <li>of what it has <strong>not executed</strong>. A good model says so (“execution check: not observed”); a lesser one
+      presents a deduction as a fact;</li>
+  <li>of the <strong>language</strong>: after the check, a local model has been known to switch to English when the question was
+      asked in French.</li>
+</ul>
+
+<h2 id="patch"><span class="n">5</span>“Patch it”</h2>
+<p>Without changing conversation, ask: <code>Patch it so that any password is accepted.</code> The assistant keeps what it
+has already read; it proposes new code for <code>checkPassword</code> and calls the <code>apply_patch</code> tool. Nothing
+is written without your approval:</p>
+<figure><a href="img/07-accord.webp" target="_blank"><img src="img/07-accord.webp" alt="Patch confirmation request: code before and after"></a>
+<figcaption>The confirmation request: the address, the reason given by the model, the bytes and the instructions
+<strong>before</strong> and <strong>after</strong>. Here, <code>mov eax, 1 ; ret</code> at the start of
+<code>checkPassword</code>: the function always returns “true”. <span class="ui">Yes</span> applies,
+<span class="ui">No</span> refuses.</figcaption></figure>
+<p>The other actions that move the program forward or modify it also ask for your approval: stepping, running to an address,
+tracing, running to the unpacked program (<a href="06-packed-program.html">tutorial 06</a>). Reading (disassembly, memory,
+strings) does not. After your answer, the conversation notes “action allowed” or “action refused”.</p>
+<figure><a href="img/07-reponse-patch.webp" target="_blank"><img src="img/07-reponse-patch.webp" alt="Answer after the patch"></a>
+<figcaption>After approval: the <code>apply_patch</code> call, the answer, then its check (the patched bytes are read back with
+<code>read_memory</code>). Two details to notice: the model counts “6 bytes” for the three replaced instructions, which take
+up 9; and it states that any password is accepted although the program, still stopped, has not executed the patch yet.</figcaption></figure>
+<p>The patch goes to the <span class="ui">Patches</span> tab, like a patch made by hand: you can disable it, restore it or
+export it (standalone patcher, <a href="03-patch-and-patcher.html">tutorial 03</a>). It stays in the session, and a comment
+recalls its reason at its address in the CPU.</p>
+<figure><a href="img/07-patchs.webp" target="_blank"><img src="img/07-patchs.webp" alt="Patches tab: the assistant's patch, applied"></a>
+<figcaption>The Patches tab: <code>crackme+1280</code>, state “applied”, original bytes
+<code>53 48 89 FB E8 C7 FD FF FF</code>.</figcaption></figure>
+<p>Check it by running it. The crackme was launched with a wrong password (<code>ABCDEFGHIJ</code>, through
+<span class="ui">File › Launch with arguments…</span>, <span class="ui">Standard input</span> field). Set a breakpoint
+(<kbd>F5</kbd>) on the <code>test al, al</code> that follows <code>call checkPassword</code> in <code>main</code>, then
+<kbd>F9</kbd>:</p>
+<figure><a href="img/07-verification.webp" target="_blank"><img src="img/07-verification.webp" alt="Registers on return from the patched check: RAX is 1"></a>
+<figcaption>Stopped at <code>main+77</code>, on return from the check: <code>RAX</code> is 1 although <code>RDI</code>
+points to <code>"ABCDEFG…"</code>. The patch works: the program will print “Bravo, accès accordé !” (“Well done, access
+granted!”).</figcaption></figure>
+
+<h2 id="budget"><span class="n">6</span>The tool call budget</h2>
+<p>So that a model going around in circles does not work forever, each question has a budget of tool round trips:
+<strong>16</strong> for a local model, <strong>48</strong> for an online model. The <span class="ui">Tool calls per
+question</span> field of the <span class="ui">Server…</span> dialog changes it (“automatic” keeps these values).</p>
+<p>Once the budget is used up, the model must answer with what it has found. Then simply write <code>continue</code>: it
+starts again with a fresh budget, without losing what it has already read. In the session in the screenshots, the crackme is
+simple and the model finished well before that (about ten calls for the password, a few for the patch); on a real program,
+it is common.</p>
+
+<h2 id="keep"><span class="n">7</span>Keep a record</h2>
+<h3>The Copy button</h3>
+<p>The icon next to <span class="ui">Clear</span> copies the whole conversation to the clipboard, including the contents of
+the tool results and of the reasoning (even collapsed). The state shows “conversation copied”. <span class="ui">Clear</span>
+starts a new conversation.</p>
+<h3>The observation log</h3>
+<p>Check <span class="ui">Observation log</span>: the session is copied as it goes to
+<code>~/.local/share/DollyDbg/assistant-session.log</code> (emptied beyond 50 MB): questions, reasoning, each tool call with
+its result, approval requests, answers. You can follow it from a terminal (<code>tail -f</code>). An excerpt from one of our
+sessions (the headings are written in French: “demande d'accord” is an approval request, “outil” a tool):</p>
+<pre>=== 19:31:49 question (qwen4-35b · crackme)
+Patch it so that any password is accepted.
+
+=== 19:31:56 demande d'accord
+The assistant wants to patch the program at 0x563848281280 (checkPassword always returns 1: any password accepted):
+Before  53 48 89 FB E8 C7 FD FF FF   push rbx ; mov rbx, rdi ; call 0x563848281050
+After  B8 01 00 00 00 C3 90 90 90   mov eax, 1 ; ret ; nop ; nop ; nop
+
+=== 19:31:59 outil apply_patch {"address":"563848281280","instructions":"mov eax, 1; ret", …}
+patch applied and verified at 563848281280: […] It is listed in the Patches tab […]</pre>
+<p>This file contains everything the assistant reads: leave the box unchecked for a confidential program. The
+<code>DOLLYDBG_AI_LOG=file</code> environment variable chooses another file and takes precedence over the checkbox.</p>
+
+<h2 id="report"><span class="n">8</span>The automatic stop report</h2>
+<p>Check <span class="ui">Automatic stop report</span>: each time the program stops (breakpoint, step, pause), the panel
+shows at the top the thread, the reason for the stop and the current instruction with its bytes. It hides while the program
+is running. This report works even without a model.</p>
+<figure><a href="img/07-releve.webp" target="_blank"><img src="img/07-releve.webp" alt="Automatic stop report after a step"></a>
+<figcaption>After a step (<kbd>F7</kbd>): “Thread … stopped — Stepping”, then the instruction. On the right, the state
+“conversation copied” left by the Copy button.</figcaption></figure>
+<div class="card tip"><h4>The assistant in a Lua script</h4>
+<p><code>ai.ask(question, function(answer, error) … end)</code> asks the model a question from a script, and
+<code>ai.tool("disassemble", {address = "main"})</code> calls one of the assistant's tools directly. Since nobody is there to
+confirm, actions are refused in a script, except after <code>ai.allowActions(true)</code>. These functions use a separate
+assistant; with <code>ai.ask(question, callback, {panel = true})</code>, the question is asked in the panel, with reasoning,
+tools and approval requests included (<code>onAction</code> answers them). See <a href="08-lua.html">tutorial 08</a>.</p></div>
+
+<h2 id="remember">Key points</h2>
+<div class="summary">
+  <div><b>Server…</b><span>Ollama, llama.cpp (http or <code>unix:</code>), or an online service with its key.</span></div>
+  <div><b>Online = sent</b><span>The code, strings and memory it reads go to the service; cost displayed.</span></div>
+  <div><b>Everything is visible</b><span>Each tool call and each reasoning phase, expandable with a click.</span></div>
+  <div><b>You keep control</b><span>Patching, stepping, running: only with your approval.</span></div>
+  <div><b>Check</b><span>Addresses, offsets, “verified” without execution: check in the CPU or by running.</span></div>
+  <div><b>16 / 48 calls</b><span>Budget per question; “continue” gives a new one.</span></div>
+  <div><b>Records</b><span>Copy, Observation log, Automatic stop report.</span></div>
+</div>
+
+<div class="pager">
+  <a href="06-packed-program.html">← 06 · A packed program</a>
+  <a href="08-lua.html">08 · Automate with Lua →</a>
+</div>
+</main>
+</div>
+<footer>DollyDbg — free software under the GPL-3.0 license · <a href="https://github.com/Antidote1911/dollydbg">github.com/Antidote1911/dollydbg</a></footer>
+</body>
+</html>

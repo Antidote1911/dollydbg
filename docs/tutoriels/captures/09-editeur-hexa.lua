@@ -7,6 +7,9 @@
 -- Fichiers ouverts : une copie de crackme et une copie « patchée » (31 C0 → B0 01 : checkPassword renvoie toujours
 -- vrai), dans le même dossier temporaire.
 
+local EN = os.getenv("TUTO_LANG") == "en" -- docs/tutorials : interface, noms et modèles en anglais
+local PATCHED = EN and "crackme-patched" or "crackme-patche"
+
 if not os.getenv("DD_TUTO09") then
   local tmp = io.popen("mktemp -d"):read("l")
   local src = io.open(os.getenv("BUILD") .. "/crackme", "rb")
@@ -19,16 +22,19 @@ if not os.getenv("DD_TUTO09") then
   end
   write(tmp .. "/crackme", bytes)
   local at = bytes:find("\x31\xC0\x5B\xC3", 1, true) -- xor eax, eax ; pop rbx ; ret (échec de checkPassword)
-  write(tmp .. "/crackme-patche", bytes:sub(1, at - 1) .. "\xB0\x01" .. bytes:sub(at + 2))
+  write(tmp .. "/" .. PATCHED, bytes:sub(1, at - 1) .. "\xB0\x01" .. bytes:sub(at + 2))
   write(tmp .. "/entree.txt", "essai\n")
-  os.execute(string.format("chmod 755 '%s/crackme' '%s/crackme-patche'", tmp, tmp))
+  os.execute(string.format("chmod 755 '%s/crackme' '%s/%s'", tmp, tmp, PATCHED))
   os.execute(string.format("mkdir -p '%s/home' '%s/config' '%s/data' '%s/cache'", tmp, tmp, tmp, tmp))
+  -- Les polices de l'utilisateur (Inter, si elle y est installée) restent visibles malgré le XDG_DATA_HOME temporaire :
+  -- les positions des clics en dépendent.
+  os.execute(string.format("fonts=\"${XDG_DATA_HOME:-$HOME/.local/share}/fonts\"; [ ! -d \"$fonts\" ] || ln -s \"$fonts\" '%s/data/fonts'", tmp))
   -- En arrière-plan : ce script attend le code de sortie sans bloquer DollyDbg.
   os.execute(string.format(
     "(cd '%s' && env -u QT_QPA_PLATFORM DD_TUTO09=1 TUTO_DIR='%s' HOME='%s/home' XDG_CONFIG_HOME='%s/config' " ..
-    "XDG_DATA_HOME='%s/data' XDG_CACHE_HOME='%s/cache' '%s/dollydbg' --no-plugins --lang fr " ..
-    "--script '%s/docs/tutoriels/captures/09-editeur-hexa.lua' --hex crackme --hex crackme-patche; echo $? > rc) &",
-    tmp, tmp, tmp, tmp, tmp, tmp, os.getenv("BUILD"), os.getenv("SRC")))
+    "XDG_DATA_HOME='%s/data' XDG_CACHE_HOME='%s/cache' '%s/dollydbg' --no-plugins --lang %s " ..
+    "--script '%s/docs/tutoriels/captures/09-editeur-hexa.lua' --hex crackme --hex %s; echo $? > rc) &",
+    tmp, tmp, tmp, tmp, tmp, tmp, os.getenv("BUILD"), EN and "en" or "fr", os.getenv("SRC"), PATCHED))
   every(300, function()
     local f = io.open(tmp .. "/rc")
     if not f then return end
@@ -90,7 +96,15 @@ local function run(i)
   end)
 end
 
-local FILE_TEMPLATE = [==[
+local FILE_TEMPLATE = EN and [==[
+// The crackme's expected table: expected[i] = (password[i] + i) ^ 0x5A
+struct Cell {
+    u8 code [[color("E68A35")]];
+    let i = addressof(code) - 0x2048;
+    let char letter = (code ^ 0x5A) - i;
+};
+
+Cell expected[10] @ 0x2048;]==] or [==[
 // Table expected du crackme : attendu[i] = (motDePasse[i] + i) ^ 0x5A
 struct Case {
     u8 code [[color("E68A35")]];
@@ -100,7 +114,13 @@ struct Case {
 
 Case attendu[10] @ 0x2048;]==]
 
-local MEMORY_TEMPLATE = [==[
+local MEMORY_TEMPLATE = EN and [==[
+struct Cell {
+    u8 code [[color("E68A35")]];
+    let char letter = (code ^ 0x5A) - addressof(code);
+};
+Cell expected[10] @ 0;
+]==] or [==[
 struct Case {
     u8 code [[color("E68A35")]];
     let char lettre = (code ^ 0x5A) - addressof(code);
@@ -117,7 +137,7 @@ step(400, function() click(300, 161); typeText("18"); key("Return") end)
 step(600, function() shot("09-page-hexa") end)
 
 -- 2. Comparaison avec la copie patchée (onglet Comparer agrandi).
-step(200, function() click(230, 680) end)
+step(200, function() click(EN and 165 or 230, 680) end)  -- onglet Comparer / Compare
 step(400, function() drag(600, 664, 600, 300) end)
 step(500, function() click(1005, 349) end)            -- Différence suivante ▶
 step(600, function() shot("09-comparer") end)

@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DollyDbg — tutorial 09: the hex editor and its templates</title>
+<link rel="stylesheet" href="../tutoriels/tuto.css">
+<link rel="alternate" hreflang="fr" href="../tutoriels/09-editeur-hexa.html">
+</head>
+<body>
+<header>
+  <div class="bar"><a class="logo" href="../">DOLLY<b>DBG</b></a><span>Tutorials · 09 · The hex editor and its templates</span></div>
+</header>
+<div class="crumbs"><a href="index.html">Tutorials</a> › 09 · <a href="../tutoriels/09-editeur-hexa.html" lang="fr">Français</a></div>
+
+<div class="layout">
+<nav>
+  <p>Steps</p>
+  <a href="#needs">What you need</a>
+  <a href="#open">1 · Open a file</a>
+  <a href="#compare">2 · Compare two files</a>
+  <a href="#explore">3 · Explore the ELF</a>
+  <a href="#elf">4 · The ELF template</a>
+  <a href="#search">5 · Search</a>
+  <a href="#bookmark">6 · A bookmark</a>
+  <a href="#template">7 · Write a template</a>
+  <a href="#memory">8 · A template on memory</a>
+  <a href="#remember">Key points</a>
+</nav>
+
+<main>
+<h1>The hex editor and its templates</h1>
+<p class="lead">DollyDbg contains a full hex editor, for files as well as for a program's memory. In this tutorial, you
+open the crackme as a plain file, read its ELF header with a ready-made template, search for a table of bytes, mark it
+with a bookmark, compare the file with a modified copy, then write a small template that decodes the password, in the
+file and in the memory of the running program.</p>
+
+<div class="card tip" id="needs"><h4>What you need</h4>
+<ul>
+  <li>The <code>crackme</code> program, source <code>examples/crackme.cpp</code>, built with DollyDbg:
+      <code>cmake --build build</code> produces <code>build/crackme</code>.</li>
+  <li>A <strong>copy</strong> to work on, so as not to damage the original, for example
+      <code>cp build/crackme /tmp/crackme</code>. Every modification in this tutorial is made on copies.</li>
+  <li>For step 2, a second copy to modify: <code>cp build/crackme /tmp/crackme-patched</code> (you will modify it in
+      DollyDbg).</li>
+</ul></div>
+<div class="card warn"><h4>The offsets in this tutorial</h4>
+<p>The offsets quoted (<code>0x2048</code> for the table, <code>0x12C0</code> for the patch) are those of the crackme
+built for these screenshots. If your compiler produces a slightly different binary, they change: step 5 shows how to
+find them again with a search.</p></div>
+
+<h2 id="open"><span class="n">1</span>Open a file in the hex editor</h2>
+<ol>
+  <li><span class="ui">File › Open in hex editor…</span> (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>H</kbd>) and choose your
+      copy of <code>crackme</code>. You can choose several files: each one gets its own tab. On the command line:
+      <code>dollydbg --hex /tmp/crackme</code> (the option can be repeated, and a file name alone is enough too:
+      <code>dollydbg /tmp/crackme</code>).</li>
+  <li>DollyDbg switches to the <span class="ui">Hex</span> page (<kbd>Shift</kbd>+<kbd>5</kbd>): the editor in the
+      center, the <strong>data inspector</strong>, the bookmarks and the information on the right above the
+      <strong>templates</strong>, and search and comparison at the bottom.</li>
+  <li>In the <span class="ui">Go to</span> field above the bytes (<kbd>Ctrl</kbd>+<kbd>G</kbd>), type <code>18</code>
+      then <kbd>Enter</kbd>. Offsets are in hex; <code>#24</code> would be decimal, <code>+10</code> a relative jump,
+      <code>end</code> the end of the file.</li>
+</ol>
+<p>The inspector reads the bytes under the cursor in every possible way: binary, signed or unsigned integers from 8 to
+64 bits, floats, dates, GUID, color… At offset <code>0x18</code> is the program's entry point: the <code>uint64</code>
+line shows <code>4448</code>, that is <code>0x1160</code> (check <span class="ui">Integers in hex</span> to read it
+directly in hexadecimal, <span class="ui">Big-endian</span> for the other byte order).</p>
+<figure><a href="img/09-page-hexa.webp" target="_blank"><img src="img/09-page-hexa.webp" alt="The Hex page with crackme open, cursor at offset 0x18, data inspector on the right"></a>
+<figcaption>The cursor on offset 0x18: the inspector, on the right, reads 4448 (0x1160) as uint64, the program's entry
+point.</figcaption></figure>
+
+<h2 id="compare"><span class="n">2</span>Compare two files</h2>
+<p>First prepare the modified copy. Open <code>/tmp/crackme-patched</code>
+(<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>H</kbd>) and go to offset <code>12C0</code>: there you find
+<code>31 C0 5B C3</code>, the end of <code>checkPassword</code> that returns “false” (<code>xor eax, eax</code>,
+<code>pop rbx</code>, <code>ret</code>). Click on <code>31</code> and type <code>B0 01</code> over it: the instruction
+becomes <code>mov al, 1</code>, and the function always returns “true”. Modified bytes are highlighted, the tab gets a
+star and the status bar shows <code>2 byte(s) modified</code>; <kbd>Ctrl</kbd>+<kbd>Z</kbd> undoes. Save with the floppy
+disk icon <span class="ui">Save</span> in the editor's toolbar (or <span class="ui">Save as…</span>).</p>
+<div class="card"><h4>Ctrl+S</h4>
+<p>When the hex editor (or one of its panels) has the focus, <kbd>Ctrl</kbd>+<kbd>S</kbd> saves the hex file; elsewhere,
+it keeps its role of <span class="ui">Cheat › Tables › Save table</span>.</p></div>
+<ol>
+  <li>At the bottom, open the <span class="ui">Compare</span> tab. The <span class="ui">A</span> and
+      <span class="ui">B</span> lists offer the open files: choose <code>crackme</code> and
+      <code>crackme-patched</code>.</li>
+  <li>The summary says <code>1 differing range(s), 2 differing byte(s)</code>. Click
+      <span class="ui">Next difference ▶</span>: the two views, which scroll together, jump to <code>0x12C0</code> and
+      select the bytes that differ.</li>
+</ol>
+<figure><a href="img/09-comparer.webp" target="_blank"><img src="img/09-comparer.webp" alt="Compare tab: crackme and crackme-patched side by side, difference at 0x12C0"></a>
+<figcaption>The comparison (bottom area enlarged by dragging the splitter): <code>31 C0</code> on one side,
+<code>B0 01</code> on the other.</figcaption></figure>
+<div class="card tip"><h4>A patcher from the differences</h4>
+<p>The <span class="ui">Generate patcher…</span> button builds a small executable that turns one of the files into the
+other. Tutorial <a href="03-patch-and-patcher.html">03</a> covers it in detail.</p></div>
+
+<h2 id="explore"><span class="n">3</span>Explore the ELF without running it</h2>
+<p>Go back to the <code>crackme</code> tab and click <span class="ui">Explore ELF</span>, to the right of the
+<span class="ui">Go to</span> field. The same explorer opens with <span class="ui">File › Explore an ELF
+offline…</span> or <code>dollydbg --elf /tmp/crackme</code>.</p>
+<ol>
+  <li>Type <code>check</code> in <span class="ui">Filter functions…</span> and click
+      <code>(anonymous namespace)::checkPassword</code>: its disassembly appears, with the ELF address, the file offset
+      and the bytes of each instruction.</li>
+  <li>Click an instruction, for example <code>jne 0x12c0</code>: its bytes are selected in the editor just below. In the
+      other direction, <span class="ui">Instruction at hex cursor</span> finds the instruction that contains the byte
+      under the cursor.</li>
+  <li>Click <span class="ui">Explore ELF</span> again to close the explorer.</li>
+</ol>
+<figure><a href="img/09-explorer-elf.webp" target="_blank"><img src="img/09-explorer-elf.webp" alt="ELF explorer: checkPassword disassembled, the jne instruction selected in the editor"></a>
+<figcaption>The ELF explorer on <code>checkPassword</code> (68 bytes): the chosen <code>jne</code> is selected in the
+editor, at <code>0x128D</code>.</figcaption></figure>
+
+<h2 id="elf"><span class="n">4</span>Read the header with the ELF template</h2>
+<p>A <strong>template</strong> describes the structure of the bytes in a language close to C; DollyDbg applies it to the
+file, builds a tree of fields from it, and colors the bytes of each field. To get some room, widen the right-hand column
+and enlarge the <span class="ui">Templates</span> panel by dragging the splitters.</p>
+<ol>
+  <li>In the <span class="ui">Templates</span> panel, open the <span class="ui">Examples…</span> list and choose
+      <span class="ui">ELF 64-bit (headers)</span>. The template's text is loaded and runs immediately:
+      <code>“crackme”: 500 field(s)</code>. The other examples read PE headers, PNG and BMP images, and WAV
+      sounds.</li>
+  <li>Expand <code>header</code>: <code>type</code> is <code>DYN (3)</code> (a PIE executable), <code>machine</code>
+      <code>X86_64 (62)</code>, <code>entry</code> <code>4448 (0x1160)</code>, the value read in step 1.
+      <code>programs</code> and <code>sections</code> give the 15 segments and the 31 sections.</li>
+  <li>Click a field: its bytes are selected in the editor. Double-clicking the value of a simple field lets you change
+      it.</li>
+</ol>
+<figure><a href="img/09-modele-elf.webp" target="_blank"><img src="img/09-modele-elf.webp" alt="ELF template applied: colored bytes, header tree with the entry field selected"></a>
+<figcaption>The ELF template: each field has its own color in the editor; <code>entry</code>, clicked in the tree,
+selects the 8 bytes at <code>0x18</code>.</figcaption></figure>
+
+<h2 id="search"><span class="n">5</span>Search for bytes, text, a value</h2>
+<p>The crackme compares the password with a table named <code>expected</code>, whose first bytes are given in the source:
+<code>0x1E, 0x0A, 0x14, 0x15, 0x07, 0x68</code>. Let's find it in the file.</p>
+<ol>
+  <li>At the bottom, <span class="ui">Find (hex)</span> tab. Type <code>1E 0A 14 15 07 68</code> in
+      <span class="ui">Find</span>, type <span class="ui">Hex (?? = wildcard)</span>: <code>??</code> stands for any
+      byte.</li>
+  <li>Click <span class="ui">Find all</span>: <code>1 match(es)</code>, at <code>0x2048 (8264)</code>. Click the result
+      to go there. <span class="ui">Next ▶</span> and <span class="ui">◀ Previous</span> move one match at a
+      time.</li>
+</ol>
+<p>The list of types also offers text (UTF-8 or UTF-16) and numbers. With <span class="ui">Text (UTF-8)</span>,
+<code>Bravo</code> is found at <code>0x2017</code>; with <span class="ui">64-bit integer</span>, <code>4448</code> is
+found twice, including the header at <code>0x18</code>. <span class="ui">Replace with</span> replaces within the same
+type.</p>
+<figure><a href="img/09-recherche.webp" target="_blank"><img src="img/09-recherche.webp" alt="Hex search for 1E 0A 14 15 07 68: one match at 0x2048"></a>
+<figcaption>The bytes of the <code>expected</code> table, found at <code>0x2048</code>, right after the message
+“Mot de passe incorrect.” (“Wrong password.”).</figcaption></figure>
+
+<h2 id="bookmark"><span class="n">6</span>Mark the table with a bookmark</h2>
+<ol>
+  <li>Type <code>2048</code> in <span class="ui">Go to</span>, <kbd>Enter</kbd>, then <kbd>Shift</kbd>+<kbd>→</kbd> nine
+      times: the 10 bytes of the table are selected (the status bar says so:
+      <code>Selection: 0x2048 – 0x2051 (10 bytes)</code>). Dragging with the mouse does the same.</li>
+  <li><kbd>Ctrl</kbd>+<kbd>B</kbd> (or right-click › <span class="ui">Add bookmark…</span>): name it
+      <code>expected</code> and confirm.</li>
+  <li>The <span class="ui">Bookmarks</span> tab, on the right, lists the bookmark with its start, its size and its value.
+      The <span class="ui">Edit</span> button changes the name, the range, the comment and the color.</li>
+</ol>
+<figure><a href="img/09-signets.webp" target="_blank"><img src="img/09-signets.webp" alt="Bookmarks tab: the expected bookmark at 0x2048, 10 bytes"></a>
+<figcaption>The <code>expected</code> bookmark: start <code>0x2048</code>, 10 bytes.</figcaption></figure>
+
+<h2 id="template"><span class="n">7</span>Write your own template</h2>
+<p>The crackme's source says: <code>expected[i] = (password[i] + i) ^ 0x5A</code>. So
+<code>password[i] = (expected[i] ^ 0x5A) - i</code>. A template can do this calculation for each cell of the table.
+Clear the text of the <span class="ui">Templates</span> panel and type:</p>
+<pre><span class="c">// The crackme's expected table: expected[i] = (password[i] + i) ^ 0x5A</span>
+<span class="k">struct</span> Cell {
+    u8 code [[color("E68A35")]];
+    <span class="k">let</span> i = addressof(code) - 0x2048;
+    <span class="k">let char</span> letter = (code ^ 0x5A) - i;
+};
+
+Cell expected[10] @ 0x2048;</pre>
+<ul>
+  <li><code>u8 code</code> reads one byte; the <code>[[color(…)]]</code> attribute chooses its color in the editor.</li>
+  <li><code>let</code> creates a <strong>computed</strong> field, which reads no byte; <code>let char</code> displays it
+      as a character. <code>addressof(code)</code> gives the position of the field: here, the offset in the file.</li>
+  <li><code>Cell expected[10] @ 0x2048;</code> places an array of 10 cells at offset <code>0x2048</code>.</li>
+</ul>
+<ol>
+  <li>Press <kbd>F5</kbd> in the template's text (or <span class="ui">Run</span>):
+      <code>“crackme”: 41 field(s)</code>. An error would be shown instead, with its line number.</li>
+  <li>Click <code>expected</code> in the tree, then the <span class="ui">Struct array</span> tab: one row per cell, one
+      column per field. Below the array, <span class="ui">Text from letter</span> joins the <code>letter</code> column
+      end to end: <code>DOLLY-2026</code>, the password.</li>
+</ol>
+<figure><a href="img/09-mon-modele.webp" target="_blank"><img src="img/09-mon-modele.webp" alt="Handwritten template: struct array code, i, letter and text DOLLY-2026"></a>
+<figcaption>The template decodes the table: the <code>letter</code> column reads <code>DOLLY-2026</code>.</figcaption></figure>
+<div class="card tip"><h4>The template language</h4>
+<p>The text offered when the panel is empty sums up the syntax: types <code>u8</code> to <code>u64</code>,
+<code>i8</code> to <code>i64</code>, <code>float</code>, <code>double</code>, <code>char</code> (<code>be</code> or
+<code>le</code> in front for the endianness), <code>struct</code>, <code>union</code>, <code>enum</code>, bit fields,
+arrays, placement <code>@</code>, <code>if</code> and <code>while</code>, functions <code>size()</code>,
+<code>eof()</code>, <code>sizeof()</code>, <code>addressof()</code>, attributes <code>color</code>, <code>name</code>,
+<code>comment</code>, <code>hidden</code>. The panel's buttons open and save a template (<code>.hexpat</code>,
+<code>.bt</code>), and export the tree as JSON or CSV. <span class="ui">Auto</span> runs the template again at each
+change.</p></div>
+
+<h2 id="memory"><span class="n">8</span>Apply a template to a program's memory</h2>
+<p>A template also applies to the memory of a process. Launch the crackme under the debugger
+(<kbd>Ctrl</kbd>+<kbd>L</kbd>): it stops at its entry point, and the table is already in memory, at
+<code>crackme+2048</code> (the module is loaded at an address that changes at every launch).</p>
+<ol>
+  <li><span class="ui">Hex</span> page, <span class="ui">Hex (memory)</span> tab at the bottom: click in this view so that
+      it becomes the active document for the templates.</li>
+  <li>In the <span class="ui">Templates</span> panel, replace the placement with <code>@ 0</code> and the calculation of
+      <code>i</code>: in memory, positions count from the start address.
+<pre><span class="k">struct</span> Cell {
+    u8 code [[color("E68A35")]];
+    <span class="k">let char</span> letter = (code ^ 0x5A) - addressof(code);
+};
+Cell expected[10] @ 0;</pre></li>
+  <li>In <span class="ui">Apply at</span>, type <code>crackme+2048</code> then <kbd>Enter</kbd>: this field accepts an
+      address or an expression (<code>module+offset</code>, <code>[rsp+8]</code>…). Left empty, it starts from the cursor
+      of the memory view.</li>
+  <li>The summary becomes <code>“Memory of crackme”: 31 field(s)</code> and the <span class="ui">Struct array</span> gives
+      <code>DOLLY-2026</code> again, this time read from the process.</li>
+</ol>
+<figure><a href="img/09-memoire.webp" target="_blank"><img src="img/09-memoire.webp" alt="Template applied to the memory of crackme: Apply at crackme+2048, DOLLY-2026"></a>
+<figcaption>The same decoding in the memory of the launched program: <span class="ui">Apply at</span>
+<code>crackme+2048</code>.</figcaption></figure>
+<p>In Lua (console or script), one line does all this:</p>
+<pre><span class="k">hexTemplate</span>(address(<span class="l">"crackme+2048"</span>), [==[
+struct Cell { u8 code; let char letter = (code ^ 0x5A) - addressof(code); };
+Cell expected[10] @ 0;
+]==])</pre>
+<div class="card"><h4>A file open alongside</h4>
+<p>Even if a file is open in the hex editor, <code>hexTemplate</code> applies the template to the memory of the process:
+the address given is an address in the launched program, not an offset in the file.</p></div>
+
+<h2 id="remember">Key points</h2>
+<div class="summary">
+  <div><b>Ctrl+Shift+H, --hex</b><span>Open one or more files; <code>--elf</code> for the ELF explorer.</span></div>
+  <div><b>Inspector</b><span>The bytes under the cursor read as integers, floats, dates, GUID…</span></div>
+  <div><b>Ctrl+G</b><span>Go to an offset: hex, <code>#</code>decimal, <code>+/-</code>relative, <code>end</code>.</span></div>
+  <div><b>Find</b><span>Hex with <code>??</code> wildcards, text, integers, floats; Find all.</span></div>
+  <div><b>Ctrl+B</b><span>Bookmark on the selection, listed in the Bookmarks tab.</span></div>
+  <div><b>Compare</b><span>Two documents side by side, next difference, patcher.</span></div>
+  <div><b>Templates, F5</b><span>ELF, PE, PNG… examples or your own; Struct array for an array.</span></div>
+  <div><b>Apply at</b><span>A template on memory: <code>module+offset</code>, or <code>hexTemplate</code> in Lua.</span></div>
+</div>
+
+<div class="pager">
+  <a href="08-lua.html">← 08 · Automate with Lua</a>
+  <a href="10-wine.html">10 · A Windows program under Wine →</a>
+</div>
+</main>
+</div>
+<footer>DollyDbg — free software under the GPL-3.0 license · <a href="https://github.com/Antidote1911/dollydbg">github.com/Antidote1911/dollydbg</a></footer>
+</body>
+</html>

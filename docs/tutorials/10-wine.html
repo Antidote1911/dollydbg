@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DollyDbg — tutorial 10: a Windows program under Wine</title>
+<link rel="stylesheet" href="../tutoriels/tuto.css">
+<link rel="alternate" hreflang="fr" href="../tutoriels/10-wine.html">
+</head>
+<body>
+<header>
+  <div class="bar"><a class="logo" href="../">DOLLY<b>DBG</b></a><span>Tutorials · 10 · A Windows program under Wine</span></div>
+</header>
+<div class="crumbs"><a href="index.html">Tutorials</a> › 10 · <a href="../tutoriels/10-wine.html" lang="fr">Français</a></div>
+
+<div class="layout">
+<nav>
+  <p>Steps</p>
+  <a href="#needs">What you need</a>
+  <a href="#launch">1 · Launch the .exe</a>
+  <a href="#modules">2 · The modules</a>
+  <a href="#pdb">3 · The PDB symbols</a>
+  <a href="#break">4 · Breakpoint</a>
+  <a href="#step">5 · Stepping</a>
+  <a href="#dll">6 · Back from a DLL</a>
+  <a href="#stealth">7 · Hide the debugger?</a>
+  <a href="#limits">8 · Known limits</a>
+  <a href="#remember">Key points</a>
+</nav>
+
+<main>
+<h1>A Windows program under Wine</h1>
+<p class="lead">On Linux, DollyDbg also debugs Windows programs: it launches them through Wine and stops at the entry point
+of the <code>.exe</code>, not at Wine's. This tutorial takes up <code>testgame</code> again, built for Windows with its
+PDB symbols: you find its modules and its functions, set a breakpoint, step through the code, then come back from a Wine
+DLL to the program's code.</p>
+
+<div class="card tip" id="needs"><h4>What you need</h4>
+<ul>
+  <li><strong>Wine</strong> installed (the <code>wine</code> command in the <code>PATH</code>; otherwise the
+      <code>DOLLYDBG_WINE</code> variable gives the path to <code>wine</code>). Without it, DollyDbg answers “Windows
+      program: install Wine to launch it”.</li>
+  <li><code>build/pdbtest/testgame.exe</code> and its <code>testgame.pdb</code>, next to it: <code>testgame</code>
+      (source <code>examples/testgame.cpp</code>) built by clang for 64-bit Windows. <code>cmake --build build</code>
+      produces them if clang, lld and MinGW (<code>x86_64-w64-mingw32-g++</code>) are installed; a 32-bit version is in
+      <code>build/pdbtest32</code>.</li>
+  <li>Tutorial <a href="01-first-steps.html">01</a>: the moves are the same as for a Linux program.</li>
+</ul></div>
+<div class="card warn"><h4>A separate Wine prefix</h4>
+<p>The program runs in the current Wine prefix (<code>~/.wine</code> by default). To leave yours untouched, start DollyDbg
+with a disposable prefix, and without the program that creates shortcuts on the desktop:</p>
+<pre>WINEPREFIX=/tmp/dollydbg-prefix WINEDLLOVERRIDES=winemenubuilder.exe=d dollydbg</pre>
+<p>The debugged program inherits these variables. This is how the screenshots in this tutorial were taken.</p></div>
+<div class="card warn"><h4>The addresses in this tutorial</h4>
+<p>Offsets such as <code>testgame.exe+1580</code> or <code>kernelbase.dll+774F0</code> depend on the binary and on the
+version of Wine; full addresses change at every launch. Rely on the function names.</p></div>
+
+<h2 id="launch"><span class="n">1</span>Launch the .exe</h2>
+<ol>
+  <li><span class="ui">File › Launch a program…</span> (<kbd>Ctrl</kbd>+<kbd>L</kbd>) and choose
+      <code>testgame.exe</code>, like a Linux program. On the command line:
+      <code>dollydbg --run build/pdbtest/testgame.exe</code>.</li>
+  <li>DollyDbg recognizes a Windows program (<code>MZ</code> header) and launches <code>wine</code>. The Log shows Wine
+      starting (“The process now runs wine”), the DLLs being loaded, then “The process now runs testgame.exe” and
+      “Stopped at the Windows program's entry point.”.</li>
+  <li>The CPU is on <code>mainCRTStartup</code>, the entry point of the <code>.exe</code>. The window title and the status
+      bar show <code>testgame.exe</code>, 64-bit.</li>
+</ol>
+<p>With a prefix that is already set up, the stop comes in about one second. The very first time in a new prefix, Wine
+prepares it first: allow about ten seconds. What the program writes (<code>[Heros] Vie: 93 …</code>, the hero's health)
+goes to the terminal from which DollyDbg was started.</p>
+<figure><a href="img/10-point-entree.webp" target="_blank"><img src="img/10-point-entree.webp" alt="testgame.exe stopped on mainCRTStartup, its entry point"></a>
+<figcaption>Stopped at the entry point of <code>testgame.exe</code>: <code>mainCRTStartup</code>, named thanks to the
+PDB.</figcaption></figure>
+
+<h2 id="modules"><span class="n">2</span>The modules: Wine and the Windows DLLs</h2>
+<p><span class="ui">Memory</span> page (<kbd>Shift</kbd>+<kbd>2</kbd>), <span class="ui">Modules</span> tab. The process
+mixes two worlds:</p>
+<ul>
+  <li>the program itself, <code>testgame.exe</code>;</li>
+  <li>the Windows DLLs supplied by Wine: <code>ntdll.dll</code>, <code>kernel32.dll</code>,
+      <code>kernelbase.dll</code>, <code>ucrtbase.dll</code>, <code>apisetschema.dll</code>, and <code>.nls</code>
+      character tables;</li>
+  <li>the Linux side of Wine: <code>wine</code>, <code>wine-preloader</code>, <code>ntdll.so</code>,
+      <code>libc.so.6</code>, <code>ld-linux-x86-64.so.2</code>…</li>
+</ul>
+<p>The <span class="ui">Path</span> column (cropped in the screenshot) tells where each module comes from; the filter at
+the top narrows the list.</p>
+<figure><a href="img/10-modules.webp" target="_blank"><img src="img/10-modules.webp" alt="Modules panel: testgame.exe, wine, ntdll.so, libc.so.6, ntdll.dll, kernel32.dll, kernelbase.dll, ucrtbase.dll"></a>
+<figcaption>The modules: <code>testgame.exe</code>, Wine's DLLs and its Linux libraries, in the same
+process.</figcaption></figure>
+
+<h2 id="pdb"><span class="n">3</span>The symbols from the PDB</h2>
+<p>On loading, the Log announces “PDB symbols for testgame.exe: … (292 function(s), 48 source line(s))”, then the analysis
+of the module: 493 functions, 346 of them named. DollyDbg looks for the PDB at its original path (recorded in the
+<code>.exe</code>), then next to the <code>.exe</code>, then in <span class="ui">Analysis › PDB symbol folders…</span>
+(one folder per line, flat or in symstore layout; <code>_NT_SYMBOL_PATH</code> is read too). Without a PDB, the Log says
+so (“PDB not found for …”) and the functions keep <code>sub_…</code> names.</p>
+<ol>
+  <li><span class="ui">Analysis</span> page (<kbd>Shift</kbd>+<kbd>4</kbd>): the <span class="ui">Functions</span> panel
+      lists <code>takeDamage</code>, <code>earnGold</code>, <code>tally</code>, <code>main</code>… with their size and
+      their number of calls.</li>
+  <li>Double-click <code>takeDamage</code>: the CPU goes there (<kbd>G</kbd> in the CPU opens its graph). In the CPU, each
+      instruction carries its source line, for example <code>testgame.cpp:41 p-&gt;health -= amount;</code> (the PDB also
+      contains the line numbers).</li>
+</ol>
+<figure><a href="img/10-fonctions.webp" target="_blank"><img src="img/10-fonctions.webp" alt="Analysis page: functions of testgame.exe named by the PDB, graph of takeDamage"></a>
+<figcaption>The names come from the PDB: <code>takeDamage</code>, <code>earnGold</code>, <code>tally</code>,
+<code>main</code>, and the graph of <code>takeDamage</code>.</figcaption></figure>
+
+<h2 id="break"><span class="n">4</span>Set a breakpoint</h2>
+<ol>
+  <li>Go back to the <span class="ui">Debug</span> page (<kbd>Shift</kbd>+<kbd>1</kbd>). In the CPU's
+      <span class="ui">Go to</span> field, type <code>takeDamage</code> then <kbd>Enter</kbd>.</li>
+  <li><kbd>F5</kbd> sets the breakpoint on the first instruction (<code>push rsi</code>): the
+      <span class="ui">Breakpoints</span> panel shows <code>testgame.exe+1580</code>, <span class="ui">Execute
+      (int3)</span>.</li>
+  <li><kbd>F9</kbd>: the program starts and stops at the very first call. The <span class="ui">Call stack</span> shows
+      <code>takeDamage</code>, called by <code>main+16E</code>, itself called by <code>mainCRTStartup</code>, then
+      <code>BaseThreadInitThunk</code> and <code>RtlUserThreadStart</code>, the Wine functions that start the thread. The
+      <code>rcx</code> and <code>rsi</code> registers point to <code>"Heros"</code>: the first argument, according to the
+      Windows x64 calling convention.</li>
+</ol>
+<figure><a href="img/10-point-arret.webp" target="_blank"><img src="img/10-point-arret.webp" alt="Stopped on takeDamage: lines of testgame.cpp in the CPU, call stack up to RtlUserThreadStart"></a>
+<figcaption>Stopped in <code>takeDamage</code>: the lines of <code>testgame.cpp</code> in the CPU, the call stack on the
+right.</figcaption></figure>
+<div class="card tip"><h4>“Likely” frames</h4>
+<p>In the call stack, some lines are grayed out: these are <em>likely</em> frames, deduced from return addresses found on
+the stack (for example <code>ucrtbase.dll+36049</code> here). The <span class="ui">Likely frames</span> checkbox, at the top of the
+panel, shows or hides them.</p></div>
+
+<h2 id="step"><span class="n">5</span>Step through the code</h2>
+<p>Everything works as on Linux: <kbd>F7</kbd> (step into), <kbd>F8</kbd> (step over),
+<kbd>Shift</kbd>+<kbd>F8</kbd> (step out), <kbd>Ctrl</kbd>+<kbd>F9</kbd> (run to <code>ret</code>).</p>
+<ol>
+  <li>Press <kbd>F8</kbd> three times. After <code>sub dword ptr [rcx + 0x10], edx</code>, the hero's health has lost 7
+      points (<code>edx</code> is 7).</li>
+  <li>You are on <code>jg</code>: the CPU announces <span class="ui">▶ jump taken</span>, because the health is still
+      positive, and an arrow shows where the jump leads.</li>
+</ol>
+<figure><a href="img/10-pas-a-pas.webp" target="_blank"><img src="img/10-pas-a-pas.webp" alt="Stepping in takeDamage: stopped on jg, jump taken"></a>
+<figcaption>Three <kbd>F8</kbd> later: the health has just been taken away, the <code>jg</code> is about to
+jump.</figcaption></figure>
+
+<h2 id="dll"><span class="n">6</span>Come back from a DLL to the program's code</h2>
+<p>Between two turns, <code>testgame</code> waits (<code>std::this_thread::sleep_for</code>). Under Wine, this wait ends up
+in <code>WaitForSingleObject</code>, a function of <code>kernelbase.dll</code>.</p>
+<ol>
+  <li>Remove the breakpoint on <code>takeDamage</code> (<kbd>F5</kbd> again, or the trash can in the
+      <span class="ui">Breakpoints</span> panel).</li>
+  <li>Type <code>WaitForSingleObject</code> in <span class="ui">Go to</span>, <kbd>F5</kbd>, then <kbd>F9</kbd>: the stop
+      takes place in <code>kernelbase.dll</code>. The call stack goes back up to <code>main+23B</code>.</li>
+  <li>Remove this breakpoint, then <span class="ui">Debug › Stepping › Run to user code</span>
+      (<kbd>Alt</kbd>+<kbd>F9</kbd>). The Log announces “Run to user code: return expected at testgame.exe+A3E0”, and the
+      program stops right after the return into <code>testgame.exe</code>.</li>
+</ol>
+<figure><a href="img/10-dll.webp" target="_blank"><img src="img/10-dll.webp" alt="Stopped in WaitForSingleObject of kernelbase.dll"></a>
+<figcaption>Stopped in a Wine DLL: <code>WaitForSingleObject</code>, in <code>kernelbase.dll</code>.</figcaption></figure>
+<figure><a href="img/10-code-du-programme.webp" target="_blank"><img src="img/10-code-du-programme.webp" alt="After Alt+F9: stopped in _pthread_wait_for_single_object of testgame.exe"></a>
+<figcaption>After <kbd>Alt</kbd>+<kbd>F9</kbd>: back in <code>testgame.exe</code>, on the instruction that follows the
+call.</figcaption></figure>
+<p>The “user code” is the whole <code>testgame.exe</code> module. So here you come back into
+<code>_pthread_wait_for_single_object</code>, a function of the threading library that the compiler linked
+<em>into</em> the <code>.exe</code>, and not directly into <code>main</code>. A <kbd>Ctrl</kbd>+<kbd>F9</kbd> or a
+<kbd>Shift</kbd>+<kbd>F8</kbd> goes up one more level.</p>
+
+<h2 id="stealth"><span class="n">7</span>Should you hide the debugger?</h2>
+<p><span class="ui">Debug › Hide the debugger</span> hides DollyDbg from <strong>Linux</strong> checks:
+<code>ptrace(PTRACE_TRACEME)</code> succeeds and <code>TracerPid</code> is 0. Under Wine, it is rarely useful: DollyDbg
+follows the process through <code>ptrace</code>, not through the Windows debugging API, and the usual Windows checks do not
+see it, whether the mode is checked or not.</p>
+<p>To verify this, this small program queries Windows in three ways:</p>
+<pre><span class="c">// probe.c — x86_64-w64-mingw32-gcc probe.c -o probe.exe</span>
+#include &lt;windows.h&gt;
+#include &lt;stdio.h&gt;
+typedef LONG (WINAPI *NtQIP)(HANDLE, ULONG, PVOID, ULONG, PULONG);
+int main(void)
+{
+    BOOL remote = FALSE;
+    ULONG_PTR port = 0;
+    CheckRemoteDebuggerPresent(GetCurrentProcess(), &amp;remote);
+    NtQIP q = (NtQIP)GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtQueryInformationProcess");
+    q(GetCurrentProcess(), 7 <span class="c">/* ProcessDebugPort */</span>, &amp;port, sizeof port, NULL);
+    printf("IsDebuggerPresent : %d\n", IsDebuggerPresent());
+    printf("CheckRemoteDebuggerPresent : %d\n", remote);
+    printf("ProcessDebugPort : %llu\n", (unsigned long long)port);
+    return 0;
+}</pre>
+<p>Launched under DollyDbg (<kbd>Ctrl</kbd>+<kbd>L</kbd>, then <kbd>F9</kbd>), with or without <span class="ui">Hide the
+debugger</span>, it prints <code>0</code> three times. A Windows program can however detect a debugger in other ways (time
+measurement, exceptions): stealth mode changes nothing there.</p>
+
+<h2 id="limits"><span class="n">8</span>Known limits</h2>
+<ul>
+  <li><strong>Startup</strong>: the first launch in a new prefix takes about ten seconds, while Wine prepares it.</li>
+  <li><strong>Ambiguous names</strong>: a name typed in <span class="ui">Go to</span> or in <code>address()</code> can exist
+      both in one of Wine's Linux libraries and in a Windows DLL. <code>fflush</code>, for example, gives the one in
+      <code>libc.so.6</code>, not the one in <code>ucrtbase.dll</code> that the program uses: check the module shown next
+      to the name.</li>
+  <li><strong>Call stack</strong>: across Wine's DLLs, some frames are only “likely”, and their name may be that of the
+      nearest known symbol.</li>
+  <li><strong>Linux-only features</strong>: the speedhack (64-bit Linux games) and <code>dumpModule</code> (ELF image) do
+      not apply to an <code>.exe</code>.</li>
+  <li><strong>32-bit programs</strong>: Wine restarts a 32-bit <code>.exe</code> in a new process; DollyDbg follows it
+      automatically.</li>
+</ul>
+
+<h2 id="remember">Key points</h2>
+<div class="summary">
+  <div><b>Ctrl+L on an .exe</b><span>Launched by Wine, stops at the Windows program's entry point.</span></div>
+  <div><b>WINEPREFIX</b><span>A disposable prefix, and <code>winemenubuilder.exe=d</code>: nothing on your desktop.</span></div>
+  <div><b>PDB</b><span>Next to the .exe or in Analysis › PDB symbol folders…: names and source lines.</span></div>
+  <div><b>Modules</b><span>The .exe, Wine's DLLs and its Linux libraries, in a single process.</span></div>
+  <div><b>F5, F9, F7, F8</b><span>Breakpoint and stepping, as on Linux.</span></div>
+  <div><b>Alt+F9</b><span>From a Wine DLL, back into the program's module.</span></div>
+</div>
+
+<div class="pager">
+  <a href="09-hex-editor.html">← 09 · The hex editor and its templates</a>
+  <span></span>
+</div>
+</main>
+</div>
+<footer>DollyDbg — free software under the GPL-3.0 license · <a href="https://github.com/Antidote1911/dollydbg">github.com/Antidote1911/dollydbg</a></footer>
+</body>
+</html>

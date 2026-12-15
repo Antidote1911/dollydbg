@@ -11,6 +11,7 @@
 -- CPU montrent exactement l'état obtenu après le clic.
 
 local SHOTS = os.getenv("SHOTS")
+local EN = os.getenv("TUTO_LANG") == "en"
 local TMP = SHOTS .. "/morceaux"
 local BUILD = os.getenv("BUILD")
 os.execute("mkdir -p '" .. TMP .. "'")
@@ -50,7 +51,9 @@ local function shot(name, panel)
   sleep(600)
   local ok, why = ui.screenshot(TMP .. "/" .. name .. ".png", panel or "cpu")
   check(ok, "capture " .. name .. " : " .. tostring(why))
-  return TMP .. "/" .. name .. ".png"
+  local path = TMP .. "/" .. name .. ".png"
+  sh(("magick '%s' -background '#212124' -flatten '%s'"):format(path, path)) -- fond transparent des barres : couleur des panneaux
+  return path
 end
 local function crop(src, w, h, x, y)
   local dst = src:gsub("%.png$", "-c.png")
@@ -103,6 +106,7 @@ co = coroutine.create(function()
   local strings = ai.tool("list_strings", {})
   check(strings:match('"Mot de passe incorrect%."'), "chaîne « Mot de passe incorrect. »")
   check(strings:match('"Bravo, accès accordé !"'), "chaîne « Bravo »")
+  ui.page("analysis") -- sur sa page : ajouté à la page Débogage, le panneau y écraserait les autres
   final("05-chaines", crop(shot("chaines", "strings"), 536, 600))
 
   ------------------------------------------------------------------ 3. main : call checkPassword, test al, al, jne
@@ -155,7 +159,7 @@ co = coroutine.create(function()
     print(("%d  %02X ^ 5A = %02X  - %d = %02X  '%s'"):format(i, readByte(expectedAt + i), readByte(expectedAt + i) ~ 0x5A, i, c, string.char(c)))
     mdp = mdp .. string.char(c)
   end
-  print("mot de passe : " .. mdp)
+  print((EN and "password: " or "mot de passe : ") .. mdp)
   check(mdp == "DOLLY-2026", "mot de passe calculé : " .. mdp)
   -- Le petit script du tutoriel, tel quel (avec le décalage de la table de ce binaire).
   local snippet = ([[
@@ -164,7 +168,8 @@ s = ""
 for i = 0, 9 do s = s .. string.char((readByte(t + i) ~ 0x5A) - i) end
 return s]]):format(expectedAt - base)
   check(load(snippet)() == "DOLLY-2026", "script du tutoriel")
-  final("05-lua", crop(shot("console", "console"), 760, 330))
+  ui.page("debug")
+  final("05-lua", crop(shot("console", "console"), 862, 330))
 
   ------------------------------------------------------------------ 6. checkPassword renvoie 0 (Ctrl+F9)
   dbg.breakpoint(check_)
@@ -197,7 +202,7 @@ return s]]):format(expectedAt - base)
   local jne2 = address('"crackme"') + rva
   check(disassemble(jne2):match("^jmp"), "jmp à la place du jne")
   ui.page("debug")
-  local patches = crop(shot("patchs", "patches"), 690, 70)
+  local patches = crop(shot("patchs", "patches"), 860, 70)
   ui.show("cpu")
   sleep(800)
   ui.code(jne2 - 7)

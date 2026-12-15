@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DollyDbg — tutorial 05: a crackme step by step</title>
+<link rel="stylesheet" href="../tutoriels/tuto.css">
+<link rel="alternate" hreflang="fr" href="../tutoriels/05-crackme.html">
+</head>
+<body>
+<header>
+  <div class="bar"><a class="logo" href="../">DOLLY<b>DBG</b></a><span>Tutorials · 05 · A crackme step by step</span></div>
+</header>
+<div class="crumbs"><a href="index.html">Tutorials</a> › 05 · <a href="../tutoriels/05-crackme.html" lang="fr">Français</a></div>
+
+<div class="layout">
+<nav>
+  <p>Steps</p>
+  <a href="#needs">What you need</a>
+  <a href="#launch">1 · Launch with an input</a>
+  <a href="#strings">2 · The strings</a>
+  <a href="#jump">3 · The deciding jump</a>
+  <a href="#check">4 · Watch the check fail</a>
+  <a href="#patch">5 · Patch the jump</a>
+  <a href="#read">6 · Read checkPassword</a>
+  <a href="#table">7 · The expected table</a>
+  <a href="#invert">8 · Invert the calculation</a>
+  <a href="#verify">9 · Verify without a patch</a>
+  <a href="#assistant">What about the assistant?</a>
+  <a href="#remember">Key points</a>
+</nav>
+
+<main>
+<h1>A crackme step by step</h1>
+<p class="lead">A crackme is a small program made to be “cracked”: it asks for a password and says whether it is right. You
+will do it in two ways. First by <strong>patching</strong> it, so that it accepts anything; then by <strong>recovering the
+real password</strong>, by reading the code that checks it. Without looking at the source code: only with DollyDbg.</p>
+
+<div class="card tip" id="needs"><h4>What you need</h4>
+<ul>
+  <li>DollyDbg on Linux, and the moves from <a href="01-first-steps.html">tutorial 01</a> (breakpoint, stepping, run to
+      ret).</li>
+  <li>The <code>crackme</code> program, supplied with DollyDbg: source <code>examples/crackme.cpp</code> (do not read it
+      just yet), built by <code>cmake --build build</code> as <code>build/crackme</code>.</li>
+  <li>A text file with a wrong password of 10 characters, for example:
+      <code>echo 0123456789 &gt; wrong.txt</code>.</li>
+</ul></div>
+<div class="card warn"><h4>The addresses in this tutorial</h4>
+<p>Offsets such as <code>main+79</code>, <code>crackme+1119</code> or <code>crackme+2048</code> match the binary in the
+screenshots. With another compiler, they may change: follow the instructions and the strings; the screenshots show what to
+look for.</p></div>
+
+<p>Try it in a terminal first (it speaks French: “Mot de passe” means “Password”, “Mot de passe incorrect.” means “Wrong
+password.”):</p>
+<pre>$ ./crackme
+Mot de passe : 0123456789
+Mot de passe incorrect.</pre>
+
+<h2 id="launch"><span class="n">1</span>Launch the crackme with an input</h2>
+<p>The crackme reads the password from its <strong>standard input</strong>. Under DollyDbg, you have two options:</p>
+<ul>
+  <li><span class="ui">File › Launch with arguments…</span> (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd>).
+      <span class="ui">Program</span>: <code>build/crackme</code>; leave <span class="ui">Arguments</span> empty;
+      <span class="ui">Standard input</span>: <code>wrong.txt</code> (<span class="ui">Browse…</span> button). Click
+      <span class="ui">Launch</span>. The program will read this file as if it were typed on the keyboard. This is the
+      most convenient way: <span class="ui">Restart</span> (<kbd>Ctrl</kbd>+<kbd>F2</kbd>) uses the same file again.</li>
+  <li>Without a file (empty field, or <span class="ui">Launch a program…</span>, <kbd>Ctrl</kbd>+<kbd>L</kbd>), the
+      program reads DollyDbg's standard input: if you started DollyDbg from a terminal, type the password in that terminal
+      when the program asks for it.</li>
+</ul>
+<p>The program stops at its entry point and DollyDbg analyzes it: “Analysis of crackme: 16 functions (16 named), 62
+references…”. What the crackme prints (“Mot de passe : ”, “Bravo…”) appears in the terminal from which DollyDbg was
+started.</p>
+
+<h2 id="strings"><span class="n">2</span>Start from the strings</h2>
+<p>The program prints “Mot de passe incorrect.”: this text is somewhere in the binary, and some piece of code uses it. It
+is the best starting point.</p>
+<ol>
+  <li><span class="ui">Analysis › Strings</span> (the panel is on the <span class="ui">Analysis</span> page,
+      <kbd>Shift</kbd>+<kbd>4</kbd>).</li>
+  <li>Find <code>"Mot de passe incorrect."</code> and <code>"Bravo, accès accordé !"</code> (“Well done, access granted!”),
+      or type <code>incorrect</code> in <span class="ui">Filter…</span>. The <span class="ui">Refs</span> column shows 1: a
+      single place in the code uses each of them.</li>
+</ol>
+<figure><a href="img/05-chaines.webp" target="_blank"><img src="img/05-chaines.webp" alt="The Strings panel for the crackme"></a>
+<figcaption>The strings of the crackme. From <code>crackme+2004</code> to <code>+2030</code>, the three messages, each used
+once. The others, without references, come from the file format and its libraries: ignore them.</figcaption></figure>
+<ol start="3">
+  <li>Double-click <code>"Mot de passe incorrect."</code>: with a single reference, the CPU goes straight to the code that
+      uses it (<code>main+7B</code>). Right-click › <span class="ui">Code that uses it</span> gives the same thing as a
+      list, in the <span class="ui">Results</span> panel.</li>
+</ol>
+
+<h2 id="jump"><span class="n">3</span>Go back up to the deciding jump</h2>
+<p>Return to the <span class="ui">Debug</span> page and look at the lines just above <code>main+7B</code>:</p>
+<figure><a href="img/05-main.webp" target="_blank"><img src="img/05-main.webp" alt="main: call to checkPassword, test al, al, then jne to Bravo"></a>
+<figcaption>The heart of <code>main</code>: the call to <code>checkPassword</code>, the test of its result, and the jump
+that chooses between the two messages.</figcaption></figure>
+<pre><span class="l">main+72</span>  call  checkPassword
+<span class="l">main+77</span>  test  al, al                     <span class="c">; the result (a boolean) is in al</span>
+<span class="l">main+79</span>  jne   main+A1                    <span class="c">; al ≠ 0: jumps to “Bravo”</span>
+<span class="l">main+7B</span>  lea   rdi, "Mot de passe incorrect."
+<span class="l">main+82</span>  call  puts
+…
+<span class="l">main+A1</span>  lea   rdi, "Bravo, accès accordé !"   <span class="c">; ← 1 ref.</span></pre>
+<p>Everything is decided in three instructions: <code>checkPassword</code> returns true or false in <code>al</code>,
+<code>test al, al</code> compares it with zero, and <code>jne</code> (“jump if not equal”, that is, if <code>al</code> is
+not zero) goes to “Bravo”. Otherwise, the program continues straight on to “incorrect”.</p>
+<p>The “← 1 ref.” comment on <code>main+A1</code> says that a jump lands there. Select this line and press <kbd>X</kbd>
+(<span class="ui">References to this address…</span>): DollyDbg switches to the Analysis page, where the
+<span class="ui">Results</span> panel shows “References to main+A1 — 1 result(s)”: a conditional jump, the
+<code>jne</code> at <code>main+79</code>. That is the deciding jump. Return to the Debug page (button at the bottom of the
+window).</p>
+
+<h2 id="check"><span class="n">4</span>Watch the check fail</h2>
+<p>Before touching anything, see live what <code>checkPassword</code> returns:</p>
+<ol>
+  <li><span class="ui">Analysis › Functions</span> (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd>), double-click
+      <code>checkPassword</code>, then <kbd>F5</kbd> on its first line.</li>
+  <li><kbd>F9</kbd>: the program reads <code>wrong.txt</code> and stops at the start of <code>checkPassword</code>.</li>
+  <li><kbd>Ctrl</kbd>+<kbd>F9</kbd> (<span class="ui">Run to ret</span>): stopped on the <code>ret</code>.
+      <code>RAX</code> is 0: false.</li>
+</ol>
+<p>Remove this breakpoint (<kbd>F5</kbd> on the same line) before moving on.</p>
+
+<h2 id="patch"><span class="n">5</span>Patch the jump</h2>
+<p>First solution: make the jump to “Bravo” <strong>always</strong> taken.</p>
+<ol>
+  <li>In the CPU, right-click the <code>jne</code> at <code>main+79</code> › <span class="ui">Jump patch</span> ›
+      <span class="ui">Always jump</span>.</li>
+  <li>The <code>jne</code> becomes <code>jmp</code>: its bytes go from <code>75 26</code> to <code>EB 26</code> (same
+      destination, no condition). The line is marked in red, with the comment <code>[modified]</code>.</li>
+  <li>The <span class="ui">Patches</span> panel lists the change: address <code>crackme+1119</code>, state
+      <span class="ui">applied</span>, original bytes and modified bytes.</li>
+</ol>
+<figure><a href="img/05-patch.webp" target="_blank"><img src="img/05-patch.webp" alt="The jne replaced with a jmp, and the Patches panel"></a>
+<figcaption>After “Always jump”: <code>jmp</code> instead of <code>jne</code>, marked <code>[modified]</code>. On the
+right, the Patches panel: <code>75 26</code> has become <code>EB 26</code>.</figcaption></figure>
+<p>Check it: set a breakpoint (<kbd>F5</kbd>) on <code>main+A1</code>, the “Bravo” line, then <kbd>F9</kbd>. With
+<code>wrong.txt</code>, the program stops there: the wrong password is accepted. One more <kbd>F9</kbd>, and the terminal
+shows “Bravo, accès accordé !”.</p>
+<div class="card warn"><h4>Why not a NOP, or an inversion?</h4>
+<ul>
+  <li><span class="ui">Replace with NOPs</span> erases the jump: the program would <em>always</em> go straight on, to
+      “incorrect”. It is the right move when the jump leads to failure; here, it leads to success.</li>
+  <li><span class="ui">Jump patch › Invert the condition</span> changes <code>jne</code> to <code>je</code>: any wrong
+      password is accepted… and the real one is refused. It works, but “Always jump” is cleaner.</li>
+</ul></div>
+<p>The patch is in memory only: the <code>crackme</code> file is not modified. It is kept in the session: at the next
+launch, it comes back in the Patches panel, <span class="ui">disabled</span>; check its box to reapply it, uncheck it to
+restore the original code. To turn it into a fixed file or a patcher to distribute, see
+<a href="03-patch-and-patcher.html">tutorial 03</a>.</p>
+
+<h2 id="read"><span class="n">6</span>Read checkPassword</h2>
+<p>Second solution, more satisfying: find the password. Uncheck the patch in the Patches panel, then go and look at
+<code>checkPassword</code> (type its name in <span class="ui">Go to</span>).</p>
+<figure><a href="img/05-checkpassword.webp" target="_blank"><img src="img/05-checkpassword.webp" alt="The start of checkPassword in the CPU"></a>
+<figcaption><code>checkPassword</code>: the length, then the comparison loop. DollyDbg annotates the <code>cmp</code>:
+“table crackme+2048: 10 × 1 B”.</figcaption></figure>
+<p>Press <kbd>G</kbd> to see the same function as a graph: each block is a sequence of instructions without a jump, the
+green arrows are the jumps taken, the red ones the paths when the jump is not taken.</p>
+<figure><a href="img/05-graphe.webp" target="_blank"><img src="img/05-graphe.webp" alt="Graph of checkPassword: length, loop, two exits"></a>
+<figcaption>The graph of <code>checkPassword</code>: the loop (<code>+20</code> to <code>+36</code>) and two exits,
+<code>eax = 1</code> at the bottom, <code>eax = 0</code> on the right.</figcaption></figure>
+<p>Block by block:</p>
+<pre><span class="l">checkPassword</span>     mov   rbx, rdi                 <span class="c">; rdi: the typed text</span>
+                  call  strlen
+                  cmp   rax, 0xa                 <span class="c">; 10 characters?</span>
+                  jne   +40                      <span class="c">; if not: failure</span>
+<span class="l">+F</span>                xor   eax, eax                 <span class="c">; i = 0</span>
+                  lea   rcx, [rip + 0xdb0]       <span class="c">; crackme+2048: a table of 10 bytes</span>
+<span class="l">+20</span>               movzx edx, byte ptr [rbx + rax]  <span class="c">; edx = text[i]</span>
+                  add   edx, eax                 <span class="c">; + i</span>
+                  xor   edx, 0x5a                <span class="c">; ^ 0x5A</span>
+                  cmp   dl, byte ptr [rcx + rax] <span class="c">; = table[i]?</span>
+                  jne   +40                      <span class="c">; if not: failure</span>
+<span class="l">+2E</span>               add   rax, 1                   <span class="c">; next i</span>
+                  cmp   rax, 0xa
+                  jne   +20
+<span class="l">+38</span>               mov   eax, 1                   <span class="c">; all 10 are right: success</span>
+<span class="l">+40</span>               xor   eax, eax                 <span class="c">; failure: 0</span></pre>
+<p>In one sentence: for each position <code>i</code> from 0 to 9, the program computes
+<code>(text[i] + i) ^ 0x5A</code> and compares it with <code>table[i]</code>. The password is not written anywhere in
+plain text, but the table is enough to recover it.</p>
+
+<h2 id="table"><span class="n">7</span>Read the table in memory</h2>
+<ol>
+  <li><span class="ui">Memory</span> page (<kbd>Shift</kbd>+<kbd>2</kbd>), <span class="ui">Hex (memory)</span> panel.</li>
+  <li>In its <span class="ui">Go to</span> field, type <code>crackme+2048</code>, the address given by the
+      <code>lea rcx</code>.</li>
+</ol>
+<figure><a href="img/05-expected.webp" target="_blank"><img src="img/05-expected.webp" alt="The 10-byte table in the hex editor"></a>
+<figcaption>The table, right after the text “Mot de passe incorrect.”: <code>1E 0A 14 15 07 68 62 6D 60 65</code> (the
+last two bytes are at the start of the next line).</figcaption></figure>
+<p>In the crackme's source code, this table is called <code>expected</code>.</p>
+
+<h2 id="invert"><span class="n">8</span>Invert the calculation</h2>
+<p>The program checks <code>(c + i) ^ 0x5A == e</code>, where <code>c</code> is the typed character and <code>e</code> the
+byte from the table. A XOR is undone by doing it again (<code>x ^ k ^ k = x</code>), so:</p>
+<pre>c + i = e ^ 0x5A
+c     = (e ^ 0x5A) - i</pre>
+<h3>By hand, on three characters</h3>
+<table>
+  <tr><th>i</th><th>e</th><th>e ^ 0x5A</th><th>− i</th><th>character</th></tr>
+  <tr><td>0</td><td><code>1E</code></td><td><code>44</code></td><td><code>44</code></td><td><code>D</code></td></tr>
+  <tr><td>1</td><td><code>0A</code></td><td><code>50</code></td><td><code>4F</code></td><td><code>O</code></td></tr>
+  <tr><td>5</td><td><code>68</code></td><td><code>32</code></td><td><code>2D</code></td><td><code>-</code></td></tr>
+</table>
+<p>For the XOR, write the two bytes in binary: <code>1E</code> = 0001 1110, <code>5A</code> = 0101 1010; the bits that
+differ give 0100 0100 = <code>44</code>, the ASCII code of <code>D</code>.</p>
+<h3>With a small Lua script</h3>
+<p>Rather than doing all ten, open the <span class="ui">Lua console</span> (Debug page) and type, with the program
+open:</p>
+<pre>t = address("crackme+2048")         <span class="c">-- the table</span>
+s = ""
+for i = 0, 9 do s = s .. string.char((readByte(t + i) ~ 0x5A) - i) end
+print(s)                            <span class="c">--> DOLLY-2026</span></pre>
+<p><code>readByte</code> reads one byte from the program's memory; in Lua, <code>~</code> between two numbers is XOR. To
+see the details of each character, replace the loop with:</p>
+<pre>for i = 0, 9 do
+  local e = readByte(t + i)
+  local c = (e ~ 0x5A) - i
+  print(("%d  %02X ^ 5A = %02X  - %d = %02X  '%s'"):format(i, e, e ~ 0x5A, i, c, string.char(c)))
+end</pre>
+<figure><a href="img/05-lua.webp" target="_blank"><img src="img/05-lua.webp" alt="The Lua console: the calculation character by character, DOLLY-2026"></a>
+<figcaption>The calculation, character by character, in the Lua console: the password is
+<code>DOLLY-2026</code>.</figcaption></figure>
+
+<h2 id="verify"><span class="n">9</span>Verify, without a patch</h2>
+<ol>
+  <li>Create <code>right.txt</code>: <code>echo DOLLY-2026 &gt; right.txt</code>.</li>
+  <li>Make sure that no patch is active (Patches panel: box unchecked), then
+      <span class="ui">Launch with arguments…</span> with <code>right.txt</code> as the <span class="ui">Standard
+      input</span>.</li>
+  <li>Breakpoint on <code>checkPassword</code> (it may already be there: the session kept it), <kbd>F9</kbd>, then
+      <kbd>Ctrl</kbd>+<kbd>F9</kbd>.</li>
+</ol>
+<figure><a href="img/05-vrai.webp" target="_blank"><img src="img/05-vrai.webp" alt="checkPassword returns 1 with DOLLY-2026"></a>
+<figcaption>With <code>DOLLY-2026</code>, the <code>ret</code> reached is the success one (<code>checkPassword+3E</code>,
+right after <code>mov eax, 1</code>) and <code>RAX</code> is 1.</figcaption></figure>
+<p>Remove the breakpoint and press <kbd>F9</kbd>: the terminal shows “Bravo, accès accordé !”. Outside DollyDbg, the proof
+is the same:</p>
+<pre>$ echo DOLLY-2026 | ./crackme
+Mot de passe : Bravo, accès accordé !</pre>
+
+<h2 id="assistant">What about the assistant?</h2>
+<p>The <span class="ui">Assistant</span> panel connects DollyDbg to a language model, on your machine or online. Ask it
+“Find the password of this crackme”: it reads the strings, disassembles <code>checkPassword</code>, reads the table and
+writes a small Lua script itself to do the exact calculation, as in step 8. Ask “patch it”: it proposes the change to the
+jump and writes it only after your approval, in the same Patches panel. This is the subject of
+<a href="07-assistant.html">tutorial 07</a>, on this same crackme. Going through it once by hand, as here, helps you check
+its answers.</p>
+
+<h2 id="remember">Key points</h2>
+<div class="summary">
+  <div><b>Standard input</b><span>Launch with arguments…: a file read instead of the keyboard, kept by Restart.</span></div>
+  <div><b>Start from the strings</b><span>Analysis › Strings, double-click: the code that prints the message.</span></div>
+  <div><b>call, test, jcc</b><span>The jump right after the call to the check decides; <kbd>X</kbd> confirms who jumps where.</span></div>
+  <div><b>Jump patch</b><span>Always jump, never jump, invert, NOP: choose according to where the jump leads.</span></div>
+  <div><b>Patches panel</b><span>Lists, disables, reapplies; the patch stays in the session.</span></div>
+  <div><b>Read, then invert</b><span><code>(c + i) ^ 0x5A = e</code> gives <code>c = (e ^ 0x5A) − i</code>.</span></div>
+  <div><b>Lua console</b><span><code>readByte</code>, <code>~</code>: the exact calculation in three lines.</span></div>
+  <div><b>Verify without a patch</b><span><kbd>Ctrl</kbd>+<kbd>F9</kbd> in the check: <code>RAX</code> = 1.</span></div>
+</div>
+
+<div class="pager">
+  <a href="04-static-analysis.html">← 04 · Static analysis of a Rust binary</a>
+  <a href="06-packed-program.html">06 · A packed program →</a>
+</div>
+</main>
+</div>
+<footer>DollyDbg — free software under the GPL-3.0 license · <a href="https://github.com/Antidote1911/dollydbg">github.com/Antidote1911/dollydbg</a></footer>
+</body>
+</html>

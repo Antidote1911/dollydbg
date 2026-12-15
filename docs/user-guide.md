@@ -386,7 +386,7 @@ user's autorun scripts or plugins), in a temporary folder deleted at the end: us
 tests. `--ai-url <address>` and `--ai-model <name>` choose the assistant's server and model (with `--headless` or
 `--clean-settings`, for this run only).
 
-The [tutorials](https://antidote1911.github.io/dollydbg/tutoriels/) (in French), installed with DollyDbg
+The [tutorials](https://antidote1911.github.io/dollydbg/tutorials/), installed with DollyDbg
 (**Help › Tutorials…**), walk step by step, with screenshots, through common tasks: first steps, crackme, patch and
 patcher, cheat table, static analysis, packed program, assistant, Lua, hex editor and Wine. <kbd>F1</kbd> in a panel
 opens its help (`docs/aide.html`).

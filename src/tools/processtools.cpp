@@ -49,8 +49,8 @@ QTableWidgetItem* addrItem(uint64_t a)
 
 QString sizeText(uint64_t size)
 {
-    if (size >= (1ull << 20)) return QStringLiteral("%1 Mio").arg(double(size) / (1 << 20), 0, 'f', 1);
-    return QStringLiteral("%1 Kio").arg(size / 1024);
+    if (size >= (1ull << 20)) return QObject::tr("%1 Mio").arg(double(size) / (1 << 20), 0, 'f', 1);
+    return QObject::tr("%1 Kio").arg(size / 1024);
 }
 
 // Filtre au-dessus d'une table : masque les lignes qui ne contiennent pas le texte.

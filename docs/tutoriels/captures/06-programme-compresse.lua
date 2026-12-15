@@ -4,6 +4,8 @@ local S = os.getenv("SHOTS")
 local function shot(name, panel)
   local ok, err = ui.screenshot(S .. "/" .. name .. ".png", panel)
   print(name, ok and "ok" or err)
+  -- Fond transparent des barres : couleur des panneaux.
+  os.execute(("magick '%s/%s.png' -background '#212124' -flatten '%s/%s.png'"):format(S, name, S, name))
 end
 every(90000, function() print("délai dépassé"); quit(1) end)
 

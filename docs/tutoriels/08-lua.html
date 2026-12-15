@@ -10,7 +10,7 @@
 <header>
   <div class="bar"><a class="logo" href="../">DOLLY<b>DBG</b></a><span>Tutoriels · 08 · Automatiser avec Lua</span></div>
 </header>
-<div class="crumbs"><a href="index.html">Tutoriels</a> › 08</div>
+<div class="crumbs"><a href="index.html">Tutoriels</a> › 08 · <a href="../tutorials/08-lua.html" lang="en">English</a></div>
 
 <div class="layout">
 <nav>
@@ -146,13 +146,13 @@ pause, fin du programme… Elle reçoit un tableau <code>ev</code> : <code>reaso
 end)</pre>
 <p>Appuyez sur <kbd>F12</kbd> (Pause) : la console affiche la raison (<code>pause</code>), l'endroit de l'arrêt et le
 nombre de morts. <code>describe()</code> donne le nom de la fonction quand il le connaît ; ici, le jeu était dans une
-bibliothèque du système, sans nom : seule l'adresse s'affiche. <kbd>F9</kbd> relance. Les raisons possibles :
+bibliothèque du système, dans du code sans nom : seuls le module et le décalage s'affichent. <kbd>F9</kbd> relance. Les raisons possibles :
 <code>breakpoint</code>, <code>step</code>, <code>pause</code>, <code>trace</code>, <code>exited</code>,
 <code>detached</code>, <code>signal</code>, <code>newprocess</code>, <code>syscall</code>. Avec
 <code>exited</code>, par exemple, un script peut afficher un bilan de la partie quand on ferme le jeu.</p>
 <figure><a href="img/08-onstop.webp" target="_blank"><img src="img/08-onstop.webp" alt="La console après une pause : la ligne écrite par dbg.onStop"></a>
 <figcaption>Les blocs de code des étapes 3 à 6, exécutés avec <kbd>Ctrl</kbd>+<kbd>Entrée</kbd>, puis, après
-<kbd>F12</kbd>, la ligne écrite par la fonction de <code>dbg.onStop</code> : « pause en 7F399459515F, morts : 2 ».</figcaption></figure>
+<kbd>F12</kbd>, la ligne écrite par la fonction de <code>dbg.onStop</code> : « pause en libc.so.6+B53D2, morts : 2 ».</figcaption></figure>
 
 <h2 id="demarrage"><span class="n">7</span>Un script de démarrage</h2>
 <p>Plutôt que de tout retaper, mettez le code dans un fichier, par exemple <code>chenille.lua</code> :</p>

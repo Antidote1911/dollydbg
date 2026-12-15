@@ -12,6 +12,8 @@
 --   TUTO_AI_URL=unix:/chemin/du/socket (ou http://localhost:11434) TUTO_AI_MODEL=<modèle> \
 --     scripts/tutorial-captures.sh docs/tutoriels/captures/07-assistant.lua
 -- Une séance dure quelques minutes : délai de sécurité de 30 minutes.
+-- TUTO_LANG=en : interface et questions en anglais (docs/tutorials) ; le second DollyDbg lit la même variable.
+local LANG = os.getenv("TUTO_LANG") == "en" and "en" or "fr"
 local SHOTS, BUILD = os.getenv("SHOTS"), os.getenv("BUILD")
 local URL, MODEL = os.getenv("TUTO_AI_URL"), os.getenv("TUTO_AI_MODEL") or ""
 if not URL or URL == "" then
@@ -22,6 +24,9 @@ end
 local T = os.tmpname()
 os.remove(T)
 os.execute("mkdir -p " .. T .. "/cfg/DollyDbg " .. T .. "/data")
+
+-- Les polices de l'utilisateur (Inter) restent visibles malgré le XDG_DATA_HOME temporaire : les clics en dépendent.
+os.execute('fonts="${XDG_DATA_HOME:-$HOME/.local/share}/fonts"; [ ! -d "$fonts" ] || ln -s "$fonts" ' .. T .. "/data/fonts")
 
 local function write(path, text) local f = assert(io.open(path, "w")); f:write(text); f:close() end
 write(T .. "/cfg/DollyDbg/DollyDbg.conf", ([[
@@ -37,6 +42,17 @@ write(T .. "/stdin.txt", "ABCDEFGHIJ\n")   -- mauvais mot de passe, au cas où l
 -- Script du DollyDbg avec fenêtre.
 write(T .. "/inner.lua", [==[
 local S, T = os.getenv("SHOTS"), os.getenv("SEANCE")
+local EN = os.getenv("TUTO_LANG") == "en"
+-- Titre du dialogue « Serveur… » et questions posées (sans apostrophe : elles passent entre '…' dans le shell).
+local SERVER_TITLE = EN and "Model server" or "Serveur de modèles"
+local QUESTION = EN and "Find the password of this program." or "Trouve le mot de passe de ce programme."
+local PATCH = EN and "Patch it so that any password is accepted." or "Patch-le pour que tout mot de passe soit accepté."
+-- Positions qui dépendent de la longueur des textes.
+local TAB = 940                          -- onglet Assistant, dans la fenêtre principale
+local SERVER = EN and 934 or 896         -- bouton Serveur…
+local REPORT = EN and 319 or 344         -- case Relevé automatique
+local COPY = EN and 1078 or 1067         -- bouton Copier
+local FIRST = EN and 190 or 207          -- première ligne « réflexion du modèle » (accueil sur 2 ou 3 lignes)
 local LOG = T .. "/data/DollyDbg/assistant-session.log"     -- Journal d'observation (case cochée dans les réglages)
 local OUT = T .. "/inner.out"
 local function note(...)
@@ -75,7 +91,7 @@ function steps.pause() wait = wait - 1; if wait <= 0 then state = seen.after end
 function steps.analyse()
   if not ai.tool("list_functions", {filter = "checkPassword"}):match("^%x") then return end
   ui.show("assistant")
-  bg("xdotool mousemove 1017 634 click --repeat 2 --delay 80 1")  -- double-clic sur l'onglet : le panneau flotte
+  bg("xdotool mousemove " .. TAB .. " 634 click --repeat 2 --delay 80 1")  -- double-clic sur l'onglet : le panneau flotte
   state = "detache"
 end
 function steps.detache()
@@ -86,15 +102,15 @@ function steps.detache()
 end
 function steps.serveur()
   -- Bouton Serveur… : dialogue modal, capturé puis la liste des adresses ouverte, capturée, et fermé (Échap).
-  bg(at(896, 46) .. "; sleep 1.5; D=$(xdotool search --name '^Serveur de modèles$' | head -1); import -window $D " .. S ..
-     "/07-serveur.png; eval $(xdotool getwindowgeometry --shell $D); xdotool mousemove $((X+532)) $((Y+24)) click 1; sleep 1; " ..
+  bg(at(SERVER, 46) .. "; sleep 1.5; D=$(xdotool search --name '^" .. SERVER_TITLE .. "$' | head -1); import -window $D " .. S ..
+     "/07-serveur.png; eval $(xdotool getwindowgeometry --shell $D); xdotool mousemove $((X+WIDTH-22)) $((Y+24)) click 1; sleep 1; " ..
      "import -window root -crop $((WIDTH+40))x$((HEIGHT+20))+$((X-20))+$((Y-10)) +repage " .. S .. "/07-serveur-liste.png; " ..
      "xdotool key Escape; sleep 0.5; xdotool key Escape")
   pause(6, "q1go")
 end
 function steps.q1go()
   mark = #logText()
-  ask("Trouve le mot de passe de ce programme.")
+  ask(QUESTION)
   state, t0 = "q1", os.time()
 end
 -- Suit la séance dans le Journal d'observation : capture en cours de route, confirmations capturées puis acceptées.
@@ -122,18 +138,18 @@ function steps.r1()
 end
 function steps.r1b()
   -- La deuxième puce « réflexion du modèle », dépliée d'un clic. En haut de la conversation, une ligne fait 16 pixels :
-  -- la première puce est à 207, la deuxième après les outils appelés entre les deux.
+  -- la première puce est à FIRST, la deuxième après les outils appelés entre les deux.
   local tools, thoughts = 0, 0
   for line in since():gmatch("\n=== %d+:%d+:%d+ ([^\n]+)") do
     if line:match("^réflexion") then thoughts = thoughts + 1; if thoughts == 2 then break end
     elseif line:match("^outil") and thoughts == 1 then tools = tools + 1 end
   end
-  bg(toTop() .. "; xdotool mousemove " .. (X0 + 80) .. " " .. (Y0 + 207 + 16 * (tools + 1)) .. " click 1; sleep 1; " .. grab("07-reflexion"))
+  bg(toTop() .. "; xdotool mousemove " .. (X0 + 80) .. " " .. (Y0 + FIRST + 16 * (tools + 1)) .. " click 1; sleep 1; " .. grab("07-reflexion"))
   pause(4, "q2go")
 end
 function steps.q2go()
   mark = #logText()
-  ask("Patch-le pour que tout mot de passe soit accepté.")
+  ask(PATCH)
   state, t0 = "q2", os.time()
 end
 function steps.q2() follow("q2", "r2") end
@@ -164,7 +180,7 @@ function steps.verif()
   ui.screenshot(S .. "/07-verification.png", "registers")
   -- Bouton Copier, puis Relevé automatique coché et un pas à pas.
   -- Le panneau flottant repasse devant la fenêtre principale (ui.show l'a recouvert).
-  bg("xdotool windowraise " .. FLOAT .. "; sleep 0.5; " .. at(1067, 46) .. "; sleep 0.5; " .. at(344, 80))
+  bg("xdotool windowraise " .. FLOAT .. "; sleep 0.5; " .. at(COPY, 46) .. "; sleep 0.5; " .. at(REPORT, 80))
   pause(2, "releve")
 end
 function steps.releve()
@@ -191,7 +207,7 @@ launch(os.getenv("BUILD") .. "/crackme", {stdin = T .. "/stdin.txt"})
 
 -- Le DollyDbg avec fenêtre, sur le même écran virtuel (xcb : celui-ci, sans fenêtre, a imposé « offscreen ») ;
 -- « done » contient son code de sortie.
-os.execute(("(QT_QPA_PLATFORM=xcb XDG_CONFIG_HOME=%s/cfg XDG_DATA_HOME=%s/data SEANCE=%s SHOTS=%s BUILD=%s %s/dollydbg --no-plugins --lang fr " ..
+os.execute(("(QT_QPA_PLATFORM=xcb XDG_CONFIG_HOME=%s/cfg XDG_DATA_HOME=%s/data SEANCE=%s SHOTS=%s BUILD=%s %s/dollydbg --no-plugins --lang " .. LANG .. " " ..
             "--script %s/inner.lua >%s/fenetre.out 2>&1; echo $? >%s/done) &"):format(T, T, T, SHOTS, BUILD, BUILD, T, T, T))
 print("séance : " .. T)
 every(3000, function()

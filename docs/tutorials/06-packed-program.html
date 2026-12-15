@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DollyDbg — tutorial 06: a packed program</title>
+<link rel="stylesheet" href="../tutoriels/tuto.css">
+<link rel="alternate" hreflang="fr" href="../tutoriels/06-programme-compresse.html">
+</head>
+<body>
+<header>
+  <div class="bar"><a class="logo" href="../">DOLLY<b>DBG</b></a><span>Tutorials · 06 · A packed program</span></div>
+</header>
+<div class="crumbs"><a href="index.html">Tutorials</a> › 06 · <a href="../tutoriels/06-programme-compresse.html" lang="fr">Français</a></div>
+
+<div class="layout">
+<nav>
+  <p>Steps</p>
+  <a href="#needs">What you need</a>
+  <a href="#launch">1 · Launch crackme.upx</a>
+  <a href="#recognize">2 · Recognize UPX</a>
+  <a href="#unpack">3 · Let UPX do the work</a>
+  <a href="#analysis">4 · The new analysis</a>
+  <a href="#check">5 · Find the check again</a>
+  <a href="#break">6 · Stop inside the check</a>
+  <a href="#export">7 · Export the image</a>
+  <a href="#remember">Key points</a>
+</nav>
+
+<main>
+<h1>A packed program</h1>
+<p class="lead">A program packed by UPX contains almost nothing readable: a small stub, and the real program in compressed
+form. At launch, the stub unpacks it in memory, then hands control over to it. In this tutorial, you let UPX do that work
+under DollyDbg, then you analyze the unpacked program like any other.</p>
+
+<div class="card tip" id="needs"><h4>What you need</h4>
+<ul>
+  <li>DollyDbg <strong>on Linux</strong>: running to the unpacked program exists only on Linux.</li>
+  <li>The <code>crackme.upx</code> program: it is the crackme from <a href="05-crackme.html">tutorial 05</a>
+      (<code>examples/crackme.cpp</code>), packed by UPX. <code>cmake --build build</code> produces
+      <code>build/crackme</code>, and <code>build/crackme.upx</code> if the <code>upx</code> command is installed.
+      Otherwise: <code>upx -o crackme.upx crackme</code>.</li>
+  <li>Having done tutorial 05 helps: it is the same program, and you will find the same instructions in it.</li>
+</ul></div>
+<div class="card warn"><h4>The addresses in this tutorial</h4>
+<p>Offsets such as <code>crackme.upx.mem+1280</code> match the binary used for the screenshots. With another compiler or
+another version of UPX, they may change: follow the method; the screenshots show what to look for.</p></div>
+
+<h2 id="launch"><span class="n">1</span>Launch crackme.upx</h2>
+<ol>
+  <li><span class="ui">File › Launch with arguments…</span> (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd>). Choose
+      <code>crackme.upx</code> as the program. In <span class="ui">Standard input</span>, enter a small text file that
+      contains a wrong password of 10 characters, for example <code>ABCDEFGHIJ</code>: the crackme will read it instead of
+      the keyboard. Click <span class="ui">Launch</span>.</li>
+  <li>The program stops at its entry point and DollyDbg analyzes it. The Log says: “Analysis of crackme.upx: 15 functions
+      (1 named), 348 references, 0 switches, 9 strings”.</li>
+  <li>Switch to the <span class="ui">Analysis</span> page (<kbd>Shift</kbd>+<kbd>4</kbd>) and look at the
+      <span class="ui">Functions</span> panel.</li>
+</ol>
+<figure><a href="img/06-amorce-fonctions.webp" target="_blank"><img src="img/06-amorce-fonctions.webp" alt="Analysis page: fifteen mostly unnamed functions in crackme.upx"></a>
+<figcaption>The packed program, stopped at the entry point: 15 functions, all named <code>sub_…</code> except
+<code>_start</code>. No <code>main</code>, no <code>checkPassword</code>. The graph shows the start of the
+stub.</figcaption></figure>
+<p>For comparison: the same crackme, not packed (<code>build/crackme</code>), gives 16 functions, all named, and 26
+strings. Open the <span class="ui">Strings</span> tab, next to <span class="ui">Functions</span>:</p>
+<figure><a href="img/06-amorce-chaines.webp" target="_blank"><img src="img/06-amorce-chaines.webp" alt="Strings panel: nine fragments of no interest"></a>
+<figcaption>Nine meaningless fragments (<code>"2RF!d"</code>, <code>"vpr\ttf"</code>…). The crackme's messages (“Mot de
+passe incorrect.”, wrong password) are not there: they are compressed.</figcaption></figure>
+
+<h2 id="recognize"><span class="n">2</span>Recognize UPX</h2>
+<p>Few functions, no readable strings, a file half the size (7,368 bytes versus 16,528): everything points to a packed
+program. What remains is to find out by what. UPX leaves its signature, <code>UPX!</code>, right after the ELF
+header:</p>
+<ol>
+  <li><span class="ui">Memory</span> page (<kbd>Shift</kbd>+<kbd>2</kbd>).</li>
+  <li>In the <span class="ui">Go to</span> field of the hex view, type <code>crackme.upx+210</code> then
+      <kbd>Enter</kbd>.</li>
+</ol>
+<figure><a href="img/06-signature-upx.webp" target="_blank"><img src="img/06-signature-upx.webp" alt="Hex view: the UPX! signature at the start of the file"></a>
+<figcaption>Right-hand column, second line: <code>UPX!</code>. A little further down, another <code>.ELF</code> header
+begins: that of the original program, stored by UPX.</figcaption></figure>
+<div class="card tip"><h4>Other clues</h4>
+<p>In the CPU, the stub contains <code>push 0x587075</code> (around <code>_start+35</code>): these three bytes read “upX”.
+Outside DollyDbg, <code>upx -t crackme.upx</code> confirms the format.</p></div>
+
+<h2 id="unpack"><span class="n">3</span>Let UPX do the work</h2>
+<p>There is no point in analyzing the stub: it is the same code for every program packed by UPX. Just let it run until the
+real program is ready in memory.</p>
+<ol>
+  <li>With the program stopped at the entry point, choose
+      <span class="ui">Debug › Stepping › Run to the unpacked program</span>.</li>
+  <li>A fraction of a second later, the program stops again. The Log explains what happened:</li>
+</ol>
+<figure><a href="img/06-journal-decompresse.webp" target="_blank"><img src="img/06-journal-decompresse.webp" alt="Log: program unpacked in memory, module crackme.upx.mem"></a>
+<figcaption>“Program unpacked in memory: module crackme.upx.mem”, the libraries loaded by the original program, then
+“Stopped at the entry point of the unpacked program” and a new analysis.</figcaption></figure>
+<p>The original program appears as a separate module, <code>crackme.upx.mem</code>: an ELF image that exists only in
+memory, with no file behind it. The program has not read its password yet: you are at its real entry point, as at the
+beginning of tutorial 05.</p>
+<div class="card tip"><h4>In Lua</h4>
+<p>The same command exists for scripts: <code>dbg.runToUnpacked()</code>. The script that makes this tutorial's screenshots
+(<code>docs/tutoriels/captures/06-programme-compresse.lua</code>) uses it.</p></div>
+
+<h2 id="analysis"><span class="n">4</span>The new analysis</h2>
+<p>Go back to the <span class="ui">Analysis</span> page. The Functions panel now shows the <code>crackme.upx.mem</code>
+module (drop-down list at the top of the panel):</p>
+<figure><a href="img/06-programme-fonctions.webp" target="_blank"><img src="img/06-programme-fonctions.webp" alt="Analysis page: main and the imported functions of the unpacked program"></a>
+<figcaption>16 functions, 9 of them named: <code>main</code>, <code>_start</code> and the calls to the C library
+(<code>printf@plt</code>, <code>strlen@plt</code>, <code>fgets@plt</code>…). The graph shows the start of
+<code>main</code>.</figcaption></figure>
+<figure><a href="img/06-programme-chaines.webp" target="_blank"><img src="img/06-programme-chaines.webp" alt="Strings panel: the crackme's messages are readable"></a>
+<figcaption>The strings of the original program: “Mot de passe : ” (password), “Bravo, accès accordé !” (well done, access
+granted), “Mot de passe incorrect.” (wrong password), each used once (Refs column). <code>"hbm`e"</code> is the end of the
+password's encrypted table.</figcaption></figure>
+<p>Names such as <code>main</code> or <code>printf@plt</code> come from what the program keeps in memory (import table,
+entry point). The other names, such as <code>checkPassword</code>, were in the file's symbol table: UPX does not reload it
+into memory. These functions are therefore called <code>sub_</code> followed by their address.</p>
+
+<h2 id="check"><span class="n">5</span>Find the check again</h2>
+<p>Start from what you know: the failure message.</p>
+<ol>
+  <li><span class="ui">Debug</span> page, type <code>main</code> in the CPU's <span class="ui">Go to</span> field.</li>
+  <li>Scroll down to <code>"Mot de passe incorrect."</code>, shown as a comment. Just before it:
+<pre>call  sub_…280               <span class="c">; the check function</span>
+test  al, al                  <span class="c">; did it return true?</span>
+jne   main+A1                 <span class="c">; yes: “Bravo, accès accordé !”</span>
+lea   rdi, [rip + 0xf0e]      <span class="c">; no: “Mot de passe incorrect.”</span></pre></li>
+  <li>Double-click the <code>call</code> (or select it and press <kbd>Enter</kbd>) to follow the call.</li>
+</ol>
+<figure><a href="img/06-controle.webp" target="_blank"><img src="img/06-controle.webp" alt="CPU: the unnamed check function, with xor edx, 0x5a"></a>
+<figcaption>The called function, <code>sub_…280</code> (<code>crackme.upx.mem+1280</code>): <code>strlen</code> and
+<code>cmp rax, 0xa</code> (10 characters), then a loop <code>add edx, eax</code> / <code>xor edx, 0x5a</code> /
+<code>cmp dl, [rcx + rax]</code> against the table <code>crackme.upx.mem+2048</code>. It is <code>checkPassword</code>,
+byte for byte.</figcaption></figure>
+<p>You are on familiar ground: this is exactly the code studied in <a href="05-crackme.html">tutorial 05</a>, at the same
+offset (<code>crackme+1280</code> in the program that is not packed). The password is worked out in the same way. To find
+your way around, give it its name: <kbd>N</kbd> (label) on the first instruction.</p>
+
+<h2 id="break"><span class="n">6</span>Stop inside the check</h2>
+<p>Select the first instruction of the function (<code>push rbx</code>), press <kbd>F5</kbd>, then <kbd>F9</kbd>: the
+crackme reads the password from the file and stops inside the check.</p>
+<figure><a href="img/06-arret-controle.webp" target="_blank"><img src="img/06-arret-controle.webp" alt="Registers at the start of the check: RDI points to ABCDEFG"></a>
+<figcaption>Stopped at <code>crackme.upx.mem+1280</code>. <code>RDI</code>, the first argument, points to the password that
+was read: the Info column shows <code>"ABCDEFG…"</code>.</figcaption></figure>
+<p>To see the verdict, <span class="ui">Run to ret</span> (<kbd>Ctrl</kbd>+<kbd>F9</kbd>) stops on the <code>ret</code> of
+the check, and one step (<kbd>F7</kbd>) returns to <code>main</code>, on the <code>test al, al</code> that follows the
+call.</p>
+<figure><a href="img/06-verdict.webp" target="_blank"><img src="img/06-verdict.webp" alt="CPU: stopped on test al, al after the call to the check"></a>
+<figcaption>Stopped on <code>test al, al</code> (<code>crackme.upx.mem+1117</code>). <code>RAX</code> is 0: the check
+answered “false”, the <code>jne</code> will not jump and the program will print “Mot de passe
+incorrect.”.</figcaption></figure>
+<figure><a href="img/06-journal-arret.webp" target="_blank"><img src="img/06-journal-arret.webp" alt="Log: the stop inside the check"></a>
+<figcaption>The Log keeps track of what happened: the unpacking, the analysis of the unpacked program, then the stop on
+the breakpoint in the check.</figcaption></figure>
+<div class="card"><h4>Code that the system protects</h4>
+<p>An ordinary breakpoint replaces one byte of the code with <code>int3</code>. UPX 5 places the unpacked program in a
+shared area that is readable and executable only (<code>/memfd:upx</code> in the memory map), which the system normally
+forbids the debugger to modify. DollyDbg adds write permission for the time it takes to write the byte, then removes it:
+breakpoints, stepping and in-memory patches work as anywhere else. If writing remains impossible (sealed area), it says so
+and suggests a <strong>hardware breakpoint</strong>, which does not touch the code (right-click ›
+<span class="ui">Hardware breakpoint (execute)</span>, four at most).</p></div>
+
+<h2 id="export"><span class="n">7</span>Export the unpacked image</h2>
+<p>To avoid going through the stub again, save the unpacked program to a file:</p>
+<ol>
+  <li>Show an address of <code>crackme.upx.mem</code> in the CPU (for example <code>main</code>).</li>
+  <li><span class="ui">Analysis › Save the CPU module as ELF…</span> and choose a name, for example
+      <code>crackme-unpacked.elf</code>. The Log confirms: “Module crackme.upx.mem saved as ELF”.</li>
+</ol>
+<p>The resulting file (12,360 bytes here) is a complete ELF executable. It runs as is:</p>
+<pre>$ chmod +x crackme-unpacked.elf
+$ echo DOLLY-2026 | ./crackme-unpacked.elf
+Mot de passe : Bravo, accès accordé !</pre>
+<p>Opened in DollyDbg, it gives the same analysis as the image in memory (<code>main</code>, <code>sub_…280</code>…),
+without going through the stub, and its patches can be written to the file. So you can do the whole of
+<a href="05-crackme.html">tutorial 05</a> again on it: patch the deciding jump, or recover the password from the
+table.</p>
+<div class="card tip"><h4>In Lua</h4>
+<p><code>dumpModule(address, path)</code> saves the module that contains <code>address</code> and returns its size:
+<code>dumpModule(address("main"), "/tmp/crackme-unpacked.elf")</code>.</p></div>
+
+<h2 id="remember">Key points</h2>
+<div class="summary">
+  <div><b>Few functions, no strings</b><span>The sign of a packed program; <code>UPX!</code> after the ELF header is the signature of UPX.</span></div>
+  <div><b>Run to the unpacked program</b><span>Debug › Stepping; in Lua <code>dbg.runToUnpacked()</code>.</span></div>
+  <div><b>“.mem” module</b><span>The original program, analyzed again: <code>main</code>, imports, strings.</span></div>
+  <div><b>No symbols</b><span>Internal functions become <code>sub_…</code>: start from the strings and from <code>main</code>.</span></div>
+  <div><b>Breakpoints as anywhere else</b><span>The unpacked code is protected; DollyDbg opens it just long enough to write. Fallback: hardware breakpoint.</span></div>
+  <div><b>Export as ELF</b><span>Analysis › Save the CPU module as ELF…: a normal file, to patch as in tutorial 05.</span></div>
+</div>
+
+<div class="pager">
+  <a href="05-crackme.html">← 05 · A crackme step by step</a>
+  <a href="07-assistant.html">07 · The analysis assistant →</a>
+</div>
+</main>
+</div>
+<footer>DollyDbg — free software under the GPL-3.0 license · <a href="https://github.com/Antidote1911/dollydbg">github.com/Antidote1911/dollydbg</a></footer>
+</body>
+</html>

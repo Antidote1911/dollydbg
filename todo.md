@@ -7,7 +7,8 @@ défis de rétro-ingénierie, séances de l'assistant, tutoriels).
 - [x] **Tutoriels** (`docs/tutoriels/`) : dix pas-à-pas sur les programmes de `examples/`, captures produites par
       script (`scripts/tutorial-captures.sh`, table Lua `ui`) : premiers pas, table de triche, patch et patcher
       autonome, analyse statique, crackme, programme compressé, assistant, Lua, éditeur hexa, Wine. En ligne.
-- [ ] **Tutoriels en anglais** : le site est bilingue, les tutoriels seulement en français.
+- [x] **Tutoriels en anglais** (`docs/tutorials/`) : les dix pages, captures refaites avec l'interface anglaise
+      (`TUTO_LANG=en scripts/tutorial-captures.sh`) ; le site, le guide et le menu Aide ouvrent la bonne langue.
 - [x] **UPX fourni** : exécutable officiel (empreinte SHA-256 vérifiée) joint au zip, à l'installateur et à
       l'AppImage ; cherché à côté de `dollydbg`, puis dans le PATH ; licence dans `THIRD-PARTY.md`.
 - [x] **Compresser les patchers, loaders et trainers** avec UPX : case décochée par défaut (faux positifs des
