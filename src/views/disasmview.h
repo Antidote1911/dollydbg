@@ -75,6 +75,7 @@ signals:
     void fieldAccesses(uint64_t address, int64_t disp, uint8_t size);
     void searchInFunction(uint64_t address, const QString& text);
     void analyzeRequested(uint64_t address);
+    void labRequested(uint64_t address);   // étudier la fonction qui contient cette adresse
     void graphRequested(uint64_t address); // graphe de la fonction qui contient cette adresse
 
 protected:

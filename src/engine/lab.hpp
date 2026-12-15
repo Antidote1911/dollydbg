@@ -1,0 +1,183 @@
+// DollyDbg - Labo : expériences sur le programme arrêté.
+//
+// Le processus est dupliqué (copie sur écriture) en un « modèle » figé. Chaque expérience part d'un double du modèle,
+// y change quelque chose (mémoire, appel d'une fonction), le laisse tourner isolé et relève ce qui s'est passé. Le
+// programme débogué, lui, n'avance pas et n'est pas modifié.
+//
+// Isolement : un appel système qui agirait sur l'extérieur (fichier, réseau, autre processus…) arrête l'expérience
+// avant d'être exécuté ; la mémoire partagée est en lecture seule ; la durée est limitée. Seul le thread arrêté existe
+// dans un double : un verrou tenu par un autre thread bloque l'expérience jusqu'à la limite de temps.
+//
+// Linux, programmes 64 bits. Les fonctions peuvent être appelées de n'importe quel fil (elles attendent le résultat).
+#pragma once
+
+#include "labformula.hpp"
+#include "process.hpp"
+
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace cm {
+
+class DebugSession;
+struct CpuRegisters;
+
+enum class LabEnd : uint8_t {
+    Returned, // la fonction est revenue (ou l'adresse d'arrêt est atteinte)
+    Crashed,  // signal : LabOutcome::signal, fault
+    Blocked,  // appel système refusé : LabOutcome::syscall
+    Shared,   // écriture dans une mémoire partagée avec l'extérieur
+    Timeout,  // durée ou nombre d'instructions dépassé
+    Lost,     // clonage impossible, session terminée
+};
+
+enum class LabAbi : uint8_t { SystemV, Windows };
+
+struct LabWrite {
+    uint64_t address = 0;
+    std::vector<uint8_t> bytes;
+};
+
+struct LabCall {
+    uint64_t function = 0;
+    std::vector<uint64_t> args;
+    LabAbi abi = LabAbi::SystemV;
+};
+
+struct LabLimits {
+    int milliseconds = 20;        // sans trace
+    int traceMilliseconds = 3000; // pas à pas
+    size_t steps = 300000;
+};
+
+struct LabRun {
+    std::vector<LabWrite> writes;
+    std::optional<LabCall> call; // sinon : continue depuis l'arrêt…
+    uint64_t until = 0;          // … jusqu'à cette adresse
+    // Pas à pas : appelé avant chaque instruction, depuis le fil du débogueur. Faux : finir sans pas à pas.
+    std::function<bool(const CpuRegisters&)> onStep;
+    // Non vide : seules les instructions de [stepBegin, stepEnd) sont suivies ; les appels qui en sortent sont
+    // exécutés d'un trait.
+    uint64_t stepBegin = 0, stepEnd = 0;
+    std::vector<std::pair<uint64_t, size_t>> read; // zones relevées à la fin
+    size_t readResult = 0;                         // octets relevés à l'adresse que renvoie la fonction
+    LabLimits limits;
+};
+
+struct LabOutcome {
+    LabEnd end = LabEnd::Lost;
+    uint64_t result = 0; // rax
+    int signal = 0;
+    uint64_t fault = 0;  // adresse fautive, ou instruction en cours
+    long syscall = -1;
+    size_t steps = 0;
+    std::vector<std::vector<uint8_t>> memory; // une entrée par zone de LabRun::read (vide : illisible)
+    std::vector<uint8_t> resultMemory;
+};
+
+class Lab {
+public:
+    // Le programme doit être arrêté. Nul et 'error' en cas d'échec.
+    static std::unique_ptr<Lab> create(DebugSession& session, std::string* error);
+    ~Lab();
+    Lab(const Lab&) = delete;
+    Lab& operator=(const Lab&) = delete;
+
+    LabOutcome run(const LabRun& run);
+    size_t runs() const { return runs_; }
+
+    // Mémoire propre aux doubles, remplie de zéros : données d'entrée, puis résultats.
+    static constexpr size_t kBuffer = 1 << 20;
+    uint64_t input() const { return arena_ + 0x1000; }
+    uint64_t output() const { return input() + kBuffer; }
+    bool read(uint64_t address, void* out, size_t n) const; // dans le modèle
+
+private:
+    Lab(DebugSession& session, uint32_t pid) : session_(session), pid_(pid) {}
+    bool prepare(std::string* error);
+    DebugSession& session_;
+    uint32_t pid_ = 0;     // le modèle
+    uint64_t arena_ = 0;   // première page inaccessible : sert d'adresse de retour
+    uint64_t gadget_ = 0;  // une instruction syscall
+    uint64_t sessionId_ = 0;
+    std::vector<std::pair<uint64_t, uint64_t>> shared_; // zones partagées, protégées dans le modèle
+    size_t runs_ = 0;
+};
+
+// Avancement de 0 à 1 ; faux : arrêter.
+using LabProgress = std::function<bool(double)>;
+
+// ---------------------------------------------------------------- quelle fonction transforme ceci en cela ?
+
+struct LabValue {
+    bool number = false;
+    uint64_t value = 0;         // nombre
+    std::vector<uint8_t> bytes; // sinon
+};
+struct LabExample {
+    LabValue in, out;
+};
+enum class LabArg : uint8_t { Input, Length, Output, Constant };
+struct LabMatch {
+    uint64_t function = 0;
+    std::vector<std::pair<LabArg, uint64_t>> args; // Constant : valeur
+    std::vector<bool> used;                        // le résultat dépend de cet argument
+    enum class Where : uint8_t { Result, ResultSwapped, Output, InPlace, Pointed } where = Where::Result;
+};
+// Essaie chaque fonction avec plusieurs ordres d'arguments. 'extra' : valeurs supplémentaires à essayer (clé, graine).
+// Une fonction dont le résultat reste le même quand l'entrée change est écartée.
+std::vector<LabMatch> labFindFunctions(Lab& lab, const std::vector<uint64_t>& functions, const std::vector<LabExample>& examples,
+                                       const std::vector<uint64_t>& extra, LabAbi abi, const LabProgress& progress = {},
+                                       const std::function<void(const LabMatch&)>& found = {});
+
+// ---------------------------------------------------------------- où agit chaque octet ?
+
+struct LabInfluence {
+    size_t index = 0;
+    uint8_t value = 0;
+    uint64_t readAt = 0;   // instruction qui le lit juste avant son premier effet, sinon la première (0 : aucune)
+    uint64_t effectAt = 0; // première instruction dont il change le résultat (0 : aucune)
+    int effectRegister = -1;                // famille du registre touché (16 : drapeaux)
+    uint64_t effectBefore = 0, effectAfter = 0;
+    uint64_t branchAt = 0; // premier saut qu'il fait basculer (0 : même chemin)
+    bool changesResult = false;
+    LabOutcome outcome;    // de l'essai le plus parlant
+};
+struct LabInfluenceMap {
+    LabOutcome base;
+    std::vector<LabInfluence> bytes;
+};
+// 'run' décrit l'exécution de référence (onStep est ignoré) ; [address, address + size) : les octets étudiés.
+std::optional<LabInfluenceMap> labInfluence(Lab& lab, const LabRun& run, uint64_t address, size_t size, const LabProgress& progress = {});
+
+// ---------------------------------------------------------------- que calcule cette fonction ?
+
+struct LabLaw {
+    LabFormula formula;
+    LabEnd end = LabEnd::Returned; // autre : la fonction n'a pas supporté les essais
+    LabOutcome failure;
+};
+// 'arguments' entiers (1 à 3), les suivants valent 0. 'hints' : constantes lues dans son code.
+LabLaw labFormula(Lab& lab, uint64_t function, int arguments, const std::vector<uint64_t>& hints, LabAbi abi, const LabProgress& progress = {});
+// Valeurs immédiates des premières instructions de la fonction.
+std::vector<uint64_t> labConstants(const Lab& lab, uint64_t function, size_t size);
+
+// ---------------------------------------------------------------- quelle entrée va le plus loin ?
+
+struct LabClimb {
+    std::vector<uint8_t> input;
+    std::vector<bool> decided; // octets que l'exécution a permis de choisir
+    LabOutcome before, after;
+    bool resultChanged = false;
+};
+// La fonction reçoit l'adresse de l'entrée (et sa longueur en second argument). 'length' 0 : devinée, 64 au plus.
+// [begin, end) : le code dont le chemin est comparé. Ne marche que si l'exécution révèle les bons octets un par un.
+std::optional<LabClimb> labClimb(Lab& lab, uint64_t function, uint64_t begin, uint64_t end, size_t length,
+                                 const std::vector<uint8_t>& alphabet, LabAbi abi, const LabProgress& progress = {},
+                                 const std::function<void(const LabClimb&)>& advanced = {}); // à chaque octet trouvé
+
+} // namespace cm

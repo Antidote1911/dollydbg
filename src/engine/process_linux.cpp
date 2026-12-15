@@ -563,6 +563,46 @@ std::optional<uint64_t> syscallOnStoppedThread(pid_t tid, uint64_t gadget, long 
     return result;
 }
 
+int forkStoppedThread(pid_t tid, uint64_t gadget, int exitSignal, long* pending)
+{
+    constexpr long kClone = 56;
+    user_regs_struct saved{}, r{};
+    if (::ptrace(PTRACE_GETREGS, tid, nullptr, &saved) != 0) return 0;
+    r = saved;
+    r.rip = gadget;
+    r.cs = 0x33;
+    r.orig_rax = static_cast<unsigned long long>(-1);
+    r.rax = kClone;
+    r.rdi = static_cast<unsigned long long>(exitSignal);
+    r.rsi = r.rdx = r.r10 = r.r8 = 0;
+    unsigned long child = 0;
+    bool exited = false; // sorti de l'appel système
+    if (::ptrace(PTRACE_SETREGS, tid, nullptr, &r) == 0 && ::ptrace(PTRACE_SINGLESTEP, tid, nullptr, nullptr) == 0) {
+        int st = 0;
+        for (int tries = 0; tries < 100 && !exited; ++tries) {
+            if (::waitpid(tid, &st, __WALL) != tid || !WIFSTOPPED(st)) break;
+            const int ev = st >> 16;
+            if (ev == PTRACE_EVENT_CLONE || ev == PTRACE_EVENT_FORK || ev == PTRACE_EVENT_VFORK) ::ptrace(PTRACE_GETEVENTMSG, tid, nullptr, &child);
+            else {
+                user_regs_struct after{};
+                ::ptrace(PTRACE_GETREGS, tid, nullptr, &after);
+                exited = ev == 0 && WSTOPSIG(st) == SIGTRAP && after.rip == gadget + 2;
+                if (!exited && ev == 0 && WSTOPSIG(st) != SIGTRAP) *pending = WSTOPSIG(st);
+            }
+            if (!exited && ::ptrace(PTRACE_SINGLESTEP, tid, nullptr, nullptr) != 0) break;
+        }
+    }
+    saved.orig_rax = exited ? saved.orig_rax : static_cast<unsigned long long>(-1);
+    ::ptrace(PTRACE_SETREGS, tid, nullptr, &saved);
+    if (!child) return 0;
+    int st = 0;
+    const pid_t c = static_cast<pid_t>(child);
+    if (::waitpid(c, &st, __WALL) != c || !WIFSTOPPED(st)) return 0; // son arrêt initial
+    saved.orig_rax = static_cast<unsigned long long>(-1);
+    ::ptrace(PTRACE_SETREGS, c, nullptr, &saved);
+    return c;
+}
+
 bool writeShared(uint32_t pid, uint64_t address, const void* buffer, size_t size, const RemoteSyscall& syscall)
 {
     if (!size || address + size < address) return false;

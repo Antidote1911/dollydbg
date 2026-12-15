@@ -51,7 +51,7 @@ first.
 **Automate and extend.** A Lua console and scripts drive the debugger. Plugins add their own panels: a UPX
 unpacker, a call tracer, a security report and a ROP gadget finder are included.
 
-Every tool is a panel you can place anywhere, on five pages: Debug, Memory, Cheat, Analysis and Hex. The interface
+Every tool is a panel you can place anywhere, on six pages: Debug, Memory, Cheat, Analysis, Hex and Lab. The interface
 is in English or French.
 
 <p align="center">

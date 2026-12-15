@@ -1,0 +1,697 @@
+#include "lab.hpp"
+
+#include "debugger.hpp"
+#include "disasm.hpp"
+#include "i18n.hpp"
+#include "process_impl.hpp"
+
+#include <algorithm>
+#include <cstring>
+#include <map>
+#include <set>
+#include <unordered_map>
+
+#ifndef _WIN32
+#include <cerrno>
+#include <chrono>
+#include <csignal>
+#include <fstream>
+#include <sstream>
+#include <sys/mman.h>
+#include <sys/ptrace.h>
+#include <sys/syscall.h>
+#include <sys/uio.h>
+#include <sys/user.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
+
+namespace cm {
+
+#ifdef _WIN32
+
+std::unique_ptr<Lab> Lab::create(DebugSession& session, std::string* error)
+{
+    session.forkStopped(error);
+    return nullptr;
+}
+Lab::~Lab() = default;
+bool Lab::prepare(std::string*) { return false; }
+LabOutcome Lab::run(const LabRun&) { return {}; }
+bool Lab::read(uint64_t, void*, size_t) const { return false; }
+
+#else
+
+namespace {
+
+constexpr size_t kStack = 1 << 20;
+constexpr size_t kArena = 0x1000 + 2 * Lab::kBuffer + kStack;
+
+bool readMemory(pid_t pid, uint64_t address, void* out, size_t n)
+{
+    iovec local{out, n}, remote{reinterpret_cast<void*>(address), n};
+    return ::process_vm_readv(pid, &local, 1, &remote, 1, 0) == static_cast<ssize_t>(n);
+}
+
+bool writeMemory(pid_t pid, uint64_t address, const void* data, size_t n)
+{
+    if (!n) return true;
+    iovec local{const_cast<void*>(data), n}, remote{reinterpret_cast<void*>(address), n};
+    if (::process_vm_writev(pid, &local, 1, &remote, 1, 0) == static_cast<ssize_t>(n)) return true;
+    // Code ou données constantes : ptrace écrit malgré les droits (dans la copie privée du double).
+    const auto* bytes = static_cast<const uint8_t*>(data);
+    for (uint64_t word = address & ~7ull; word < address + n; word += 8) {
+        errno = 0;
+        long v = ::ptrace(PTRACE_PEEKDATA, pid, reinterpret_cast<void*>(word), nullptr);
+        if (errno) return false;
+        for (uint64_t i = 0; i < 8; ++i)
+            if (word + i >= address && word + i < address + n) reinterpret_cast<uint8_t*>(&v)[i] = bytes[word + i - address];
+        if (::ptrace(PTRACE_POKEDATA, pid, reinterpret_cast<void*>(word), reinterpret_cast<void*>(v)) != 0) return false;
+    }
+    return true;
+}
+
+// Appels système sans effet hors du double : mémoire privée, horloges, identité.
+bool harmless(const user_regs_struct& r)
+{
+    switch (static_cast<long>(r.orig_rax)) {
+    case SYS_brk:
+    case SYS_munmap:
+    case SYS_mprotect:
+    case SYS_mremap:
+    case SYS_madvise:
+    case SYS_rt_sigprocmask:
+    case SYS_sched_yield:
+    case SYS_getpid:
+    case SYS_gettid:
+    case SYS_getuid:
+    case SYS_geteuid:
+    case SYS_clock_gettime:
+    case SYS_gettimeofday:
+    case SYS_time:
+    case SYS_getrandom:
+    case SYS_futex: return true;
+    // Une projection de fichier partagée écrirait dans le fichier.
+    case SYS_mmap: return (r.r10 & MAP_PRIVATE) != 0;
+    default: return false;
+    }
+}
+
+CpuRegisters toRegisters(const user_regs_struct& r)
+{
+    return CpuRegisters{r.rax, r.rbx, r.rcx, r.rdx, r.rsi, r.rdi, r.rbp, r.rsp, r.r8, r.r9, r.r10,
+                        r.r11, r.r12, r.r13, r.r14, r.r15, r.rip, r.eflags, r.cs, r.fs_base, r.gs_base};
+}
+
+void killDouble(pid_t pid)
+{
+    ::kill(pid, SIGKILL);
+    int st = 0;
+    while (::waitpid(pid, &st, __WALL) == pid && WIFSTOPPED(st)) {}
+}
+
+} // namespace
+
+std::unique_ptr<Lab> Lab::create(DebugSession& session, std::string* error)
+{
+    const uint64_t id = session.sessionId();
+    const uint32_t pid = session.forkStopped(error);
+    if (!pid) return nullptr;
+    auto lab = std::unique_ptr<Lab>(new Lab(session, pid));
+    lab->sessionId_ = id;
+    if (!lab->prepare(error)) return nullptr;
+    return lab;
+}
+
+Lab::~Lab()
+{
+    if (pid_)
+        session_.onTracer([this] {
+            if (session_.sessionId() == sessionId_) session_.dropFork(pid_);
+        });
+}
+
+bool Lab::prepare(std::string* error)
+{
+    bool ok = false;
+    session_.onTracer([&] {
+        const pid_t pid = static_cast<pid_t>(pid_);
+        gadget_ = ptraceutil::findSyscallGadget(pid_);
+        if (!gadget_) return;
+        auto call = [&](long nr, std::array<uint64_t, 6> args) -> std::optional<uint64_t> {
+            long pending = 0;
+            const auto r = ptraceutil::syscallOnStoppedThread(pid, gadget_, nr, args, &pending);
+            return r && *r < static_cast<uint64_t>(-4096) ? r : std::nullopt;
+        };
+        const auto arena = call(SYS_mmap, {0, kArena, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, ~0ull, 0});
+        if (!arena) return;
+        arena_ = *arena;
+        // Les doubles du modèle meurent par milliers : ignorer SIGCHLD évite d'accumuler des zombies.
+        const uint64_t ignore[4] = {1 /* SIG_IGN */, 0, 0, 0};
+        if (!writeMemory(pid, output(), ignore, sizeof ignore) || !call(SYS_rt_sigaction, {SIGCHLD, output(), 0, 8, 0, 0})) return;
+        const uint64_t zero[4] = {};
+        writeMemory(pid, output(), zero, sizeof zero);
+        // Les zones partagées ne sont pas copiées par le clonage : un double y écrirait pour de bon.
+        std::ifstream maps("/proc/" + std::to_string(pid_) + "/maps");
+        std::string line;
+        while (std::getline(maps, line)) {
+            unsigned long long b = 0, e = 0;
+            char perms[5] = {};
+            if (std::sscanf(line.c_str(), "%llx-%llx %4s", &b, &e, perms) != 3 || perms[3] != 's' || perms[1] != 'w') continue;
+            const uint64_t prot = (perms[0] == 'r' ? PROT_READ : 0) | (perms[2] == 'x' ? PROT_EXEC : 0);
+            if (!call(SYS_mprotect, {b, e - b, prot, 0, 0, 0})) return;
+            shared_.push_back({b, e});
+        }
+        if (!call(SYS_mprotect, {arena_, 0x1000, PROT_NONE, 0, 0, 0})) return;
+        ok = true;
+    });
+    if (!ok && error) *error = T("Impossible de préparer le double du programme.");
+    return ok;
+}
+
+bool Lab::read(uint64_t address, void* out, size_t n) const { return readMemory(static_cast<pid_t>(pid_), address, out, n); }
+
+LabOutcome Lab::run(const LabRun& run)
+{
+    LabOutcome out;
+    if (session_.sessionId() != sessionId_) return out;
+    ++runs_;
+    session_.onTracer([&] {
+        if (session_.sessionId() != sessionId_) return; // fermée entre-temps : le modèle est mort avec elle
+        using Clock = std::chrono::steady_clock;
+        long pending = 0;
+        const pid_t c = ptraceutil::forkStoppedThread(static_cast<pid_t>(pid_), gadget_, SIGCHLD, &pending);
+        if (!c) return;
+        struct Kill {
+            pid_t pid;
+            ~Kill() { killDouble(pid); }
+        } const cleanup{c};
+
+        user_regs_struct r{};
+        if (::ptrace(PTRACE_GETREGS, c, nullptr, &r) != 0) return;
+        for (const auto& w : run.writes)
+            if (!writeMemory(c, w.address, w.bytes.data(), w.bytes.size())) return;
+        uint64_t stop = run.until;
+        if (run.call) {
+            const auto& args = run.call->args;
+            const bool win = run.call->abi == LabAbi::Windows;
+            // Pile à part pour Linux ; sous Windows, __chkstk la compare aux limites du thread : la vraie sert.
+            uint64_t sp = win ? (r.rsp - 0x2000) & ~0xFull : arena_ + kArena - 0x100;
+            unsigned long long* const sysv[] = {&r.rdi, &r.rsi, &r.rdx, &r.rcx, &r.r8, &r.r9};
+            unsigned long long* const ms[] = {&r.rcx, &r.rdx, &r.r8, &r.r9};
+            const size_t inRegs = win ? 4 : 6;
+            std::vector<uint64_t> frame{arena_}; // adresse de retour : la page inaccessible
+            if (win) frame.resize(5);            // et les 32 octets réservés aux arguments
+            for (size_t i = 0; i < std::max(args.size(), inRegs); ++i) {
+                const uint64_t v = i < args.size() ? args[i] : 0;
+                if (i < inRegs) *(win ? ms[i] : sysv[i]) = v;
+                else frame.push_back(v);
+            }
+            sp = ((sp - frame.size() * 8) & ~0xFull) - 8; // alignée sur 16 avant l'appel
+            if (!writeMemory(c, sp, frame.data(), frame.size() * 8)) return;
+            r.rsp = sp;
+            r.rip = run.call->function;
+            r.rax = 0; // fonctions à nombre variable d'arguments : aucun registre vectoriel
+            r.eflags &= ~0x500ull; // sens direct, pas de pas à pas
+            stop = arena_;
+        } else {
+            if (!stop) return;
+            const uint8_t int3 = 0xCC;
+            if (!run.onStep && !writeMemory(c, stop, &int3, 1)) return;
+        }
+        r.orig_rax = ~0ull;
+        ::ptrace(PTRACE_SETREGS, c, nullptr, &r);
+
+        bool stepping = static_cast<bool>(run.onStep), inCall = false;
+        const auto start = Clock::now();
+        const auto limit = start + std::chrono::milliseconds(stepping ? run.limits.traceMilliseconds : run.limits.milliseconds);
+        if (stepping && !run.onStep(toRegisters(r))) stepping = false;
+        uint64_t resumeAt = 0; // appel exécuté d'un trait : son adresse de retour…
+        uint64_t resumeSp = 0;
+        uint8_t resumeByte = 0; // … et l'octet que l'int3 y remplace
+        bool armed = !run.onStep || run.call; // int3 posé à l'arrivée (inutile si la page de retour est inaccessible)
+        for (;;) {
+            if (!stepping && !armed && !resumeAt) {
+                const uint8_t int3 = 0xCC;
+                writeMemory(c, stop, &int3, 1);
+                armed = true;
+            }
+            if (::ptrace(stepping ? PTRACE_SYSEMU_SINGLESTEP : PTRACE_SYSCALL, c, nullptr, nullptr) != 0) return;
+            int st = 0;
+            pid_t w = 0;
+            if (stepping) {
+                w = ::waitpid(c, &st, __WALL);
+                if (++out.steps > run.limits.steps || ((out.steps & 255) == 0 && Clock::now() > limit)) {
+                    out.end = LabEnd::Timeout;
+                    break;
+                }
+            } else {
+                for (int spins = 0; (w = ::waitpid(c, &st, __WALL | WNOHANG)) == 0; ++spins) {
+                    if (Clock::now() > limit) break;
+                    if (spins > 200) ::usleep(50);
+                }
+                if (w == 0) {
+                    out.end = LabEnd::Timeout;
+                    return;
+                }
+            }
+            if (w != c || !WIFSTOPPED(st)) return;
+            if (::ptrace(PTRACE_GETREGS, c, nullptr, &r) != 0) return;
+            const int sig = WSTOPSIG(st);
+            if (sig == (SIGTRAP | 0x80)) {
+                if (inCall) { // sortie d'un appel permis
+                    inCall = false;
+                    continue;
+                }
+                if (!harmless(r)) {
+                    out.end = LabEnd::Blocked;
+                    out.syscall = static_cast<long>(r.orig_rax);
+                    out.fault = r.rip - 2;
+                    break;
+                }
+                if (!stepping) {
+                    inCall = true;
+                    continue;
+                }
+                // SYSEMU l'a sauté : le refaire pour de bon.
+                r.rip -= 2;
+                r.rax = r.orig_rax;
+                r.orig_rax = ~0ull;
+                ::ptrace(PTRACE_SETREGS, c, nullptr, &r);
+                if (::ptrace(PTRACE_SINGLESTEP, c, nullptr, nullptr) != 0 || ::waitpid(c, &st, __WALL) != c || !WIFSTOPPED(st)) return;
+                ::ptrace(PTRACE_GETREGS, c, nullptr, &r);
+                if (!run.onStep(toRegisters(r))) stepping = false;
+                continue;
+            }
+            if (resumeAt && sig == SIGTRAP && r.rip == resumeAt + 1) {
+                writeMemory(c, resumeAt, &resumeByte, 1);
+                r.rip = resumeAt;
+                r.orig_rax = ~0ull;
+                ::ptrace(PTRACE_SETREGS, c, nullptr, &r);
+                if (r.rsp < resumeSp) { // retour d'un appel récursif plus profond : franchir l'instruction, puis réarmer
+                    if (::ptrace(PTRACE_SINGLESTEP, c, nullptr, nullptr) != 0 || ::waitpid(c, &st, __WALL) != c || !WIFSTOPPED(st)) return;
+                    const uint8_t int3 = 0xCC;
+                    writeMemory(c, resumeAt, &int3, 1);
+                    continue;
+                }
+                resumeAt = 0;
+                stepping = true;
+                if (!run.call && r.rip == stop) {
+                    out.end = LabEnd::Returned;
+                    break;
+                }
+                if (!run.onStep(toRegisters(r))) stepping = false;
+                continue;
+            }
+            if (run.call ? r.rip == stop : (stepping ? r.rip == stop : sig == SIGTRAP && r.rip == stop + 1)) {
+                out.end = LabEnd::Returned;
+                break;
+            }
+            if (sig != SIGTRAP || !stepping) {
+                siginfo_t si{};
+                ::ptrace(PTRACE_GETSIGINFO, c, nullptr, &si);
+                out.end = LabEnd::Crashed;
+                out.signal = sig;
+                out.fault = sig == SIGSEGV || sig == SIGBUS ? reinterpret_cast<uint64_t>(si.si_addr) : r.rip;
+                for (const auto& [b, e] : shared_)
+                    if (sig == SIGSEGV && out.fault >= b && out.fault < e) out.end = LabEnd::Shared;
+                break;
+            }
+            if (run.stepEnd && (r.rip < run.stepBegin || r.rip >= run.stepEnd)) {
+                uint64_t back = 0;
+                if (readMemory(c, r.rsp, &back, 8) && back >= run.stepBegin && back < run.stepEnd && readMemory(c, back, &resumeByte, 1)) {
+                    const uint8_t int3 = 0xCC;
+                    if (!writeMemory(c, back, &int3, 1)) return;
+                    resumeAt = back;
+                    resumeSp = r.rsp + 8;
+                    stepping = false;
+                }
+                continue;
+            }
+            if (!run.onStep(toRegisters(r))) stepping = false;
+        }
+        out.result = r.rax;
+        for (const auto& [address, size] : run.read) {
+            out.memory.emplace_back(size);
+            if (!readMemory(c, address, out.memory.back().data(), size)) out.memory.back().clear();
+        }
+        if (run.readResult && out.end == LabEnd::Returned) {
+            out.resultMemory.resize(run.readResult);
+            if (!readMemory(c, r.rax, out.resultMemory.data(), run.readResult)) out.resultMemory.clear();
+        }
+    });
+    return out;
+}
+
+#endif
+
+// ====================================================================== quelle fonction transforme ceci en cela ?
+
+namespace {
+
+using Arguments = std::vector<std::pair<LabArg, uint64_t>>;
+
+LabRun makeCall(const Lab& lab, uint64_t function, const Arguments& args, const LabValue& in, LabAbi abi)
+{
+    LabRun run;
+    run.call = LabCall{function, {}, abi};
+    for (const auto& [kind, value] : args)
+        run.call->args.push_back(kind == LabArg::Input ? (in.number ? in.value : lab.input())
+                                 : kind == LabArg::Length ? in.bytes.size()
+                                 : kind == LabArg::Output ? lab.output()
+                                                          : value);
+    if (!in.number) run.writes.push_back({lab.input(), in.bytes});
+    return run;
+}
+
+std::optional<LabMatch::Where> matches(Lab& lab, LabRun run, const LabExample& ex)
+{
+    using Where = LabMatch::Where;
+    const size_t n = ex.out.bytes.size();
+    if (!ex.out.number) {
+        run.read = {{lab.output(), n}};
+        if (!ex.in.number && ex.in.bytes != ex.out.bytes) run.read.push_back({lab.input(), n});
+        run.readResult = n;
+    }
+    const LabOutcome o = lab.run(run);
+    if (o.end != LabEnd::Returned) return std::nullopt;
+    if (ex.out.number) {
+        const uint64_t want = ex.out.value;
+        const bool wide = want >> 32 && want >> 31 != 0x1FFFFFFFFull; // ni 32 bits, ni négatif sur 32 bits
+        if (wide ? o.result == want : static_cast<uint32_t>(o.result) == static_cast<uint32_t>(want)) return Where::Result;
+        if (want > 0xFFFF && !wide) {
+            const uint32_t v = static_cast<uint32_t>(o.result);
+            if ((v >> 24 | (v >> 8 & 0xFF00) | (v << 8 & 0xFF0000) | v << 24) == static_cast<uint32_t>(want)) return Where::ResultSwapped;
+        }
+        return std::nullopt;
+    }
+    if (o.memory[0] == ex.out.bytes) return Where::Output;
+    if (o.memory.size() > 1 && o.memory[1] == ex.out.bytes) return Where::InPlace;
+    if (o.resultMemory == ex.out.bytes) return Where::Pointed;
+    return std::nullopt;
+}
+
+} // namespace
+
+std::vector<LabMatch> labFindFunctions(Lab& lab, const std::vector<uint64_t>& functions, const std::vector<LabExample>& examples,
+                                       const std::vector<uint64_t>& extra, LabAbi abi, const LabProgress& progress,
+                                       const std::function<void(const LabMatch&)>& found)
+{
+    std::vector<LabMatch> out;
+    if (examples.empty() || (!examples[0].out.number && examples[0].out.bytes.empty())) return out;
+    using A = LabArg;
+    const std::pair<LabArg, uint64_t> in{A::Input, 0}, len{A::Length, 0}, dst{A::Output, 0};
+    auto k = [](uint64_t v) { return std::pair<LabArg, uint64_t>{A::Constant, v}; };
+    // Un argument en trop est ignoré par la fonction : (entrée, longueur, sortie) couvre aussi (entrée) et (entrée, longueur).
+    std::vector<Arguments> orders;
+    if (examples[0].in.number) {
+        orders = {{in, dst}, {dst, in}};
+        for (uint64_t e : extra) {
+            orders.push_back({in, k(e), dst});
+            orders.push_back({k(e), in, dst});
+        }
+    } else {
+        orders = {{in, len, dst, len}, {in, dst, len}, {dst, in, len}, {dst, len, in, len}, {len, in, dst}};
+        for (uint64_t seed : {uint64_t(0), ~uint64_t(0), uint64_t(1)}) orders.push_back({k(seed), in, len, dst});
+        orders.push_back({in, k(0), len});
+        for (uint64_t e : extra) {
+            orders.push_back({k(e), in, len, dst});
+            orders.push_back({in, len, k(e), dst});
+            orders.push_back({in, k(e), len, dst});
+            orders.push_back({dst, in, len, k(e)});
+        }
+    }
+    std::set<uint64_t> done;
+    const double total = double(functions.size()) * double(orders.size());
+    size_t count = 0;
+    for (const auto& order : orders)
+        for (uint64_t f : functions) {
+            if (progress && (count++ & 15) == 0 && !progress(double(count) / total)) return out;
+            if (done.count(f)) continue;
+            const auto where = matches(lab, makeCall(lab, f, order, examples[0].in, abi), examples[0]);
+            if (!where) continue;
+            bool good = true;
+            for (size_t i = 1; i < examples.size() && good; ++i)
+                good = matches(lab, makeCall(lab, f, order, examples[i].in, abi), examples[i]) == where;
+            if (!good) continue;
+            // Même résultat pour une entrée toute différente : coïncidence (constante, 0, adresse renvoyée telle quelle).
+            LabExample other = examples[0];
+            other.in.value ^= 0x5A;
+            for (auto& b : other.in.bytes) b ^= 0x15;
+            if (matches(lab, makeCall(lab, f, order, other.in, abi), other)) continue;
+            LabMatch m{f, order, {}, *where};
+            for (size_t i = 0; i < order.size(); ++i) {
+                if (order[i].first == A::Input) {
+                    m.used.push_back(true);
+                    continue;
+                }
+                // Utile si une valeur absurde à sa place change le résultat.
+                auto run = makeCall(lab, f, order, examples[0].in, abi);
+                run.call->args[i] = order[i].first == A::Constant ? order[i].second + 0x1357 : order[i].first == A::Length ? examples[0].in.bytes.size() / 2 : 3;
+                m.used.push_back(matches(lab, run, examples[0]) != where);
+            }
+            while (!m.used.empty() && !m.used.back()) {
+                m.used.pop_back();
+                m.args.pop_back();
+            }
+            done.insert(f);
+            if (found) found(m);
+            out.push_back(std::move(m));
+        }
+    return out;
+}
+
+// ====================================================================== où agit chaque octet ?
+
+std::optional<LabInfluenceMap> labInfluence(Lab& lab, const LabRun& run, uint64_t address, size_t size, const LabProgress& progress)
+{
+    LabInfluenceMap map;
+    std::vector<uint8_t> bytes(size);
+    if (!lab.read(address, bytes.data(), size)) return std::nullopt;
+    for (const auto& w : run.writes)
+        for (size_t i = 0; i < w.bytes.size(); ++i)
+            if (w.address + i >= address && w.address + i < address + size) bytes[w.address + i - address] = w.bytes[i];
+
+    std::vector<CpuRegisters> base;
+    LabRun reference = run;
+    reference.onStep = [&](const CpuRegisters& r) {
+        base.push_back(r);
+        return true;
+    };
+    map.base = lab.run(reference);
+    if (map.base.end == LabEnd::Lost || base.empty()) return std::nullopt;
+
+    // Lectures : opérandes mémoire des instructions exécutées.
+    std::vector<std::vector<std::pair<size_t, uint64_t>>> reads(size); // (rang de l'instruction, adresse)
+    std::unordered_map<uint64_t, std::optional<Instruction>> decoded;
+    for (size_t step = 0; step < base.size(); ++step) {
+        const CpuRegisters& r = base[step];
+        auto [it, fresh] = decoded.try_emplace(r.rip);
+        if (fresh) {
+            uint8_t code[15];
+            size_t n = sizeof code;
+            while (n && !lab.read(r.rip, code, n)) --n;
+            if (auto ins = disassemble(code, n, r.rip, true, 1); !ins.empty() && (ins[0].mem.present || ins[0].mem2.present)) it->second = ins[0];
+        }
+        if (!it->second) continue;
+        for (const MemOperand* m : {&it->second->mem, &it->second->mem2}) {
+            if (!m->present || !m->size || (m->write && it->second->mnemonic == "mov")) continue;
+            const auto at = effectiveAddress(*it->second, *m, r, true);
+            if (!at) continue;
+            for (uint64_t a = std::max(*at, address); a < std::min(*at + m->size, address + size); ++a)
+                reads[a - address].push_back({step, r.rip});
+        }
+    }
+
+    constexpr uint64_t kStatus = 0x8D5; // CF PF AF ZF SF OF
+    for (size_t i = 0; i < size; ++i) {
+        LabInfluence best;
+        best.index = i;
+        best.value = bytes[i];
+        size_t effectStep = 0;
+        for (uint8_t flip : {uint8_t(0x01), uint8_t(0xFF), uint8_t(0x20)}) {
+            if (progress && !progress(double(i) / double(size))) return std::nullopt;
+            LabInfluence now = best;
+            size_t k = 0, at = 0;
+            bool effect = false, branch = false;
+            LabRun changed = run;
+            changed.writes.push_back({address + i, {static_cast<uint8_t>(bytes[i] ^ flip)}});
+            changed.onStep = [&](const CpuRegisters& r) {
+                if (k >= base.size()) return false;
+                const CpuRegisters& b = base[k++];
+                if (r.rip != b.rip) {
+                    branch = true;
+                    now.branchAt = k >= 2 ? base[k - 2].rip : 0;
+                    if (!effect) {
+                        now.effectAt = now.branchAt;
+                        at = k;
+                    }
+                    return false; // les chemins diffèrent : la suite ne se compare plus pas à pas
+                }
+                if (!effect) {
+                    for (uint8_t f = 0; f < 16 && !effect; ++f)
+                        if (registerValue(r, f) != registerValue(b, f)) {
+                            effect = true;
+                            now.effectRegister = f;
+                            now.effectBefore = registerValue(b, f);
+                            now.effectAfter = registerValue(r, f);
+                        }
+                    if (!effect && (r.rflags ^ b.rflags) & kStatus) {
+                        effect = true;
+                        now.effectRegister = 16;
+                        now.effectBefore = b.rflags & kStatus;
+                        now.effectAfter = r.rflags & kStatus;
+                    }
+                    if (effect) {
+                        now.effectAt = k >= 2 ? base[k - 2].rip : 0;
+                        at = k;
+                    }
+                }
+                return true;
+            };
+            now.outcome = lab.run(changed);
+            if (now.outcome.end == LabEnd::Lost) return std::nullopt;
+            now.changesResult = now.outcome.end != map.base.end || now.outcome.result != map.base.result || now.outcome.memory != map.base.memory;
+            // L'essai le plus parlant : résultat changé, puis saut, puis registre.
+            auto score = [](const LabInfluence& x) { return (x.changesResult ? 4 : 0) + (x.branchAt ? 2 : 0) + (x.effectAt ? 1 : 0); };
+            if (flip == 0x01 || score(now) > score(best)) {
+                best = now;
+                effectStep = at;
+            }
+            if (score(best) == 7) break;
+        }
+        // strlen() lit tout le texte avant tout le monde : la lecture qui compte est celle qui précède l'effet.
+        if (!reads[i].empty()) best.readAt = reads[i].front().second;
+        for (const auto& [step, rip] : reads[i])
+            if (step + 2 <= effectStep) best.readAt = rip;
+        map.bytes.push_back(std::move(best));
+    }
+    return map;
+}
+
+// ====================================================================== que calcule cette fonction ?
+
+std::vector<uint64_t> labConstants(const Lab& lab, uint64_t function, size_t size)
+{
+    std::vector<uint64_t> out;
+    std::vector<uint8_t> code(std::clamp<size_t>(size, 64, 2048));
+    if (!lab.read(function, code.data(), code.size())) return out;
+    for (const auto& ins : disassemble(code.data(), code.size(), function, true, 200)) {
+        if (ins.imm) {
+            // « add rsp, 8 » : mise en place de la pile, pas un calcul.
+            if (ins.operands.rfind("rsp", 0) != 0 && std::find(out.begin(), out.end(), static_cast<uint64_t>(*ins.imm)) == out.end())
+                out.push_back(static_cast<uint64_t>(*ins.imm));
+        }
+        if (ins.isRet && !size) break;
+    }
+    return out;
+}
+
+LabLaw labFormula(Lab& lab, uint64_t function, int arguments, const std::vector<uint64_t>& hints, LabAbi abi, const LabProgress& progress)
+{
+    LabLaw law;
+    size_t count = 0;
+    const auto found = findFormula(arguments, [&](const std::vector<uint64_t>& args) -> std::optional<uint64_t> {
+        LabRun run;
+        run.call = LabCall{function, args, abi};
+        const LabOutcome o = lab.run(run);
+        if (o.end == LabEnd::Returned) return o.result;
+        law.end = o.end;
+        law.failure = o;
+        return std::nullopt;
+    }, hints, [&] { return progress && !progress(std::min(0.95, double(++count) / 400)); });
+    if (found) law.formula = *found;
+    return law;
+}
+
+// ====================================================================== quelle entrée va le plus loin ?
+
+std::optional<LabClimb> labClimb(Lab& lab, uint64_t function, uint64_t begin, uint64_t end, size_t length,
+                                 const std::vector<uint8_t>& alphabet, LabAbi abi, const LabProgress& progress,
+                                 const std::function<void(const LabClimb&)>& advanced)
+{
+    if (alphabet.size() < 2) return std::nullopt;
+    struct Path {
+        uint64_t hash = 0;
+        size_t steps = 0;
+        LabOutcome outcome;
+    };
+    auto walk = [&](const std::vector<uint8_t>& input) {
+        Path p;
+        p.hash = 0xCBF29CE484222325ull;
+        LabRun run;
+        run.call = LabCall{function, {lab.input(), input.size()}, abi};
+        run.writes.push_back({lab.input(), input});
+        run.stepBegin = begin;
+        run.stepEnd = end;
+        run.onStep = [&](const CpuRegisters& r) {
+            p.hash = (p.hash ^ r.rip) * 0x100000001B3ull;
+            ++p.steps;
+            return true;
+        };
+        p.outcome = lab.run(run);
+        return p;
+    };
+    // L'essai qui sort du lot : seul (ou presque) à prendre son chemin. À égalité, le plus long.
+    auto outlier = [](const std::vector<Path>& paths, size_t most) -> std::optional<size_t> {
+        std::map<uint64_t, size_t> groups;
+        for (const auto& p : paths) ++groups[p.hash];
+        if (groups.size() < 2) return std::nullopt;
+        std::optional<size_t> best;
+        for (size_t i = 0; i < paths.size(); ++i) {
+            const size_t n = groups[paths[i].hash];
+            if (n > most) continue;
+            if (!best || n < groups[paths[*best].hash] || (n == groups[paths[*best].hash] && paths[i].steps > paths[*best].steps)) best = i;
+        }
+        return best;
+    };
+
+    LabClimb climb;
+    const uint8_t filler = alphabet[alphabet.size() / 2];
+    if (!length) {
+        std::vector<Path> paths;
+        for (size_t n = 0; n <= 64; ++n) {
+            if (progress && !progress(0)) return std::nullopt;
+            paths.push_back(walk(std::vector<uint8_t>(n, filler)));
+            if (paths.back().outcome.end == LabEnd::Lost) return std::nullopt;
+        }
+        // La longueur 0 suit souvent un chemin à elle : elle ne compte pas.
+        paths.erase(paths.begin());
+        const auto n = outlier(paths, 2);
+        if (!n) return climb; // entrée vide : longueur introuvable
+        length = *n + 1;
+    }
+    climb.input.assign(length, filler);
+    climb.decided.assign(length, false);
+    Path current = walk(climb.input);
+    climb.before = current.outcome;
+    if (current.outcome.end == LabEnd::Lost) return std::nullopt;
+    // Les octets ne sont pas forcément contrôlés dans l'ordre : on repasse tant qu'un essai en révèle un.
+    size_t known = 0;
+    for (bool again = true; again && known < length;) {
+        again = false;
+        for (size_t i = 0; i < length; ++i) {
+            if (climb.decided[i]) continue;
+            std::vector<Path> paths;
+            auto input = climb.input;
+            for (uint8_t c : alphabet) {
+                if (progress && !progress(double(known) / double(length))) return std::nullopt;
+                input[i] = c;
+                paths.push_back(walk(input));
+                if (paths.back().outcome.end == LabEnd::Lost) return std::nullopt;
+            }
+            const auto pick = outlier(paths, std::max<size_t>(2, alphabet.size() / 16));
+            if (!pick) continue;
+            climb.input[i] = alphabet[*pick];
+            climb.decided[i] = again = true;
+            ++known;
+            current = paths[*pick];
+            if (advanced) advanced(climb);
+        }
+    }
+    climb.after = current.outcome;
+    climb.resultChanged = climb.after.end != climb.before.end || climb.after.result != climb.before.result;
+    return climb;
+}
+
+} // namespace cm

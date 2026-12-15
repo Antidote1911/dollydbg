@@ -34,7 +34,7 @@ public:
     explicit MainWindow(QWidget* parent = nullptr);
     ~MainWindow() override;
 
-    enum Page { PageDebug, PageMemory, PageCheat, PageAnalysis, PageHex, PageCount };
+    enum Page { PageDebug, PageMemory, PageCheat, PageAnalysis, PageHex, PageLab, PageCount };
 
     // Ligne de commande : --attach <pid>, --run <programme>, --table <fichier>.
     void attachTo(uint32_t pid);

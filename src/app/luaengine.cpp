@@ -1526,7 +1526,7 @@ int l_help(lua_State* L)
         "            ai.tool(nom[, {arguments}]) → texte : outil de l'assistant (disassemble, list_functions, xrefs, debug_state…)",
         "            ai.model([nom]) → modèle utilisé, ai.context([jetons]) → taille du contexte, ai.clear() : nouvelle conversation",
         "            ai.allowActions(oui) : le modèle peut tracer le programme sans confirmation (refusé sinon dans un script)",
-        "Interface   ui.show(panneau), ui.page(\"debug\" | \"memory\" | \"cheat\" | \"analysis\" | \"hex\"), ui.resize(l, h)",
+        "Interface   ui.show(panneau), ui.page(\"debug\" | \"memory\" | \"cheat\" | \"analysis\" | \"hex\" | \"lab\"), ui.resize(l, h)",
         "            ui.code(a), ui.data(a), ui.graph(a) : montrer a dans le CPU, la vue hexa, le graphe",
         "            ui.screenshot(chemin[, panneau]) → ok[, raison] : capture de la fenêtre ou d'un panneau (PNG, JPEG)",
         "            ui.filter(panneau, texte) : filtre de functions, strings ou results",

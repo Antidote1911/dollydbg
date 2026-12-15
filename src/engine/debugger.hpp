@@ -311,6 +311,13 @@ public:
     void maskRead(uint64_t address, void* buffer, size_t size) const override;
     bool writeThrough(uint64_t address, const void* buffer, size_t size) override;
     std::optional<uint64_t> remoteSyscall(long nr, const std::array<uint64_t, 6>& args, std::string* error) override;
+
+    // Labo (lab.hpp), Linux. Double figé du programme à l'arrêt, sans les int3 du débogueur ; il est tué si la
+    // session s'arrête. 0 et 'error' si c'est impossible. Seul le fil du débogueur peut le piloter : onTracer().
+    uint32_t forkStopped(std::string* error);
+    void onTracer(const std::function<void()>& f);
+    void dropFork(uint32_t pid);
+
     int addLogBreakpoint(uint64_t address, WatchKind kind, int length,
                          std::function<void(const CpuRegisters&, uint32_t)> onHit, std::function<void()> onRemoved,
                          std::string* error) override;

@@ -60,6 +60,34 @@ Every feature of DollyDbg in detail. To build it from source, see [building.md](
   `~/.local/share/DollyDbg/upx` (`%LOCALAPPDATA%\DollyDbg\upx` on Windows). Nothing is downloaded without your
   consent.
 
+## Lab
+
+The Lab page (Shift+6, Linux, 64-bit programs) answers questions by **running experiments**. The program must be stopped
+under the debugger: it is duplicated, and each experiment runs in a disposable copy. The program itself does not move and
+its memory does not change. Right-click › "Study this function in the Lab" in the CPU, or "Study in the Lab" in the
+function list.
+
+- **What does this function compute?** For a function with one, two or three integer arguments: the shortest formula that
+  gives the same results (`f(x, y) = x + y`), even if the code is disguised. When there is no short formula, the Lab tells
+  whether the result is a XOR mix of bits (CRC, xorshift) or looks like a hash. The formula is checked on dozens of
+  values: very likely, but not proven.
+- **Where does each byte act?** Each input byte is changed in turn: instruction that reads it, first instruction it
+  influences, jump it flips, effect on the result. Give the input, or start from the current stop with the address of the
+  bytes (`rdi`, for example); the run then goes on until the function returns. At most three values are tried per byte:
+  "no effect" holds for those.
+- **Which input goes furthest?** For a function that compares a text one character at a time and stops at the first
+  mistake: the expected text is discovered character by character, in any order. A comparison made in one block, or on a
+  hash, reveals nothing, and the Lab says so.
+- **Which function turns this into that?** An input and the expected result (text, bytes or number): every function of
+  the analysed module is tried with several argument orders. A second example rules out coincidences; a key or a seed goes
+  into "Other arguments".
+
+Double-click an address in the results to show it in the CPU.
+
+**Limits.** A system call that would act outside the copy (file, network, another process) stops the experiment before it
+is executed, and shared memory is read-only. Only the stopped thread exists in a copy: a lock held by another thread makes
+the experiment run out of time.
+
 ## Hex editor
 
 - Files of any size and the live memory of the debugged process, with undo/redo, insert and overwrite modes,
@@ -342,7 +370,7 @@ to the debugger. In Lua, use `ai.core(path)`, `ai.tool("gdb_core_summary")` and 
   - **Binary security** — a module's protections (PIE, NX, RELRO, canary, FORTIFY, CET; ASLR, DEP, CFG, SafeSEH),
     plus its segments with permissions and entropy.
   - **ROP gadgets** — finds ROP gadgets in executable code, with a filter, bad-byte exclusion and Python export.
-- Debug, Memory, Cheat, Analysis and Hex pages, each with its own layout; every tool is a panel that can be
+- Debug, Memory, Cheat, Analysis, Hex and Lab pages, each with its own layout; every tool is a panel that can be
   placed on any page.
 - **English** or **French** interface (View › Language, or `--lang en`).
 

@@ -55,8 +55,8 @@ programme est d'abord confirmée.
 propres panneaux : un décompresseur UPX, un traceur d'appels, une fiche de sécurité et un chercheur de gadgets ROP
 sont fournis.
 
-Chaque outil est un panneau qui se place n'importe où, sur cinq pages : Débogage, Mémoire, Triche, Analyse et
-Hexa. L'interface est en français ou en anglais.
+Chaque outil est un panneau qui se place n'importe où, sur six pages : Débogage, Mémoire, Triche, Analyse,
+Hexa et Labo. L'interface est en français ou en anglais.
 
 <p align="center">
   <img src="https://antidote1911.github.io/dollydbg/screenshot-analysis-fr.webp" width="49%" alt="Page Analyse : liste des fonctions et graphe d'une fonction">

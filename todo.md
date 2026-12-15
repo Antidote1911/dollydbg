@@ -19,6 +19,24 @@ défis de rétro-ingénierie, séances de l'assistant, tutoriels).
       et lancés par DollyDbg (llama-server b13338, Vulkan, CUDA ou processeur), reprise, empreintes, conseil selon la machine.
 - [ ] **Modèles gratuits sous Windows** : à essayer sur un vrai Windows (extraction des zip, carte reconnue, arrêt du serveur).
 
+## Labo : expérimenter sur le programme
+
+Nouvelle page (Maj+6). À l'arrêt, le processus est cloné ; chaque clone reçoit une modification, tourne isolé et son
+résultat est comparé. Le programme d'origine n'est jamais touché. Linux 64 bits d'abord.
+
+- [x] **Moteur de clones** (`src/engine/lab`) : clone modèle, appels système extérieurs bloqués, mémoire partagée
+      protégée, durée limitée, trace facultative ; tests.
+- [x] **Page Labo** : outil central, disposition, « Envoyer au Labo » depuis le désassembleur et la liste des fonctions.
+- [x] **Quelle fonction transforme ceci en cela ?** : un ou plusieurs exemples entrée → sortie, toutes les fonctions
+      d'un module essayées, résultats qui ne dépendent pas de l'entrée écartés.
+- [x] **Où agit chaque octet ?** : première instruction touchée, premier saut qui bascule, effet sur le résultat.
+- [x] **Que calcule cette fonction déguisée ?** : expression retrouvée par essais, vérifiée sur d'autres valeurs.
+- [x] **Quelle entrée va le plus loin ?** : escalade octet par octet des contrôles qui s'arrêtent à la première erreur.
+- [ ] **Lua et assistant** : lancer une expérience depuis un script, ou laisser l'assistant vérifier une hypothèse.
+- [ ] **Influence dans le CPU** : instructions touchées marquées dans la marge du désassembleur.
+- [ ] **Programmes 32 bits** ; **.exe 64 bits sous Wine** (convention d'appel Windows) à valider.
+- [ ] **Windows** : pas d'équivalent simple du clonage ; essayer la restauration de la mémoire après chaque essai.
+
 ## Défauts connus
 - [ ] **`dbg.kill()` pris pour un `execve`** (session rechargée), vu une fois pendant la rédaction des tutoriels :
       jamais reproduit depuis (32 essais) ; course probable avec le contrôle d'identité pendant la mort du processus,

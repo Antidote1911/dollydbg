@@ -2000,6 +2000,77 @@ std::optional<uint64_t> DebugSession::remoteSyscall(long nr, const std::array<ui
     });
 }
 
+void DebugSession::onTracer(const std::function<void()>& f) { d->call(f); }
+
+#ifdef _WIN32
+uint32_t DebugSession::forkStopped(std::string* error)
+{
+    if (error) *error = T("Le Labo n'est pas encore disponible sous Windows.");
+    return 0;
+}
+
+void DebugSession::dropFork(uint32_t) {}
+#else
+namespace {
+void clearDr6(pid_t tid);
+}
+
+uint32_t DebugSession::forkStopped(std::string* error)
+{
+    return d->call([&]() -> uint32_t {
+        auto fail = [&](const char* why) {
+            if (error) *error = why;
+            return 0u;
+        };
+        if (!d->isAttached || !d->isStopped) return fail(T("Le programme doit être arrêté sous le débogueur."));
+        const pid_t tid = static_cast<pid_t>(d->threads.count(static_cast<pid_t>(d->current)) ? d->current : d->mainThread());
+        auto& t = d->threads[tid];
+        user_regs_struct r{};
+        if (!t.stopped || ::ptrace(PTRACE_GETREGS, tid, nullptr, &r) != 0) return fail(T("Le programme doit être arrêté sous le débogueur."));
+        if (!d->is64 || r.cs != 0x33) return fail(T("Le Labo ne prend en charge que les programmes 64 bits."));
+        if (t.inSyscall) return fail(T("Le thread est au milieu d'un appel système : avancez d'un pas."));
+        const uint64_t gadget = ptraceutil::findSyscallGadget(d->pid);
+        if (!gadget) return fail(T("aucune instruction syscall trouvée dans le processus"));
+        long pending = 0;
+        const pid_t c = ptraceutil::forkStoppedThread(tid, gadget, 0, &pending);
+        clearDr6(tid);
+        if (pending) t.pendingSig = static_cast<int>(pending);
+        if (!c) return fail(T("Impossible de cloner le programme (appel système refusé ?)."));
+        ::ptrace(PTRACE_SETOPTIONS, c, nullptr,
+                 reinterpret_cast<void*>(long(PTRACE_O_TRACECLONE | PTRACE_O_TRACEFORK | PTRACE_O_TRACEVFORK | PTRACE_O_TRACEEXEC |
+                                              PTRACE_O_TRACESYSGOOD | PTRACE_O_EXITKILL)));
+        std::lock_guard lock(d->mtx);
+        for (const auto& [at, orig] : d->swOrig) {
+            errno = 0;
+            const uint64_t word = at & ~7ull;
+            const long v = ::ptrace(PTRACE_PEEKDATA, c, reinterpret_cast<void*>(word), nullptr);
+            if (errno) continue;
+            const int shift = static_cast<int>(at - word) * 8;
+            const uint64_t fixed = (static_cast<uint64_t>(v) & ~(0xFFull << shift)) | (uint64_t(orig) << shift);
+            ::ptrace(PTRACE_POKEDATA, c, reinterpret_cast<void*>(word), reinterpret_cast<void*>(fixed));
+        }
+        if (d->timeActive) { // rdtsc rendue fautive par le temps caché : rétablie dans le double
+            constexpr long kPrctl = 157;
+            ptraceutil::syscallOnStoppedThread(c, gadget, kPrctl, {26 /* PR_SET_TSC */, 1, 0, 0, 0, 0}, &pending);
+        }
+        return static_cast<uint32_t>(c);
+    });
+}
+
+void DebugSession::dropFork(uint32_t pid)
+{
+    d->call([&] {
+        const pid_t c = static_cast<pid_t>(pid);
+        ::kill(c, SIGKILL);
+        int st = 0;
+        while (::waitpid(c, &st, __WALL) == c && WIFSTOPPED(st)) {}
+        // Enfant du programme, qui ignore son existence : c'est à nous de le lui faire ramasser.
+        constexpr long kWait4 = 61;
+        if (d->isAttached) d->syscall(kWait4, {pid, 0, __WALL | WNOHANG, 0, 0, 0}, nullptr);
+    });
+}
+#endif
+
 int DebugSession::addLogBreakpoint(uint64_t address, WatchKind kind, int length,
                                    std::function<void(const CpuRegisters&, uint32_t)> onHit,
                                    std::function<void()> onRemoved, std::string* error)

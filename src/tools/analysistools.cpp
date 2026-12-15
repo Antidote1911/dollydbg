@@ -359,6 +359,7 @@ FunctionsTool::FunctionsTool(Workspace& ws, QWidget* parent) : AnalysisListTool(
         QMenu m(this);
         m.addAction(tr("Afficher dans le CPU"), this, [this, a] { emit ws_.codeRequested(a); });
         m.addAction(tr("Appelants et références"), this, [this, a] { analysisqueries::references(ws_, a); })->setShortcut(Qt::Key_X);
+        m.addAction(theme::icon("lab"), tr("Étudier dans le Labo"), this, [this, a] { emit ws_.labRequested(a); });
         m.addAction(tr("Copier le nom"), this, [name] { QApplication::clipboard()->setText(name); });
         m.exec(list_->viewport()->mapToGlobal(pos));
     });

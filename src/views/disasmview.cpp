@@ -996,6 +996,7 @@ void DisasmView::contextMenuEvent(QContextMenuEvent* e)
         });
     auto* graph = m.addAction(icon("graph"), tr("Graphe de la fonction"), this, [this, a] { emit graphRequested(a); });
     graph->setShortcut(Qt::Key_G);
+    m.addAction(icon("lab"), tr("Étudier cette fonction dans le Labo"), this, [this, a] { emit labRequested(a); });
     if (!analysisAt(a) && proc_.moduleAt(a))
         m.addAction(icon("analysis"), tr("Analyser ce module"), this, [this, a] { emit analyzeRequested(a); });
     m.addSeparator();

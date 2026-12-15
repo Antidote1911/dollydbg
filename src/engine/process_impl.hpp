@@ -25,6 +25,9 @@ uint64_t findSyscallGadget(uint32_t pid, const std::vector<std::pair<uint64_t, u
 // un signal reçu entre-temps est rangé dans *pending.
 std::optional<uint64_t> syscallOnStoppedThread(int tid, uint64_t gadget, long nr, const std::array<uint64_t, 6>& args,
                                                long* pending);
+// Duplique le processus d'un thread arrêté (copie sur écriture). Le double, suivi par le même fil, est arrêté dans
+// l'état du thread. 'exitSignal' : signal reçu par le parent à sa fin (0 : aucun). Renvoie son PID, 0 en cas d'échec.
+int forkStoppedThread(int tid, uint64_t gadget, int exitSignal, long* pending);
 // Écriture dans une projection partagée sans droit d'écriture (memfd r-xs d'UPX) : /proc/PID/mem et
 // PTRACE_POKEDATA la refusent (FOLL_FORCE ne copie que les pages privées). Les pages reçoivent le droit
 // d'écriture le temps de l'écriture, par l'appel système 'syscall' exécuté dans le processus.

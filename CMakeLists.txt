@@ -59,6 +59,17 @@ if(NOT DOLLYDBG_BUILD_GUI AND DOLLYDBG_ENGINE_TESTS_ONLY AND DOLLYDBG_BUILD_TEST
         add_executable(hex_test tests/hex_test.cpp)
         target_link_libraries(hex_test PRIVATE hexcore)
         add_test(NAME hex COMMAND hex_test)
+        # Labo : doubles du programme arrêté (Linux 64 bits).
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+            enable_language(C)
+            add_executable(labtarget examples/labtarget.c)
+            target_compile_options(labtarget PRIVATE -O1 -fno-sanitize=all)
+            target_link_options(labtarget PRIVATE -fno-sanitize=all)
+            add_executable(lab_test tests/lab_test.cpp)
+            target_link_libraries(lab_test PRIVATE cmcore cmdisasm)
+            add_test(NAME lab COMMAND lab_test $<TARGET_FILE:labtarget>)
+            set_tests_properties(lab PROPERTIES TIMEOUT 120)
+        endif()
     endif()
     return()
 endif()
@@ -155,6 +166,7 @@ qt_add_executable(dollydbg WIN32
     src/tools/analysistools.cpp src/tools/analysistools.h
     src/tools/historytool.cpp src/tools/historytool.h
     src/tools/graphtool.cpp src/tools/graphtool.h
+    src/tools/labtool.cpp src/tools/labtool.h
     src/tools/consoletool.cpp src/tools/consoletool.h
     src/app/luaengine.cpp src/app/luaengine.h
     src/app/assistant.cpp src/app/assistant.h
@@ -316,7 +328,7 @@ if(DOLLYDBG_BUILD_TESTS)
                 set_target_properties(exec_worker PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
                 target_compile_options(exec_worker PRIVATE -fno-pie)
                 target_link_options(exec_worker PRIVATE -no-pie)
-                set_tests_properties(ui_plugins PROPERTIES ENVIRONMENT "DOLLYDBG_TEST_EXEC_WORKER=$<TARGET_FILE:exec_worker>")
+                set_property(TEST ui_plugins APPEND PROPERTY ENVIRONMENT "DOLLYDBG_TEST_EXEC_WORKER=$<TARGET_FILE:exec_worker>")
                 foreach(entry null_read zero_divide prepare_flags call_sequence)
                     add_executable(step_${entry} tests/assistant/step_fixtures.cpp)
                     set_target_properties(step_${entry} PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
@@ -466,6 +478,18 @@ if(DOLLYDBG_BUILD_TESTS)
         add_executable(hex_test tests/hex_test.cpp)
         target_link_libraries(hex_test PRIVATE hexcore)
         add_test(NAME hex COMMAND hex_test)
+        # Labo : doubles du programme arrêté (Linux 64 bits).
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+            enable_language(C)
+            add_executable(labtarget examples/labtarget.c)
+            target_compile_options(labtarget PRIVATE -O1 -fno-sanitize=all)
+            target_link_options(labtarget PRIVATE -fno-sanitize=all)
+            add_executable(lab_test tests/lab_test.cpp)
+            target_link_libraries(lab_test PRIVATE cmcore cmdisasm)
+            add_test(NAME lab COMMAND lab_test $<TARGET_FILE:labtarget>)
+            set_tests_properties(lab PROPERTIES TIMEOUT 120)
+            set_property(TEST ui_plugins APPEND PROPERTY ENVIRONMENT "LABTARGET=$<TARGET_FILE:labtarget>")
+        endif()
 
         # PDB : testgame.exe compilé par clang + lld (format CodeView), si la cible MinGW est disponible.
         find_program(DD_CLANGXX clang++)

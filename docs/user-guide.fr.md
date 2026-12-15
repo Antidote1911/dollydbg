@@ -60,6 +60,34 @@ Toutes les fonctions de DollyDbg en détail. Pour le compiler, voir [building.fr
   SHA-256 vérifiée, rangée dans `~/.local/share/DollyDbg/upx` (`%LOCALAPPDATA%\DollyDbg\upx` sous Windows). Rien
   n'est téléchargé sans ton accord.
 
+## Labo
+
+La page Labo (Maj+6, Linux, programmes 64 bits) répond à des questions en **faisant des essais**. Le programme doit être
+arrêté sous le débogueur : il est dupliqué, et chaque expérience tourne dans un double jetable. Le programme lui-même
+n'avance pas et sa mémoire ne change pas. Clic droit › « Étudier cette fonction dans le Labo » depuis le CPU, ou
+« Étudier dans le Labo » depuis la liste des fonctions.
+
+- **Que calcule cette fonction ?** Pour une fonction à un, deux ou trois arguments entiers : la formule la plus courte
+  qui donne les mêmes résultats (`f(x, y) = x + y`), même si le code est déguisé. Sans formule courte, le Labo dit si le
+  résultat est un mélange de bits par XOR (CRC, xorshift) ou s'il ressemble à un hachage. La formule est vérifiée sur
+  des dizaines de valeurs : très probable, mais pas démontrée.
+- **Où agit chaque octet ?** Chaque octet de l'entrée est changé à son tour : instruction qui le lit, première
+  instruction qu'il influence, saut qu'il fait basculer, effet sur le résultat. On donne l'entrée, ou on part de l'arrêt
+  actuel avec l'adresse des octets (`rdi`, par exemple) ; l'exécution va alors jusqu'au retour de la fonction. Trois
+  valeurs au plus sont essayées par octet : « sans effet » vaut pour celles-là.
+- **Quelle entrée va le plus loin ?** Pour une fonction qui compare un texte caractère par caractère et s'arrête à la
+  première erreur : le texte attendu se découvre caractère par caractère, dans n'importe quel ordre. Une comparaison
+  d'un bloc, ou d'un hachage, ne révèle rien, et le Labo le dit.
+- **Quelle fonction transforme ceci en cela ?** Une entrée et le résultat attendu (texte, octets ou nombre) : toutes les
+  fonctions du module analysé sont essayées avec plusieurs ordres d'arguments. Un deuxième exemple écarte les
+  coïncidences ; une clé ou une graine se donne dans « Autres arguments ».
+
+Double-clic sur une adresse des résultats : elle s'affiche dans le CPU.
+
+**Limites.** Un appel système qui agirait hors du double (fichier, réseau, autre processus) arrête l'expérience avant
+d'être exécuté, et la mémoire partagée est en lecture seule. Seul le thread arrêté existe dans un double : un verrou
+tenu par un autre thread fait dépasser le temps accordé.
+
 ## Éditeur hexadécimal
 
 - Fichiers de toute taille et mémoire vivante du processus débogué : annuler / rétablir, modes insertion et
@@ -358,7 +386,7 @@ avec Python pour lire le signal enregistré, le PID, le TID sélectionné et le 
     SafeSEH), et ses segments avec leurs droits et leur entropie.
   - **Gadgets ROP** — cherche les gadgets ROP du code exécutable, avec filtre, exclusion d'octets interdits et
     export Python.
-- Pages Débogage, Mémoire, Triche, Analyse et Hexa, chacune avec sa disposition ; chaque outil est un panneau
+- Pages Débogage, Mémoire, Triche, Analyse, Hexa et Labo, chacune avec sa disposition ; chaque outil est un panneau
   utilisable sur n'importe quelle page.
 - Interface en **français** ou en **anglais**.
 

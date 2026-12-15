@@ -214,6 +214,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), ws_(new Workspace
     connect(ws_, &Workspace::resultsReady, this, [this] { showDock("results"); });
     connect(ws_, &Workspace::historyRequested, this, [this] { showDock("history"); });
     connect(ws_, &Workspace::graphRequested, this, [this] { showDock("graph"); });
+    connect(ws_, &Workspace::labRequested, this, [this] { showDock("lab"); });
     connect(ws_, &Workspace::toolRequested, this, &MainWindow::showDock);
     installLuaUi();
     connect(ws_, &Workspace::analysisStarted, this, [this](const QString& m) { statusBar()->showMessage(tr("Analyse de %1…").arg(m)); });
@@ -275,7 +276,7 @@ void MainWindow::installLuaUi()
     };
     hooks.setPage = [this](const QString& name) {
         static const QHash<QString, Page> pages{{"debug", PageDebug}, {"memory", PageMemory}, {"cheat", PageCheat},
-                                                {"analysis", PageAnalysis}, {"hex", PageHex}};
+                                                {"analysis", PageAnalysis}, {"hex", PageHex}, {"lab", PageLab}};
         const auto it = pages.find(name.toLower());
         if (it == pages.end()) return false;
         setPage(*it);
@@ -354,6 +355,7 @@ QString MainWindow::centerTool(Page page)
     case PageCheat: return QStringLiteral("scanner");
     case PageAnalysis: return QStringLiteral("graph");
     case PageHex: return QStringLiteral("hexfiles");
+    case PageLab: return QStringLiteral("lab");
     default: return QStringLiteral("cpu");
     }
 }
@@ -1048,6 +1050,7 @@ QWidget* MainWindow::createPageBar()
         {PageCheat, "search", tr("Triche"), QStringLiteral("Shift+3")},
         {PageAnalysis, "analysis", tr("Analyse"), QStringLiteral("Shift+4")},
         {PageHex, "hex", tr("Hexa"), QStringLiteral("Shift+5")},
+        {PageLab, "lab", tr("Labo"), QStringLiteral("Shift+6")},
     };
     for (const auto& [page, icon, label, key] : pages) {
         auto* btn = new QToolButton;
@@ -1156,6 +1159,16 @@ void MainWindow::applyDefaultLayout(Page page)
         visible = {"functions", "strings", "cpu", "results", "hex", "log", "console", "assistant", "notes"};
         break;
     }
+    case PageLab: {
+        // Au centre les expériences ; à gauche les fonctions à étudier, à droite le CPU, en bas l'hexa et le journal.
+        ads::CDockAreaWidget* fns = add(ads::LeftDockWidgetArea, "functions");
+        tabs(fns, {"strings"});
+        ads::CDockAreaWidget* cpu = add(ads::RightDockWidgetArea, "cpu");
+        ads::CDockAreaWidget* hex = add(ads::BottomDockWidgetArea, "hex", cpu);
+        tabs(hex, {"registers", "stack", "callstack", "log", "console", "assistant", "notes"});
+        visible = {"functions", "strings", "cpu", "hex", "registers", "stack", "callstack", "log", "console", "assistant", "notes"};
+        break;
+    }
     default: break;
     }
     visible.removeAll(centerTool_);
@@ -1207,6 +1220,10 @@ void MainWindow::applyDefaultLayout(Page page)
             const int left = std::max(320, int(w * 0.22)), right = std::max(420, int(w * 0.3));
             setSplitSizes(center, Qt::Horizontal, {left, std::max(320, w - left - right), right});
             setSplitSizes(center, Qt::Vertical, {int(h * 0.66), h - int(h * 0.66)});
+        } else if (page == PageLab) {
+            const int left = std::max(320, int(w * 0.2)), right = std::max(420, int(w * 0.3));
+            setSplitSizes(center, Qt::Horizontal, {left, std::max(420, w - left - right), right});
+            setSplitSizes(dock("cpu")->dockAreaWidget(), Qt::Vertical, {int(h * 0.64), h - int(h * 0.64)});
         } else if (page == PageHex) {
             // L'éditeur est l'outil principal de cette page : les panneaux
             // auxiliaires restent accessibles, mais ne doivent pas lui voler
@@ -1245,7 +1262,7 @@ void MainWindow::showDock(const QString& id)
     // Panneau absent de la page courante mais qui a sa page : y aller plutôt que de l'ajouter ici.
     static const QHash<QString, Page> home{{"scanner", PageCheat},   {"cheattable", PageCheat}, {"history", PageCheat},
                                            {"speedhack", PageCheat}, {"functions", PageAnalysis}, {"strings", PageAnalysis},
-                                           {"results", PageAnalysis}, {"graph", PageAnalysis}, {"hexfiles", PageHex},
+                                           {"results", PageAnalysis}, {"graph", PageAnalysis}, {"lab", PageLab}, {"hexfiles", PageHex},
                                            {"inspector", PageHex},  {"templates", PageHex},   {"bookmarks", PageHex},
                                            {"hexsearch", PageHex},  {"hexinfo", PageHex},     {"hexcompare", PageHex}};
     if (id == centerTool_) return; // déjà au centre

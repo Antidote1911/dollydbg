@@ -3,6 +3,7 @@
 #include "trainer.hpp"
 #include "packer.h"
 #include "upx.h"
+#include "labtool.h"
 #include "mainwindow.h"
 #include "assistant.h"
 #include "assistanttool.h"
@@ -1347,6 +1348,85 @@ static bool testExecReplacement(Workspace& ws, const QString& game)
 // vérification, enfin erreur du serveur.
 // Relancer, Terminer, Fermer : le programme lancé ici ne survit pas ; un patch appliqué reste dans la session
 // même quand le programme meurt avant la fermeture (octets relevés tant qu'il vivait).
+// Page Labo : les quatre questions, posées par l'interface à un programme arrêté.
+static bool testLab(MainWindow& window)
+{
+    auto* ws = window.findChild<Workspace*>();
+    auto* lab = qobject_cast<LabTool*>(window.toolWidget("lab"));
+    const QString program = qEnvironmentVariable("LABTARGET");
+    if (!ws || program.isEmpty()) return true;
+    auto fail = [&](const QString& what) {
+        std::fprintf(stderr, "Labo : %s\n", qPrintable(what));
+        if (ws->isOpen()) ws->terminateProgram();
+        return false;
+    };
+    if (!lab) return fail("outil absent");
+    auto waitFor = [](const std::function<bool()>& ok) {
+        QElapsedTimer t;
+        t.start();
+        while (!ok() && t.elapsed() < 15000) QApplication::processEvents(QEventLoop::AllEvents, 20);
+        return ok();
+    };
+    auto* run = lab->findChild<QPushButton*>("Primary");
+    auto* table = lab->findChild<QTableWidget*>("LabResults");
+    if (!run || run->isEnabled()) return fail("bouton actif sans programme");
+    QString err;
+    if (!ws->launch(program, &err) || !waitFor([&] { return ws->stopped(); })) return fail("lancement : " + err);
+    const auto ready = ws->resolve("ready");
+    if (!ready) return fail("symboles");
+    if (!waitFor([&] { return ws->stopped() && !ws->analyzing() && !ws->analyses().isEmpty(); })) return fail("analyse");
+    const auto rip = [&] {
+        const auto r = ws->stopped() ? ws->debugger()->registers(ws->debugger()->currentThread()) : std::nullopt;
+        return r ? r->rip : 0;
+    };
+    // Le lancement s'arrête d'abord dans le chargeur, puis au point d'entrée.
+    const auto entry = ws->resolve("_start");
+    if (!entry || !waitFor([&] { return rip() == *entry; })) return fail(QStringLiteral("point d'entrée, rip %1").arg(rip(), 0, 16));
+    ws->debugger()->runTo(*ready);
+    if (!waitFor([&] { return rip() == *ready; })) return fail(QStringLiteral("arrêt dans ready(), rip %1").arg(rip(), 0, 16));
+    auto texts = [&] {
+        QString s;
+        for (auto* l : lab->findChildren<QLabel*>()) s += l->text() + QLatin1Char('\n');
+        for (int r = 0; r < table->rowCount(); ++r)
+            for (int c = 0; c < table->columnCount(); ++c) s += table->item(r, c)->text() + QLatin1Char('\n');
+        return s;
+    };
+    int shots = 0;
+    auto ask = [&](LabTool::Question q, const char* function, const QString& expected) {
+        if (function) {
+            emit ws->labRequested(ws->resolve(QString::fromLatin1(function)).value_or(0)); // comme le menu du CPU
+            if (!lab->isVisible() || lab->findChild<QLineEdit*>("LabFunction")->text() != QLatin1String(function)) return false;
+        }
+        lab->ask(q);
+        if (!waitFor([&] { return run->isEnabled(); })) return false;
+        run->click();
+        if (!waitFor([&] { return !lab->running(); })) return false;
+        QApplication::processEvents();
+        if (const QByteArray dir = qgetenv("DOLLYDBG_GRAB"); !dir.isEmpty())
+            window.grab().save(QString::fromLocal8Bit(dir) + QStringLiteral("/lab%1.png").arg(shots++));
+        const bool ok = texts().contains(expected);
+        if (!ok) std::fprintf(stderr, "%s\n", qPrintable(texts()));
+        return ok;
+    };
+    if (!ask(LabTool::Formula, "mba_add", "f(x, y) = x + y")) return fail("formule");
+    if (!ask(LabTool::Formula, "touches_file", "write")) return fail("appel système non signalé");
+    lab->findChild<QLineEdit*>("LabInput")->setText("Labo!7");
+    if (!ask(LabTool::Influence, "check", "check+") || table->rowCount() != 6) return fail("influence");
+    if (!ask(LabTool::Climb, "check", "Labo!7")) return fail("escalade");
+    lab->findChild<QLineEdit*>("LabIn0")->setText("hello");
+    lab->findChild<QLineEdit*>("LabOut0")->setText("0x4F9F2CAB");
+    if (!ask(LabTool::Find, nullptr, "fnv1a") || table->rowCount() != 1) return fail("fonction par l'exemple");
+    // Programme fermé pendant une expérience : elle s'arrête proprement.
+    lab->ask(LabTool::Climb);
+    run->click();
+    if (!lab->running()) return fail("expérience non lancée");
+    const uint32_t pid = ws->process().pid();
+    ws->terminateProgram();
+    if (!waitFor([&] { return !ws->isOpen() && !lab->running(); }) || run->isEnabled()) return fail("fermeture pendant une expérience");
+    if (!waitFor([&] { return ::kill(static_cast<pid_t>(pid), 0) != 0; })) return fail("programme encore là");
+    return true;
+}
+
 static bool testRestartAndClose(MainWindow& window)
 {
     auto* ws = window.findChild<Workspace*>();
@@ -3234,6 +3314,7 @@ int runUiAppearanceTest(QApplication& app, const QString& elfPath)
             {"testAssistantLoop", [&] { return testAssistantLoop(window); }},
             {"testScriptAssistant", [&] { return testScriptAssistant(window); }},
             {"testRestartAndClose", [&] { return testRestartAndClose(window); }},
+            {"testLab", [&] { return testLab(window); }},
             {"testAssistantMarkdown", [&] { return testAssistantMarkdown(); }},
             {"testDialogNames", [&] { return testDialogNames(window); }},
             {"testLocalModels", [&] { return testLocalModels(); }},

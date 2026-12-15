@@ -1,0 +1,58 @@
+// Cible des tests du Labo : petites fonctions pures (compilées sans intégration ni optimisation entre elles).
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
+#define NI __attribute__((noinline, noclone, used))
+
+volatile int* sharedCounter;
+int normalCounter = 0;
+
+// Calculs déguisés.
+NI uint64_t mba_add(uint64_t x, uint64_t y) { volatile uint64_t a = x ^ y, b = x & y; return a + 2 * b; }
+NI uint32_t mba_mix(uint32_t x, uint32_t y) { volatile uint32_t a = x | 0x5A, b = x & 0x5A; return (a - b) + y * 3; }
+NI uint32_t is_less(uint32_t x, uint32_t y) { return x < y; }
+NI uint32_t modulo(uint32_t x) { return x % 97; }
+NI uint32_t scramble(uint32_t x) { for (int i = 0; i < 4; i++) { x ^= x << 13; x *= 0x9E3779B1; x ^= x >> 17; } return x; }
+NI uint32_t xorshift(uint32_t x) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; return x; }
+
+// Transformations.
+NI uint32_t fnv1a(const uint8_t* s, size_t n) { uint32_t h = 0x811C9DC5; for (size_t i = 0; i < n; i++) h = (h ^ s[i]) * 0x01000193; return h; }
+NI void upper(char* s) { for (; *s; ++s) if (*s >= 'a' && *s <= 'z') *s -= 32; }
+NI void encode(uint8_t* out, const uint8_t* in, size_t n) { for (size_t i = 0; i < n; i++) out[i] = (uint8_t)((in[i] ^ 0x42) + i); }
+NI uint32_t always(const uint8_t* s) { (void)s; return 0x12345678; }
+
+// Contrôle octet par octet, dans le désordre.
+NI int check(const char* s)
+{
+    static const unsigned char want[6] = {'L' ^ 7, 'a' ^ 7, 'b' ^ 7, 'o' ^ 7, '!' ^ 7, '7' ^ 7};
+    static const int order[6] = {3, 0, 5, 1, 4, 2};
+    if (strlen(s) != 6) return 0;
+    for (int i = 0; i < 6; i++)
+        if ((s[order[i]] ^ 7) != want[order[i]]) return 0;
+    return 1;
+}
+
+// Effets que le Labo doit retenir.
+NI int touches_file(const char* s) { return (int)write(1, s, 1); }
+NI int touches_shared(int v) { *sharedCounter = v; return v; }
+NI int touches_memory(int v) { normalCounter = v; return v; }
+NI int crashes(int v) { return *(volatile int*)(uintptr_t)(v & 0xFFF); }
+NI int loops(int v) { for (volatile int i = 0; ; i++) if (i < 0) return v; }
+NI int allocates(int v) { char* p = malloc(1 << 22); memset(p, v, 1 << 22); int r = p[1000]; free(p); return r; }
+
+NI void ready(void) { __asm__ volatile("nop"); }
+
+int main(void)
+{
+    sharedCounter = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    *sharedCounter = 7;
+    char typed[] = "LabX!7";
+    if (check(typed)) return 2;
+    ready();
+    // Le programme doit finir comme si rien ne s'était passé : pas d'enfant, mémoires inchangées.
+    return normalCounter == 0 && *sharedCounter == 7 ? 42 : 1;
+}
