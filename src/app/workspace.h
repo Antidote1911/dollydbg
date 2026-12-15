@@ -75,6 +75,10 @@ public:
     void terminateProgram();
     // Relance le dernier programme lancé, avec les mêmes arguments (l'actuel est terminé d'abord).
     bool canRestart() const { return !lastLaunchPath_.isEmpty(); }
+    // Arrêté dans une bibliothèque : continue jusqu'au retour dans le module principal (première adresse de
+    // retour de la pile qui y pointe, juste après un call). Faux, avec la raison, si aucune n'est trouvée.
+    bool runToUserCode(QString* error);
+    std::optional<uint64_t> userCodeReturnAddress(QString* error) const;
     bool restart(QString* error);
 
     // Adresse de la première instruction intéressante (rip si arrêté, sinon début du module principal).

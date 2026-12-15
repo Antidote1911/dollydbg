@@ -212,6 +212,13 @@ public:
     void stepInto();
     void stepOver();
     void stepOut();
+    // Pas à pas (les call exécutés en entier) jusqu'au prochain ret, ou jusqu'au prochain saut (jmp, jcc) ou
+    // ret : arrêt sur cette instruction, avant qu'elle ne s'exécute.
+    void runUntilReturn();
+    void runUntilBranch();
+    // Pas à pas jusqu'à ce que 'condition' soit vraie (même syntaxe que la condition d'un point d'arrêt :
+    // rax == 5, [rbp-0x14] == 1, rip == 0x401234), au plus 'maxInstructions'. Faux : condition invalide.
+    bool runUntilCondition(const std::string& condition, int maxInstructions, bool overCalls, std::string* error = nullptr);
     void runTo(uint64_t address);
     // Exécute 'count' instructions pas à pas en les enregistrant (overCalls : sans entrer dans les call).
     // [rangeStart, rangeEnd) non vide : seules les instructions de cette plage (un module) sont enregistrées ; un

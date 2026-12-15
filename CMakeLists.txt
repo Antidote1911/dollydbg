@@ -400,6 +400,10 @@ if(DOLLYDBG_BUILD_TESTS)
                      COMMAND ${CMAKE_COMMAND} -E env QT_QPA_PLATFORM=offscreen TARGET=$<TARGET_FILE:testgame>
                              $<TARGET_FILE:dollydbg> --headless --no-plugins --script ${CMAKE_SOURCE_DIR}/tests/assistant/jump_table.lua)
             set_tests_properties(assistant_jump_table PROPERTIES TIMEOUT 30)
+            add_test(NAME run_until_modes
+                     COMMAND ${CMAKE_COMMAND} -E env QT_QPA_PLATFORM=offscreen TARGET=$<TARGET_FILE:testgame>
+                             $<TARGET_FILE:dollydbg> --headless --no-plugins --script ${CMAKE_SOURCE_DIR}/tests/assistant/run_until.lua)
+            set_tests_properties(run_until_modes PROPERTIES TIMEOUT 30)
         endif()
         if(TESTGAME_UPX AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
             add_test(NAME assistant_packed

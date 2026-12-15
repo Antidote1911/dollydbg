@@ -264,6 +264,24 @@ Attaching to a process that is already running requires `kernel.yama.ptrace_scop
 > The software was previously named *Dollydebug*: on first launch, its settings and sessions
 > (`~/.config/Dollydebug`, `~/.local/share/Dollydebug`) are migrated to the new name.
 
+## Conditional execution
+
+Besides the usual steps, the Debug › Stepping menu offers:
+
+- **Run to ret** (Ctrl+F9): calls are executed whole, and the program stops **on** the `ret` of the current function,
+  before it executes. The return value (`rax`) can still be changed.
+- **Run to the next jump** (Ctrl+F8): stops on the next `jmp`, conditional jump or `ret`, before it executes. The
+  flags tell whether it will jump; you can still change them.
+- **Run to user code** (Alt+F9): stopped in a library (libc, Wine DLL), DollyDbg finds the return address into the
+  main module on the stack and runs until it.
+- **Run until a condition…** (Shift+F4): steps one instruction at a time until an expression is true (`rax == 5`,
+  `[rbp-0x14] == 1`, `rip == 0x401234`), up to the chosen number of instructions, executing calls whole or not.
+  It is slower than a conditional breakpoint, but the condition is checked after every instruction, wherever it is.
+
+Lua scripts have `dbg.runToRet()`, `dbg.runToBranch()`, `dbg.runToUser()` and
+`dbg.runUntil(condition[, max[, overCalls]])`. The assistant uses them through the `step` action (`to_ret`,
+`to_branch`, `to_user_code`, `until`), always with your consent.
+
 ## Shortcuts and command line
 
 | Action | Shortcut |
@@ -272,6 +290,8 @@ Attaching to a process that is already running requires `kernel.yama.ptrace_scop
 | Continue / continue without the signal / pause | F9 / Shift+F9 / F12 |
 | Step into / step over / step out | F7 / F8 / Shift+F8 |
 | Run to cursor / toggle breakpoint | F4 / F5 |
+| Run to ret / to the next jump / to user code | Ctrl+F9 / Ctrl+F8 / Alt+F9 |
+| Run until a condition… | Shift+F4 |
 | Cross-references / graph / comment / label (in the CPU view) | X / G / ; / N |
 | Analyze another module | Ctrl+Shift+A |
 | Open a file in the hex editor / run a template | Ctrl+Shift+H / F5 |

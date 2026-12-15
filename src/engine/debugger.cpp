@@ -79,7 +79,10 @@ struct Bp {
     int slot = -1; // registre DR0-DR3 attribué
 };
 
-enum class Mode : uint8_t { None, StepInto, StepOver, StepOut, RunTo, Trace };
+// UntilRet / UntilBranch : pas à pas (call exécutés en entier) jusqu'à un ret, ou un saut ou un ret, à exécuter.
+// UntilCondition : pas à pas jusqu'à ce que la condition soit vraie.
+enum class Mode : uint8_t { None, StepInto, StepOver, StepOut, RunTo, Trace, UntilRet, UntilBranch, UntilCondition };
+bool stepsOverCalls(Mode m) { return m == Mode::StepOver || m == Mode::StepOut || m == Mode::UntilRet || m == Mode::UntilBranch; }
 
 std::string trim(std::string s)
 {
@@ -370,6 +373,9 @@ struct DebugSession::Impl {
     Mode mode = Mode::None;
     uint32_t stepTid = 0;
     bool lastWasRet = false;
+    std::string untilCondition; // runUntilCondition
+    long untilLeft = 0;
+    bool untilOverCalls = true;
     int stepCount = 0;
     int traceLeft = 0;
     bool traceOverCalls = false;
@@ -568,7 +574,8 @@ struct DebugSession::Impl {
                 // (une trace à 1 ms par instruction serait cinquante fois plus lente).
 #ifndef _WIN32
                 idlePolls = busy ? 0 : std::min(idlePolls + 1, 1000);
-                const bool quick = !peWatch.empty() || unpackWatch || ((followSyscalls() || mode == Mode::Trace) && idlePolls < 200);
+                const bool quick = !peWatch.empty() || unpackWatch ||
+                                   ((followSyscalls() || mode == Mode::Trace || mode >= Mode::UntilRet) && idlePolls < 200);
                 // Appels système suivis (mode furtif…) : chaque appel arrête le programme. Une attente de 1 ms après
                 // un calme rendrait les programmes à beaucoup d'appels (Wine : des milliers par fenêtre) si lents que
                 // leurs propres délais expirent (explorer de Wine ne démarre pas, le programme quitte sans fenêtre).
@@ -853,7 +860,7 @@ struct DebugSession::Impl {
     bool handleSoftwareStop(uint32_t tid, const CpuRegisters& regs)
     {
         const bool temporary = isTemp(regs.rip, tid);
-        if (temporary && (mode == Mode::StepOut || mode == Mode::Trace)) {
+        if (temporary && (mode == Mode::StepOut || mode == Mode::Trace || mode >= Mode::UntilRet)) {
             clearTemps();
             lastWasRet = false;
             stepped(tid, regs);
@@ -965,6 +972,43 @@ struct DebugSession::Impl {
             }
             issueStep(tid, true);
             return;
+        case Mode::UntilRet:
+        case Mode::UntilBranch: {
+            // Arrêt sur l'instruction, avant de l'exécuter : valeur de retour (rax) ou drapeaux encore modifiables.
+            const auto ins = disassembleOne(proc, regs.rip);
+            if (ins && (ins->isRet || (mode == Mode::UntilBranch && ins->isJump))) {
+                stopAll();
+                report(StopReason::Step, tid, 0);
+                return;
+            }
+            if (++stepCount > kMaxStepOut) {
+                stopAll();
+                report(StopReason::Step, tid, 0,
+                       mode == Mode::UntilRet ? T("Exécution jusqu'au ret interrompue : aucun ret rencontré.")
+                                              : T("Exécution jusqu'au prochain saut interrompue : aucun saut rencontré."));
+                return;
+            }
+            issueStep(tid, true);
+            return;
+        }
+        case Mode::UntilCondition: {
+            std::string err;
+            const auto holds = evaluateCondition(&proc, untilCondition, regs, &err);
+            if (!holds || *holds) {
+                stopAll();
+                report(StopReason::Step, tid, 0,
+                       holds ? std::string(T("Condition vraie : ")) + untilCondition
+                             : std::string(T("Condition illisible, exécution arrêtée : ")) + err);
+                return;
+            }
+            if (--untilLeft <= 0) {
+                stopAll();
+                report(StopReason::Step, tid, 0, std::string(T("Condition toujours fausse après le nombre d'instructions permis : ")) + untilCondition);
+                return;
+            }
+            issueStep(tid, untilOverCalls);
+            return;
+        }
         case Mode::Trace: {
             if (traceHi && (regs.rip < traceLo || regs.rip >= traceHi)) {
                 // Hors du module (appel ou saut vers une bibliothèque) : l'exécution reprend jusqu'à l'adresse de
@@ -1031,7 +1075,7 @@ struct DebugSession::Impl {
         }
         isStopped = false;
         resumeAll(tid);
-        issueStep(tid, m == Mode::StepOver || m == Mode::StepOut || (m == Mode::Trace && traceOverCalls));
+        issueStep(tid, stepsOverCalls(m) || (m == Mode::Trace && traceOverCalls) || (m == Mode::UntilCondition && untilOverCalls));
     }
     void resumeCmd()
     {
@@ -1402,6 +1446,26 @@ void DebugSession::resume() { d->post([this] { d->resumeCmd(); }); }
 void DebugSession::stepInto() { d->post([this] { d->startStep(Mode::StepInto); }); }
 void DebugSession::stepOver() { d->post([this] { d->startStep(Mode::StepOver); }); }
 void DebugSession::stepOut() { d->post([this] { d->startStep(Mode::StepOut); }); }
+void DebugSession::runUntilReturn() { d->post([this] { d->startStep(Mode::UntilRet); }); }
+void DebugSession::runUntilBranch() { d->post([this] { d->startStep(Mode::UntilBranch); }); }
+
+bool DebugSession::runUntilCondition(const std::string& condition, int maxInstructions, bool overCalls, std::string* error)
+{
+    std::string err;
+    // Vérifiée avec des registres nuls ; une condition qui lit la mémoire ([rbp-0x14]) peut échouer ici seulement.
+    if (!evaluateCondition(&d->proc, condition, CpuRegisters{}, &err) && condition.find('[') == std::string::npos) {
+        if (error) *error = err;
+        return false;
+    }
+    const std::string cond = trim(condition);
+    d->post([this, cond, maxInstructions, overCalls] {
+        d->untilCondition = cond;
+        d->untilLeft = std::clamp(maxInstructions, 1, 100'000'000);
+        d->untilOverCalls = overCalls;
+        d->startStep(Mode::UntilCondition);
+    });
+    return true;
+}
 void DebugSession::runTo(uint64_t address) { d->post([this, address] { d->runToCmd(address); }); }
 
 void DebugSession::trace(int count, bool overCalls, uint64_t rangeStart, uint64_t rangeEnd)

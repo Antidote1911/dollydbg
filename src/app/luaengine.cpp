@@ -423,6 +423,30 @@ int l_dbgContinue(lua_State* L) { attachedDebugger(L).resume(); return 0; }
 int l_dbgStep(lua_State* L) { attachedDebugger(L).stepInto(); return 0; }
 int l_dbgStepOver(lua_State* L) { attachedDebugger(L).stepOver(); return 0; }
 int l_dbgStepOut(lua_State* L) { attachedDebugger(L).stepOut(); return 0; }
+int l_dbgRunToRet(lua_State* L) { attachedDebugger(L).runUntilReturn(); return 0; }
+int l_dbgRunToBranch(lua_State* L) { attachedDebugger(L).runUntilBranch(); return 0; }
+// dbg.runToUser() → vrai, ou faux et la raison : continue jusqu'au retour dans le module principal.
+int l_dbgRunToUser(lua_State* L)
+{
+    attachedDebugger(L);
+    QString err;
+    const bool ok = ws(L).runToUserCode(&err);
+    lua_pushboolean(L, ok);
+    if (ok) return 1;
+    lua_pushstring(L, err.toUtf8().constData());
+    return 2;
+}
+// dbg.runUntil(condition[, max[, parDessusLesCall]]) → vrai, ou faux et l'erreur de la condition.
+int l_dbgRunUntil(lua_State* L)
+{
+    std::string err;
+    const bool ok = attachedDebugger(L).runUntilCondition(luaL_checkstring(L, 1), static_cast<int>(luaL_optinteger(L, 2, 1'000'000)),
+                                                          lua_isnoneornil(L, 3) ? true : lua_toboolean(L, 3), &err);
+    lua_pushboolean(L, ok);
+    if (ok) return 1;
+    lua_pushstring(L, err.c_str());
+    return 2;
+}
 // dbg.stealth([actif]) → état : mode furtif (cache le débogueur au programme).
 int l_dbgStealth(lua_State* L)
 {
@@ -1075,6 +1099,8 @@ int l_help(lua_State* L)
         "Table       tableEntries(), setActive(e[, on]), getValue(e), setValue(e, v), addValue(desc, adr[, type])",
         "            e : numéro de ligne ou description exacte",
         "Débogueur   dbg.pause(), dbg.continue(), dbg.step(), dbg.stepOver(), dbg.stepOut(), dbg.detach()",
+        "            dbg.runToRet(), dbg.runToBranch() : arrêt sur le prochain ret / saut, avant qu'il ne s'exécute",
+        "            dbg.runToUser() → ok[, raison] ; dbg.runUntil(condition[, max[, parDessusLesCall]]) → ok[, erreur]",
         "            dbg.breakpoint(a[, matériel[, condition]]), dbg.removeBreakpoint(a), dbg.stopped(), dbg.registers()",
         "            condition : function(regs) … end, faux → le programme repart sans arrêt visible",
         "            dbg.condition(a, texte) : condition du dialogue (« rax == 5 », « lua: regs.rdi % 4 == 2 », vide : toujours)",
@@ -1447,6 +1473,10 @@ void LuaEngine::open()
         {"step", l_dbgStep},
         {"stepOver", l_dbgStepOver},
         {"stepOut", l_dbgStepOut},
+        {"runToRet", l_dbgRunToRet},
+        {"runToBranch", l_dbgRunToBranch},
+        {"runToUser", l_dbgRunToUser},
+        {"runUntil", l_dbgRunUntil},
         {"detach", l_dbgDetach},
         {"stealth", l_dbgStealth},
         {"hideTime", l_dbgHideTime},

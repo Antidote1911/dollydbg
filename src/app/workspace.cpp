@@ -4,6 +4,7 @@
 #include "pdb.hpp"
 
 #include "analysis.hpp"
+#include "disasm.hpp"
 #include "cheattable.h"
 #include "process.hpp"
 #include "symbols.hpp"
@@ -11,6 +12,7 @@
 #include "types.hpp"
 
 #include <QApplication>
+#include <cstring>
 #include <QDateTime>
 #include <QElapsedTimer>
 #include <QPointer>
@@ -324,6 +326,42 @@ void Workspace::terminateProgram()
     // Sous le débogueur : sa fin est vue par le moteur, et la session se ferme comme à une fin normale.
     killProgram();
     log(tr("Programme terminé."));
+}
+
+bool Workspace::runToUserCode(QString* error)
+{
+    const auto at = userCodeReturnAddress(error);
+    if (!at) return false;
+    debugger_->runTo(*at);
+    log(tr("Exécution jusqu'au code du programme : retour attendu en %1.").arg(QString::fromStdString(proc_->describeAddress(*at))));
+    return true;
+}
+
+std::optional<uint64_t> Workspace::userCodeReturnAddress(QString* error) const
+{
+    auto fail = [error](const QString& why) -> std::optional<uint64_t> {
+        if (error) *error = why;
+        return std::nullopt;
+    };
+    if (!stopped()) return fail(tr("Le programme doit être arrêté."));
+    const auto main = proc_->mainModule();
+    const auto regs = debugger_->registers(debugger_->currentThread());
+    if (!main || !regs) return fail(tr("Module principal ou registres illisibles."));
+    if (regs->rip >= main->base && regs->rip < main->end()) return fail(tr("Déjà dans le code du programme (%1).").arg(QString::fromStdString(main->name)));
+    // Adresses de retour : valeurs de la pile qui pointent dans le module, juste après un call.
+    const size_t word = proc_->is64Bit() ? 8 : 4;
+    constexpr size_t kScan = 64 * 1024;
+    std::vector<uint8_t> stack(kScan);
+    const size_t got = proc_->read(regs->rsp, stack.data(), stack.size());
+    for (size_t off = 0; off + word <= got; off += word) {
+        uint64_t v = 0;
+        std::memcpy(&v, stack.data() + off, word);
+        if (v < main->base || v >= main->end()) continue;
+        const auto call = cm::previousInstruction(*proc_, v);
+        if (!call || !call->isCall || call->end() != v) continue;
+        return v;
+    }
+    return fail(tr("Aucune adresse de retour vers %1 dans la pile.").arg(QString::fromStdString(main->name)));
 }
 
 bool Workspace::restart(QString* error)

@@ -52,7 +52,9 @@
 #include <QInputDialog>
 #include <QLabel>
 #include <QProgressBar>
+#include <QCheckBox>
 #include <QLineEdit>
+#include <QSpinBox>
 #include <QListWidget>
 #include <QMenuBar>
 #include <QWindow>
@@ -407,6 +409,32 @@ void MainWindow::createActions()
         if (ws_->stopped()) ws_->debugger()->runTo(ws_->codeCursor());
         updateActions();
     });
+    steppingMenu->addSeparator();
+    untilRetAct_ = add(steppingMenu, "stepOut", tr("Exécuter jusqu'au ret"), QKeySequence(Qt::CTRL | Qt::Key_F9),
+                       tr("Continue (les call en entier) et s'arrête sur le ret de la fonction en cours, avant qu'il ne "
+                          "s'exécute : la valeur de retour (rax) est encore modifiable."),
+                       [this] {
+                           if (ws_->stopped()) ws_->debugger()->runUntilReturn();
+                           updateActions();
+                       });
+    untilBranchAct_ = add(steppingMenu, "stepOver", tr("Exécuter jusqu'au prochain saut"), QKeySequence(Qt::CTRL | Qt::Key_F8),
+                          tr("Continue (les call en entier) et s'arrête sur le prochain jmp, saut conditionnel ou ret, "
+                             "avant qu'il ne s'exécute : on voit s'il va sauter."),
+                          [this] {
+                              if (ws_->stopped()) ws_->debugger()->runUntilBranch();
+                              updateActions();
+                          });
+    userCodeAct_ = add(steppingMenu, "run", tr("Exécuter jusqu'au code du programme"), QKeySequence(Qt::ALT | Qt::Key_F9),
+                       tr("Arrêté dans une bibliothèque (libc, DLL de Wine) : continue jusqu'au retour dans le module principal."),
+                       [this] {
+                           QString err;
+                           if (!ws_->runToUserCode(&err)) QMessageBox::information(this, tr("Exécuter jusqu'au code du programme"), err);
+                           updateActions();
+                       });
+    untilCondAct_ = add(steppingMenu, "trace", tr("Exécuter jusqu'à une condition…"), QKeySequence(Qt::SHIFT | Qt::Key_F4),
+                        tr("Avance instruction par instruction jusqu'à ce qu'une condition soit vraie (rax == 5, "
+                           "[rbp-0x14] == 1, rip == 0x401234). Plus lent qu'un point d'arrêt."),
+                        [this] { runUntilConditionDialog(); });
     bpAct_ = add(breakpointMenu, "breakpoint", tr("Point d'arrêt"), QKeySequence(Qt::Key_F5), tr("Pose ou retire un point d'arrêt sur l'instruction sélectionnée."),
                  [this] { ws_->toggleBreakpoint(ws_->codeCursor()); });
     traceAct_ = add(breakpointMenu, "trace", tr("Tracer…"), QKeySequence(), tr("Exécute N instructions pas à pas en enregistrant les registres de chacune."),
@@ -1164,6 +1192,38 @@ void MainWindow::showDock(const QString& id)
     d->raise();
 }
 
+void MainWindow::runUntilConditionDialog()
+{
+    if (!ws_->stopped()) return;
+    QDialog dlg(this);
+    dlg.setWindowTitle(tr("Exécuter jusqu'à une condition"));
+    auto* form = new QFormLayout(&dlg);
+    auto* cond = new QLineEdit(QSettings().value(QStringLiteral("debugger/untilCondition")).toString());
+    cond->setPlaceholderText(QStringLiteral("rax == 5"));
+    cond->setToolTip(tr("Même syntaxe que la condition d'un point d'arrêt : registres, [mémoire], ==, !=, <, >, &&, ||."));
+    auto* max = new QSpinBox;
+    max->setRange(1, 100'000'000);
+    max->setValue(QSettings().value(QStringLiteral("debugger/untilMax"), 1'000'000).toInt());
+    max->setGroupSeparatorShown(true);
+    auto* over = new QCheckBox(tr("Exécuter les call en entier (plus rapide)"));
+    over->setChecked(QSettings().value(QStringLiteral("debugger/untilOverCalls"), true).toBool());
+    form->addRow(tr("Condition :"), cond);
+    form->addRow(tr("Au plus (instructions) :"), max);
+    form->addRow(QString(), over);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+    form->addRow(buttons);
+    connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    if (dlg.exec() != QDialog::Accepted || cond->text().trimmed().isEmpty()) return;
+    QSettings().setValue(QStringLiteral("debugger/untilCondition"), cond->text().trimmed());
+    QSettings().setValue(QStringLiteral("debugger/untilMax"), max->value());
+    QSettings().setValue(QStringLiteral("debugger/untilOverCalls"), over->isChecked());
+    std::string err;
+    if (!ws_->debugger()->runUntilCondition(cond->text().trimmed().toStdString(), max->value(), over->isChecked(), &err))
+        QMessageBox::warning(this, tr("Exécuter jusqu'à une condition"), tr("Condition invalide : %1").arg(QString::fromStdString(err)));
+    updateActions();
+}
+
 void MainWindow::updateActions()
 {
     const bool open = ws_->isOpen(), attached = ws_->attached(), stopped = ws_->stopped();
@@ -1174,7 +1234,9 @@ void MainWindow::updateActions()
     attachAct_->setText(attached ? tr("Détacher le débogueur") : tr("Attacher le débogueur"));
     attachAct_->setIcon(theme::icon(attached ? "detach" : "bug"));
     pauseAct_->setEnabled(attached && !stopped);
-    for (QAction* a : {runAct_, stepIntoAct_, stepOverAct_, stepOutAct_, runToAct_, traceAct_}) a->setEnabled(stopped);
+    for (QAction* a : {runAct_, stepIntoAct_, stepOverAct_, stepOutAct_, runToAct_, traceAct_, untilRetAct_, untilBranchAct_,
+                       userCodeAct_, untilCondAct_})
+        a->setEnabled(stopped);
     if (unpackedAct_) unpackedAct_->setEnabled(stopped);
     passSigAct_->setEnabled(stopped && ws_->debugger()->signalPending());
     bpAct_->setEnabled(open);

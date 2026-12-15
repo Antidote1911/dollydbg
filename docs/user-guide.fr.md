@@ -280,6 +280,25 @@ S'attacher à un processus déjà lancé demande `kernel.yama.ptrace_scope = 0`
 > Le logiciel s'appelait auparavant *Dollydebug* : au premier lancement, ses réglages et ses sessions
 > (`~/.config/Dollydebug`, `~/.local/share/Dollydebug`) sont repris sous le nouveau nom.
 
+## Exécution conditionnelle
+
+Le menu Débogage › Pas à pas propose, en plus des pas à pas classiques :
+
+- **Exécuter jusqu'au ret** (Ctrl+F9) : les `call` sont exécutés en entier, et le programme s'arrête **sur** le
+  `ret` de la fonction en cours, avant qu'il ne s'exécute. La valeur de retour (`rax`) est encore modifiable.
+- **Exécuter jusqu'au prochain saut** (Ctrl+F8) : arrêt sur le prochain `jmp`, saut conditionnel ou `ret`, avant
+  qu'il ne s'exécute. Les drapeaux disent s'il va sauter ; vous pouvez encore les changer.
+- **Exécuter jusqu'au code du programme** (Alt+F9) : arrêté dans une bibliothèque (libc, DLL de Wine), DollyDbg
+  cherche dans la pile l'adresse de retour vers le module principal et continue jusque-là.
+- **Exécuter jusqu'à une condition…** (Maj+F4) : avance instruction par instruction jusqu'à ce qu'une expression
+  soit vraie (`rax == 5`, `[rbp-0x14] == 1`, `rip == 0x401234`), au plus le nombre d'instructions choisi, en
+  exécutant les `call` en entier ou non. C'est plus lent qu'un point d'arrêt conditionnel, mais la condition est
+  vérifiée après chaque instruction, où qu'elle soit.
+
+Les scripts Lua ont `dbg.runToRet()`, `dbg.runToBranch()`, `dbg.runToUser()` et
+`dbg.runUntil(condition[, max[, parDessusLesCall]])`. L'assistant les utilise par l'action `step`
+(`to_ret`, `to_branch`, `to_user_code`, `until`), toujours avec votre accord.
+
 ## Raccourcis et ligne de commande
 
 | Action | Raccourci |
@@ -288,6 +307,8 @@ S'attacher à un processus déjà lancé demande `kernel.yama.ptrace_scope = 0`
 | Continuer / continuer sans le signal / pause | F9 / Maj+F9 / F12 |
 | Pas à pas détaillé / principal / sortant | F7 / F8 / Maj+F8 |
 | Exécuter jusqu'au curseur / point d'arrêt | F4 / F5 |
+| Exécuter jusqu'au ret / au prochain saut / au code du programme | Ctrl+F9 / Ctrl+F8 / Alt+F9 |
+| Exécuter jusqu'à une condition… | Maj+F4 |
 | Références croisées / graphe / commentaire / étiquette (dans le CPU) | X / G / ; / N |
 | Analyser un autre module | Ctrl+Maj+A |
 | Ouvrir un fichier dans l'éditeur hexa / exécuter un modèle | Ctrl+Maj+H / F5 |

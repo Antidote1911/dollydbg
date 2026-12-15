@@ -1774,13 +1774,35 @@ void Assistant::startAction()
     } else {
         if (!actionPc_) return finishAction(QStringLiteral("error: no instruction pointer for the selected thread"));
         const QString kind = actionArgs_.contains("kind") ? actionArgs_.value("kind").toString() : QStringLiteral("over");
-        if (kind != QLatin1String("into") && kind != QLatin1String("over") && kind != QLatin1String("out"))
-            return finishAction(QStringLiteral("error: kind is 'into', 'over' or 'out'"));
-        what = kind == QLatin1String("into") ? tr("L'assistant veut exécuter un pas (en entrant dans les appels).")
-             : kind == QLatin1String("over") ? tr("L'assistant veut exécuter un pas (sans entrer dans les appels).")
-                                             : tr("L'assistant veut exécuter jusqu'au retour de la fonction courante.");
+        static const QStringList kinds = {"into", "over", "out", "to_ret", "to_branch", "to_user_code", "until"};
+        if (!kinds.contains(kind))
+            return finishAction(QStringLiteral("error: kind is 'into', 'over', 'out', 'to_ret', 'to_branch', 'to_user_code' or 'until'"));
+        if (kind == QLatin1String("to_user_code")) {
+            QString err;
+            const auto at = ws_.userCodeReturnAddress(&err);
+            if (!at) return finishAction(QStringLiteral("error: ") + err);
+            actionArgs_.insert("resolved", hex(*at));
+        }
+        if (kind == QLatin1String("until")) {
+            const QString cond = actionArgs_.value("condition").toString().trimmed();
+            std::string cerr;
+            if (cond.isEmpty()) return finishAction(QStringLiteral("error: 'until' needs a condition, e.g. rax == 5"));
+            if (cond.indexOf(QLatin1Char('[')) < 0 && !DebugSession::evaluateCondition(&ws_.process(), cond.toStdString(), CpuRegisters{}, &cerr))
+                return finishAction(QStringLiteral("error: invalid condition: ") + QString::fromStdString(cerr));
+            actionArgs_.insert("condition", cond);
+            actionArgs_.insert("max_instructions", std::clamp(actionArgs_.value("max_instructions").toInt(1'000'000), 1, 10'000'000));
+        }
+        what = kind == QLatin1String("into")        ? tr("L'assistant veut exécuter un pas (en entrant dans les appels).")
+             : kind == QLatin1String("over")        ? tr("L'assistant veut exécuter un pas (sans entrer dans les appels).")
+             : kind == QLatin1String("out")         ? tr("L'assistant veut exécuter jusqu'au retour de la fonction courante.")
+             : kind == QLatin1String("to_ret")      ? tr("L'assistant veut exécuter jusqu'au ret de la fonction courante (arrêt avant le ret).")
+             : kind == QLatin1String("to_branch")   ? tr("L'assistant veut exécuter jusqu'au prochain saut (arrêt avant le saut).")
+             : kind == QLatin1String("to_user_code") ? tr("L'assistant veut exécuter jusqu'au retour dans le code du programme.")
+                                                    : tr("L'assistant veut exécuter jusqu'à ce que %1 soit vrai (au plus %2 instructions).")
+                                                          .arg(actionArgs_.value("condition").toString())
+                                                          .arg(actionArgs_.value("max_instructions").toInt());
         what += tr(" Thread %1, instruction 0x%2.").arg(actionThread_).arg(hex(*actionPc_));
-        what += tr(" 10 s au plus, puis pause.");
+        what += kind == QLatin1String("until") ? tr(" 30 s au plus, puis pause.") : tr(" 10 s au plus, puis pause.");
     }
     if (actionsAllowed_ && !restoring) return executeAction();
     if (receivers(SIGNAL(actionRequested(QString))) == 0)
@@ -1946,7 +1968,9 @@ void Assistant::executeAction()
         finishAction(result);
     });
     // Une action qui ne finit pas (appel bloqué, boucle, adresse jamais atteinte) : pause au bout du délai.
-    actionTimeout_->start(actionName_ == QLatin1String("record_trace") || actionName_ == QLatin1String("run_to_unpacked") ? 30000 : 10000);
+    const bool longAction = actionName_ == QLatin1String("record_trace") || actionName_ == QLatin1String("run_to_unpacked") ||
+                            (actionName_ == QLatin1String("step") && actionArgs_.value("kind").toString() == QLatin1String("until"));
+    actionTimeout_->start(longAction ? 30000 : 10000);
     if (actionName_ == QLatin1String("record_trace")) {
         std::optional<ModuleInfo> mod;
         if (actionArgs_.value("module_only").toBool(false))
@@ -1962,6 +1986,12 @@ void Assistant::executeAction()
         const QString kind = actionArgs_.value("kind").toString(QStringLiteral("over"));
         if (kind == QLatin1String("into")) d->stepInto();
         else if (kind == QLatin1String("out")) d->stepOut();
+        else if (kind == QLatin1String("to_ret")) d->runUntilReturn();
+        else if (kind == QLatin1String("to_branch")) d->runUntilBranch();
+        else if (kind == QLatin1String("to_user_code")) d->runTo(actionArgs_.value("resolved").toString().toULongLong(nullptr, 16));
+        else if (kind == QLatin1String("until"))
+            d->runUntilCondition(actionArgs_.value("condition").toString().toStdString(), actionArgs_.value("max_instructions").toInt(),
+                                 actionArgs_.value("over_calls").toBool(true));
         else d->stepOver();
     }
 }
@@ -2094,7 +2124,10 @@ QJsonArray Assistant::toolSchemas()
              "For a packed program (UPX): let the unpacking stub run, then stop at the entry point of the real program once it is unpacked "
              "in memory, and analyze it. Afterwards the strings, functions and checks of the real program are readable. The user is asked to confirm.", {}),
         tool("step",
-             "Execute one confirmed step: 'into' one instruction, 'over' one instruction or call, 'out' until the function returns. "
+             "Execute one confirmed step: 'into' one instruction, 'over' one instruction or call, 'out' until the function returns; "
+             "'to_ret' runs (calls whole) and stops ON the ret of the current function before it executes (rax = return value); "
+             "'to_branch' stops on the next jmp, conditional jump or ret before it executes (read the flags to see if it will jump); "
+             "'to_user_code' leaves a library and stops back in the main module; 'until' steps until 'condition' is true. "
              "Read stop_reason, from_pc, from_thread and, at a stop, stop_pc and stop_thread. A signal or breakpoint can interrupt a step. "
              "reached_step_target confirms that the return address targeted by a step over a call was reached, even if a breakpoint fired there. "
              "from_instruction and stop_instruction give the assembly and hex bytes at the starting and stopping PCs when decodable. "
@@ -2102,7 +2135,10 @@ QJsonArray Assistant::toolSchemas()
              "Signals include the code and description, plus fault_memory_address for a known memory fault or signal_address for another reported address. "
              "On a same-thread step stop, changed_registers compares general registers and the flags register. changed_flags lists transitions of named bits "
              "(CF, PF, AF, ZF, SF, TF, IF, DF, OF) and flags_after gives their final 0/1 values. Empty changes mean no differences; absent means unavailable.",
-             {{"kind", param("string", "'into', 'over' (default) or 'out'.")}}),
+             {{"kind", param("string", "'into', 'over' (default), 'out', 'to_ret', 'to_branch', 'to_user_code' or 'until'.")},
+              {"condition", param("string", "For 'until': debugger expression, e.g. rax == 5, [rbp-0x14] == 1, rip == 0x401234 (hex numbers, #10 = decimal).")},
+              {"max_instructions", param("integer", "For 'until': at most this many instructions (default 1000000).")},
+              {"over_calls", param("boolean", "For 'until': execute calls whole (default true; faster).")}}),
         tool("set_breakpoint",
              "Set an execution breakpoint and return its ID. The program stays stopped. Reuses an identical breakpoint and preserves conflicting settings. The user is asked to confirm.",
              {{"address", address},
