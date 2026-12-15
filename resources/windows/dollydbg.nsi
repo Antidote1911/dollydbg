@@ -4,7 +4,7 @@
 ; jour lancées par DollyDbg (setup.exe /S /UPDATE) se font sans invite UAC.
 ;
 ; filelist.sh <dossier DollyDbg du zip> files.nsh
-; makensis -DVERSION=0.5.10 -DSRCDIR=<dossier DollyDbg du zip> -DFILELIST=files.nsh -DOUTFILE=<setup.exe> dollydbg.nsi
+; makensis -DVERSION=0.5.11 -DSRCDIR=<dossier DollyDbg du zip> -DFILELIST=files.nsh -DOUTFILE=<setup.exe> dollydbg.nsi
 
 !ifndef VERSION | SRCDIR | OUTFILE | FILELIST
   !error "Définir VERSION, SRCDIR, FILELIST et OUTFILE (-DVERSION=… -DSRCDIR=… -DFILELIST=… -DOUTFILE=…)"
@@ -45,6 +45,7 @@ VIAddVersionKey /LANG=0 "LegalCopyright" "GPL-3.0-or-later"
 !define MUI_FINISHPAGE_RUN "$INSTDIR\${EXE}"
 
 !insertmacro MUI_PAGE_LICENSE "./../../LICENSE"
+!insertmacro MUI_PAGE_COMPONENTS
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
@@ -56,17 +57,21 @@ VIAddVersionKey /LANG=0 "LegalCopyright" "GPL-3.0-or-later"
 
 LangString WaitClose ${LANG_ENGLISH} "DollyDbg is still running. Close it, then click Retry."
 LangString WaitClose ${LANG_FRENCH} "DollyDbg est encore ouvert. Fermez-le, puis cliquez sur Réessayer."
+LangString SecApp ${LANG_ENGLISH} "DollyDbg (required)"
+LangString SecApp ${LANG_FRENCH} "DollyDbg (obligatoire)"
+LangString SecStart ${LANG_ENGLISH} "Start menu entry"
+LangString SecStart ${LANG_FRENCH} "Entrée dans le menu Démarrer"
+LangString SecDesktop ${LANG_ENGLISH} "Desktop shortcut"
+LangString SecDesktop ${LANG_FRENCH} "Raccourci sur le bureau"
+LangString DescApp ${LANG_ENGLISH} "The debugger and its files."
+LangString DescApp ${LANG_FRENCH} "Le débogueur et ses fichiers."
+LangString DescStart ${LANG_ENGLISH} "Adds DollyDbg to the Start menu."
+LangString DescStart ${LANG_FRENCH} "Ajoute DollyDbg au menu Démarrer."
+LangString DescDesktop ${LANG_ENGLISH} "Puts a DollyDbg shortcut on the desktop."
+LangString DescDesktop ${LANG_FRENCH} "Place un raccourci vers DollyDbg sur le bureau."
 
 Var Update
 
-Function .onInit
-  ${GetParameters} $0
-  ClearErrors
-  ${GetOptions} $0 "/UPDATE" $1
-  ${IfNot} ${Errors}
-    StrCpy $Update 1
-  ${EndIf}
-FunctionEnd
 
 ; Attend que dollydbg.exe ne soit plus utilisé (fichier ouvrable en écriture) : 60 s au plus en mode
 ; silencieux (mise à jour lancée par DollyDbg, qui se ferme), puis demande à l'utilisateur.
@@ -93,7 +98,8 @@ Function WaitForExit
   done:
 FunctionEnd
 
-Section "DollyDbg"
+Section "$(SecApp)" SecMain
+  SectionIn RO
   SetShellVarContext current
   Call WaitForExit
   ; Version précédente : ses DLL (leurs noms changent avec Qt) et les fichiers que celle-ci installe.
@@ -109,7 +115,9 @@ Section "DollyDbg"
     File /r "${SRCDIR}/*.*"
   !endif
   WriteUninstaller "$INSTDIR\uninstall.exe"
-  CreateShortcut "$SMPROGRAMS\${APP}.lnk" "$INSTDIR\${EXE}"
+  ; Raccourcis : refaits par leurs sections, s'ils sont choisis.
+  Delete "$SMPROGRAMS\${APP}.lnk"
+  Delete "$DESKTOP\${APP}.lnk"
 
   WriteRegStr HKCU "${REGKEY}" "InstallDir" "$INSTDIR"
   WriteRegStr HKCU "${UNINSTKEY}" "DisplayName" "${APP}"
@@ -126,16 +134,69 @@ Section "DollyDbg"
   IntFmt $0 "0x%08X" $0
   WriteRegDWORD HKCU "${UNINSTKEY}" "EstimatedSize" "$0"
 
-  ; Mise à jour lancée par DollyDbg : il est relancé une fois les fichiers en place.
+SectionEnd
+
+Section "$(SecStart)" SecStartMenu
+  SetShellVarContext current
+  CreateShortcut "$SMPROGRAMS\${APP}.lnk" "$INSTDIR\${EXE}"
+SectionEnd
+
+Section "$(SecDesktop)" SecDesktopIcon
+  SetShellVarContext current
+  CreateShortcut "$DESKTOP\${APP}.lnk" "$INSTDIR\${EXE}"
+SectionEnd
+
+; Dernière section : retient les choix, puis relance DollyDbg après une mise à jour lancée par lui.
+Section "-Finish"
+  ${If} ${SectionIsSelected} ${SecStartMenu}
+    WriteRegDWORD HKCU "${REGKEY}" "StartMenu" 1
+  ${Else}
+    WriteRegDWORD HKCU "${REGKEY}" "StartMenu" 0
+  ${EndIf}
+  ${If} ${SectionIsSelected} ${SecDesktopIcon}
+    WriteRegDWORD HKCU "${REGKEY}" "Desktop" 1
+  ${Else}
+    WriteRegDWORD HKCU "${REGKEY}" "Desktop" 0
+  ${EndIf}
   ${If} $Update == 1
     Exec '"$INSTDIR\${EXE}"'
   ${EndIf}
 SectionEnd
 
+; Après les sections : .onInit lit leurs numéros (SecStartMenu, SecDesktopIcon).
+Function .onInit
+  ${GetParameters} $0
+  ClearErrors
+  ${GetOptions} $0 "/UPDATE" $1
+  ${IfNot} ${Errors}
+    StrCpy $Update 1
+  ${EndIf}
+  ; Raccourcis : les choix de l'installation précédente (une mise à jour silencieuse les garde).
+  ClearErrors
+  ReadRegDWORD $0 HKCU "${REGKEY}" "StartMenu"
+  ${IfNot} ${Errors}
+  ${AndIf} $0 == 0
+    SectionSetFlags ${SecStartMenu} 0
+  ${EndIf}
+  ClearErrors
+  ReadRegDWORD $0 HKCU "${REGKEY}" "Desktop"
+  ${IfNot} ${Errors}
+  ${AndIf} $0 == 0
+    SectionSetFlags ${SecDesktopIcon} 0
+  ${EndIf}
+FunctionEnd
+
+!insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecMain} $(DescApp)
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecStartMenu} $(DescStart)
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecDesktopIcon} $(DescDesktop)
+!insertmacro MUI_FUNCTION_DESCRIPTION_END
+
 Section "Uninstall"
   SetShellVarContext current
   Call un.WaitForExit
   Delete "$SMPROGRAMS\${APP}.lnk"
+  Delete "$DESKTOP\${APP}.lnk"
   ; Seulement ce que l'installateur a mis : le dossier n'est supprimé que s'il est vide ensuite.
   !insertmacro RemoveInstalledFiles
   Delete "$INSTDIR\*.dollydbg-old*"

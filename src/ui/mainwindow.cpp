@@ -713,9 +713,13 @@ void MainWindow::createActions()
 #endif
     help->addAction(tr("À propos de DollyDbg"), this, [this] {
         QMessageBox::about(this, tr("À propos de DollyDbg"),
-                           tr("<h3>DollyDbg %1</h3><p>Débogueur x86 / x64 pour Linux et Windows.</p>"
-                              "<p>Licence GPL-3. Moteur, recherche de valeurs et trainers issus de CheatMagic ; interface ancrable "
-                              "(Qt Advanced Docking System) au thème de Hydra64.</p>"
+                           tr("<h3>DollyDbg %1</h3>"
+                              "<p>Débogueur et environnement de rétro-ingénierie libre pour les programmes x86 et x64, sous Linux "
+                              "et Windows (et les programmes Windows sous Wine).</p>"
+                              "<p>Débogage pas à pas et conditionnel, points d'arrêt logiciels et matériels, désassemblage et graphe "
+                              "des fonctions, analyse des binaires, recherche et édition de la mémoire, patchs, scripts Lua et "
+                              "assistant d'analyse par modèle de langage, local ou en ligne.</p>"
+                              "<p>Licence GPL-3.0 ou ultérieure. Interface ancrable : Qt Advanced Docking System.</p>"
                               "<p>Développé par Antidote1911 — <a href=\"https://github.com/Antidote1911/dollydbg\">github.com/Antidote1911/dollydbg</a></p>")
                                .arg(QStringLiteral(DOLLYDBG_VERSION)));
     });
