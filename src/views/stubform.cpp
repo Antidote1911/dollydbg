@@ -26,6 +26,21 @@
 
 using namespace cm;
 
+QString StubForm::shortPath(const QString& path)
+{
+    const QString home = QDir::homePath();
+    if (path == home) return QStringLiteral("~");
+    if (path.startsWith(home + "/")) return QStringLiteral("~") + path.mid(home.size());
+    return path;
+}
+
+QString StubForm::fullPath(const QString& path)
+{
+    if (path == QStringLiteral("~")) return QDir::homePath();
+    if (path.startsWith(QStringLiteral("~/"))) return QDir::homePath() + path.mid(1);
+    return path;
+}
+
 QString StubForm::stubDirectory()
 {
     const QString app = QCoreApplication::applicationDirPath();
@@ -115,13 +130,13 @@ StubForm::StubForm(const QString& caption, const QString& title, const QString& 
     // Entrée valide le dialogue, pas le premier « Parcourir… ».
     for (auto* b : findChildren<QPushButton*>()) b->setAutoDefault(false);
 
-    output_->setText(folder + "/");
+    output_->setText(shortPath(folder + "/"));
     updateOutput();
     connect(platform_, &QComboBox::currentIndexChanged, this, &StubForm::updateOutput);
     connect(title_, &QLineEdit::editingFinished, this, &StubForm::updateOutput);
     connect(browse, &QPushButton::clicked, this, [this] {
-        QString p = QFileDialog::getSaveFileName(this, tr("Enregistrer sous"), output_->text());
-        if (!p.isEmpty()) output_->setText(p);
+        QString p = QFileDialog::getSaveFileName(this, tr("Enregistrer sous"), output());
+        if (!p.isEmpty()) output_->setText(shortPath(p));
     });
     connect(browseMusic, &QPushButton::clicked, this, [this] {
         QString p = QFileDialog::getOpenFileName(this, tr("Musique"), music_->text(),
@@ -150,7 +165,7 @@ void StubForm::setTargetLabel(const QString& label)
 
 void StubForm::setWindows(bool windows) { platform_->setCurrentIndex(windows ? 1 : 0); }
 
-QString StubForm::output() const { return output_->text().trimmed(); }
+QString StubForm::output() const { return fullPath(output_->text().trimmed()); }
 
 void StubForm::updateOutput()
 {
@@ -158,8 +173,8 @@ void StubForm::updateOutput()
     QString base = title_->text().trimmed();
     base.replace(QRegularExpression(QStringLiteral("[^A-Za-z0-9_\\-]+")), QStringLiteral("_"));
     if (base.isEmpty()) base = fallbackName_;
-    const QString dirPath = output_->text().isEmpty() ? QDir::homePath() : QFileInfo(output_->text()).absolutePath();
-    output_->setText(dirPath + "/" + base + ext);
+    const QString dirPath = output_->text().isEmpty() ? QDir::homePath() : QFileInfo(output()).absolutePath();
+    output_->setText(shortPath(dirPath + "/" + base + ext));
 }
 
 void StubForm::updateAccentButton()

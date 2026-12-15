@@ -183,8 +183,9 @@ PatchExportDialog::PatchExportDialog(Workspace& ws, QWidget* parent) : QDialog(p
     connect(mode_, &QComboBox::currentIndexChanged, this, &PatchExportDialog::modeChanged);
     connect(module_, &QComboBox::currentIndexChanged, this, &PatchExportDialog::moduleChanged);
     connect(browse, &QPushButton::clicked, this, [this] {
-        const QString p = QFileDialog::getOpenFileName(this, tr("Fichier du module %1").arg(module_->currentText()), moduleFile_->text());
-        if (!p.isEmpty()) moduleFile_->setText(p);
+        const QString p = QFileDialog::getOpenFileName(this, tr("Fichier du module %1").arg(module_->currentText()),
+                                                       StubForm::fullPath(moduleFile_->text().trimmed()));
+        if (!p.isEmpty()) moduleFile_->setText(StubForm::shortPath(p));
     });
     connect(box, &QDialogButtonBox::rejected, this, &QDialog::reject);
     connect(gen, &QPushButton::clicked, this, &PatchExportDialog::generate);
@@ -223,7 +224,7 @@ void PatchExportDialog::moduleChanged()
     QString path;
     for (const auto& p : patches_)
         if (p.module.compare(name, Qt::CaseInsensitive) == 0 && !p.path.isEmpty()) path = p.path;
-    moduleFile_->setText(path);
+    moduleFile_->setText(StubForm::shortPath(path));
     moduleFile_->setPlaceholderText(path.isEmpty() ? tr("Module introuvable sur le disque : choisissez son fichier") : QString());
     if (loader()) return;
     target_->setText(path.isEmpty() ? name : QFileInfo(path).fileName());
@@ -281,7 +282,7 @@ bool PatchExportDialog::generateLoader(const QList<Patch>& patches)
 
 bool PatchExportDialog::generatePatcher(const QList<Patch>& all)
 {
-    const QString module = module_->currentText(), path = moduleFile_->text().trimmed();
+    const QString module = module_->currentText(), path = StubForm::fullPath(moduleFile_->text().trimmed());
     QList<Patch> patches;
     for (const auto& p : all)
         if (p.module.compare(module, Qt::CaseInsensitive) == 0) patches.append(p);

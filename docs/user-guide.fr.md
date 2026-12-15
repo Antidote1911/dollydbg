@@ -285,7 +285,8 @@ avec Python pour lire le signal enregistré, le PID, le TID sélectionné et le 
   scripts de démarrage (dossier `autorun`, `--script`). La table `ui` pilote l'interface : `ui.page("analysis")`,
   `ui.show("functions")`, `ui.code(a)`, `ui.graph(a)`, `ui.resize(l, h)` et `ui.screenshot(fichier[, panneau])`, qui
   enregistre une capture de la fenêtre ou d'un panneau (aussi en `--headless`). Les captures des tutoriels sont
-  produites ainsi : `scripts/tutorial-captures.sh`.
+  produites ainsi : `scripts/tutorial-captures.sh`. `hexTemplate(a, modèle)` applique un modèle de l'éditeur hexa à
+  la mémoire du processus, avec `a` pour base, même si un fichier est ouvert dans l'éditeur hexa.
 - **Greffons** Qt qui ajoutent leurs propres panneaux. Quatre sont fournis :
   - **UPX Unpack** — choisir un exécutable compressé avec UPX pour obtenir une copie décompressée à côté
     de l’original (par exemple `jeu.unpacked.exe`). Utilise l'UPX fourni, téléchargé ou installé (voir plus haut).
@@ -347,8 +348,10 @@ Les scripts Lua ont `dbg.runToRet()`, `dbg.runToBranch()`, `dbg.runToUser()` et
 | Exécuter jusqu'au ret / au prochain saut / au code du programme | Ctrl+F9 / Ctrl+F8 / Alt+F9 |
 | Exécuter jusqu'à une condition… | Maj+F4 |
 | Références croisées / graphe / commentaire / étiquette (dans le CPU) | X / G / ; / N |
-| Analyser un autre module | Ctrl+Maj+A |
+| Références à la ligne choisie (panneaux Fonctions et Chaînes) | X |
+| Analyser le module du CPU (Analyse) | Ctrl+Maj+A |
 | Ouvrir un fichier dans l'éditeur hexa / exécuter un modèle | Ctrl+Maj+H / F5 |
+| Enregistrer la table de triche, ou le fichier hexa quand l'éditeur hexa a le focus | Ctrl+S |
 
 En ligne de commande : `dollydbg --run <programme>`, `--attach <pid>`, `--table <fichier.cmt>`,
 `--script <fichier.lua>`, `--lang fr|en|auto`, `--no-plugins`, `--hex <fichier>` (ou simplement les noms de fichiers).

@@ -1530,7 +1530,7 @@
 {"type inconnu « %s » (byte, int16, int32, int64, float, double)", "unknown type “%s” (byte, int16, int32, int64, float, double)"},
 {"débogueur : %s", "debugger: %s"},
 {"le programme doit être arrêté par le débogueur", "the program must be stopped by the debugger"},
-{"module non analysé (Analyse › Analyser le module du CPU)", "module not analyzed (Analysis › Analyze CPU module)"},
+{"module non analysé (Analyse › Analyser le module du CPU)", "module not analyzed (Analysis › Analyze the CPU's module)"},
 {"module non analysé", "module not analyzed"},
 {"intervalle trop court (10 ms minimum)", "interval is too short (10 ms minimum)"},
 {"interrompu : plus de %d s d'exécution", "interrupted: more than %d seconds of execution"},
@@ -1783,7 +1783,7 @@
 {"Constantes connues", "Known constants"},
 {"table", "table"},
 {"Constantes connues de %1", "Known constants of %1"},
-{"Module non analysé : Analyse › Analyser le module du CPU.", "Module not analyzed: Analysis › Analyze the CPU module."},
+{"Module non analysé : Analyse › Analyser le module du CPU.", "Module not analyzed: Analysis › Analyze the CPU's module."},
 {"Constantes d'algorithmes reconnus dans le module : FNV-1a, djb2, CRC32, TEA, MD5, SHA, AES, générateurs aléatoires…", "Constants of algorithms recognized in the module: FNV-1a, djb2, CRC32, TEA, MD5, SHA, AES, random generators…"},
 {"Analyse     functions([a]), xrefs(a), fieldUses(décalage[, a]), constants([a]) → {{address, name, data}…}", "Analysis     functions([a]), xrefs(a), fieldUses(offset[, a]), constants([a]) → {{address, name, data}…}"},
 // ---- trace : filtres structurés
@@ -1917,7 +1917,7 @@
 {"Tables de données de %1", "Data tables of %1"},
 {"Tableaux indexés par le code : bytecode d'une machine virtuelle, tables de clés ou de substitution…", "Arrays indexed by the code: virtual machine bytecode, key or substitution tables…"},
 {"            dataTables([a]) → {{address, elementSize, count, users, template}…} : tableaux indexés par le code", "            dataTables([a]) → {{address, elementSize, count, users, template}…}: arrays indexed by the code"},
-{"            hexTemplate(a, texte) : éditeur hexa sur a, modèle appliqué avec a pour base (« u32 K[8] @ 0; »)", "            hexTemplate(a, text): hex editor at a, template applied with a as its base (\"u32 K[8] @ 0;\")"},
+{"            hexTemplate(a, texte) : mémoire du processus sur a dans l'éditeur hexa, modèle appliqué avec a pour base (« u32 K[8] @ 0; »)", "            hexTemplate(a, text): process memory at a in the hex editor, template applied with a as its base (\"u32 K[8] @ 0;\")"},
 {"Afficher le bloc dans le graphe", "Show the block in the graph"},
 {"Double-clic sur une ligne « … → adresse » : le graphe à ce bloc.", "Double-click a \"… → address\" line: the graph at that block."},
 {"Ouvrir avec un modèle dans l'éditeur hexa", "Open with a template in the hex editor"},
@@ -2063,3 +2063,6 @@
 {"fichier en cours d'écriture par un autre programme", "file is being written by another program"},
 {"Impossible de lancer le programme : ", "Cannot launch the program: "},
 {"Impossible de lancer le programme : c'est un dossier (", "Cannot launch the program: it is a folder ("},
+// ---- Lot C (interface)
+{"Vue mémoire indisponible.", "Memory view unavailable."},
+{"Enregistrer le fichier hexa", "Save the hex file"},

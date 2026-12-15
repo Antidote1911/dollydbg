@@ -271,7 +271,8 @@ to the debugger. In Lua, use `ai.core(path)`, `ai.tool("gdb_core_summary")` and 
   (`autorun` folder, `--script`). The `ui` table drives the interface: `ui.page("analysis")`, `ui.show("functions")`,
   `ui.code(a)`, `ui.graph(a)`, `ui.resize(w, h)` and `ui.screenshot(file[, panel])`, which saves a capture of the
   window or of a panel (also with `--headless`). The tutorial screenshots are made this way:
-  `scripts/tutorial-captures.sh`.
+  `scripts/tutorial-captures.sh`. `hexTemplate(a, template)` applies a hex editor template to the process memory,
+  with `a` as its base, even when a file is open in the hex editor.
 - Qt **plugins** that add their own panels. Four are bundled:
   - **UPX Unpack** — choose a UPX-packed executable to write a decompressed copy next to it
     (for example, `game.unpacked.exe`). Uses the bundled, downloaded or installed UPX (see above).
@@ -330,8 +331,10 @@ Lua scripts have `dbg.runToRet()`, `dbg.runToBranch()`, `dbg.runToUser()` and
 | Run to ret / to the next jump / to user code | Ctrl+F9 / Ctrl+F8 / Alt+F9 |
 | Run until a condition… | Shift+F4 |
 | Cross-references / graph / comment / label (in the CPU view) | X / G / ; / N |
-| Analyze another module | Ctrl+Shift+A |
+| References to the selected row (Functions and Strings panels) | X |
+| Analyze the CPU's module (Analysis) | Ctrl+Shift+A |
 | Open a file in the hex editor / run a template | Ctrl+Shift+H / F5 |
+| Save the cheat table, or the hex file when the hex editor has the focus | Ctrl+S |
 
 Command line: `dollydbg --run <program>`, `--attach <pid>`, `--table <file.cmt>`, `--script <file.lua>`,
 `--lang en|fr|auto`, `--no-plugins`, `--hex <file>` (or just the file names).

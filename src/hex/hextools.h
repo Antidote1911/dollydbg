@@ -33,6 +33,8 @@ public:
     // Avant de quitter : enregistrer ou abandonner les modifications ; faux si l'utilisateur annule.
     bool confirmCloseAll(QWidget* parent);
     bool saveDocument(HexDocument* doc, QWidget* parent, bool saveAs = false);
+    // Ctrl+S dans l'éditeur hexa : enregistre le fichier de l'éditeur actif (sinon celui de l'onglet affiché).
+    bool saveActive(QWidget* parent);
 
     // Éditeur actif.
     HexEditor* active() const { return active_; }

@@ -658,7 +658,15 @@ void MainWindow::createActions()
     auto* tableMenu = cheatMenu->addMenu(tr("Tables"));
     tableMenu->addAction(theme::icon("new"), tr("Nouvelle table"), this, &MainWindow::newTable);
     tableMenu->addAction(theme::icon("open"), tr("Ouvrir une table…"), QKeySequence(tr("Ctrl+Shift+O")), this, &MainWindow::loadTableDialog);
-    tableMenu->addAction(theme::icon("save"), tr("Enregistrer la table"), QKeySequence::Save, this, [this] { saveTable(false); });
+    saveTableAct_ = tableMenu->addAction(theme::icon("save"), tr("Enregistrer la table"), QKeySequence::Save, this, [this] { saveTable(false); });
+    // Même raccourci pour le fichier hexa : un seul des deux le porte à la fois (sinon « Ambiguous shortcut »).
+    saveTableAct_->setObjectName("saveTable");
+    saveHexAct_ = new QAction(tr("Enregistrer le fichier hexa"), this);
+    saveHexAct_->setObjectName("saveHexFile");
+    saveHexAct_->setShortcutContext(Qt::ApplicationShortcut); // aussi dans un panneau flottant
+    connect(saveHexAct_, &QAction::triggered, this, [this] { HexHub::of(*ws_)->saveActive(this); });
+    addAction(saveHexAct_);
+    connect(qApp, &QApplication::focusChanged, this, [this](QWidget*, QWidget* now) { updateSaveShortcut(now); });
     tableMenu->addAction(tr("Enregistrer la table sous…"), QKeySequence::SaveAs, this, [this] { saveTable(true); });
     auto* scanMenu = cheatMenu->addMenu(tr("Recherche et mémoire"));
     scanMenu->addAction(theme::icon("add"), tr("Ajouter une adresse…"), this, [this] {
@@ -1656,6 +1664,17 @@ bool MainWindow::saveTable(bool saveAs)
     ws_->log(tr("Table enregistrée : %1").arg(path));
     updateActions();
     return true;
+}
+
+void MainWindow::updateSaveShortcut(QWidget* focus)
+{
+    bool hex = false;
+    for (const char* id : {"hexfiles", "inspector", "templates", "bookmarks", "hexsearch", "hexinfo", "hexcompare"}) {
+        const QWidget* w = contents_.value(QString::fromLatin1(id));
+        if (focus && w && (w == focus || w->isAncestorOf(focus))) hex = true;
+    }
+    saveHexAct_->setShortcut(hex ? QKeySequence(QKeySequence::Save) : QKeySequence());
+    saveTableAct_->setShortcut(hex ? QKeySequence() : QKeySequence(QKeySequence::Save));
 }
 
 bool MainWindow::maybeSave()

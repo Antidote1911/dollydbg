@@ -170,8 +170,8 @@ step(300, function()
     if launched then return end
     launched = true
     print("arrêt", ev.reason, describe(ev.address))
-    -- hexTemplate montre la mémoire et charge le modèle ; un fichier étant ouvert, le modèle s'applique d'abord au
-    -- fichier actif : on rend la vue mémoire active (clic) puis « Appliquer à : crackme+2048 » et Entrée.
+    -- hexTemplate montre la mémoire et y applique le modèle (même avec un fichier ouvert) ; pour la capture, la base
+    -- est réécrite sous la forme « Appliquer à : crackme+2048 » (clic dans la vue mémoire, texte et Entrée).
     hexTemplate(address("crackme+2048"), MEMORY_TEMPLATE)
     local actions = {
       {1500, function() click(200, 700) end},

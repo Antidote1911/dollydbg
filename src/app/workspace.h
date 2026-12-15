@@ -99,7 +99,7 @@ public:
                   cm::Sign sign = cm::Sign::Default);
     void addScript(const QString& description, const QString& script);
     // Thread ou registres changés pendant un arrêt : les vues relisent l'état.
-    void refreshStopState() { emit stopStateChanged(false); }
+    void refreshStopState() { emit stopStateChanged(false, true); }
 
     // ---------------------------------------------------------------- session du programme
     // Commentaires, marque-pages, étiquettes, points d'arrêt et patchs, enregistrés par programme
@@ -200,8 +200,9 @@ signals:
     void debugEvent(const cm::StopEvent& e);
     // État d'arrêt à relire (registres, pile, instruction courante). newStop : nouvel arrêt (les
     // registres modifiés depuis l'arrêt précédent sont signalés) ; faux après un changement de thread
-    // ou de registre.
-    void stopStateChanged(bool newStop);
+    // ou de registre. followIp : le désassembleur revient sur l'instruction courante (faux quand seuls des noms
+    // changent, une étiquette par exemple : la vue reste où elle est).
+    void stopStateChanged(bool newStop, bool followIp = true);
     void breakpointsChanged();
     void codeRequested(uint64_t address);   // montrer cette adresse dans le désassembleur
     void dataRequested(uint64_t address);   // montrer cette adresse dans la vue hexa

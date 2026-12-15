@@ -44,6 +44,10 @@ public:
     QString finishCompression(const QString& out);
 
     static QString stubDirectory();
+    // Chemins affichés : dossier personnel remplacé par « ~ » (pas de nom d'utilisateur à l'écran ni sur les
+    // captures) ; fullPath fait l'inverse, pour lire un champ.
+    static QString shortPath(const QString& path);
+    static QString fullPath(const QString& path);
 
 private:
     void updateOutput();

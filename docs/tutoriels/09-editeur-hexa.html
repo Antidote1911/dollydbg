@@ -78,9 +78,9 @@ qui renvoie « faux » (<code>xor eax, eax</code>, <code>pop rbx</code>, <code>r
 fonction renvoie toujours « vrai ». Les octets modifiés sont surlignés, l'onglet prend une étoile et la barre d'état
 indique <code>2 octet(s) modifié(s)</code> ; <kbd>Ctrl</kbd>+<kbd>Z</kbd> annule. Enregistrez avec l'icône disquette
 <span class="ui">Enregistrer</span> de la barre de l'éditeur (ou <span class="ui">Enregistrer sous…</span>).</p>
-<div class="card warn"><h4>Ctrl+S</h4>
-<p>Dans cette version, <kbd>Ctrl</kbd>+<kbd>S</kbd> est aussi le raccourci de <span class="ui">Triche › Tables › Enregistrer la
-table</span> et n'enregistre pas le fichier hexa : utilisez l'icône.</p></div>
+<div class="card"><h4>Ctrl+S</h4>
+<p>Quand l'éditeur hexa (ou l'un de ses panneaux) a le focus, <kbd>Ctrl</kbd>+<kbd>S</kbd> enregistre le fichier
+hexa ; ailleurs, il garde son rôle de <span class="ui">Triche › Tables › Enregistrer la table</span>.</p></div>
 <ol>
   <li>En bas, ouvrez l'onglet <span class="ui">Comparer</span>. Les listes <span class="ui">A</span> et
       <span class="ui">B</span> proposent les fichiers ouverts : choisissez <code>crackme</code> et
@@ -229,10 +229,9 @@ Case attendu[10] @ 0;</pre></li>
 struct Case { u8 code; let char lettre = (code ^ 0x5A) - addressof(code); };
 Case attendu[10] @ 0;
 ]==])</pre>
-<div class="card warn"><h4>Un fichier ouvert à côté</h4>
-<p>Si un fichier est ouvert dans l'éditeur hexa, <code>hexTemplate</code> montre bien la mémoire mais applique le
-modèle au document actif, le fichier : l'erreur « Lecture impossible… (au-delà des données ?) » s'affiche. Cliquez
-alors dans la vue mémoire et appuyez sur <kbd>Entrée</kbd> dans <span class="ui">Appliquer à</span>.</p></div>
+<div class="card"><h4>Un fichier ouvert à côté</h4>
+<p>Même si un fichier est ouvert dans l'éditeur hexa, <code>hexTemplate</code> applique le modèle à la mémoire du
+processus : l'adresse donnée est une adresse du programme lancé, pas un décalage dans le fichier.</p></div>
 
 <h2 id="retenir">À retenir</h2>
 <div class="summary">

@@ -15,6 +15,9 @@
 #include "disasm.hpp"
 #include "patchdialog.h"
 #include "hextools.h"
+#include "codetools.h"
+#include "stubform.h"
+#include "../src/trainer/png.hpp"
 #include "process.hpp"
 #include "sourcelines.hpp"
 #include "theme.h"
@@ -25,7 +28,9 @@
 #include <DockWidget.h>
 
 #include <QAccessible>
+#include <QDir>
 #include <QFile>
+#include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -1929,6 +1934,204 @@ static bool testFunctionsList(Workspace& ws, uint64_t address)
     return true;
 }
 
+// ---- Lot C (interface)
+
+// Encodeur PNG du stub (--screenshot x.png) : relu par Qt, pixels identiques, plusieurs blocs « stored ».
+static bool testPngEncoder()
+{
+    for (const QSize size : {QSize(3, 2), QSize(181, 157)}) {
+        std::vector<uint32_t> px(static_cast<size_t>(size.width()) * size.height());
+        for (size_t i = 0; i < px.size(); ++i) px[i] = static_cast<uint32_t>((i * 2654435761u) & 0xFFFFFF);
+        const auto data = cm::png::encodeRgb(px.data(), size.width(), size.height());
+        QImage img;
+        if (!img.loadFromData(QByteArray(reinterpret_cast<const char*>(data.data()), static_cast<qsizetype>(data.size())), "PNG") ||
+            img.size() != size) {
+            qCritical("PNG encoder: image unreadable (%dx%d)", size.width(), size.height());
+            return false;
+        }
+        for (int y = 0; y < size.height(); ++y)
+            for (int x = 0; x < size.width(); ++x)
+                if ((img.pixel(x, y) & 0xFFFFFF) != px[static_cast<size_t>(y) * size.width() + x]) {
+                    qCritical("PNG encoder: pixel %d,%d differs", x, y);
+                    return false;
+                }
+    }
+    return true;
+}
+
+// Générateurs de patcher / trainer : le dossier personnel s'affiche « ~ », le chemin lu reste complet.
+static bool testStubPaths()
+{
+    const QString home = QDir::homePath();
+    if (StubForm::shortPath(home + "/jeux/prog") != QLatin1String("~/jeux/prog") ||
+        StubForm::fullPath(QStringLiteral("~/jeux/prog")) != home + "/jeux/prog" ||
+        StubForm::shortPath(QStringLiteral("/opt/jeu")) != QLatin1String("/opt/jeu")) {
+        qCritical("Stub paths: home not abbreviated");
+        return false;
+    }
+    auto* target = new QLineEdit;
+    StubForm form(QStringLiteral("Patcher"), QStringLiteral("Patch prog"), QStringLiteral("Fichier :"), target,
+                  QStringLiteral("patcher"), home + "/jeux");
+    bool shown = false;
+    for (auto* e : form.findChildren<QLineEdit*>())
+        shown = shown || e->text().startsWith(QLatin1String("~/jeux/"));
+    for (auto* e : form.findChildren<QLineEdit*>())
+        if (e->text().contains(home)) shown = false;
+    if (!shown || !form.output().startsWith(home + "/jeux/")) {
+        qCritical() << "Stub paths: output field" << form.output();
+        return false;
+    }
+    return true;
+}
+
+// Ctrl+S : un seul raccourci actif ; le fichier hexa quand l'éditeur hexa a le focus, la table ailleurs.
+static bool testSaveShortcut(MainWindow& window)
+{
+    auto* ws = window.findChild<Workspace*>();
+    QTemporaryDir dir;
+    if (!ws || !dir.isValid()) return false;
+    const QString path = dir.filePath("save.bin");
+    {
+        QFile f(path);
+        if (!f.open(QIODevice::WriteOnly) || f.write(QByteArray(16, '\0')) != 16) return false;
+    }
+    HexHub* hub = HexHub::of(*ws);
+    QString err;
+    HexDocument* doc = hub->openFile(path, &err);
+    if (!doc) {
+        qCritical() << "Ctrl+S: cannot open" << err;
+        return false;
+    }
+    hub->showDocument(doc);
+    QApplication::processEvents();
+    auto saveActions = [&] {
+        QList<QAction*> found;
+        for (QAction* a : window.findChildren<QAction*>())
+            if (a->isEnabled() && a->shortcut() == QKeySequence(QKeySequence::Save)) found << a;
+        return found;
+    };
+    bool ok = doc->overwrite(0, {0xAB}, &err);
+    HexEditor* editor = hub->editorFor(doc);
+    if (ok && editor) {
+        editor->setFocus();
+        QApplication::processEvents();
+        const auto inHex = saveActions();
+        if (inHex.size() != 1 || inHex.first()->objectName() != QLatin1String("saveHexFile")) {
+            qCritical("Ctrl+S in the hex editor: %lld action(s)", static_cast<long long>(inHex.size()));
+            ok = false;
+        } else {
+            inHex.first()->trigger();
+            QFile f(path);
+            ok = f.open(QIODevice::ReadOnly) && static_cast<uint8_t>(f.read(1).at(0)) == 0xAB && !doc->dirty();
+            if (!ok) qCritical("Ctrl+S in the hex editor: file not saved");
+        }
+    } else {
+        qCritical() << "Ctrl+S: no hex editor for the file" << err;
+        ok = false;
+    }
+    // Focus hors de l'éditeur hexa : la table de triche reprend Ctrl+S.
+    QWidget* other = nullptr;
+    for (const char* id : {"log", "console", "cpu"})
+        if (QWidget* t = window.toolWidget(QString::fromLatin1(id)))
+            for (auto* w : t->findChildren<QWidget*>())
+                if (!other && w->isVisible() && (w->focusPolicy() & Qt::StrongFocus) == Qt::StrongFocus) other = w;
+    if (ok && other) {
+        other->setFocus();
+        QApplication::processEvents();
+        const auto outside = saveActions();
+        if (outside.size() != 1 || outside.first()->objectName() != QLatin1String("saveTable")) {
+            qCritical("Ctrl+S outside the hex editor: %lld action(s)", static_cast<long long>(outside.size()));
+            ok = false;
+        }
+    }
+    hub->closeDocument(doc, &window);
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete); // onglet fermé détruit avant les tests suivants
+    return ok;
+}
+
+// Étiquette posée pendant un arrêt : le CPU reste sur l'adresse étiquetée (il ne revient pas sur rip).
+static bool testLabelKeepsView(Workspace& ws, uint64_t ip)
+{
+    const auto analysis = ws.analysis(ip);
+    uint64_t target = 0;
+    if (analysis)
+        for (auto& f : analysis->functions)
+            if (!target && (f.start > ip + 0x400 || f.start + 0x400 < ip)) target = f.start + 1;
+    if (!target) return false;
+    CpuTool tool(ws);
+    tool.resize(900, 600);
+    tool.show();
+    QApplication::processEvents();
+    tool.view()->setAddress(target);
+    QApplication::processEvents();
+    ws.setLabel(target, QStringLiteral("lot_c_label"));
+    for (int i = 0; i < 3; ++i) QApplication::processEvents();
+    const bool ok = tool.view()->selection() == target;
+    ws.setLabel(target, QString());
+    if (!ok) qCritical("Label: the CPU view left the labelled address");
+    return ok;
+}
+
+// X dans les panneaux Chaînes et Fonctions : références de la ligne choisie, dans Résultats.
+static bool testReferenceKey(Workspace& ws, uint64_t address)
+{
+    const auto analysis = ws.analysis(address);
+    if (!analysis) return false;
+    int results = 0;
+    QObject guard;
+    QObject::connect(&ws, &Workspace::resultsReady, &guard, [&] { ++results; });
+    auto check = [&](QWidget& tool, int refColumn) {
+        if (auto* combo = tool.findChild<QComboBox*>())
+            combo->setCurrentIndex(combo->findData(QVariant::fromValue<qulonglong>(analysis->module.base)));
+        auto* view = tool.findChild<QTreeView*>();
+        if (!view) return false;
+        int row = -1;
+        for (int r = 0; r < view->model()->rowCount() && row < 0; ++r)
+            if (view->model()->index(r, refColumn).data().toInt() > 0) row = r;
+        if (row < 0) return false;
+        view->setCurrentIndex(view->model()->index(row, 0));
+        QAction* x = nullptr;
+        for (QAction* a : view->actions())
+            if (a->shortcut() == QKeySequence(Qt::Key_X)) x = a;
+        if (!x) return false;
+        const int before = results;
+        x->trigger();
+        return results == before + 1;
+    };
+    StringsTool strings(ws);
+    FunctionsTool functions(ws);
+    if (!check(strings, 1) || !check(functions, 3)) {
+        qCritical("X in the Strings or Functions panel: no references shown");
+        return false;
+    }
+    return true;
+}
+
+// hexTemplate / « Ouvrir avec un modèle » : adresse du processus → modèle appliqué à la mémoire, même quand
+// un fichier ouvert dans l'éditeur hexa est le document actif.
+static bool testTemplateOnMemory(Workspace& ws, uint64_t address)
+{
+    HexHub* hub = HexHub::of(ws);
+    HexDocument* file = hub->newDocument(QStringLiteral("lot-c-file"), QByteArray(16, '\0'));
+    hub->showDocument(file);
+    if (HexEditor* e = hub->editorFor(file)) hub->setActive(e);
+    if (!hub->active() || hub->active()->document() != file) {
+        qCritical("Template: file editor not active");
+        return false;
+    }
+    hub->memory()->setTemplate(nullptr);
+    emit ws.templateRequested(address, QStringLiteral("u8 a[4] @ 0;"));
+    QElapsedTimer wait;
+    wait.start();
+    while (!hub->memory()->templateResult() && wait.elapsed() < 3000) QApplication::processEvents(QEventLoop::AllEvents, 20);
+    const auto r = hub->memory()->templateResult();
+    const bool ok = r && r->error.empty() && !r->roots.empty() && !file->templateResult();
+    if (!ok) qCritical() << "Template: not applied to the memory" << (r ? QString::fromStdString(r->error) : QString("(none)"));
+    hub->memory()->setTemplate(nullptr);
+    hub->closeDocument(file, nullptr);
+    return ok;
+}
+
 // Notes : la corbeille de la colonne 0 retire la note de sa ligne ; « Tout retirer » vide la liste.
 static bool testNotesBin(Workspace& ws, uint64_t address)
 {
@@ -2133,6 +2336,7 @@ static bool testStopLink(Workspace& ws)
     if (!testPatchList(ws, *main)) return false;
     if (!testNotesBin(ws, *main)) return false;
     if (!testFunctionsList(ws, *main)) return false;
+    if (!testLabelKeepsView(ws, *main) || !testReferenceKey(ws, *main) || !testTemplateOnMemory(ws, *main)) return false;
     ws.debugger()->stepInto();
     wait.restart();
     while ((report->isHidden() || report->text().contains(needle)) && wait.elapsed() < 5000)
@@ -2613,7 +2817,7 @@ int runUiAppearanceTest(QApplication& app, const QString& elfPath)
     window.show();
     QTimer::singleShot(0, &window, [&] {
         const bool ok = elfPath.isEmpty()
-            ? testTitleBar(window) && testAppearance(window) && testCenterTools(window) && testKeyboardAccess(window) &&
+            ? testTitleBar(window) && testAppearance(window) && testCenterTools(window) && testKeyboardAccess(window) && testSaveShortcut(window) && testPngEncoder() && testStubPaths() &&
               testOfflineElf(window, qEnvironmentVariable("TESTGAME"), "takeDamage(Player*, int)") &&
               testTraceDialog() && testUpdater() && testUpxCompression() && testHexCompare(window) && testAssistantOpenAi(window) && testServerDialog() && testAssistantPanel(window) && testAssistantLoop(window) && testRestartAndClose(window) && testAssistantMarkdown() && testDialogNames(window)
             : testOfflineElf(window, elfPath, qEnvironmentVariable("DOLLYDBG_TEST_ELF_FUNCTION"));
