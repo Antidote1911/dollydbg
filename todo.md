@@ -338,7 +338,11 @@ suit. Classé par ordre d'utilité.
 - [x] **Valeur complète des accès SSE / AVX** : 16, 32 ou 64 octets relevés avant et après l'écriture, rangés à
       part (`TraceEntry::wide`, partagé) ; colonne Mémoire et `trace_read` en ordre mémoire par groupes de 4,
       `traceLog` : `mem.bytes`, `mem.bytesAfter`.
-- [ ] **Accès non relevés** : fs / gs sous Windows.
+- [x] **`fs:` / `gs:` sous Windows** : base du TEB (64 bits : annoncé à la création du thread ; 32 bits : second TEB,
+      à `WowTebOffset`), dans la trace et les commentaires du CPU. Vérifié par `win_stealth` (Wine, 64 et 32 bits).
+- [x] **Fin d'un programme Windows par un thread caché** (`ThreadHideFromDebugger`) : Windows n'envoie alors pas
+      d'événement de fin et DollyDbg restait attaché à un processus mort ; la fin est maintenant constatée. Vu sur un
+      vrai Windows (CI), Wine n'ayant pas ce comportement.
 - [x] **Trace limitée à un module** (troisième mode de « Tracer… », `dbg.trace(n, sansEntrer, true)`) : un appel
       ou un saut hors du module est franchi d'un coup jusqu'à son retour (liaison paresseuse comprise) ; la
       trace s'arrête quand l'exécution quitte le module par un `ret`. Sur la VM de dollytest05 : 687
@@ -529,7 +533,11 @@ suit. Classé par ordre d'utilité.
     rsp = CFA, registres sauvegardés relus dans la pile, rbx / rbp / r12-r15 inchangés sinon ; -O2 : `acc` de
     main lu deux cadres plus haut, comme gdb) ; ~~`DW_OP_entry_value`~~ (valeur d'entrée d'un argument mort,
     retrouvée au site d'appel de l'appelant, `DW_AT_call_value`, avec ses registres déroulés : `n = 21` comme
-    gdb) ; restent les variables des PDB ;
+    gdb) ; ~~variables des PDB~~ (`pdbvars.cpp` : arguments, locales, statiques, structures, `type_layout`, sous
+    Windows et sous Wine ; registres des appelants par `.pdata` en 64 bits, par `ebp` en 32 bits ; testé avec clang,
+    optimisé ou non). Restent : registres xmm, structures éclatées en plusieurs registres, locales d'une fonction
+    32 bits qui réaligne sa pile (données FPO) ; enregistrements propres à MSVC (`S_REGREL32`) écrits d'après le
+    format, sans fichier pour les essayer ;
   - ~~trace~~ : `record_trace` (nombre, sans entrer dans les appels, module seul) fait avancer le programme après
     accord de l'utilisateur (dialogue du panneau ; `ai.allowActions(true)` dans un script, refusé sinon) ;
   - ~~étiquette, commentaire~~ : `set_label`, `set_comment` (annotations seulement, relues par `disassemble`

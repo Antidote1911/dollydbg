@@ -490,6 +490,20 @@ if(DOLLYDBG_BUILD_TESTS)
                             -Wl,--pdb=${CMAKE_BINARY_DIR}/pdbtest32/testgame.pdb -static
                             ${CMAKE_SOURCE_DIR}/examples/testgame.cpp -o ${PDB_EXE32} -Wl,-Bstatic -lpthread
                     DEPENDS examples/testgame.cpp VERBATIM)
+                # Sans optimisation : variables en mémoire, relatives au cadre.
+                foreach(bits 64 32)
+                    set(dir ${CMAKE_BINARY_DIR}/pdbtest${bits}O0)
+                    set(target x86_64-w64-windows-gnu)
+                    if(bits EQUAL 32)
+                        set(target i686-w64-windows-gnu)
+                    endif()
+                    add_custom_command(OUTPUT ${dir}/testgame.exe
+                        COMMAND ${CMAKE_COMMAND} -E make_directory ${dir}
+                        COMMAND ${DD_CLANGXX} --target=${target} -O0 -g -gcodeview -fuse-ld=lld -Wl,--pdb=${dir}/testgame.pdb
+                                -static ${CMAKE_SOURCE_DIR}/examples/testgame.cpp -o ${dir}/testgame.exe -Wl,-Bstatic -lpthread
+                        DEPENDS examples/testgame.cpp VERBATIM)
+                    list(APPEND PDB_EXE32 ${dir}/testgame.exe)
+                endforeach()
             endif()
             add_custom_target(testgame_pdb ALL DEPENDS ${PDB_EXE} ${PDB_PDB} ${PDB_EXE32})
             add_executable(pdb_test tests/pdb_test.cpp)
@@ -500,7 +514,7 @@ if(DOLLYDBG_BUILD_TESTS)
             else()
                 add_test(NAME pdb COMMAND pdb_test ${PDB_EXE} ${PDB_PDB})
             endif()
-            set_tests_properties(pdb PROPERTIES TIMEOUT 120)
+            set_tests_properties(pdb PROPERTIES TIMEOUT 240)
         endif()
     endif()
 endif()

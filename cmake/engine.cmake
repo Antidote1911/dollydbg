@@ -57,8 +57,8 @@ endif()
 # Désassembleur et débogueur (Capstone).
 if(DOLLYDBG_BUILD_GUI OR DOLLYDBG_BUILD_TESTS)
     add_library(cmdisasm STATIC ${ENGINE_DIR}/disasm.cpp ${ENGINE_DIR}/debugger.cpp ${ENGINE_DIR}/callstack.cpp
-                ${ENGINE_DIR}/analysis.cpp)
-    target_link_libraries(cmdisasm PUBLIC cmcore)
+                ${ENGINE_DIR}/analysis.cpp ${ENGINE_DIR}/pdbvars.cpp)
+    target_link_libraries(cmdisasm PUBLIC cmcore PRIVATE raw_pdb)
     find_package(capstone CONFIG QUIET)
     if(TARGET capstone::capstone)
         target_link_libraries(cmdisasm PUBLIC capstone::capstone)

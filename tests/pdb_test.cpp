@@ -1,5 +1,5 @@
 // Tests de la lecture des PDB : testgame.exe compilé par clang (CodeView) avec son PDB.
-//   pdb_test <testgame.exe> <testgame.pdb> [wine [testgame32.exe]]
+//   pdb_test <testgame.exe> <testgame.pdb> [wine [testgame32.exe [sans optimisation, 64 puis 32 bits]]]
 // Sans « wine » : lecture du fichier seulement. Avec : le programme est lancé sous Wine et ses symboles
 // et lignes sont lus dans le processus (PDB trouvé à côté du module, identifiant vérifié).
 #include "callstack.hpp"
@@ -32,6 +32,135 @@ static int failures = 0;
     } while (0)
 
 using namespace cm;
+
+// Arrêt dans takeDamage, appelée par main : arguments, variables de l'appelant, types. 32 bits : la session suit le
+// processus que Wine recrée.
+static void checkVariables(const std::string& exe, bool is64)
+{
+    std::printf("== variables locales : %s\n", exe.c_str());
+    std::mutex m;
+    std::condition_variable cv;
+    std::vector<StopEvent> events;
+    Process proc;
+    DebugSession dbg(proc);
+    dbg.setListener([&](const StopEvent& e) {
+        std::lock_guard lock(m);
+        events.push_back(e);
+        cv.notify_all();
+    });
+    auto next = [&](int seconds) -> std::optional<StopEvent> {
+        std::unique_lock lock(m);
+        if (!cv.wait_for(lock, std::chrono::seconds(seconds), [&] { return !events.empty(); })) return std::nullopt;
+        auto e = events.front();
+        events.erase(events.begin());
+        return e;
+    };
+    std::string err;
+    const uint32_t launched = dbg.launch(exe, exe.substr(0, exe.find_last_of('/')), &err);
+    CHECK(launched && proc.open(launched));
+    if (!launched) return;
+    uint32_t followed = 0;
+    dbg.runToEntry();
+    auto e = next(60);
+    if (e && e->reason == StopReason::NewProcess) {
+        followed = e->threadId;
+        proc.close();
+        CHECK(proc.open(followed));
+        dbg.runToEntry();
+        e = next(30);
+    }
+    CHECK(e.has_value());
+    proc.refreshIdentity();
+    SymbolTable st(proc);
+    SourceLines src(proc);
+    const auto fn = st.addressOf("takeDamage");
+    CHECK(fn.has_value());
+    if (e && fn) {
+        CHECK(dbg.addBreakpoint(*fn, WatchKind::Execute, 1, false, &err) != 0);
+        dbg.resume();
+        e = next(30);
+        CHECK(e && e->address == *fn);
+        // Quelques instructions plus loin : prologue passé, « p » éventuellement changé de registre.
+        std::optional<uint64_t> first; // valeur de « p » dès qu'elle est lisible
+        for (int step = 0; e && step < 8; ++step) {
+            const auto regs = dbg.registers(dbg.currentThread());
+            CHECK(regs.has_value());
+            if (!regs) break;
+            auto frames = callStack(proc, &st, *regs);
+            std::erase_if(frames, [](const CallFrame& f) { return !f.confirmed; }); // restes d'anciens appels
+            CHECK(frames.size() > 1);
+            if (frames.size() < 2) break;
+            SourceLines::RegisterSet set{regs->rax, regs->rdx, regs->rcx, regs->rbx, regs->rsi, regs->rdi, regs->rbp, regs->rsp, regs->r8,
+                                         regs->r9,  regs->r10, regs->r11, regs->r12, regs->r13, regs->r14, regs->r15, regs->rip};
+            auto value = [&](const FrameVariables& f, const char* name, const SourceLines::RegisterSet& r, uint64_t slot) -> std::optional<uint64_t> {
+                for (const auto& v : f.variables) {
+                    if (v.name != name) continue;
+                    if (v.where == SourceVariable::Where::Constant) return v.address;
+                    if (v.where == SourceVariable::Where::Register) return r[size_t(v.reg)];
+                    std::optional<uint64_t> at;
+                    if (v.where == SourceVariable::Where::FrameBase) at = slot + 8 + uint64_t(v.offset);
+                    if (v.where == SourceVariable::Where::RegisterMemory && r[size_t(v.reg)]) at = *r[size_t(v.reg)] + uint64_t(v.offset);
+                    uint64_t x = 0;
+                    if (at && proc.readExact(*at, &x, v.size)) return x;
+                }
+                return std::nullopt;
+            };
+            const auto here = src.variablesAt(regs->rip);
+            CHECK(here && here->function == "takeDamage" && here->functionStart == *fn && here->variables.size() == 2);
+            const auto caller = src.callerRegisters(regs->rip, [&](int i) { return set[size_t(i)]; });
+            const bool ebp = exe.find("32O0") != std::string::npos; // 32 bits : appelant connu si le cadre est classique
+            if (is64 || ebp) CHECK(caller && (*caller)[16] == frames[1].address && (*caller)[7] == frames[1].stackSlot + (is64 ? 8 : 4));
+            const auto p = here ? value(*here, "p", set, frames[1].stackSlot) : std::nullopt;
+            const auto amount = here ? value(*here, "amount", set, frames[1].stackSlot) : std::nullopt;
+            const auto up = src.variablesAt(frames[1].address - 1);
+            CHECK(up && up->function == "main");
+            const auto above = up ? value(*up, "p", caller.value_or(SourceLines::RegisterSet{}), frames.size() > 2 ? frames[2].stackSlot : 0) : std::nullopt;
+            std::printf("   +%-3llu p %llx  amount %lld  p de main %llx\n", (unsigned long long)(regs->rip - *fn), (unsigned long long)p.value_or(0),
+                        (long long)amount.value_or(0), (unsigned long long)above.value_or(0));
+            const bool stored = p.has_value(); // 64 bits sans optimisation : arguments rangés après le prologue
+            if (stored) CHECK(*p == first.value_or(*p));
+            if (stored && !first) {
+                first = p;
+                char name[6] = {};
+                CHECK(p && proc.readExact(*p, name, 5) && std::string(name) == "Heros");
+                CHECK(amount && static_cast<uint32_t>(*amount) == 7);
+                if (is64) CHECK(above == p);
+                if (here && here->variables.size() == 2) {
+                    const auto& v = here->variables[0];
+                    CHECK(v.name == "p" && v.parameter && v.type == "struct Player*" && v.kind == SourceVariable::Kind::Pointer && v.size == (is64 ? 8 : 4));
+                    CHECK(v.fields.size() == 5);
+                    if (v.fields.size() == 5) {
+                        CHECK(v.fields[0].name == "name" && v.fields[0].type == "char[16]" && v.fields[0].count == 16 && v.fields[0].size == 1);
+                        CHECK(v.fields[2].name == "mana" && v.fields[2].offset == 20 && v.fields[2].kind == SourceVariable::Kind::Float);
+                        CHECK(v.fields[4].name == "gold" && v.fields[4].offset == 32 && v.fields[4].size == 8);
+                    }
+                    CHECK(here->variables[1].name == "amount" && here->variables[1].type == "int" && here->variables[1].kind == SourceVariable::Kind::Signed);
+                }
+                for (const auto& f : {here, up})
+                    if (f)
+                        for (const auto& v : f->variables)
+                            std::printf("      %s : %s %s, lieu %d\n", f->function.c_str(), v.type.c_str(), v.name.c_str(), int(v.where));
+                const auto world = src.typeLayout(*fn, "struct World");
+                CHECK(world && world->fields.size() == 3 && world->fields[2].offset == 40 && world->fields[2].type == "struct Player*");
+                CHECK(!src.typeLayout(*fn, "Inconnu"));
+            }
+            if (is64) CHECK(above && (!first || above == first)); // main : retrouvé depuis n'importe quelle instruction
+            if (ebp) { // main réaligne sa pile : locales inconnues, arguments relatifs à son ebp
+                const auto argc = up && caller ? value(*up, "argc", *caller, 0) : std::nullopt;
+                CHECK(argc && static_cast<uint32_t>(*argc) == 1 && !above);
+            }
+            if (!is64) CHECK(stored); // arguments dans la pile, lisibles dès l'entrée
+            dbg.stepInto();
+            e = next(20);
+            if (e && e->address == frames[1].address) break;
+        }
+        CHECK(first.has_value());
+    }
+    dbg.detach();
+    if (followed) ::kill(static_cast<pid_t>(followed), SIGKILL);
+    ::kill(static_cast<pid_t>(launched), SIGKILL);
+    ::waitpid(static_cast<pid_t>(launched), nullptr, 0);
+}
 
 int main(int argc, char** argv)
 {
@@ -269,6 +398,12 @@ int main(int argc, char** argv)
             ::kill(static_cast<pid_t>(launched), SIGKILL);
             ::waitpid(static_cast<pid_t>(launched), nullptr, 0);
         }
+    }
+    if (wine) {
+        checkVariables(exe, true);
+        if (argc > 4) checkVariables(argv[4], false);
+        if (argc > 5) checkVariables(argv[5], true); // sans optimisation
+        if (argc > 6) checkVariables(argv[6], false);
     }
     std::printf(failures ? "ÉCHECS : %d\n" : "OK\n", failures);
     return failures ? 1 : 0;

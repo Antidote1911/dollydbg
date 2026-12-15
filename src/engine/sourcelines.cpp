@@ -1,6 +1,7 @@
 #include "sourcelines.hpp"
 
 #include "pdb.hpp"
+#include "pdbvars.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -31,9 +32,191 @@ struct SourceLines::ModuleLines {
     std::vector<std::string> files;
     uint64_t base = 0;
     uint64_t size = 0;
+    std::shared_ptr<const PdbData> pdb;   // PE
+    std::unique_ptr<PdbVariables> pdbVars; // ouvert à la première demande
+    bool pdbTried = false;
+    PdbVariables* variables()
+    {
+        if (!pdbTried && pdb) pdbVars = PdbVariables::open(*pdb);
+        pdbTried = true;
+        return pdbVars.get();
+    }
 };
 
 namespace {
+
+bool isPe(const Process& proc, uint64_t address)
+{
+    auto mod = proc.moduleAt(address);
+    uint8_t magic[2] = {};
+    return mod && proc.read(mod->base, magic, 2) == 2 && magic[0] == 'M' && magic[1] == 'Z';
+}
+
+// Registres de l'appelant d'après les tables de déroulement d'un PE 64 bits (.pdata, .xdata), lues en mémoire.
+// Numéros DWARF en entrée et en sortie.
+std::optional<SourceLines::RegisterSet> unwindPe(const Process& proc, uint64_t pc, const std::function<std::optional<uint64_t>(int)>& reg)
+{
+    const auto mod = proc.moduleAt(pc);
+    const uint64_t base = mod->base;
+    auto u = [&](uint64_t a, size_t n) -> uint64_t {
+        uint64_t v = 0;
+        return proc.readExact(a, &v, n) ? v : 0;
+    };
+    const uint64_t opt = base + u(base + 0x3C, 4) + 24;
+    if (u(opt, 2) != 0x20B) return std::nullopt;
+    const uint64_t table = base + u(opt + 112 + 3 * 8, 4);
+    const uint64_t count = std::min<uint64_t>(u(opt + 112 + 3 * 8 + 4, 4) / 12, 1u << 22);
+    struct Entry {
+        uint32_t begin, end, info;
+    };
+    static const int dwarf[16] = {0, 2, 1, 3, 7, 6, 4, 5, 8, 9, 10, 11, 12, 13, 14, 15}; // ordre Windows → DWARF
+    std::array<std::optional<uint64_t>, 16> r{}; // ordre Windows : rax, rcx, rdx, rbx, rsp, rbp, rsi, rdi, r8…
+    for (size_t i = 0; i < 16; ++i) r[i] = reg(dwarf[i]);
+    if (!r[4]) return std::nullopt;
+    uint64_t sp = *r[4], rip = 0;
+    auto load = [&](uint64_t a) -> std::optional<uint64_t> {
+        uint64_t v = 0;
+        return proc.readExact(a, &v, 8) ? std::optional<uint64_t>(v) : std::nullopt;
+    };
+    const uint32_t rva = static_cast<uint32_t>(pc - base);
+    Entry e{};
+    bool found = false;
+    for (uint64_t lo = 0, hi = count; lo < hi && !found;) {
+        const uint64_t mid = (lo + hi) / 2;
+        if (!proc.readExact(table + mid * 12, &e, 12)) return std::nullopt;
+        if (rva < e.begin) hi = mid;
+        else if (rva >= e.end) lo = mid + 1;
+        else found = true;
+    }
+    // Épilogue : « add rsp, n » ou « lea rsp, [rbp + n] », des pop, puis ret ou saut hors de la fonction. La pile est
+    // déjà en partie défaite : on exécute ce qui reste.
+    auto epilogue = [&]() -> bool {
+        uint8_t b[48] = {};
+        if (proc.read(pc, b, sizeof b) < 16) return false;
+        auto regs = r;
+        uint64_t s = sp;
+        size_t i = 0;
+        auto imm = [&](size_t at, bool wide) -> int64_t {
+            int32_t v = static_cast<int8_t>(b[at]);
+            if (wide) std::memcpy(&v, b + at, 4);
+            return v;
+        };
+        if (b[0] == 0x48 && (b[1] == 0x83 || b[1] == 0x81) && b[2] == 0xC4) {
+            s += static_cast<uint64_t>(imm(3, b[1] == 0x81));
+            i = b[1] == 0x81 ? 7 : 4;
+        } else if (b[0] == 0x48 && b[1] == 0x8D && (b[2] == 0x65 || b[2] == 0xA5) && r[5]) {
+            s = *r[5] + static_cast<uint64_t>(imm(3, b[2] == 0xA5));
+            i = b[2] == 0xA5 ? 7 : 4;
+        }
+        while (i + 8 < sizeof b) {
+            const bool high = b[i] == 0x41;
+            const uint8_t op = b[i + high];
+            if (op < 0x58 || op > 0x5F) break;
+            regs[size_t(op - 0x58) + (high ? 8 : 0)] = load(s);
+            s += 8;
+            i += high ? 2 : 1;
+        }
+        bool leaves = b[i] == 0xC3 || b[i] == 0xC2 || (b[i] == 0xF3 && b[i + 1] == 0xC3);
+        if (b[i] == 0xE9 || b[i] == 0xEB) {
+            const uint64_t to = rva + i + (b[i] == 0xE9 ? 5 : 2) + static_cast<uint64_t>(imm(i + 1, b[i] == 0xE9));
+            leaves = to < e.begin || to >= e.end;
+        }
+        if (!leaves) return false;
+        r = regs;
+        sp = s;
+        return true;
+    };
+    bool done = !found || epilogue(); // absente des tables : fonction feuille, rien à défaire
+    bool first = true;
+    for (int chain = 0; !done && chain < 32; ++chain) {
+        uint8_t head[4] = {};
+        uint16_t codes[256] = {};
+        if (!proc.readExact(base + e.info, head, 4) || !proc.readExact(base + e.info + 4, codes, head[2] * size_t(2))) return std::nullopt;
+        const uint32_t inside = first ? rva - e.begin : UINT32_MAX; // prologue : opérations déjà exécutées seulement
+        const size_t frameReg = head[3] & 15;
+        const uint64_t frameOffset = uint64_t(head[3] >> 4) * 16;
+        auto active = [&](size_t i) { return (codes[i] & 0xFF) <= inside; };
+        auto slots = [&](size_t i) -> size_t {
+            const int op = (codes[i] >> 8) & 15, info = codes[i] >> 12;
+            switch (op) {
+            case 1: return info ? 3 : 2;
+            case 4: case 6: case 8: return 2;
+            case 5: case 9: return 3;
+            default: return 1;
+            }
+        };
+        // Registres rangés par mov : relatifs au registre de cadre s'il est déjà établi.
+        uint64_t saveBase = sp;
+        if (frameReg)
+            for (size_t i = 0; i < head[2]; i += slots(i))
+                if (((codes[i] >> 8) & 15) == 3 && active(i) && r[frameReg]) saveBase = *r[frameReg] - frameOffset;
+        if (frameReg && !first && r[frameReg]) saveBase = *r[frameReg] - frameOffset;
+        for (size_t i = 0; i < head[2]; i += slots(i)) {
+            if (i + slots(i) > head[2]) return std::nullopt;
+            if (!active(i)) continue;
+            const size_t info = codes[i] >> 12;
+            const uint64_t next = i + 1 < 256 ? codes[i + 1] : 0;
+            const uint64_t far = i + 2 < 256 ? next | (uint64_t(codes[i + 2]) << 16) : 0;
+            switch ((codes[i] >> 8) & 15) {
+            case 0: r[info] = load(sp); sp += 8; break;
+            case 1: sp += info ? far : next * 8; break;
+            case 2: sp += info * 8 + 8; break;
+            case 3:
+                if (!r[frameReg]) return std::nullopt;
+                sp = *r[frameReg] - frameOffset;
+                break;
+            case 4: r[info] = load(saveBase + next * 8); break;
+            case 5: r[info] = load(saveBase + far); break;
+            case 6: case 8: case 9: break; // épilogue (version 2), registres xmm
+            default: return std::nullopt; // cadre d'interruption
+            }
+        }
+        if (!(head[0] >> 3 & 4)) break;
+        if (!proc.readExact(base + e.info + 4 + ((head[2] + 1) & ~1) * 2, &e, 12)) return std::nullopt; // suite
+        first = false;
+    }
+    const auto ret = load(sp);
+    if (!ret) return std::nullopt;
+    rip = *ret;
+    SourceLines::RegisterSet out{};
+    for (const size_t i : {3, 5, 6, 7, 12, 13, 14, 15}) out[size_t(dwarf[i])] = r[i]; // préservés par l'ABI Windows
+    out[7] = sp + 8;
+    out[16] = rip;
+    return out;
+}
+
+// Appelant d'une fonction 32 bits : à son entrée, ou si son cadre est classique (push ebp ; mov ebp, esp).
+std::optional<SourceLines::RegisterSet> unwindEbp(const Process& proc, uint64_t pc, uint64_t start, const std::function<std::optional<uint64_t>(int)>& reg)
+{
+    uint8_t head[3] = {}, now = 0;
+    const auto sp = reg(7), bp = reg(6);
+    if (!sp || !proc.readExact(start, head, 3) || !proc.readExact(pc, &now, 1)) return std::nullopt;
+    const bool classic = head[0] == 0x55 && ((head[1] == 0x89 && head[2] == 0xE5) || (head[1] == 0x8B && head[2] == 0xEC));
+    SourceLines::RegisterSet out{};
+    uint64_t slot = 0; // emplacement de l'adresse de retour
+    auto word = [&](uint64_t a) -> std::optional<uint64_t> {
+        uint32_t v = 0;
+        return proc.readExact(a, &v, 4) ? std::optional<uint64_t>(v) : std::nullopt;
+    };
+    if (pc == start || (classic && (now == 0xC3 || now == 0xC2))) {
+        slot = *sp;
+        out[6] = bp;
+    } else if (!classic) {
+        return std::nullopt;
+    } else if (pc == start + 1) {
+        slot = *sp + 4;
+        out[6] = word(*sp);
+    } else if (bp) {
+        slot = *bp + 4;
+        out[6] = word(*bp);
+    }
+    out[16] = slot ? word(slot) : std::nullopt;
+    if (!out[16]) return std::nullopt;
+    out[7] = slot + 4;
+    if (pc == start)
+        for (const size_t i : {3, 4, 5}) out[i] = reg(int(i)); // ebx, esi, edi : pas encore touchés
+    return out;
+}
 
 #ifdef DD_HAVE_LIBDW
 // Adresse de chargement la plus basse (premier PT_LOAD) : la base du module dans le processus lui correspond.
@@ -420,6 +603,12 @@ std::optional<uint64_t> evaluateExpr(const std::vector<std::pair<uint8_t, uint64
 
 std::optional<SourceVariable> SourceLines::typeLayout(uint64_t address, const std::string& name)
 {
+    if (isPe(proc_, address)) {
+        std::lock_guard lock(mtx_);
+        ModuleLines* m = moduleFor(address);
+        PdbVariables* vars = m ? m->variables() : nullptr;
+        return vars ? vars->layout(name) : std::nullopt;
+    }
 #ifdef DD_HAVE_LIBDW
     auto mod = proc_.moduleAt(address);
     if (!mod || mod->path.empty() || name.empty()) return std::nullopt;
@@ -543,6 +732,18 @@ std::optional<std::vector<std::pair<uint8_t, uint64_t>>> SourceLines::callSiteVa
 
 std::optional<SourceLines::RegisterSet> SourceLines::callerRegisters(uint64_t pc, const std::function<std::optional<uint64_t>(int)>& reg)
 {
+    if (isPe(proc_, pc)) {
+        if (proc_.codeIs64(pc)) return unwindPe(proc_, pc, reg);
+        // 32 bits : début de la fonction par le PDB.
+        std::lock_guard lock(mtx_);
+        ModuleLines* m = moduleFor(pc);
+        if (!m || !m->pdb) return std::nullopt;
+        const auto& fns = m->pdb->functions;
+        const uint64_t rva = pc - m->base;
+        auto it = std::upper_bound(fns.begin(), fns.end(), rva, [](uint64_t a, const PdbData::Function& f) { return a < f.rva; });
+        if (it == fns.begin() || rva - std::prev(it)->rva >= std::prev(it)->size) return std::nullopt;
+        return unwindEbp(proc_, pc, m->base + std::prev(it)->rva, reg);
+    }
 #ifdef DD_HAVE_LIBDW
     auto mod = proc_.moduleAt(pc);
     if (!mod || mod->path.empty()) return std::nullopt;
@@ -619,12 +820,15 @@ std::optional<SourceLines::RegisterSet> SourceLines::callerRegisters(uint64_t pc
 
 std::optional<FrameVariables> SourceLines::variablesAt(uint64_t address)
 {
+    if (isPe(proc_, address)) {
+        std::lock_guard lock(mtx_);
+        ModuleLines* m = moduleFor(address);
+        PdbVariables* vars = m ? m->variables() : nullptr;
+        return vars ? vars->at(*m->pdb, static_cast<uint32_t>(address - m->base), m->base, proc_.codeIs64(address)) : std::nullopt;
+    }
 #ifdef DD_HAVE_LIBDW
     auto mod = proc_.moduleAt(address);
     if (!mod || mod->path.empty()) return std::nullopt;
-    uint8_t magic[2] = {};
-    proc_.read(mod->base, magic, 2);
-    if (magic[0] == 'M' && magic[1] == 'Z') return std::nullopt; // PDB : pas de variables pour l'instant
     std::optional<FrameVariables> result;
     withDwarf(mod->path, [&](Dwarf* dw, uint64_t low) {
         const Dwarf_Addr pc = address - mod->base + low;
@@ -726,7 +930,7 @@ std::optional<uint64_t> SourceLines::elfCodeAddress(const std::string& path, uin
 
 bool SourceLines::available()
 {
-#ifdef DD_HAVE_LIBDW
+#if defined(DD_HAVE_LIBDW) || defined(_WIN32)
     return true;
 #else
     return false;
@@ -755,6 +959,7 @@ SourceLines::ModuleLines* SourceLines::moduleFor(uint64_t address)
         if (magic[0] == 'M' && magic[1] == 'Z') {
             // Programme Windows (natif ou sous Wine) : lignes du fichier PDB.
             if (auto pdb = pdbForModule(proc_, mod->base, mod->path)) {
+                m->pdb = pdb;
                 m->files = pdb->files;
                 m->rows.reserve(pdb->lines.size());
                 for (const auto& l : pdb->lines) m->rows.push_back({l.rva, l.file, l.line, l.line != 0});

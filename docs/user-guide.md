@@ -38,7 +38,7 @@ Every feature of DollyDbg in detail. To build it from source, see [building.md](
   source lines.
 - "Accesses to the same field (+0x190)": every read and write of a structure field.
 - Function graph: basic blocks, taken and not-taken branches, loops.
-- ELF symbols, DWARF lines, **PDB** symbols and lines; readable Rust and C++ names.
+- ELF symbols, DWARF lines, **PDB** symbols, lines, local variables and types; readable Rust and C++ names.
 - **Delphi and C++Builder** programs without symbols: classes and methods recovered from RTTI (TClass.Method),
   class of an object, Delphi exceptions passed on without stopping.
 

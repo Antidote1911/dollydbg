@@ -1,5 +1,5 @@
 // DollyDbg - arguments et variables locales des cadres de la pile d'appels, avec leur valeur au moment de
-// l'arrêt (informations de débogage DWARF). Partagé par le panneau « Variables locales » et l'assistant.
+// l'arrêt (informations de débogage DWARF ou PDB). Partagé par le panneau « Variables locales » et l'assistant.
 #pragma once
 
 #include "callstack.hpp"

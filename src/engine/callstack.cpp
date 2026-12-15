@@ -133,12 +133,16 @@ std::vector<CallFrame> callStack(const Process& proc, SymbolTable* symbols, cons
             f.functionStart = fnStart(v);
             // Confirmé : l'appel direct vise la fonction du cadre précédent (symboles), ou son début exact
             // contient l'adresse du cadre précédent quand les symboles manquent (distance raisonnable).
+            // Le dernier cadre confirmé compte aussi : des restes d'anciens appels peuvent s'intercaler.
             const CallFrame& prev = frames.back();
+            const CallFrame* sure = &prev;
+            while (!sure->confirmed && sure != frames.data()) --sure;
             if (f.callTarget) {
                 const uint64_t t = resolveThunk(proc, *f.callTarget);
                 f.callTarget = t;
                 if (prev.functionStart) f.confirmed = t == prev.functionStart;
                 else f.confirmed = t <= prev.address && prev.address - t < 0x10000;
+                if (sure->functionStart && t == sure->functionStart) f.confirmed = true;
             }
             frames.push_back(f);
         }

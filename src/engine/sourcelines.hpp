@@ -25,7 +25,7 @@ struct SourceLine {
     bool statementStart = false; // première instruction de la ligne (is_stmt)
 };
 
-// Variable locale ou argument visible à une adresse (DWARF), sans sa valeur : son emplacement est relatif au cadre.
+// Variable locale ou argument visible à une adresse (DWARF, PDB), sans sa valeur : son emplacement est relatif au cadre.
 struct SourceVariable {
     enum class Kind : uint8_t { Signed, Unsigned, Float, Bool, Pointer, CharPointer, Other };
     // RegisterMemory : en mémoire à registre + offset ; RegisterValue : la valeur vaut registre + offset (variable
@@ -74,7 +74,8 @@ public:
     explicit SourceLines(const Process& proc);
     ~SourceLines();
 
-    // Vrai si DollyDbg a été compilé avec la lecture DWARF (les PDB sont toujours lus).
+    // Vrai si les informations de débogage des programmes du système sont lues : DWARF sous Linux (selon la
+    // compilation), PDB sous Windows. Les PDB sont toujours lus.
     static bool available();
     // Adresse virtuelle de l’objet ELF pour un octet du segment exécutable.
     static std::optional<uint64_t> elfCodeAddress(const std::string& path, uint64_t fileOffset);
@@ -82,14 +83,14 @@ public:
     std::optional<SourceLine> lineAt(uint64_t address);
     // Texte de la ligne dans le fichier source, s'il est lisible sur cette machine.
     std::optional<std::string> sourceText(const SourceLine& line);
-    // Arguments et variables locales visibles à 'address' (ELF avec DWARF seulement).
+    // Arguments et variables locales visibles à 'address' (DWARF d'un ELF, PDB d'un PE).
     std::optional<FrameVariables> variablesAt(uint64_t address);
-    // Disposition d'une structure, classe ou union nommée 'name' dans le DWARF du module qui contient 'address' :
+    // Disposition d'une structure, classe ou union nommée 'name' dans le DWARF ou le PDB du module qui contient 'address' :
     // type (nom C), size et fields (un niveau). Première définition complète trouvée.
     std::optional<SourceVariable> typeLayout(uint64_t address, const std::string& name);
     // Registres de l'appelant (numéros DWARF 0-15, 16 = adresse de retour) d'après le CFI (.eh_frame) du module
     // qui contient 'pc', à partir des registres 'reg' valables à 'pc' : rsp = CFA, registres sauvegardés lus dans
-    // la pile, registres préservés inchangés ; nullopt pour un registre perdu (rax, rdi… après un appel).
+    // la pile, registres préservés inchangés (PE 64 bits : tables .pdata / .xdata) ; nullopt pour un registre perdu (rax, rdi… après un appel).
     using RegisterSet = std::array<std::optional<uint64_t>, 17>;
     // Valeur passée dans le registre 'reg' par l'appel dont l'adresse de retour est 'returnAddress' (DWARF de
     // l'appelant : DW_TAG_call_site_parameter, DW_AT_call_value) : calcul à évaluer avec les registres de l'appelant.

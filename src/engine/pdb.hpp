@@ -31,6 +31,7 @@ struct PdbData {
     struct Function {
         uint32_t rva = 0, size = 0; // taille 0 : inconnue (symbole public seul)
         std::string name;
+        uint32_t module = UINT32_MAX; // rang du module (fichier objet) qui la décrit ; UINT32_MAX : aucun
     };
     struct Line {
         uint32_t rva = 0;

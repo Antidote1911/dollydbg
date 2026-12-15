@@ -87,49 +87,61 @@ std::vector<FrameVariableValues> readFrameVariables(Process& proc, SourceLines* 
         }
         return QStringLiteral("{%1}").arg(parts.join(QStringLiteral(", ")));
     };
-    // Registres de chaque cadre : ceux de l'arrêt pour le cadre 0, puis déroulés par le CFI (registres préservés
-    // retrouvés dans la pile) ; arrêt du déroulement dès qu'il ne retombe pas sur l'adresse de retour de la pile.
+    // Registres de chaque cadre : ceux de l'arrêt pour le cadre 0, puis déroulés par le CFI ou .pdata (registres
+    // préservés retrouvés dans la pile). La pile d'appels, reconstruite sans ces tables, contient aussi des restes
+    // d'anciens appels : le déroulement dit quel cadre suit vraiment, ceux d'avant sont sautés. Il s'arrête dès
+    // qu'il ne retombe sur aucune adresse de retour de la pile.
     SourceLines::RegisterSet current{};
     for (int r = 0; r < 16; ++r) current[size_t(r)] = regValue(r);
     bool unwound = true;
-    for (size_t k = 0; k < frames.size() && static_cast<int>(out.size()) < maxFrames; ++k) {
+    size_t next = 0;
+    for (size_t k = 0; k < frames.size() && static_cast<int>(out.size()) < maxFrames; k = next) {
         // Cadre appelant : l'instruction de l'appel, pour être dans la bonne portée.
         const uint64_t pc = k ? frames[k].address - 1 : frames[k].address;
-        if (k > 0 && unwound) {
-            const uint64_t calleePc = k > 1 ? frames[k - 1].address - 1 : frames[0].address;
-            auto caller = sources->callerRegisters(calleePc, [&](int r) { return r >= 0 && r < 17 ? current[size_t(r)] : std::nullopt; });
-            if (caller && (*caller)[16] == frames[k].address) current = *caller;
-            else unwound = false;
-        }
-        const bool regsKnown = k == 0 || unwound;
-        // Registres de l'appelant (cadre k + 1), au besoin : valeurs d'entrée des arguments (DW_OP_entry_value)
-        // retrouvées au site d'appel.
+        const bool regsKnown = unwound;
+        const SourceLines::RegisterSet mine = current;
+        // Registres de l'appelant (cadre 'next') : aussi pour les valeurs d'entrée des arguments
+        // (DW_OP_entry_value), retrouvées au site d'appel.
         std::optional<SourceLines::RegisterSet> callerRegs;
-        bool callerTried = false;
-        auto entryValue = [&](int reg) -> std::optional<uint64_t> {
-            if (!regsKnown || k + 1 >= frames.size()) return std::nullopt;
-            if (!callerTried) {
-                callerTried = true;
-                const uint64_t here = k ? frames[k].address - 1 : frames[0].address;
-                callerRegs = sources->callerRegisters(here, [&](int r) { return r >= 0 && r < 17 ? current[size_t(r)] : std::nullopt; });
-                if (callerRegs && (*callerRegs)[16] != frames[k + 1].address) callerRegs.reset();
+        next = k + 1;
+        if (unwound) {
+            callerRegs = sources->callerRegisters(pc, [&](int r) { return r >= 0 && r < 17 ? mine[size_t(r)] : std::nullopt; });
+            size_t found = frames.size();
+            if (callerRegs && (*callerRegs)[7] && (*callerRegs)[16])
+                for (size_t j = k + 1; j < frames.size() && found == frames.size(); ++j)
+                    if (frames[j].address == *(*callerRegs)[16] && (*(*callerRegs)[7] - frames[j].stackSlot == 8 || *(*callerRegs)[7] - frames[j].stackSlot == 4)) found = j;
+            if (found < frames.size()) {
+                next = found;
+                current = *callerRegs;
+            } else {
+                callerRegs.reset();
+                unwound = false;
             }
+        }
+        // Pas de déroulement : l'appel qui vise cette fonction, sinon le mot suivant de la pile.
+        if (!unwound && frames[k].functionStart)
+            for (size_t j = k + 1; j < frames.size(); ++j)
+                if (frames[j].confirmed && frames[j].callTarget == frames[k].functionStart) {
+                    next = j;
+                    break;
+                }
+        auto entryValue = [&](int reg) -> std::optional<uint64_t> {
             if (!callerRegs) return std::nullopt;
-            auto expr = sources->callSiteValue(frames[k + 1].address, reg);
+            auto expr = sources->callSiteValue(frames[next].address, reg);
             if (!expr) return std::nullopt;
             const auto& cr = *callerRegs;
             return evaluateExpr(*expr, [&](int r) { return r >= 0 && r < 16 ? cr[size_t(r)] : std::nullopt; });
         };
         auto frameReg = [&](int r) -> std::optional<uint64_t> {
             if (!regsKnown || r < 0 || r >= 16) return std::nullopt;
-            return current[size_t(r)];
+            return mine[size_t(r)];
         };
         const auto fv = sources->variablesAt(pc);
         if (!fv || fv->variables.empty()) continue;
         // Base du cadre (CFA) : déduite du cadre appelé, dont l'adresse de retour est rangée juste sous elle.
         std::optional<uint64_t> base;
         if (fv->frameBaseReg < 0) {
-            if (k + 1 < frames.size() && frames[k + 1].stackSlot) base = frames[k + 1].stackSlot + 8;
+            if (next < frames.size() && frames[next].stackSlot) base = frames[next].stackSlot + 8;
         } else if (regsKnown) {
             if (auto r = frameReg(fv->frameBaseReg)) base = *r + fv->frameBaseOffset;
         }
@@ -190,7 +202,7 @@ std::vector<FrameVariableValues> readFrameVariables(Process& proc, SourceLines* 
                     val.state = VariableValue::State::Value;
                     val.value = *s;
                     uint64_t target = 0;
-                    if (v.kind == SourceVariable::Kind::Pointer && !v.fields.empty() && proc.read(at, &target, 8) == 8 && target)
+                    if (v.kind == SourceVariable::Kind::Pointer && !v.fields.empty() && v.size <= 8 && proc.read(at, &target, v.size) == v.size && target)
                         val.value += QStringLiteral(" \u2192 ") + structValue(v, target);
                 } else if (!v.fields.empty()) {
                     val.state = VariableValue::State::Value;

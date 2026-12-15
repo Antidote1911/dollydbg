@@ -1864,7 +1864,7 @@
 {"signal inconnu : %s", "unknown signal: %s"},
 {"            dbg.signal(nom | code[, {stop, pass}]) → {name, code, stop, pass} ; dbg.signal() → tous les signaux", "            dbg.signal(name | code[, {stop, pass}]) → {name, code, stop, pass}; dbg.signal() → all signals"},
 {"Variables locales", "Local variables"},
-{"Aucune variable : pas d'informations de débogage (DWARF) pour ces fonctions.", "No variables: no debug information (DWARF) for these functions."},
+{"Aucune variable : pas d'informations de débogage (DWARF ou PDB) pour ces fonctions.", "No variables: no debug information (DWARF or PDB) for these functions."},
 {"DollyDbg a été compilé sans la lecture DWARF.", "DollyDbg was built without DWARF support."},
 {"(indisponible ici)", "(not available here)"},
 {"(%n octet(s) en %1)", "(%n byte(s) at %1)"},
