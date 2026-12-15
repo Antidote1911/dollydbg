@@ -11,6 +11,8 @@
 //   overlap=N     le même port, longueur rendue dans le même tampon      taille d'un pointeur
 //   hide=H        NtSetInformationThread(ThreadHideFromDebugger)         0
 //   badclose=N    exception levée par CloseHandle(descripteur invalide)  0
+//   protect=N     exception levée en fermant un descripteur protégé       0
+//   close=N       fermeture ordinaire : réussit une fois, pas deux        1
 //   pid=N         classe ordinaire (ProcessBasicInformation) intacte     1
 // Avec un second argument « wait » : attend 1500 ms avant les contrôles, puis les répète (attachement).
 #include <windows.h>
@@ -25,7 +27,7 @@ typedef NTSTATUS(NTAPI* SetThread)(HANDLE, ULONG, PVOID, ULONG);
 static volatile LONG raised = 0;
 static LONG CALLBACK onException(EXCEPTION_POINTERS* e)
 {
-    if (e->ExceptionRecord->ExceptionCode != 0xC0000008) return EXCEPTION_CONTINUE_SEARCH;
+    if (e->ExceptionRecord->ExceptionCode != 0xC0000008 && e->ExceptionRecord->ExceptionCode != 0xC0000235) return EXCEPTION_CONTINUE_SEARCH;
     InterlockedIncrement(&raised);
     return EXCEPTION_CONTINUE_EXECUTION;
 }
@@ -56,9 +58,17 @@ extern "C" __declspec(dllexport) __declspec(noinline) void probe(const char* pat
     const NTSTATUS hide = setThread(GetCurrentThread(), 0x11, nullptr, 0);
     raised = 0;
     CloseHandle(reinterpret_cast<HANDLE>(static_cast<DWORD_PTR>(0x1234567C)));
-    std::fprintf(f, "present=%d\nremote=%d\npeb=%d\nglobalflag=%lx\nport=%lx\nobject=%lx\nflags=%lu\noverlap=%lu\nhide=%lx\nbadclose=%ld\npid=%d\nend=1\n",
+    const LONG badClose = raised;
+    HANDLE event = CreateEventA(nullptr, FALSE, FALSE, nullptr);
+    SetHandleInformation(event, HANDLE_FLAG_PROTECT_FROM_CLOSE, HANDLE_FLAG_PROTECT_FROM_CLOSE);
+    raised = 0;
+    const bool kept = !CloseHandle(event) && SetEvent(event);
+    const LONG protect = raised;
+    SetHandleInformation(event, HANDLE_FLAG_PROTECT_FROM_CLOSE, 0);
+    const bool closed = CloseHandle(event) && !CloseHandle(event);
+    std::fprintf(f, "present=%d\nremote=%d\npeb=%d\nglobalflag=%lx\nport=%lx\nobject=%lx\nflags=%lu\noverlap=%lu\nhide=%lx\nbadclose=%ld\nprotect=%ld\nclose=%d\npid=%d\nend=1\n",
                  IsDebuggerPresent() != 0, remote != 0, peb[2], globalFlag & 0x70, static_cast<unsigned long>(port),
-                 static_cast<unsigned long>(objectStatus), flags, static_cast<unsigned long>(overlap), static_cast<unsigned long>(hide), raised, pidOk);
+                 static_cast<unsigned long>(objectStatus), flags, static_cast<unsigned long>(overlap), static_cast<unsigned long>(hide), badClose, protect, kept && closed, pidOk);
     std::fclose(f);
 }
 

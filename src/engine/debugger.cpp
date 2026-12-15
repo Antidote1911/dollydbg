@@ -4431,8 +4431,12 @@ constexpr DWORD kInvalidHandle = 0xC0000008; // EXCEPTION_INVALID_HANDLE
 
 // ---------------------------------------------------------------- mode furtif
 // Fonctions de remplacement placées dans le programme. Page allouée : 0x000 NtQueryInformationProcess, 0x080
-// NtSetInformationThread, 0x100 et 0x140 copies des fonctions d'origine (code indépendant de sa position).
-constexpr size_t kOriginalQuery = 0x100, kOriginalSetThread = 0x140, kOriginalSize = 0x40;
+// NtSetInformationThread, 0x200 NtClose ; copies des fonctions d'origine (code indépendant de sa position) en 0x100,
+// 0x140 et 0x180, et en 0x1C0 celle de NtQueryObject, dont NtClose se sert.
+constexpr size_t kOriginalSize = 0x40, kDetourPage = 0x280;
+constexpr size_t kDetours = 3; // fonctions détournées ; NtQueryObject, la quatrième, est seulement copiée
+constexpr size_t kReplacement[kDetours] = {0x000, 0x080, 0x200};
+constexpr size_t kOriginal[kDetours + 1] = {0x100, 0x140, 0x180, 0x1C0};
 // Appelle l'original ; en cas de succès, rend ce que le programme lirait sans débogueur : ProcessDebugPort (7) → 0,
 // ProcessDebugObjectHandle (0x1E) → 0 et STATUS_PORT_NOT_SET, ProcessDebugFlags (0x1F) → 1. La longueur rendue est
 // réécrite en dernier, comme par le noyau (un programme peut la faire écrire dans le même tampon).
@@ -4459,6 +4463,20 @@ constexpr uint8_t kQuery32[] = {
 constexpr uint8_t kSetThread32[] = {
     0x83, 0x7C, 0x24, 0x08, 0x11, 0x75, 0x0C, 0x83, 0x7C, 0x24, 0x10, 0x00, 0x75, 0x05, 0x31, 0xC0, 0xC2, 0x10, 0x00, 0xE9,
     0xA8, 0x00, 0x00, 0x00,
+};
+// NtClose : sous un débogueur, le noyau lève une exception pour un descripteur invalide (ou protégé). ntdll ne la
+// montre pas au débogueur quand le PEB n'en annonce pas : elle ne peut pas être absorbée. Le descripteur est donc
+// interrogé d'abord (ObjectHandleFlagInformation) ; invalide ou protégé, le code d'erreur est rendu sans appel.
+constexpr uint8_t kClose64[] = {
+    0x48, 0x83, 0xEC, 0x48, 0x48, 0x89, 0x4C, 0x24, 0x40, 0x4C, 0x8D, 0x44, 0x24, 0x30, 0xBA, 0x04, 0x00, 0x00, 0x00, 0x41,
+    0xB9, 0x02, 0x00, 0x00, 0x00, 0x48, 0xC7, 0x44, 0x24, 0x20, 0x00, 0x00, 0x00, 0x00, 0xE8, 0x99, 0xFF, 0xFF, 0xFF, 0x48,
+    0x8B, 0x4C, 0x24, 0x40, 0x0F, 0xB6, 0x54, 0x24, 0x31, 0x48, 0x83, 0xC4, 0x48, 0x3D, 0x08, 0x00, 0x00, 0xC0, 0x74, 0x0D,
+    0x85, 0xC0, 0x78, 0x0A, 0x84, 0xD2, 0x74, 0x06, 0xB8, 0x35, 0x02, 0x00, 0xC0, 0xC3, 0xE9, 0x31, 0xFF, 0xFF, 0xFF,
+};
+constexpr uint8_t kClose32[] = {
+    0x6A, 0x00, 0x89, 0xE0, 0x6A, 0x00, 0x6A, 0x02, 0x50, 0x6A, 0x04, 0xFF, 0x74, 0x24, 0x18, 0xE8, 0xAC, 0xFF, 0xFF, 0xFF,
+    0x5A, 0x3D, 0x08, 0x00, 0x00, 0xC0, 0x74, 0x0D, 0x85, 0xC0, 0x78, 0x0C, 0x84, 0xF6, 0x74, 0x08, 0xB8, 0x35, 0x02, 0x00,
+    0xC0, 0xC2, 0x04, 0x00, 0xE9, 0x4F, 0xFF, 0xFF, 0xFF,
 };
 } // namespace
 
@@ -4531,11 +4549,11 @@ bool DebugSession::Impl::setPebDebugged(bool debugged, bool flags)
     return ok;
 }
 
-// Détourne les deux fonctions du ntdll que le programme appelle (celui de 32 bits sous WOW64). Threads figés.
+// Détourne les fonctions du ntdll que le programme appelle (celui de 32 bits sous WOW64). Threads figés.
 bool DebugSession::Impl::installDetours(std::string* why)
 {
     if (!detours.empty()) return true;
-    uint64_t query = 0, setThread = 0;
+    uint64_t targets[kDetours + 1] = {};
     for (const uint64_t base : dllBases) {
         auto u32 = [&](uint64_t rva) {
             uint32_t v = 0;
@@ -4565,31 +4583,32 @@ bool DebugSession::Impl::installDetours(std::string* why)
             }
             return 0;
         };
-        query = find("NtQueryInformationProcess");
-        setThread = find("NtSetInformationThread");
+        const char* const wanted[] = {"NtQueryInformationProcess", "NtSetInformationThread", "NtClose", "NtQueryObject"};
+        for (size_t i = 0; i < std::size(targets); ++i) targets[i] = find(wanted[i]);
         break;
     }
     auto refuse = [&](const char* text) {
         *why = text;
         return false;
     };
-    if (!query || !setThread) return refuse(T("fonctions de ntdll introuvables"));
-    const uint64_t targets[2] = {query, setThread};
+    if (std::count(std::begin(targets), std::end(targets), 0u)) return refuse(T("fonctions de ntdll introuvables"));
     const size_t patch = wow ? 5 : 14;
-    std::vector<uint8_t> page(0x180, 0xCC);
-    for (int i = 0; i < 2; ++i) {
-        uint8_t* original = page.data() + (i ? kOriginalSetThread : kOriginalQuery);
+    std::vector<uint8_t> page(kDetourPage, 0xCC);
+    for (size_t i = 0; i < std::size(targets); ++i) {
+        uint8_t* original = page.data() + kOriginal[i];
         // Souche d'appel système intacte (mov r10, rcx ; mov eax, n — mov eax, n en 32 bits), pas déjà détournée.
         static const uint8_t start64[] = {0x4C, 0x8B, 0xD1, 0xB8};
         if (!readMem(targets[i], original, kOriginalSize) || (wow ? original[0] != 0xB8 : std::memcmp(original, start64, 4) != 0))
             return refuse(T("fonctions de ntdll déjà modifiées"));
     }
     if (wow) {
-        std::memcpy(page.data(), kQuery32, sizeof kQuery32);
-        std::memcpy(page.data() + 0x80, kSetThread32, sizeof kSetThread32);
+        std::memcpy(page.data() + kReplacement[0], kQuery32, sizeof kQuery32);
+        std::memcpy(page.data() + kReplacement[1], kSetThread32, sizeof kSetThread32);
+        std::memcpy(page.data() + kReplacement[2], kClose32, sizeof kClose32);
     } else {
-        std::memcpy(page.data(), kQuery64, sizeof kQuery64);
-        std::memcpy(page.data() + 0x80, kSetThread64, sizeof kSetThread64);
+        std::memcpy(page.data() + kReplacement[0], kQuery64, sizeof kQuery64);
+        std::memcpy(page.data() + kReplacement[1], kSetThread64, sizeof kSetThread64);
+        std::memcpy(page.data() + kReplacement[2], kClose64, sizeof kClose64);
     }
     // Un thread arrêté au milieu des octets remplacés reprendrait dans une instruction coupée.
     for (auto& [tid, th] : threads) {
@@ -4606,8 +4625,8 @@ bool DebugSession::Impl::installDetours(std::string* why)
     }
     DWORD old = 0;
     VirtualProtectEx(hProcess, cave, page.size(), PAGE_EXECUTE_READ, &old);
-    for (int i = 0; i < 2; ++i) {
-        const uint64_t to = at + (i ? 0x80 : 0);
+    for (size_t i = 0; i < kDetours; ++i) {
+        const uint64_t to = at + kReplacement[i];
         std::vector<uint8_t> jump;
         if (wow) { // jmp rel32
             const uint32_t rel = static_cast<uint32_t>(to - (targets[i] + 5));
@@ -4617,7 +4636,7 @@ bool DebugSession::Impl::installDetours(std::string* why)
             jump = {0xFF, 0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
             std::memcpy(&jump[6], &to, 8);
         }
-        const uint8_t* original = page.data() + (i ? kOriginalSetThread : kOriginalQuery);
+        const uint8_t* original = page.data() + kOriginal[i];
         if (!writeMem(targets[i], jump.data(), jump.size())) {
             removeDetours();
             return refuse(T("mémoire refusée dans le programme"));

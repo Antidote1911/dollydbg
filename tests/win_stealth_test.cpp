@@ -81,7 +81,7 @@ static bool clean(std::map<std::string, std::string> r, bool is64)
     // Sous Wine, BeingDebugged reste à 1 (voir underWine dans debugger.cpp).
     const std::string peb = GetProcAddress(GetModuleHandleA("ntdll.dll"), "wine_get_version") ? "1" : "0";
     return r["end"] == "1" && r["present"] == peb && r["remote"] == "0" && r["peb"] == peb && r["globalflag"] == "0" && r["port"] == "0" &&
-           r["object"] == "c0000353" && r["flags"] == "1" && r["overlap"] == (is64 ? "8" : "4") && r["hide"] == "0" && r["badclose"] == "0" &&
+           r["object"] == "c0000353" && r["flags"] == "1" && r["overlap"] == (is64 ? "8" : "4") && r["hide"] == "0" && r["badclose"] == "0" && r["protect"] == "0" && r["close"] == "1" &&
            r["pid"] == "1";
 }
 
