@@ -581,6 +581,14 @@ void Workspace::onEvent(StopEvent e, uint64_t session)
                 analyze(m->base);
             }
         }
+    if (e.reason == StopReason::Exited && outputNotifier_) {
+        // Le programme a pu écrire juste avant de finir : tout est lu avant d'annoncer la fin.
+        readProgramOutput();
+        if (!outputPending_.isEmpty()) {
+            if (outputFlush_) outputFlush_->stop();
+            emitProgramOutput(std::exchange(outputPending_, {}));
+        }
+    }
     switch (e.reason) {
     case StopReason::NewProcess:
     case StopReason::Exited:
