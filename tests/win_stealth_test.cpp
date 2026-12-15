@@ -55,6 +55,20 @@ struct Session {
     }
 };
 
+// PEB.BeingDebugged lu de l'extérieur : dit à quelle étape il change.
+static void showPeb(const char* when, uint32_t pid)
+{
+    using Query = LONG(WINAPI*)(HANDLE, ULONG, PVOID, ULONG, PULONG);
+    const auto query = reinterpret_cast<Query>(reinterpret_cast<void*>(GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtQueryInformationProcess")));
+    const HANDLE h = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, pid);
+    void* basic[6] = {};
+    uint8_t value = 0xFF;
+    SIZE_T got = 0;
+    if (h && query(h, 0, basic, sizeof basic, nullptr) >= 0) ReadProcessMemory(h, static_cast<char*>(basic[1]) + 2, &value, 1, &got);
+    if (h) CloseHandle(h);
+    std::printf("     BeingDebugged %s : %s\n", when, got ? std::to_string(value).c_str() : "illisible");
+}
+
 static void show(const char* what, const std::map<std::string, std::string>& r)
 {
     std::printf("     %s :", what);
@@ -112,10 +126,13 @@ static void check(const std::string& probe, bool is64)
             std::printf("     %s\n", err.c_str());
             return;
         }
+        showPeb("au chargeur", pid);
         s.dbg.runToEntry();
         const auto entry = s.next();
         CHECK(entry && entry->reason != StopReason::Exited); // arrêté au point d'entrée
+        showPeb("au point d'entrée", pid);
         checkSegments(s, is64);
+        showPeb("après la trace", pid);
         s.dbg.resume();
         auto end = s.next();
         while (end && end->reason == StopReason::Signal) { // exception du descripteur invalide, sans mode furtif
@@ -141,7 +158,12 @@ static void check(const std::string& probe, bool is64)
         const bool attached = s.dbg.attach(&err);
         CHECK(attached);
         if (!attached) std::printf("     %s\n", err.c_str());
+        showPeb("après l'attachement", pi.dwProcessId);
         s.dbg.setStealth(true); // activé en cours de session
+        for (int i = 0; i < 4; ++i) {
+            Sleep(100);
+            showPeb("furtif", pi.dwProcessId);
+        }
         for (int i = 0; i < 60 && !results(out).count("end"); ++i) Sleep(100);
         const auto r = results(out);
         show("attaché, furtif", r);
