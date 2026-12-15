@@ -109,6 +109,23 @@ int main(int argc, char** argv)
             SymbolTable st(proc);
             auto a = st.addressOf("tally");
             CHECK(a.has_value());
+            // Nom sans module : les modules Windows passent avant la libc Linux du chargeur ; « module!symbole ».
+            auto inPe = [&](std::optional<uint64_t> x, const char* module) {
+                auto m = x ? proc.moduleAt(*x) : std::nullopt;
+                uint8_t mz[2] = {};
+                if (m) std::printf("   %s : %s\n", module, m->name.c_str());
+                return m && proc.read(m->base, mz, 2) == 2 && mz[0] == 'M' && (!*module || m->name == module);
+            };
+            CHECK(inPe(st.addressOf("fflush"), ""));
+            CHECK(inPe(st.addressOf("kernel32.dll!Sleep"), "kernel32.dll") && st.addressOf("KERNEL32!Sleep") == st.addressOf("kernel32.dll!Sleep"));
+            // Un export sans taille ne nomme pas les fonctions qui le suivent (bornes de .pdata).
+            if (auto k = st.addressOf("kernel32.dll!Sleep"); k && proc.moduleAt(*k)) {
+                bool bounded = true;
+                const auto km = proc.moduleAt(*k);
+                for (uint64_t x = km->base + 0x1000; x < km->end(); x += 0x41)
+                    if (auto h = st.lookup(x); h && !h->size && h->offset > 0x4000) bounded = false;
+                CHECK(bounded);
+            }
             if (a) {
                 auto hit = st.lookup(*a + 3);
                 CHECK(hit && hit->name == "tally" && hit->offset == 3);

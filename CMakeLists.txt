@@ -416,6 +416,10 @@ if(DOLLYDBG_BUILD_TESTS)
                      COMMAND ${CMAKE_COMMAND} -E env QT_QPA_PLATFORM=offscreen TARGET=$<TARGET_FILE:testgame>
                              $<TARGET_FILE:dollydbg> --headless --no-plugins --script ${CMAKE_SOURCE_DIR}/tests/assistant/run_until.lua)
             set_tests_properties(run_until_modes PROPERTIES TIMEOUT 30)
+            add_test(NAME symbol_names
+                     COMMAND ${CMAKE_COMMAND} -E env QT_QPA_PLATFORM=offscreen TARGET=$<TARGET_FILE:crackme>
+                             $<TARGET_FILE:dollydbg> --headless --no-plugins --script ${CMAKE_SOURCE_DIR}/tests/assistant/symbol_names.lua)
+            set_tests_properties(symbol_names PROPERTIES TIMEOUT 30)
         endif()
         if(TESTGAME_UPX AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
             add_test(NAME assistant_packed

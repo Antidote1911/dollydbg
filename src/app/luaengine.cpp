@@ -258,13 +258,10 @@ int l_describe(lua_State* L)
 {
     const uint64_t a = checkAddress(L, 1);
     std::string s = openProcess(L).describeAddress(a);
-    // Fonction qui contient l'adresse : « Game::update+3808 (chenille-neon+13EE78) ».
-    if (auto* sym = ws(L).symbols())
-        if (auto hit = sym->lookup(a)) {
-            char off[32];
-            std::snprintf(off, sizeof off, "+%llX", static_cast<unsigned long long>(hit->offset));
-            s = hit->shortName + (hit->offset ? off : "") + " (" + s + ")";
-        }
+    // Fonction ou variable qui contient l'adresse : « Game::update+3808 (chenille-neon+13EE78) », nommée comme
+    // dans le CPU (fflush@plt, sub_…).
+    if (const std::string name = symbolicName(ws(L).symbols(), ws(L).analysis(a).get(), a); !name.empty())
+        s = name + " (" + s + ")";
     lua_pushstring(L, s.c_str());
     return 1;
 }

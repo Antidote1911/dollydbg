@@ -103,6 +103,9 @@ Click **Explain instruction** again to use the updated bytes.
 - On Windows, native debugging (Debug API).
 - On Linux, a `.exe` can be launched directly: DollyDbg runs it through Wine and stops at the program's own
   entry point. 32-bit `.exe` files are followed into the new process Wine creates for them.
+- A function name without a module (`fflush`, in “Go to”, a breakpoint or Lua `address()`) is looked up in the
+  program first, then in the Windows DLLs, before Wine’s Linux libraries. `module!name` picks the module:
+  `kernel32.dll!Sleep`, `kernel32!Sleep`, `libc.so.6!fflush`.
 
 ## Assistant
 

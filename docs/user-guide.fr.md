@@ -109,6 +109,9 @@ les octets actualisés.
 - Sous Windows, débogage natif (Debug API).
 - Sous Linux, un `.exe` se lance directement : DollyDbg passe par Wine et s'arrête au point d'entrée du
   programme. Les `.exe` 32 bits sont suivis jusque dans le processus que Wine crée pour eux.
+- Un nom de fonction sans module (`fflush`, dans « Aller à », un point d'arrêt ou `address()` en Lua) est cherché
+  dans le programme, puis dans les DLL Windows, avant les bibliothèques Linux de Wine. `module!nom` désigne le
+  module : `kernel32.dll!Sleep`, `kernel32!Sleep`, `libc.so.6!fflush`.
 
 ## Assistant
 

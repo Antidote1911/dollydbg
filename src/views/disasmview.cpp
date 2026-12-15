@@ -278,7 +278,9 @@ QString DisasmView::autoComment(const Instruction& ins) const
                                                                .left(80)
                                                                .replace('\n', QStringLiteral("\\n")))
                             : memoryValueText(proc_, symbols_, *t, ins);
-            QString where = QString::fromStdString(proc_.describeAddress(*t));
+            // Variable globale (expected), fonction (lea de main) : son nom ; sinon module+décalage.
+            std::string name = symbolicName(symbols_, analysisAt(*t).get(), *t);
+            QString where = QString::fromStdString(name.empty() ? proc_.describeAddress(*t) : name);
             parts << (v.isEmpty() ? where : QStringLiteral("[%1] = %2").arg(where, v));
         }
     } else if (ins.mem.present) {

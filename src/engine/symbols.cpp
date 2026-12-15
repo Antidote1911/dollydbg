@@ -466,11 +466,17 @@ struct SymbolTable::Module {
         uint64_t start, size;
         std::string raw;
         mutable std::string name, shortName; // décodés à la demande
+        uint64_t limit = 0;   // taille inconnue : fin de la section (ou du segment) qui le contient, 0 si inconnue
+        uint64_t end = 0;     // fin de la plage nommée par le symbole (calculée au chargement)
+        bool exactEnd = false; // taille inconnue mais fin sûre (dernier de sa section, entrée de .pdata)
     };
     std::vector<Sym> syms;                     // triés par adresse
     std::vector<Sym> vars;                     // variables (symboles de données) : résolues par leur nom seulement
+    std::vector<Sym> aliases;                  // autres noms d'une adresse déjà nommée : résolus par leur nom seulement
     std::map<uint64_t, std::string> imports;   // emplacement GOT / IAT → fonction
     std::vector<DelphiClass> delphiClasses;    // RTTI Delphi / C++Builder, triées par VMT
+    std::vector<std::pair<uint64_t, uint64_t>> unwind; // PE 64 bits : fonctions de .pdata [début, fin), triées
+    std::vector<std::pair<uint64_t, uint64_t>> code; // sections (PE) ou segments (ELF en mémoire) exécutables
 };
 
 namespace {
@@ -685,8 +691,14 @@ void loadElf(const ReadFileBytes& read, uint64_t fileSize, SymbolTable::Module* 
                     code->functions.push_back({demangle(name), value, sec.offset + (value - base), length, size != 0,
                                                ElfCodeRange::Origin::Symbol, uint32_t(shndx)});
             }
-            if (module && keepFuncs && (type == 2 || type == 10) && shndx != 0 && value && !name.empty())
-                module->syms.push_back({toAddr(value), size, name, {}, {}});
+            if (module && keepFuncs && (type == 2 || type == 10) && shndx != 0 && value && !name.empty()) {
+                // Taille inconnue (_init, _fini, code assembleur) : le symbole ne dépasse pas sa section.
+                uint64_t limit = 0;
+                if (!size && shndx < secs.size() && (secs[shndx].flags & 2) && value >= secs[shndx].addr &&
+                    value - secs[shndx].addr < secs[shndx].size)
+                    limit = toAddr(secs[shndx].addr + secs[shndx].size);
+                module->syms.push_back({toAddr(value), size, name, {}, {}, limit});
+            }
             if (module && keepFuncs && type == 1 /* STT_OBJECT */ && shndx != 0 && value && !name.empty())
                 module->vars.push_back({toAddr(value), size, name, {}, {}});
             if (fileSymbols && shndx && shndx < secs.size() && size && !name.empty() &&
@@ -719,6 +731,48 @@ void loadElf(const ReadFileBytes& read, uint64_t fileSize, SymbolTable::Module* 
             const uint64_t type = b64 ? info & 0xFFFFFFFF : info & 0xFF;
             if ((type == 6 || type == 7) && sym && sym < names.size() && !names[sym].empty())
                 module->imports[toAddr(off)] = names[sym];
+        }
+    }
+    // Souches PLT (.plt, .plt.sec, .plt.got) : « jmp [case GOT] », éventuellement après endbr64 et bnd. Chacune
+    // devient un symbole « fonction@plt » de la taille d'une entrée (sinon : _init+30 ou .plt sans nom).
+    const auto shstr = field(eh + (b64 ? 62 : 50), 2);
+    if (shstr >= secs.size() || secs[shstr].type != 3) return;
+    const auto names = block(secs[shstr].offset, secs[shstr].size);
+    auto sectionName = [&](size_t i) {
+        const auto at = field(sh.data() + i * shent, 4);
+        return at < names.size() ? cstr(names, at) : std::string();
+    };
+    uint64_t gotPlt = 0; // i386 PIC : ebx désigne .got.plt
+    for (size_t i = 0; i < secs.size(); ++i)
+        if (sectionName(i) == ".got.plt") gotPlt = secs[i].addr;
+    for (size_t i = 0; i < secs.size(); ++i) {
+        const Sec& s = secs[i];
+        const std::string name = sectionName(i);
+        if (s.type != 1 || !(s.flags & 4) || (name != ".plt" && name != ".plt.sec" && name != ".plt.got")) continue;
+        const uint64_t step = s.entsize == 8 || s.entsize == 16 ? s.entsize : 16;
+        const auto data = block(s.offset, s.size);
+        for (uint64_t at = 0; at + step <= data.size(); at += step) {
+            const uint8_t* p = data.data() + at;
+            size_t k = 0;
+            if (step >= 16 && p[0] == 0xF3 && p[1] == 0x0F && p[2] == 0x1E && (p[3] == 0xFA || p[3] == 0xFB)) k = 4;
+            if (p[k] == 0xF2) ++k; // bnd
+            if (k + 6 > step || p[k] != 0xFF || (p[k + 1] != 0x25 && p[k + 1] != 0xA3)) continue;
+            const uint64_t disp = le(p + k + 2, 4);
+            uint64_t slot;
+            if (p[k + 1] == 0xA3) { // jmp [ebx + d] (i386 PIC)
+                if (b64 || !gotPlt) continue;
+                slot = (gotPlt + disp) & 0xFFFFFFFFull;
+            } else if (b64) {
+                slot = s.addr + at + k + 6 + static_cast<uint64_t>(static_cast<int64_t>(static_cast<int32_t>(disp)));
+            } else {
+                slot = disp;
+            }
+            auto imp = module->imports.find(toAddr(slot));
+            if (imp == module->imports.end()) continue;
+            SymbolTable::Module::Sym stub{toAddr(s.addr + at), step, imp->second + "@plt", {}, {}};
+            stub.name = demangle(imp->second) + "@plt";
+            stub.shortName = shortSymbolName(demangle(imp->second)) + "@plt";
+            module->syms.push_back(std::move(stub));
         }
     }
 }
@@ -755,6 +809,24 @@ void loadPe(const Process& proc, SymbolTable::Module& m)
                 if (rva >= expRva && rva < expRva + expSize) continue; // export redirigé
                 m.syms.push_back({b + rva, 0, str(b + u(names + i * 4, 4)), {}, {}});
             }
+        }
+        // Sections exécutables : un export sans taille ne nomme rien au-delà de la sienne.
+        {
+            const uint64_t count = std::min<uint64_t>(u(nt + 6, 2), 96), optSize = u(nt + 20, 2);
+            for (uint64_t i = 0; i < count; ++i) {
+                const uint64_t sec = opt + optSize + 40 * i;
+                const uint64_t vsize = u(sec + 8, 4), va = u(sec + 12, 4), flags = u(sec + 36, 4);
+                if ((flags & 0x20000000) || (flags & 0x20)) m.code.emplace_back(b + va, b + va + std::max<uint64_t>(vsize, 1));
+            }
+        }
+        // Fonctions de .pdata (PE 64 bits) : début et fin de chaque fonction qui n'est pas une feuille.
+        if (pe64) {
+            const uint64_t pdRva = u(dirs + 3 * 8, 4), pdSize = std::min<uint64_t>(u(dirs + 3 * 8 + 4, 4), 12ull << 20);
+            std::vector<uint32_t> raw(static_cast<size_t>(pdSize / 12) * 3);
+            if (pdRva && !raw.empty() && proc.readExact(b + pdRva, raw.data(), raw.size() * 4))
+                for (size_t i = 0; i + 2 < raw.size(); i += 3)
+                    if (raw[i] && raw[i + 1] > raw[i]) m.unwind.emplace_back(b + raw[i], b + raw[i + 1]);
+            std::sort(m.unwind.begin(), m.unwind.end());
         }
         const uint64_t impRva = u(dirs + 8, 4);
         if (impRva)
@@ -838,6 +910,11 @@ void loadElfMemory(const Process& proc, SymbolTable::Module& m)
     }
     if (minVaddr == UINT64_MAX || !dynAddr || dynSize > (1u << 20)) return;
     const uint64_t bias = m.base - (minVaddr & ~0xFFFull);
+    for (unsigned i = 0; i < phnum; ++i) {
+        const uint8_t* p = ph.data() + size_t(i) * phent;
+        if (le(p, 4) == 1 && (le(p + 4, 4) & 1) && b64) m.code.emplace_back(bias + le(p + 16, 8), bias + le(p + 16, 8) + le(p + 32, 8));
+        if (le(p, 4) == 1 && (le(p + 24, 4) & 1) && !b64) m.code.emplace_back(bias + le(p + 8, 4), bias + le(p + 8, 4) + le(p + 16, 4));
+    }
     // Une adresse de .dynamic est relative dans le fichier, absolue une fois le module pris en charge par le chargeur.
     auto toAddr = [&](uint64_t v) { return v >= m.base && v < m.end ? v : bias + v; };
     std::vector<uint8_t> dyn(static_cast<size_t>(dynSize));
@@ -945,13 +1022,54 @@ SymbolTable::Module* SymbolTable::moduleFor(uint64_t address)
         // Rien dans le fichier (pas de table des sections, ou pas de fichier) : symboles dynamiques en mémoire.
         if (m->syms.empty() && m->imports.empty()) loadElfMemory(proc_, *m);
     }
+    // À la même adresse : le symbole qui a une taille, puis le nom public (fflush avant _o_fflush, printf avant
+    // _IO_printf).
     std::stable_sort(m->syms.begin(), m->syms.end(), [](const Module::Sym& a, const Module::Sym& b) {
-        return a.start != b.start ? a.start < b.start : a.size > b.size;
+        if (a.start != b.start) return a.start < b.start;
+        if (a.size != b.size) return a.size > b.size;
+        const size_t ua = a.raw.find_first_not_of('_'), ub = b.raw.find_first_not_of('_');
+        if (ua != ub) return ua < ub;
+        return a.raw.size() < b.raw.size();
     });
-    // Doublons (.symtab et .dynsym) : un seul nom par adresse.
+    // Doublons (.symtab et .dynsym) : un seul nom par adresse ; les autres noms (printf et _IO_printf) restent
+    // utilisables pour trouver l'adresse.
+    for (size_t i = 1; i < m->syms.size(); ++i)
+        if (m->syms[i].start == m->syms[i - 1].start && m->syms[i].raw != m->syms[i - 1].raw) m->aliases.push_back(m->syms[i]);
     m->syms.erase(std::unique(m->syms.begin(), m->syms.end(),
                               [](const Module::Sym& a, const Module::Sym& b) { return a.start == b.start; }),
                   m->syms.end());
+    // Fin de la plage nommée par chaque symbole. Taille inconnue : jusqu'au symbole suivant, sans dépasser la
+    // section ou le segment exécutable qui le contient, ni la fonction de .pdata qui commence là (ou la suivante) ;
+    // 1 Mio au plus. Au-delà, l'adresse n'est pas nommée par ce symbole (données, remplissage, autre fonction).
+    std::sort(m->code.begin(), m->code.end());
+    for (size_t i = 0; i < m->syms.size(); ++i) {
+        auto& s = m->syms[i];
+        if (s.size) {
+            s.end = s.start + s.size;
+            continue;
+        }
+        uint64_t limit = s.limit;
+        bool exact = limit != 0; // section ELF : fin sûre ; segment ou section PE : simple borne
+        if (!limit)
+            for (const auto& [lo, hi] : m->code)
+                if (s.start >= lo && s.start < hi) limit = hi;
+        if (!m->unwind.empty()) {
+            auto u = std::upper_bound(m->unwind.begin(), m->unwind.end(), std::make_pair(s.start, UINT64_MAX));
+            if (u != m->unwind.begin() && std::prev(u)->first <= s.start && s.start < std::prev(u)->second) {
+                limit = limit ? std::min(limit, std::prev(u)->second) : std::prev(u)->second;
+                exact = std::prev(u)->first == s.start;
+            } else if (u != m->unwind.end()) {
+                limit = limit ? std::min(limit, u->first) : u->first;
+            }
+        }
+        uint64_t end = limit ? limit : s.start + 0x100000;
+        if (i + 1 < m->syms.size() && m->syms[i + 1].start < end) {
+            end = m->syms[i + 1].start;
+            exact = false;
+        }
+        s.end = std::max(end, s.start + 1);
+        s.exactEnd = exact;
+    }
     return modules_.emplace(key, std::move(m)).first->second.get();
 }
 
@@ -966,8 +1084,7 @@ std::optional<SymbolHit> SymbolTable::lookup(uint64_t address)
         if (it != m->syms.begin()) {
             const auto& s = *--it;
             const uint64_t off = address - s.start;
-            // Taille connue : l'adresse doit être dedans. Inconnue (exports PE) : jusqu'au symbole suivant.
-            if (!(s.size ? off >= s.size : off >= 0x100000)) {
+            if (address < s.end) {
                 if (s.name.empty()) {
                     s.name = demangle(s.raw);
                     s.shortName = shortSymbolName(s.name);
@@ -976,11 +1093,21 @@ std::optional<SymbolHit> SymbolTable::lookup(uint64_t address)
             }
         }
     }
-    // Étiquette de l'utilisateur plus proche que le symbole (et à moins de 64 Kio sans symbole).
+    // Étiquette de l'utilisateur plus proche que le symbole. Elle nomme le code qui la suit sans dépasser la
+    // fonction qui la contient ; hors de toute fonction, jusqu'au symbole suivant et à moins de 64 Kio.
     if (auto l = labels_.upper_bound(address); l != labels_.begin()) {
         --l;
         const uint64_t off = address - l->first;
-        if (hit ? l->first >= hit->start : off < 0x10000) hit = SymbolHit{l->second, l->second, l->first, off};
+        uint64_t end = l->first + 0x10000;
+        if (m && l->first >= m->base && l->first < m->end) {
+            auto next = std::upper_bound(m->syms.begin(), m->syms.end(), l->first,
+                                         [](uint64_t a, const Module::Sym& s) { return a < s.start; });
+            if (next != m->syms.end()) end = std::min(end, next->start);
+            if (next != m->syms.begin() && l->first < std::prev(next)->end) end = std::min(end, std::prev(next)->end);
+        } else if (m) {
+            end = l->first; // étiquette d'un autre module
+        }
+        if (address < end && (!hit || l->first >= hit->start)) hit = SymbolHit{l->second, l->second, l->first, off};
     }
     return hit;
 }
@@ -991,13 +1118,39 @@ std::optional<uint64_t> SymbolTable::addressOf(std::string_view name)
     std::lock_guard lock(mtx_);
     for (const auto& [a, n] : labels_)
         if (n == name) return a;
-    auto mods = proc_.modules();
-    std::sort(mods.begin(), mods.end(), [](const ModuleInfo& a, const ModuleInfo& b) { return a.base < b.base; });
     auto lower = [](std::string_view s) {
         std::string r(s);
         for (char& c : r) c = char(std::tolower(static_cast<unsigned char>(c)));
         return r;
     };
+    auto mods = proc_.modules();
+    std::sort(mods.begin(), mods.end(), [](const ModuleInfo& a, const ModuleInfo& b) { return a.base < b.base; });
+    // « module!symbole » (kernel32.dll!Sleep, libc.so.6!fflush) : ce module seulement ; son nom se donne avec ou
+    // sans extension, sans tenir compte de la casse.
+    if (const size_t bang = name.find('!'); bang != std::string_view::npos && bang > 0 && bang + 1 < name.size()) {
+        const std::string want = lower(name.substr(0, bang));
+        std::erase_if(mods, [&](const ModuleInfo& mi) {
+            const std::string n = lower(mi.name);
+            return n != want && n.substr(0, n.find('.')) != want && n.substr(0, n.rfind('.')) != want;
+        });
+        if (mods.empty()) return std::nullopt;
+        name = name.substr(bang + 1);
+    }
+    // Programme principal d'abord. Sous Wine (programme PE), les modules Windows passent avant les
+    // bibliothèques Linux du chargeur : fflush est celle d'ucrtbase.dll, pas celle de la libc.
+    {
+        const auto main = proc_.mainModule();
+        auto isPe = [&](const ModuleInfo& mi) {
+            uint8_t mz[2] = {};
+            return proc_.read(mi.base, mz, 2) == 2 && mz[0] == 'M' && mz[1] == 'Z';
+        };
+        const bool wine = main && isPe(*main);
+        std::vector<std::pair<int, ModuleInfo>> ranked;
+        for (auto& mi : mods) ranked.emplace_back(main && mi.base == main->base ? 0 : wine && isPe(mi) ? 1 : 2, std::move(mi));
+        std::stable_sort(ranked.begin(), ranked.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+        mods.clear();
+        for (auto& [rank, mi] : ranked) mods.push_back(std::move(mi));
+    }
     const std::string low = lower(name);
     // Dernier élément d'un chemin « a::b::c » (nom de fonction seul).
     auto last = [](std::string_view s) {
@@ -1017,7 +1170,15 @@ std::optional<uint64_t> SymbolTable::addressOf(std::string_view name)
             if (s.name == name || s.shortName == name) return s.start;
             if (!loose && (lower(s.shortName) == low || lower(last(s.shortName)) == low)) loose = s.start;
         }
-        // Variables globales (g_world, Game::instance) : après les fonctions du même module.
+        // Autres noms des fonctions, puis variables globales (g_world, Game::instance) du même module.
+        for (const auto& s : m->aliases) {
+            if (s.raw == name) return s.start;
+            if (s.name.empty()) {
+                s.name = demangle(s.raw);
+                s.shortName = shortSymbolName(s.name);
+            }
+            if (s.name == name || s.shortName == name) return s.start;
+        }
         for (const auto& s : m->vars) {
             if (s.raw == name) return s.start;
             if (s.name.empty()) {
@@ -1026,7 +1187,8 @@ std::optional<uint64_t> SymbolTable::addressOf(std::string_view name)
             }
             if (s.name == name || s.shortName == name) return s.start;
         }
-        // Une correspondance approchée dans le programme principal passe avant les bibliothèques.
+        // Une correspondance approchée dans le programme principal (ou dans un module Windows) passe avant les
+        // bibliothèques.
         if (loose) return loose;
     }
     return loose;
@@ -1079,7 +1241,7 @@ std::vector<FunctionSymbol> SymbolTable::moduleFunctions(uint64_t address)
             s.name = demangle(s.raw);
             s.shortName = shortSymbolName(s.name);
         }
-        out.push_back({s.start, s.size, s.name, s.shortName});
+        out.push_back({s.start, s.size ? s.size : s.exactEnd ? s.end - s.start : 0, s.name, s.shortName});
     }
     return out;
 }

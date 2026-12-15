@@ -440,6 +440,70 @@ const DataConstant kDataConstants[] = {
     {"Base64 : alphabet", 16, {'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P'}},
 };
 
+// Données présentes dans le fichier du module (non exécutables) : segments PT_LOAD jusqu'à p_filesz pour un ELF,
+// sections initialisées pour un PE (hors sections abandonnables : relocations, DWARF). Ni .bss, ni le début de
+// page où le noyau projette aussi le segment voisin (la page des données reprend la fin de .rodata : chaque
+// chaîne y apparaîtrait deux fois). 'marks' reçoit les débuts des structures du format (.eh_frame_hdr, .dynamic,
+// notes…), qui bornent les tableaux de données. Vide si l'en-tête est illisible.
+std::vector<std::pair<uint64_t, uint64_t>> fileDataSpans(const Process& proc, const ModuleInfo& module, std::set<uint64_t>& marks)
+{
+    std::vector<std::pair<uint64_t, uint64_t>> spans;
+    uint8_t h[64] = {};
+    if (proc.read(module.base, h, sizeof h) != sizeof h) return spans;
+    auto le = [](const uint8_t* p, int n) {
+        uint64_t v = 0;
+        for (int i = n; i-- > 0;) v = (v << 8) | p[i];
+        return v;
+    };
+    auto add = [&](uint64_t lo, uint64_t hi) {
+        lo = std::max(lo, module.base);
+        hi = std::min(hi, module.end());
+        if (lo < hi) spans.emplace_back(lo, hi);
+    };
+    if (std::memcmp(h, "\x7f" "ELF", 4) == 0 && h[5] == 1) {
+        const bool b64 = h[4] == 2;
+        const uint64_t phoff = le(h + (b64 ? 32 : 28), b64 ? 8 : 4);
+        const unsigned phent = static_cast<unsigned>(le(h + (b64 ? 54 : 42), 2)), phnum = static_cast<unsigned>(le(h + (b64 ? 56 : 44), 2));
+        if (phent != (b64 ? 56u : 32u) || !phnum || phnum > 128) return spans;
+        std::vector<uint8_t> ph(size_t(phent) * phnum);
+        if (!proc.readExact(module.base + phoff, ph.data(), ph.size())) return spans;
+        struct Seg { uint64_t type, flags, vaddr, filesz; };
+        std::vector<Seg> segs;
+        uint64_t low = UINT64_MAX;
+        for (unsigned i = 0; i < phnum; ++i) {
+            const uint8_t* p = ph.data() + size_t(i) * phent;
+            Seg sg = b64 ? Seg{le(p, 4), le(p + 4, 4), le(p + 16, 8), le(p + 32, 8)} : Seg{le(p, 4), le(p + 24, 4), le(p + 8, 4), le(p + 16, 4)};
+            if (sg.type == 1) low = std::min(low, sg.vaddr);
+            segs.push_back(sg);
+        }
+        if (low == UINT64_MAX) return spans;
+        const uint64_t bias = module.base - (low & ~0xFFFull);
+        for (const Seg& sg : segs) {
+            if (sg.type == 1 && !(sg.flags & 1)) add(bias + sg.vaddr, bias + sg.vaddr + sg.filesz);
+            if (sg.type == 1) marks.insert(bias + sg.vaddr + sg.filesz);
+            // PT_DYNAMIC, PT_NOTE, PT_GNU_EH_FRAME, PT_GNU_SFRAME
+            if (sg.type == 2 || sg.type == 4 || sg.type == 0x6474e550 || sg.type == 0x6474e554) marks.insert(bias + sg.vaddr);
+        }
+    } else if (h[0] == 'M' && h[1] == 'Z') {
+        uint32_t lfanew = 0;
+        std::memcpy(&lfanew, h + 0x3C, 4);
+        uint8_t nt[24];
+        if (lfanew > 0x1000 || !proc.readExact(module.base + lfanew, nt, sizeof nt) || std::memcmp(nt, "PE\0\0", 4) != 0) return spans;
+        const uint64_t count = std::min<uint64_t>(le(nt + 6, 2), 96), optSize = le(nt + 20, 2);
+        std::vector<uint8_t> sec(static_cast<size_t>(count) * 40);
+        if (!proc.readExact(module.base + lfanew + 24 + optSize, sec.data(), sec.size())) return spans;
+        for (uint64_t i = 0; i < count; ++i) {
+            const uint8_t* p = sec.data() + i * 40;
+            const uint64_t vsize = le(p + 8, 4), va = le(p + 12, 4), raw = le(p + 16, 4), flags = le(p + 36, 4);
+            if (flags & 0x22000000) continue; // exécutable, ou abandonnable (.reloc, .debug_* de MinGW)
+            add(module.base + va, module.base + va + std::min(vsize ? vsize : raw, raw));
+            marks.insert(module.base + va + std::max(vsize, raw));
+        }
+    }
+    std::sort(spans.begin(), spans.end());
+    return spans;
+}
+
 } // namespace
 
 const char* knownImmediate(uint64_t value, const std::string& mnemonic)
@@ -474,6 +538,23 @@ const DataTable* ModuleAnalysis::dataTableAt(uint64_t address) const
     return it != dataTables.end() && it->address == address ? &*it : nullptr;
 }
 
+std::string symbolicName(SymbolTable* symbols, const ModuleAnalysis* analysis, uint64_t address)
+{
+    auto withOffset = [](const std::string& name, uint64_t offset) {
+        if (!offset) return name;
+        char buf[24];
+        std::snprintf(buf, sizeof buf, "+%llX", static_cast<unsigned long long>(offset));
+        return name + buf;
+    };
+    if (symbols) {
+        if (auto s = symbols->lookup(address)) return withOffset(s->shortName, s->offset);
+        if (auto v = symbols->variableAt(address)) return withOffset(v->shortName, v->offset);
+    }
+    if (analysis)
+        if (const AnalyzedFunction* f = analysis->functionAt(address)) return withOffset(f->displayName(), address - f->start);
+    return {};
+}
+
 std::string dataTableTemplate(const DataTable& t, const std::string& name)
 {
     const char* type = t.elementSize == 1 ? "u8" : t.elementSize == 2 ? "u16" : t.elementSize == 4 ? "u32" : "u64";
@@ -502,6 +583,13 @@ std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* 
     };
     auto inData = [&](uint64_t x) {
         return std::any_of(data.begin(), data.end(), [x](auto& s) { return x >= s.first && x < s.second; });
+    };
+    // Chaînes : seulement dans les données du fichier (pas .bss ni le tas : leur contenu change pendant l'exécution).
+    std::set<uint64_t> structureMarks;
+    std::vector<std::pair<uint64_t, uint64_t>> fileData = fileDataSpans(proc, module, structureMarks);
+    if (fileData.empty()) fileData = data;
+    auto inFileData = [&](uint64_t x) {
+        return std::any_of(fileData.begin(), fileData.end(), [x](auto& s) { return x >= s.first && x < s.second; });
     };
 
     std::vector<TableCandidate> tables;
@@ -548,6 +636,10 @@ std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* 
     // suivi de remplissage (nop, int3). Servent à découper les fonctions dont la taille n'est pas connue.
     std::vector<uint64_t> alignedStarts;
     bool afterEnd = false, padded = false;
+    // Fins des instructions qui terminent un chemin (ret, jmp direct, appel terminal par la GOT, ud2, hlt) : la
+    // fin réelle d'une fonction de taille inconnue est la première que n'enjambe aucun de ses sauts.
+    std::vector<uint64_t> pathEnds;
+    bool inZeros = false;
 
     sweepCode(proc, module.name, options, [&](const Instruction& i) {
         if (options.cancel && *options.cancel) {
@@ -575,10 +667,20 @@ std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* 
             const bool padding = i.mnemonic == "nop" || i.mnemonic == "int3" || (i.mnemonic == "xchg" && i.operands == "ax, ax");
             if (padding) padded = afterEnd;
             else {
-                if (afterEnd && padded && (i.address & 0xF) == 0) alignedStarts.push_back(i.address);
+                // endbr64 juste après la fin d'une fonction : début de la suivante, même sans alignement (_fini).
+                if (afterEnd && ((padded && (i.address & 0xF) == 0) || i.mnemonic == "endbr64" || i.mnemonic == "endbr32"))
+                    alignedStarts.push_back(i.address);
                 afterEnd = i.isRet || (i.isJump && !i.isCall && !i.conditional) || i.mnemonic == "ud2" || i.mnemonic == "hlt";
                 padded = false;
             }
+            // Début d'une suite de zéros (fin de la zone exécutable) : le code s'est arrêté avant.
+            const bool zeros = i.bytes.size() == 2 && !i.bytes[0] && !i.bytes[1];
+            if (zeros && !inZeros) pathEnds.push_back(i.address);
+            inZeros = zeros;
+            // Saut indirect par registre ou table (switch) : la fonction continue après lui.
+            if (i.isRet || i.mnemonic == "ud2" || i.mnemonic == "hlt" ||
+                (i.isJump && !i.isCall && !i.conditional && (i.target || i.ripTarget())))
+                pathEnds.push_back(i.end());
         }
         if (i.imm && !i.target)
             if (const char* name = knownImmediate(static_cast<uint64_t>(*i.imm), i.mnemonic))
@@ -713,9 +815,11 @@ std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* 
             if (callTargets.count(t)) continue;
             auto f = a->functionAt(t);
             if (f && (f->start == t || f->size)) continue;
-            uint8_t before = 0;
+            uint8_t before = 0, first[2] = {};
             const bool boundary = (t & 0xF) == 0 || (proc.read(t - 1, &before, 1) == 1 && (before == 0xC3 || before == 0xCC || before == 0x90));
-            if (boundary || t == mainAddress) extra.push_back({t, 0, {}, {}, 0});
+            // Des zéros (fin de la zone exécutable, après le dernier ret) ne commencent pas une fonction.
+            const bool zeros = proc.read(t, first, 2) == 2 && !first[0] && !first[1];
+            if ((boundary && !zeros) || t == mainAddress) extra.push_back({t, 0, {}, {}, 0});
         }
         if (mainAddress)
             for (auto* list : {&a->functions, &extra})
@@ -833,6 +937,32 @@ std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* 
         if (!split.empty()) {
             a->functions.insert(a->functions.end(), split.begin(), split.end());
             std::sort(a->functions.begin(), a->functions.end(), [](auto& x, auto& y) { return x.start < y.start; });
+            for (auto& f : split) guessed.insert(f.start);
+        }
+    }
+
+    // Taille déduite : la fonction s'arrête au premier ret (ou saut sans retour) qu'aucun de ses sauts vers l'avant
+    // n'enjambe. Ce qui suit (remplissage, code jamais appelé, données ou zéros jusqu'à la fin du segment) n'est
+    // pas à elle : la dernière fonction du code ne s'étend plus jusqu'au bout de la zone exécutable.
+    {
+        std::sort(pathEnds.begin(), pathEnds.end());
+        std::vector<std::pair<uint64_t, uint64_t>> forward; // sauts vers l'avant (origine, destination), par origine
+        for (const CodeRef& r : a->refs)
+            if ((r.kind == RefKind::Jump || r.kind == RefKind::Branch || r.kind == RefKind::Case) && r.to > r.from) forward.emplace_back(r.from, r.to);
+        std::sort(forward.begin(), forward.end());
+        for (auto& f : a->functions) {
+            if (!guessed.count(f.start) || !f.size) continue;
+            const uint64_t limit = f.start + f.size;
+            uint64_t reach = f.start; // plus loin que vise un saut de la fonction
+            auto jump = std::lower_bound(forward.begin(), forward.end(), std::make_pair(f.start, uint64_t(0)));
+            for (auto e = std::upper_bound(pathEnds.begin(), pathEnds.end(), f.start); e != pathEnds.end() && *e <= limit; ++e) {
+                for (; jump != forward.end() && jump->first < *e; ++jump)
+                    if (jump->second < limit) reach = std::max(reach, jump->second);
+                if (reach < *e) {
+                    f.size = *e - f.start;
+                    break;
+                }
+            }
         }
     }
 
@@ -856,6 +986,7 @@ std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* 
         for (const CodeRef& r : a->refs)
             if (r.kind == RefKind::Read || r.kind == RefKind::Write || r.kind == RefKind::Address) marks.insert(r.to);
         for (const auto& [address, t] : dataTables) marks.insert(address);
+        marks.insert(structureMarks.begin(), structureMarks.end());
         for (auto& [address, t] : dataTables) {
             if (jumpTableAddresses.count(address)) continue;
             uint64_t end = address + 4096;
@@ -880,10 +1011,26 @@ std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* 
         return x.disp != y.disp ? x.disp < y.disp : x.at < y.at;
     });
 
+    // Adresse rangée dans les données (pointeur relogé : table virtuelle, .got, .data.rel.ro) : ses octets ne
+    // forment pas une chaîne, même s'ils en ont l'air (« жەU »), et ils changent d'un lancement à l'autre.
+    std::vector<std::pair<uint64_t, uint64_t>> mapped;
+    for (const auto& r : proc.regions()) mapped.emplace_back(r.base, r.end());
+    std::sort(mapped.begin(), mapped.end());
+    const unsigned word = is64 ? 8 : 4;
+    auto holdsPointer = [&](const uint8_t* buf, size_t size, uint64_t lo, size_t from, size_t to) {
+        for (size_t w = from - (lo + from) % word; w < to && w + word <= size; w += word) {
+            uint64_t v = 0;
+            std::memcpy(&v, &buf[w], word);
+            if (v < 0x10000) continue;
+            auto r = std::upper_bound(mapped.begin(), mapped.end(), std::make_pair(v, UINT64_MAX));
+            if (r != mapped.begin() && v < std::prev(r)->second) return true;
+        }
+        return false;
+    };
     // Chaînes désignées par le code.
     std::map<uint64_t, FoundString> strings;
     for (auto& h : hints) {
-        if (strings.count(h.address)) continue;
+        if (strings.count(h.address) || !inFileData(h.address)) continue;
         uint8_t buf[512];
         const size_t got = proc.read(h.address, buf, sizeof buf);
         size_t n = 0;
@@ -899,11 +1046,11 @@ std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* 
         size_t len = 0, stored = 0;
         if (h.length && h.length <= n) len = stored = h.length;
         else if (n >= 4 && n < got && buf[n] == 0) len = n, stored = n + 1;
-        if (!len) continue;
+        if (!len || holdsPointer(buf, got, h.address, 0, len)) continue;
         strings[h.address] = {h.address, std::string(reinterpret_cast<char*>(buf), len), false, static_cast<uint32_t>(stored)};
     }
     // Chaînes terminées par un zéro dans les données du module (C, C++, UTF-16 de Windows).
-    for (auto [lo, hi] : data) {
+    for (auto [lo, hi] : fileData) {
         std::vector<uint8_t> buf(static_cast<size_t>(std::min<uint64_t>(hi - lo, 64ull << 20)));
         const size_t got = proc.read(lo, buf.data(), buf.size());
         size_t k = 0;
@@ -936,7 +1083,7 @@ std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* 
                     auto p = std::prev(it);
                     covered = at < p->first + p->second.length;
                 }
-                if (!covered) strings[at] = {at, std::string(reinterpret_cast<char*>(&buf[k]), n), false, static_cast<uint32_t>(n + 1)};
+                if (!covered && !holdsPointer(buf.data(), got, lo, k, k + n + 1)) strings[at] = {at, std::string(reinterpret_cast<char*>(&buf[k]), n), false, static_cast<uint32_t>(n + 1)};
                 k += n + 1;
                 continue;
             }
