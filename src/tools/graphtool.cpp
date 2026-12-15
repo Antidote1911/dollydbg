@@ -533,7 +533,9 @@ void GraphTool::rebuild()
             l.color = ins.isCall ? theme::code::Call : ins.isRet ? theme::Bad : ins.isJump ? theme::code::Jump : theme::surfaces().TextDim;
             if (ins.target && sym) {
                 if (ins.isCall) {
-                    if (auto hit = sym->lookup(*ins.target)) l.operands = QString::fromStdString(hit->offset ? hit->shortName + "+" : hit->shortName);
+                    // Même nom que dans le CPU (strlen@plt, sub_…).
+                    const std::string name = symbolicName(sym, ws_.analysis(*ins.target).get(), *ins.target);
+                    if (!name.empty()) l.operands = QString::fromStdString(name);
                 } else if (*ins.target >= entry_ && g->blockAt(*ins.target)) {
                     l.operands = QStringLiteral("+%1").arg(QString::number(*ins.target - entry_, 16).toUpper(), 4, QLatin1Char('0'));
                 }

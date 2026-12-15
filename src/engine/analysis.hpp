@@ -134,6 +134,11 @@ private:
 std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* symbols, const ModuleInfo& module,
                                               const SweepOptions& options = {});
 
+// Nom d'une adresse, le même partout (CPU, graphe, registres, pile, describe() en Lua) : variable globale
+// (+décalage), symbole ou étiquette (+décalage, sans dépasser sa fonction), souche PLT (strlen@plt), fonction
+// trouvée par l'analyse (sub_…+décalage). Vide si rien ne la nomme : à l'appelant d'écrire module+décalage.
+std::string symbolicName(SymbolTable* symbols, const ModuleAnalysis* analysis, uint64_t address);
+
 // Graphe de flot d'une fonction : blocs de base (suites d'instructions sans saut entrant ni sortant au
 // milieu) reliés par les sauts. Parcours récursif depuis l'entrée : le code mort et le remplissage
 // entre fonctions sont ignorés.

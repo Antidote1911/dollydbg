@@ -1088,6 +1088,27 @@ int main(int argc, char** argv)
             bool fmt = false;
             for (auto& st : an->strings) fmt |= st.text.find("Vie: %d") != std::string::npos && an->refCount(st.address) > 0;
             CHECK(fmt);
+            // Chaque chaîne une seule fois : la page du segment de données qui reprend la fin de .rodata n'est pas lue.
+            std::set<std::string> texts;
+            bool unique = true;
+            for (auto& st : an->strings) unique &= texts.insert(st.text).second;
+            CHECK(unique);
+            // _fini (taille 0 dans .symtab) : bornée à sa section, ni le symbole ni la fonction ne s'étendent au-delà.
+            const auto fini = syms.addressOf("_fini");
+            const AnalyzedFunction* finiFn = fini ? an->functionAt(*fini) : nullptr;
+            CHECK(fini && syms.lookup(*fini) && !syms.lookup(*fini + 0x40) && finiFn && finiFn->size < 0x40 && !an->functionAt(*fini + 0x40));
+            // Souche PLT : symbole « printf@plt », de la taille d'une entrée ; même nom pour l'analyse et describe.
+            const auto plt = syms.addressOf("printf@plt");
+            const auto stub = plt ? syms.lookup(*plt + 2) : std::nullopt;
+            CHECK(stub && stub->shortName == "printf@plt" && stub->offset == 2 && stub->size == 16);
+            CHECK(plt && symbolicName(&syms, an.get(), *plt + 2) == "printf@plt+2");
+            CHECK(gWorld && symbolicName(&syms, an.get(), *gWorld + 4) == "g_world+4");
+        }
+        // « module!symbole » : ce module seulement, nom avec ou sans extension.
+        {
+            const auto libcPrintf = syms.addressOf("libc.so.6!printf");
+            CHECK(syms.addressOf("testgame!main") == syms.addressOf("main") && libcPrintf && syms.addressOf("LIBC!printf") == libcPrintf);
+            CHECK(!syms.addressOf("libc.so.6!main") && !syms.addressOf("absent.dll!main"));
         }
         // Saut pris ou non d'après les drapeaux et rcx.
         {

@@ -101,14 +101,8 @@ QString instructionText(Workspace& ws, uint64_t address)
 
 QString codeLocation(Workspace& ws, uint64_t address)
 {
-    if (auto s = ws.symbols()->lookup(address))
-        return s->offset ? QStringLiteral("%1+%2").arg(QString::fromStdString(s->shortName), hex(s->offset))
-                         : QString::fromStdString(s->shortName);
-    if (auto a = ws.analysis(address))
-        if (auto f = a->functionAt(address)) {
-            const QString n = QString::fromStdString(f->displayName());
-            return address > f->start ? QStringLiteral("%1+%2").arg(n, hex(address - f->start)) : n;
-        }
+    if (const std::string name = symbolicName(ws.symbols(), ws.analysis(address).get(), address); !name.empty())
+        return QString::fromStdString(name);
     return QString::fromStdString(ws.process().describeAddress(address));
 }
 

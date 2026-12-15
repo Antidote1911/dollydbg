@@ -6,6 +6,7 @@
 #include "icons.h"
 #include "process.hpp"
 #include "style.h"
+#include "analysis.hpp"
 #include "symbols.hpp"
 #include "types.hpp"
 
@@ -100,9 +101,7 @@ bool executableAt(const Process& proc, uint64_t a)
 
 QString describeValue(const Process& proc, SymbolTable* symbols, uint64_t v)
 {
-    if (symbols)
-        if (auto s = symbols->lookup(v))
-            return QString::fromStdString(s->shortName) + (s->offset ? QStringLiteral("+%1").arg(s->offset, 0, 16).toUpper() : QString());
+    if (const std::string name = symbolicName(symbols, nullptr, v); !name.empty()) return QString::fromStdString(name);
     if (proc.moduleAt(v)) return QString::fromStdString(proc.describeAddress(v));
     // Chaîne de caractères pointée.
     char buf[33] = {};
@@ -590,10 +589,7 @@ public:
     {
         auto it = where_.find(address);
         if (it != where_.end()) return it->second;
-        QString w;
-        if (symbols_)
-            if (auto s = symbols_->lookup(address))
-                w = QString::fromStdString(s->shortName) + (s->offset ? QStringLiteral("+%1").arg(s->offset, 0, 16).toUpper() : QString());
+        QString w = QString::fromStdString(symbolicName(symbols_, nullptr, address));
         if (w.isEmpty()) w = QString::fromStdString(proc_.describeAddress(address));
         return where_.emplace(address, w).first->second;
     }
