@@ -45,7 +45,7 @@ else()
 endif()
 
 # Éditeur hexadécimal, partie sans interface : sources, recherche, inspecteur, modèles de données.
-add_library(hexcore STATIC ${CMAKE_CURRENT_SOURCE_DIR}/src/hex/hexcore.cpp ${CMAKE_CURRENT_SOURCE_DIR}/src/hex/hexpattern.cpp)
+add_library(hexcore STATIC ${CMAKE_CURRENT_SOURCE_DIR}/src/hex/hexcore.cpp ${CMAKE_CURRENT_SOURCE_DIR}/src/hex/hexpattern.cpp ${CMAKE_CURRENT_SOURCE_DIR}/src/hex/piecetree.cpp)
 target_include_directories(hexcore PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src/hex)
 target_link_libraries(hexcore PUBLIC cmcore)
 if(NOT MSVC)

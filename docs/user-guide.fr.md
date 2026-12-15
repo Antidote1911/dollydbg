@@ -64,6 +64,10 @@ Toutes les fonctions de DollyDbg en détail. Pour le compiler, voir [building.fr
 
 - Fichiers de toute taille et mémoire vivante du processus débogué : annuler / rétablir, modes insertion et
   remplacement, octets modifiés surlignés, signets, couleurs selon la valeur des octets.
+- Les fichiers de plus de 256 Mio ne sont pas chargés : seules tes modifications occupent la mémoire, et supprimer
+  plusieurs Gio s'annule comme le reste. Si la taille n'a pas changé, l'enregistrement écrit seulement les octets
+  modifiés, directement dans le fichier (une coupure de courant à cet instant peut donc le laisser à moitié
+  modifié). Sinon, une copie complète remplace le fichier : prévois la place sur le disque.
 - Inspecteur de données : entiers de toutes tailles, flottants (16/32/64), caractères et chaînes, LEB128, dates
   (time_t, FILETIME, DOS), GUID, couleurs ; chaque valeur se modifie sur place.
 - **Modèles** dans un langage proche du C qui réunit le meilleur de 010 Editor et d'ImHex : struct, union, enum,

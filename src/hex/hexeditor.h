@@ -33,8 +33,9 @@ public:
     QString title() const; // nom, avec « * » s'il y a des modifications non enregistrées
     QString path() const;
     bool dirty() const;
-    bool save(QString* error);
-    bool saveAs(const QString& path, QString* error);
+    // Gros fichier : 'progress' peut arrêter la copie (échec avec une erreur vide).
+    bool save(QString* error, const hex::Progress& progress = {});
+    bool saveAs(const QString& path, QString* error, const hex::Progress& progress = {});
 
     // Modifications (passent par l'historique ; erreur dans 'error').
     bool overwrite(uint64_t at, const std::vector<uint8_t>& bytes, QString* error, bool merge = false);
@@ -85,6 +86,9 @@ private:
     bool wasDirty_ = false;
 };
 
+// Fenêtre de progression annulable (affichée si l'opération dure) ; elle se ferme avec la fonction renvoyée.
+hex::Progress modalProgress(QWidget* parent, const QString& label);
+
 // ====================================================================== vue
 
 class HexEditor : public QAbstractScrollArea {
@@ -131,6 +135,7 @@ public:
     void insertBytesDialog();
     void addBookmarkForSelection();
     void exportSelection();
+    bool exportRange(const QString& path, uint64_t begin, uint64_t end, QString* error);
 
 signals:
     void cursorChanged(uint64_t offset);
@@ -177,6 +182,8 @@ private:
     uint64_t rowOf(uint64_t offset) const;
     void scrollRows(int64_t rows);
     void updateScrollBar();
+    uint64_t lastTop() const; // première ligne affichée quand la vue est tout en bas
+    bool tooLarge();          // sélection impossible à traiter en mémoire (message affiché)
     void ensureCursorVisible();
     void moveCursor(uint64_t to, bool extend);
     void setCursorInternal(uint64_t to);
@@ -195,6 +202,7 @@ private:
     bool insert_ = false, byteColors_ = true, readOnly_ = false;
     int bpr_ = 16, group_ = 1;
     int charW_ = 8, lineH_ = 16;
+    uint64_t rowsPerStep_ = 1;   // très gros fichier : la barre (32 bits) avance de plusieurs lignes par cran
     bool scrollVirtual_ = false; // mémoire : barre centrée (espace d'adressage trop grand)
     std::map<uint64_t, uint8_t> last_;
     std::map<uint64_t, qint64> changedAt_;

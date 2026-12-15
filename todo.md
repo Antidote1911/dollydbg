@@ -170,8 +170,10 @@ défis de rétro-ingénierie, séances de l'assistant, tutoriels).
 - [x] **Comparaison hexadécimale** : visualisation différentielle par blocs et navigation entre différences.
 - [x] **Patcher autonome** : bouton « Générer un patcher… » de la comparaison hexadécimale, même stub que les trainers.
 - [x] **Favoris de fichiers hexadécimaux** : fichiers récents, signets persistants et recherche conservée.
-- [ ] **Gros fichiers** : projection mémoire ou édition paginée des fichiers volumineux, sans perdre
-      l'annulation et l'édition des fichiers compatibles (refonte du modèle d'édition nécessaire).
+- [x] **Gros fichiers** : modification, annulation et enregistrement au-delà de 256 Mio sans charger le fichier
+      (arbre de morceaux, `src/hex/piecetree`) ; enregistrement sur place si la taille n'a pas changé ; recherche
+      et comparaison en arrière-plan ; exportation sans limite de taille. Restent limités : copie et opérations sur
+      la sélection (256 Mio), remplissage (64 Mio), « Tout remplacer » (100 000 occurrences).
 
 ### Interface
 

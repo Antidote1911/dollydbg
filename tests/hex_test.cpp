@@ -11,8 +11,8 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
-#include <filesystem>
 #include <cstring>
+#include <random>
 #include <string>
 #include <unistd.h>
 
@@ -162,29 +162,205 @@ static void testOfflineCode()
 }
 #endif
 
+static std::vector<uint8_t> content(const ByteSource& src)
+{
+    std::vector<uint8_t> v(static_cast<size_t>(src.size()));
+    CHECK(src.read(0, v.data(), v.size()) == v.size());
+    return v;
+}
+
+static std::vector<uint8_t> diskContent(const std::filesystem::path& path)
+{
+    std::ifstream in(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(in), {}};
+}
+
+// Dossier de travail effacé à la sortie.
+struct TestDir {
+    std::filesystem::path path;
+    explicit TestDir(const char* name) : path(std::filesystem::temp_directory_path() / (name + std::to_string(::getpid())))
+    {
+        std::filesystem::create_directories(path);
+    }
+    ~TestDir()
+    {
+        std::error_code ec;
+        std::filesystem::remove_all(path, ec);
+    }
+};
+
+// Plus de 4 Gio (fichier creux : presque rien sur le disque) : modifié, annulé et enregistré sans être chargé.
+static void testLargeFile()
+{
+    std::printf("== gros fichier\n");
+    namespace fs = std::filesystem;
+    const TestDir dir("dollydbg_hex_large_");
+    const fs::path path = dir.path / "f.bin";
+    const uint64_t end = (5ull << 30) + 7;
+    { std::ofstream(path, std::ios::binary).put('A'); }
+    std::error_code ec;
+#ifdef _WIN32
+    const uint64_t size = (256ull << 20) + 7; // NTFS : pas creux par défaut
+    (void)end;
+#else
+    const uint64_t size = end;
+#endif
+    fs::resize_file(path, size - 1, ec);
+    CHECK(!ec);
+    { std::ofstream(path, std::ios::binary | std::ios::app).put('Z'); }
+    std::string err;
+    auto src = FileSource::open(path.string(), &err);
+    CHECK(src && src->streamed() && src->size() == size && !src->readOnly());
+    if (!src) return;
+    uint8_t b[4] = {};
+    CHECK(src->read(size - 1, b, 1) == 1 && b[0] == 'Z');
+    CHECK(src->read(size - 1, b, 2) == 1);
+    EditHistory h(*src);
+
+    // Octets remplacés : écrits sur place (même fichier, pas de copie).
+    CHECK(h.overwrite(size - 3, bytes({1, 2}), &err));
+    const auto frozen = src->snapshot();
+    int calls = 0;
+    CHECK(src->save(&err, [&](double) { ++calls; return true; }) && !calls);
+    h.markSaved();
+    CHECK(fs::file_size(path) == size && !h.dirty());
+    {
+        std::ifstream in(path, std::ios::binary);
+        in.seekg(static_cast<std::streamoff>(size - 3));
+        CHECK(in.get() == 1 && in.get() == 2 && in.get() == 'Z');
+    }
+    CHECK(h.undo(&err) == size - 3 && src->read(size - 3, b, 2) == 2 && !b[0] && !b[1] && h.dirty());
+    CHECK(h.redo(&err) && !h.dirty());
+
+    // Presque tout supprimé d'un coup, puis annulé : rien n'est copié en mémoire.
+    CHECK(h.erase(1, size - 2, &err) && src->size() == 2);
+    CHECK(src->read(0, b, 2) == 2 && b[0] == 'A' && b[1] == 'Z');
+    CHECK(frozen->size() == size && frozen->read(size - 1, b, 1) == 1 && b[0] == 'Z');
+    // Enregistré ainsi, l'ancien contenu reste annulable.
+    CHECK(src->save(&err) && fs::file_size(path) == 2 && diskContent(path) == bytes({'A', 'Z'}));
+    h.markSaved();
+    CHECK(h.undo(&err) == 1 && src->size() == size && src->read(size - 3, b, 3) == 3 && b[0] == 1 && b[1] == 2 && b[2] == 'Z');
+    // Copie complète arrêtée : pas de message, fichier intact, document toujours modifié.
+    err = "x";
+    CHECK(!src->save(&err, [](double) { return false; }) && err.empty() && h.dirty());
+    CHECK(fs::file_size(path) == 2 && !fs::exists(dir.path / "f.bin.dollydbg-tmp"));
+    CHECK(!h.erase(size, 1, &err) && !h.erase(1, ~0ull, &err) && !h.insert(size + 1, bytes({1}), &err));
+}
+
+// Le modèle par morceaux doit se comporter exactement comme un simple tableau d'octets.
+static void testLargeFileRandom()
+{
+    std::printf("== gros fichier : suite aléatoire\n");
+    namespace fs = std::filesystem;
+    const TestDir dir("dollydbg_hex_random_");
+    const fs::path path = dir.path / "f.bin";
+    std::minstd_rand rng(1911);
+    auto below = [&](uint64_t n) { return n ? rng() % n : 0; };
+    auto random = [&](size_t n) {
+        std::vector<uint8_t> v(n);
+        for (auto& c : v) c = static_cast<uint8_t>(rng());
+        return v;
+    };
+    const auto start = random(3 << 20); // plus que le seuil (1 Mio) des suppressions gardées sans copie
+    { std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char*>(start.data()), static_cast<std::streamsize>(start.size())); }
+    std::string err;
+    auto big = FileSource::open(path.string(), &err, false, 0);
+    auto small = FileSource::fromBytes("t", start);
+    CHECK(big && big->streamed() && !small->streamed());
+    if (!big) return;
+    EditHistory a(*big), b(*small);
+    std::shared_ptr<const ByteSource> frozen;
+    std::vector<uint8_t> frozenBytes;
+    int saves = 0;
+    for (int i = 0; i < 3000 && !failures; ++i) {
+        const uint64_t size = small->size(), at = below(size + 1);
+        const uint64_t op = below(100);
+        if (op < 35) {
+            const auto v = random(1 + below(i % 50 ? 20 : 5000));
+            CHECK(a.overwrite(at, v, &err) == b.overwrite(at, v, &err));
+        } else if (op < 55) {
+            const auto v = random(1 + below(i % 50 ? 20 : 60000));
+            CHECK(a.insert(at, v, &err) && b.insert(at, v, &err));
+        } else if (op < 70) {
+            const uint64_t n = std::min<uint64_t>(size - at, 1 + below(op == 55 ? 2 << 20 : 300));
+            CHECK(a.erase(at, n, &err) == b.erase(at, n, &err));
+        } else if (op < 85) CHECK(a.undo(&err) == b.undo(&err));
+        else if (op < 93) CHECK(a.redo(&err) == b.redo(&err));
+        else if (op < 95) {
+            a.beginGroup();
+            b.beginGroup();
+            for (int k = 0; k < 5; ++k) {
+                const uint64_t where = below(small->size() + 1);
+                const auto v = random(3);
+                CHECK(a.overwrite(where, v, &err) && b.overwrite(where, v, &err));
+                CHECK(a.insert(where, v, &err) && b.insert(where, v, &err));
+            }
+            a.endGroup();
+            b.endGroup();
+        } else if (op < 97) {
+            if (frozen) CHECK(content(*frozen) == frozenBytes);
+            frozen = big->snapshot();
+            frozenBytes = small->bytes();
+            CHECK(big->save(&err) && diskContent(path) == small->bytes());
+            frozen.reset(); // un enregistrement sur place peut changer les octets d'un instantané
+            a.markSaved();
+            b.markSaved();
+            ++saves;
+        } else if (!frozen) {
+            frozen = big->snapshot();
+            frozenBytes = small->bytes();
+        }
+        CHECK(big->size() == small->size() && a.dirty() == b.dirty() && a.modifiedCount() == b.modifiedCount());
+        std::vector<uint8_t> x(200), y(200);
+        std::vector<bool> okX, okY;
+        const uint64_t look = below(size + 50);
+        CHECK(big->read(look, x.data(), x.size(), &okX) == small->read(look, y.data(), y.size(), &okY) && x == y && okX == okY);
+        if (i % 25 == 0) CHECK(content(*big) == small->bytes());
+    }
+    CHECK(saves > 10);
+    while (b.canUndo() && !failures) CHECK(a.undo(&err) == b.undo(&err));
+    CHECK(!a.canUndo() && content(*big) == small->bytes() && small->bytes() == start);
+
+    // Fichier remplacé par un autre programme : pas d'écriture sur place dans ce nouveau fichier.
+    CHECK(big->save(&err));
+    a.markSaved();
+    { std::ofstream(dir.path / "autre", std::ios::binary) << std::string(start.size(), 'x'); }
+    std::error_code ec;
+    fs::rename(dir.path / "autre", path, ec);
+    if (!ec) {
+        CHECK(a.overwrite(0, bytes({9}), &err) && big->save(&err));
+        auto expected = start;
+        expected[0] = 9;
+        CHECK(diskContent(path) == expected);
+    }
+    // Fichier raccourci par un autre programme : enregistrer échoue au lieu d'écrire des zéros.
+    fs::resize_file(path, 1000, ec);
+    CHECK(!ec && a.insert(0, bytes({1}), &err) && !big->save(&err) && !err.empty() && fs::file_size(path) == 1000);
+
+    // 100 000 remplacements de taille différente : l'arbre reste équilibré.
+    { std::ofstream(path, std::ios::binary) << std::string(1 << 20, 'x'); }
+    auto many = FileSource::open(path.string(), &err, false, 0);
+    EditHistory h(*many);
+    int notified = 0;
+    h.changed = [&] { ++notified; };
+    h.beginGroup();
+    for (int i = 100000; i-- > 0;) {
+        h.erase(static_cast<uint64_t>(i) * 10, 1, &err);
+        h.insert(static_cast<uint64_t>(i) * 10, bytes({'a', 'b'}), &err);
+    }
+    h.endGroup();
+    CHECK(many->size() == (1 << 20) + 100000 && notified == 1);
+    CHECK(h.undo(&err) && content(*many) == std::vector<uint8_t>(1 << 20, 'x') && !h.dirty());
+}
+
 int main()
 {
 #ifdef __linux__
     testElfFileSymbols();
     testOfflineCode();
 #endif
-    std::printf("== gros fichier paginé\n");
-    {
-        const auto path = std::filesystem::temp_directory_path() / ("dollydbg_hex_large_" + std::to_string(::getpid()));
-        const uint64_t end = (256ull << 20) + 7;
-        {
-            std::ofstream f(path, std::ios::binary);
-            f.seekp(static_cast<std::streamoff>(end - 1));
-            f.put(static_cast<char>(0x5A));
-        }
-        std::string err;
-        auto src = FileSource::open(path.string(), &err);
-        CHECK(src && src->size() == end && src->readOnly());
-        uint8_t byte = 0;
-        CHECK(src && src->read(end - 1, &byte, 1) == 1 && byte == 0x5A);
-        CHECK(src && !src->write(0, &byte, 1, &err));
-        std::filesystem::remove(path);
-    }
+    testLargeFile();
+    testLargeFileRandom();
 
     std::printf("== recherche\n");
     {
@@ -259,6 +435,16 @@ int main()
         CHECK(h.undo(&err) == 1);
         CHECK(h.overwrite(0, bytes({7}), &err) && h.dirty()); // autre branche : l'état enregistré est perdu
         CHECK(h.undo(&err) == 0 && h.dirty());
+        // Saisie à la fin : le fichier grandit, et l'annuler le raccourcit.
+        const auto before = src->bytes();
+        CHECK(h.overwrite(5, bytes({1, 2, 3}), &err) && src->size() == 8);
+        CHECK(h.undo(&err) == 5 && src->bytes() == before);
+        CHECK(h.overwrite(6, bytes({0x40}), &err) && h.overwrite(6, bytes({0x41}), &err, true) && src->bytes()[6] == 0x41);
+        CHECK(h.undo(&err) == 6 && src->bytes() == before);
+        // Plages modifiées : soudées, comptées une fois, coupées par une annulation.
+        h.clear();
+        CHECK(h.overwrite(0, bytes({1, 1}), &err) && h.overwrite(2, bytes({1, 1}), &err) && h.overwrite(1, bytes({1, 1}), &err));
+        CHECK(h.modifiedCount() == 4 && h.undo(&err) && h.modifiedCount() == 2 && h.modified(0) && !h.modified(1) && !h.modified(2) && h.modified(3));
     }
 
     std::printf("== inspecteur\n");

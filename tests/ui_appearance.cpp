@@ -73,6 +73,8 @@
 #include <QThread>
 #include <QTimer>
 #include <QSettings>
+#include <QScrollBar>
+#include <QWheelEvent>
 #include <functional>
 #include <csignal>
 #include <QSet>
@@ -2893,6 +2895,134 @@ static bool testHexCompare(MainWindow& window)
     return ok;
 }
 
+// Fichiers trop gros pour la mémoire (creux : ils n'occupent presque rien sur le disque).
+static bool testLargeHexFile(MainWindow& window)
+{
+    auto fail = [](const char* what) {
+        std::fprintf(stderr, "Gros fichier hexa : %s\n", what);
+        return false;
+    };
+    auto* ws = window.findChild<Workspace*>();
+    QTemporaryDir dir;
+    if (!ws || !dir.isValid()) return fail("préparation");
+    HexHub* hub = HexHub::of(*ws);
+    auto wait = [](const std::function<bool()>& done) {
+        QElapsedTimer t;
+        t.start();
+        while (!done() && t.elapsed() < 30000) QApplication::processEvents(QEventLoop::AllEvents, 20);
+        return done();
+    };
+    auto make = [&](const QString& name, qint64 size, const QList<std::pair<qint64, QByteArray>>& parts) {
+        QFile f(dir.filePath(name));
+        bool ok = f.open(QIODevice::WriteOnly) && f.resize(size);
+        for (const auto& [at, bytes] : parts) ok = ok && f.seek(at) && f.write(bytes) == bytes.size();
+        return ok;
+    };
+    auto type = [](HexEditor* e, int key, const QString& text) {
+        QKeyEvent press(QEvent::KeyPress, key, Qt::NoModifier, text);
+        QApplication::sendEvent(e, &press);
+    };
+    QString error;
+
+#ifndef _WIN32
+    // 40 Gio : plus de lignes que n'en compte la barre de défilement.
+    const qint64 huge = 40LL << 30;
+    if (!make("huge.bin", huge, {{huge - 1, "Z"}})) return fail("création (40 Gio)");
+    auto* h = hub->openFile(dir.filePath("huge.bin"), &error);
+    auto* he = h ? hub->editorFor(h) : nullptr;
+    if (!he || he->readOnly() || !h->file()->streamed()) return fail("ouverture (40 Gio)");
+    auto* bar = he->verticalScrollBar();
+    const uint64_t bpr = static_cast<uint64_t>(he->bytesPerRow());
+    bar->setValue(bar->maximum());
+    const uint64_t bottom = he->topOffset();
+    if (bottom + 4096 < uint64_t(huge) || bottom >= uint64_t(huge)) return fail("bas du fichier");
+    bar->setValue(bar->maximum() / 2);
+    if (he->topOffset() < uint64_t(huge) / 2 - 4096 || he->topOffset() > uint64_t(huge) / 2 + 4096) return fail("milieu du fichier");
+    const uint64_t deep = 37ull << 30;
+    he->gotoOffset(deep);
+    const uint64_t top = he->topOffset();
+    QWheelEvent wheel({5, 50}, he->mapToGlobal(QPointF(5, 50)), {}, {0, -40}, Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+    QApplication::sendEvent(he->viewport(), &wheel);
+    if (top > deep || top + 4096 < deep || he->topOffset() != top + bpr) return fail("molette ligne par ligne");
+    type(he, Qt::Key_A, "a");
+    type(he, Qt::Key_B, "b");
+    if (h->read(deep, 1) != std::vector<uint8_t>{0xAB} || !h->dirty()) return fail("saisie");
+    QElapsedTimer clock;
+    clock.start();
+    if (!hub->saveDocument(h, &window) || h->dirty() || clock.elapsed() > 2000) return fail("enregistrement sur place");
+    QFile check(dir.filePath("huge.bin"));
+    if (!check.open(QIODevice::ReadOnly) || !check.seek(qint64(deep)) || check.read(1) != "\xAB" || check.size() != huge) return fail("octet sur le disque");
+    he->selectAll();
+    he->deleteSelection();
+    if (h->source().size()) return fail("tout supprimer");
+    he->undo();
+    if (h->source().size() != uint64_t(huge) || h->read(deep, 1) != std::vector<uint8_t>{0xAB} || h->dirty()) return fail("annuler la suppression");
+    if (!hub->closeDocument(h, &window)) return fail("fermeture (40 Gio)");
+#endif
+
+    const qint64 size = 300LL << 20, far = 290LL << 20;
+    if (!make("a.bin", size, {{1000, "needle"}, {far, "needle"}}) || !make("b.bin", size, {{1000, "needle"}, {far, "nEEdle"}})) return fail("création");
+    auto* a = hub->openFile(dir.filePath("a.bin"), &error);
+    auto* b = hub->openFile(dir.filePath("b.bin"), &error);
+    if (!a || !b) return fail("ouverture");
+    hub->showDocument(a);
+    hub->setActive(hub->editorFor(a));
+
+    QSettings settings;
+    const QVariant savedKind = settings.value("hex/search/kind"), savedQuery = settings.value("hex/search/query");
+    const auto restore = qScopeGuard([&] {
+        settings.setValue("hex/search/kind", savedKind);
+        settings.setValue("hex/search/query", savedQuery);
+    });
+    settings.setValue("hex/search/kind", 0);
+    std::unique_ptr<QWidget> search(createHexSearchTool(*ws));
+    search->findChild<QLineEdit*>("hexSearchQuery")->setText("6E 65 65 64 6C 65");
+    auto* results = search->findChild<QTreeWidget*>();
+    search->findChild<QPushButton*>("hexFindAll")->click();
+    if (results->topLevelItemCount()) return fail("la recherche devrait être en arrière-plan");
+    if (!wait([&] { return results->topLevelItemCount() == 2; }) || a->hits() != std::vector<uint64_t>{1000, uint64_t(far)}) return fail("recherche");
+    // Document modifié pendant la recherche : ses résultats, décalés, ne sont pas montrés.
+    a->setHits({}, 0);
+    search->findChild<QPushButton*>("hexFindAll")->click();
+    if (!a->insert(0, {1}, &error)) return fail("insertion");
+    auto* cancel = [&]() -> QPushButton* {
+        for (auto* button : search->findChildren<QPushButton*>())
+            if (button->text() == QCoreApplication::translate("SearchTool", "Annuler")) return button;
+        return nullptr;
+    }();
+    if (!cancel || !wait([&] { return cancel->isHidden(); }) || !a->hits().empty()) return fail("recherche périmée");
+    a->history().undo(nullptr);
+
+    std::unique_ptr<QWidget> compare(createHexCompareTool(*ws));
+    compare->resize(1200, 500);
+    compare->show();
+    const auto combos = compare->findChildren<QComboBox*>();
+    combos[0]->setCurrentIndex(combos[0]->findText(a->title()));
+    combos[1]->setCurrentIndex(combos[1]->findText(b->title()));
+    auto* next = compare->findChild<QPushButton*>("compareNext");
+    const auto editors = compare->findChildren<HexEditor*>();
+    if (editors.size() != 2) return fail("comparaison");
+    if (!wait([&] {
+            next->click();
+            return editors[0]->selectionBegin() == uint64_t(far) + 1 && editors[0]->selectionEnd() == uint64_t(far) + 3;
+        })) return fail("différence");
+    compare.reset();
+
+    // Exportation plus grande que la limite des opérations en mémoire, avec un octet inséré au début.
+    if (!a->insert(0, {0x42}, &error)) return fail("insertion avant l'exportation");
+    const QString out = dir.filePath("out.bin");
+    if (!hub->editorFor(a)->exportRange(out, 0, uint64_t(size), &error)) return fail("exportation");
+    QFile exported(out);
+    if (!exported.open(QIODevice::ReadOnly) || exported.size() != size || exported.read(1) != "\x42" || !exported.seek(far + 1) ||
+        exported.read(6) != "needle") return fail("contenu exporté");
+    // Taille changée : copie complète, avec sa fenêtre de progression.
+    if (!hub->saveDocument(a, &window) || a->dirty() || QFileInfo(a->path()).size() != size + 1) return fail("enregistrement complet");
+    a->history().undo(nullptr);
+    if (a->source().size() != uint64_t(size) || !a->dirty() || !hub->saveDocument(a, &window) || QFileInfo(a->path()).size() != size)
+        return fail("annuler après l'enregistrement");
+    return (hub->closeDocument(a, &window) && hub->closeDocument(b, &window)) || fail("fermeture");
+}
+
 // Mise à jour Windows : versions, lecture de la release GitHub, remplacement des fichiers et retour arrière.
 static bool testUpdater()
 {
@@ -3097,6 +3227,7 @@ int runUiAppearanceTest(QApplication& app, const QString& elfPath)
             {"testUpxCompression", [&] { return testUpxCompression(); }},
             {"testUpxRepair", [&] { return testUpxRepair(); }},
             {"testHexCompare", [&] { return testHexCompare(window); }},
+            {"testLargeHexFile", [&] { return testLargeHexFile(window); }},
             {"testAssistantOpenAi", [&] { return testAssistantOpenAi(window); }},
             {"testServerDialog", [&] { return testServerDialog(); }},
             {"testAssistantPanel", [&] { return testAssistantPanel(window); }},

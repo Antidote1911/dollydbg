@@ -64,6 +64,10 @@ Every feature of DollyDbg in detail. To build it from source, see [building.md](
 
 - Files of any size and the live memory of the debugged process, with undo/redo, insert and overwrite modes,
   modified bytes highlighted, bookmarks and byte colors by value.
+- Files over 256 MiB are not loaded: only your changes take up memory, and deleting several GiB can be undone like
+  anything else. If the size has not changed, saving writes only the modified bytes, directly into the file (so a
+  power cut at that moment can leave it partly modified). Otherwise a full copy replaces the file: make sure there
+  is enough disk space.
 - Data inspector: integers of every width, floats (16/32/64), characters and strings, LEB128, dates (time_t,
   FILETIME, DOS), GUID, colors; every value can be edited in place.
 - **Templates** in a C-like language that mixes the best of 010 Editor and ImHex: structs, unions, enums,

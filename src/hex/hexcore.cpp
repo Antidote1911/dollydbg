@@ -2,9 +2,11 @@
 
 #include "i18n.hpp"
 #include "patcher.hpp"
+#include "piecetree.hpp"
 #include "process.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <charconv>
 #include <cmath>
@@ -12,10 +14,26 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <utility>
+
+#ifdef _WIN32
+#include <atomic>
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 using cm::T;
 
 namespace hex {
+
+struct Clip {
+    PieceTree tree;
+};
 
 std::string hex2(uint8_t b)
 {
@@ -24,8 +42,6 @@ std::string hex2(uint8_t b)
 }
 
 namespace {
-
-constexpr uint64_t kStreamThreshold = 256ull << 20;
 
 std::string baseName(const std::string& path)
 {
@@ -48,9 +64,10 @@ static std::filesystem::path fsPath(const std::string& utf8)
     return std::filesystem::path(std::u8string(utf8.begin(), utf8.end()));
 }
 
-std::unique_ptr<FileSource> FileSource::open(const std::string& path, std::string* error, bool readOnly)
+std::unique_ptr<FileSource> FileSource::open(const std::string& path, std::string* error, bool readOnly, uint64_t threshold)
 {
-    std::ifstream f(fsPath(path), std::ios::binary | std::ios::ate);
+    const std::filesystem::path file = fsPath(path);
+    std::ifstream f(file, std::ios::binary | std::ios::ate);
     if (!f) {
         setError(error, T("Impossible d'ouvrir le fichier."));
         return nullptr;
@@ -64,12 +81,17 @@ std::unique_ptr<FileSource> FileSource::open(const std::string& path, std::strin
     src->path_ = path;
     src->name_ = baseName(path);
     src->readOnly_ = readOnly;
-    if (static_cast<uint64_t>(len) > kStreamThreshold) {
-        // Les fichiers très volumineux restent consultables sans monopoliser
-        // la mémoire. L'édition nécessite encore le stockage vectoriel.
-        src->size_ = static_cast<uint64_t>(len);
+    if (static_cast<uint64_t>(len) > threshold) {
+        src->disk_ = DiskStore::open(file);
+        if (!src->disk_) {
+            setError(error, T("Impossible de lire le fichier."));
+            return nullptr;
+        }
         src->streamed_ = true;
-        src->readOnly_ = true;
+        src->tree_ = pieces::make(src->disk_, 0, src->disk_->size());
+        // Périphérique (/dev/sda) : l'enregistrement remplacerait son nœud par un fichier.
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(file, ec)) src->readOnly_ = true;
         return src;
     }
     src->data_.resize(static_cast<size_t>(len));
@@ -86,71 +108,113 @@ std::unique_ptr<FileSource> FileSource::fromBytes(std::string name, std::vector<
     auto src = std::unique_ptr<FileSource>(new FileSource);
     src->name_ = std::move(name);
     src->data_ = std::move(data);
-    src->size_ = src->data_.size();
     return src;
 }
 
+uint64_t FileSource::size() const { return streamed_ ? pieces::length(tree_) : data_.size(); }
+
 size_t FileSource::read(uint64_t offset, uint8_t* out, size_t n, std::vector<bool>* ok) const
 {
-    if (ok) ok->assign(n, false);
-    if (streamed_) {
-        size_t got = 0;
-        if (offset < size_) {
-            const size_t wanted = static_cast<size_t>(std::min<uint64_t>(n, size_ - offset));
-            std::ifstream f(fsPath(path_), std::ios::binary);
-            if (f) {
-                f.seekg(static_cast<std::streamoff>(offset));
-                f.read(reinterpret_cast<char*>(out), static_cast<std::streamsize>(wanted));
-                got = static_cast<size_t>(f.gcount());
-            }
-        }
-        if (got < n) std::memset(out + got, 0, n - got);
-        if (ok)
-            for (size_t i = 0; i < got; ++i) (*ok)[i] = true;
-        return got;
-    }
+    if (streamed_) return pieces::read(tree_, offset, out, n, ok);
     size_t got = 0;
     if (offset < data_.size()) got = static_cast<size_t>(std::min<uint64_t>(n, data_.size() - offset));
     if (got) std::memcpy(out, data_.data() + offset, got);
     if (got < n) std::memset(out + got, 0, n - got);
-    if (ok)
-        for (size_t i = 0; i < got; ++i) (*ok)[i] = true;
+    if (ok) {
+        ok->assign(n, false);
+        std::fill(ok->begin(), ok->begin() + static_cast<std::ptrdiff_t>(got), true);
+    }
     return got;
+}
+
+// Modification possible sur [offset, offset + n) ?
+bool FileSource::check(uint64_t offset, uint64_t n, std::string* error) const
+{
+    if (readOnly_) setError(error, T("Fichier ouvert en lecture seule."));
+    else if (offset > size() || n > size() - offset) setError(error, T("Décalage hors du fichier."));
+    else return true;
+    return false;
 }
 
 bool FileSource::write(uint64_t offset, const uint8_t* data, size_t n, std::string* error)
 {
-    if (readOnly_) {
-        setError(error, T("Fichier ouvert en lecture seule."));
-        return false;
+    if (!check(offset, 0, error)) return false;
+    if (!n) return true;
+    if (streamed_) { // écrire à la fin agrandit
+        const auto [head, rest] = pieces::split(tree_, offset);
+        auto piece = pieces::make(std::make_shared<MemoryStore>(std::vector<uint8_t>(data, data + n)), 0, n);
+        tree_ = pieces::join(pieces::join(head, piece), pieces::split(rest, n).second);
+        return true;
     }
-    if (offset > data_.size()) {
-        setError(error, T("Décalage hors du fichier."));
-        return false;
-    }
-    if (offset + n > data_.size()) data_.resize(static_cast<size_t>(offset + n)); // écrire à la fin agrandit
+    if (offset + n > data_.size()) data_.resize(static_cast<size_t>(offset + n));
     std::memcpy(data_.data() + offset, data, n);
     return true;
 }
 
 bool FileSource::insert(uint64_t offset, const uint8_t* data, size_t n, std::string* error)
 {
-    if (readOnly_ || offset > data_.size()) {
-        setError(error, readOnly_ ? T("Fichier ouvert en lecture seule.") : T("Décalage hors du fichier."));
-        return false;
-    }
-    data_.insert(data_.begin() + static_cast<std::ptrdiff_t>(offset), data, data + n);
+    if (!check(offset, 0, error)) return false;
+    if (streamed_) {
+        const auto [head, rest] = pieces::split(tree_, offset);
+        auto piece = pieces::make(std::make_shared<MemoryStore>(std::vector<uint8_t>(data, data + n)), 0, n);
+        tree_ = pieces::join(pieces::join(head, piece), rest);
+    } else data_.insert(data_.begin() + static_cast<std::ptrdiff_t>(offset), data, data + n);
     return true;
 }
 
 bool FileSource::erase(uint64_t offset, size_t n, std::string* error)
 {
-    if (readOnly_ || offset + n > data_.size()) {
-        setError(error, readOnly_ ? T("Fichier ouvert en lecture seule.") : T("Décalage hors du fichier."));
+    if (!check(offset, n, error)) return false;
+    if (streamed_) {
+        const auto [head, rest] = pieces::split(tree_, offset);
+        tree_ = pieces::join(head, pieces::split(rest, n).second);
+    } else data_.erase(data_.begin() + static_cast<std::ptrdiff_t>(offset), data_.begin() + static_cast<std::ptrdiff_t>(offset + n));
+    return true;
+}
+
+std::shared_ptr<const Clip> FileSource::clip(uint64_t offset, uint64_t n)
+{
+    if (!streamed_ || !check(offset, n, nullptr)) return nullptr;
+    std::erase_if(clips_, [](const auto& c) { return c.expired(); });
+    auto c = std::make_shared<const Clip>(Clip{pieces::slice(tree_, offset, n)});
+    clips_.push_back(c);
+    return c;
+}
+
+bool FileSource::insertClip(uint64_t offset, const std::shared_ptr<const Clip>& clip, std::string* error)
+{
+    if (!check(offset, 0, error)) return false;
+    const auto [head, rest] = pieces::split(tree_, offset);
+    tree_ = pieces::join(pieces::join(head, clip->tree), rest);
+    return true;
+}
+
+namespace {
+
+class Snapshot final : public ByteSource {
+public:
+    Snapshot(std::string name, PieceTree tree) : name_(std::move(name)), tree_(std::move(tree)) {}
+    uint64_t base() const override { return 0; }
+    uint64_t size() const override { return pieces::length(tree_); }
+    size_t read(uint64_t offset, uint8_t* out, size_t n, std::vector<bool>* ok) const override { return pieces::read(tree_, offset, out, n, ok); }
+    bool write(uint64_t, const uint8_t*, size_t, std::string* error) override
+    {
+        setError(error, T("Fichier ouvert en lecture seule."));
         return false;
     }
-    data_.erase(data_.begin() + static_cast<std::ptrdiff_t>(offset), data_.begin() + static_cast<std::ptrdiff_t>(offset + n));
-    return true;
+    bool readOnly() const override { return true; }
+    std::string name() const override { return name_; }
+
+private:
+    std::string name_;
+    PieceTree tree_;
+};
+
+} // namespace
+
+std::shared_ptr<const ByteSource> FileSource::snapshot() const
+{
+    return std::make_shared<Snapshot>(name_, streamed_ ? tree_ : pieces::make(std::make_shared<MemoryStore>(data_), 0, data_.size()));
 }
 
 int FileSource::addressDigits() const
@@ -162,16 +226,70 @@ int FileSource::addressDigits() const
 
 std::string FileSource::name() const { return name_; }
 
-bool FileSource::save(std::string* error)
+bool FileSource::save(std::string* error, const Progress& progress)
 {
     if (path_.empty()) {
         setError(error, T("Pas de fichier associé."));
         return false;
     }
-    return saveAs(path_, error);
+    if (streamed_ && !readOnly_)
+        if (const auto done = saveInPlace(error)) return *done;
+    return saveAs(path_, error, progress);
 }
 
-bool FileSource::saveAs(const std::string& path, std::string* error)
+// Octets modifiés écrits directement dans le fichier ; nullopt : il faut passer par une copie complète.
+std::optional<bool> FileSource::saveInPlace(std::string* error)
+{
+    constexpr uint64_t kMaxPatch = 256ull << 20;
+    // Un extrait gardé par l'historique renvoie peut-être aux octets qui seraient écrasés.
+    if (size() != disk_->size() || std::any_of(clips_.begin(), clips_.end(), [](const auto& c) { return !c.expired(); })) return std::nullopt;
+    std::vector<Patch> patches;
+    uint64_t total = 0;
+    const bool aligned = pieces::each(tree_, [&](uint64_t at, const PieceNode& n) {
+        if (n.store == disk_) return n.offset == at;
+        if ((total += n.length) > kMaxPatch) return false;
+        patches.push_back({at, std::vector<uint8_t>(static_cast<size_t>(n.length))});
+        return n.store->read(n.offset, patches.back().bytes.data(), patches.back().bytes.size()) == n.length;
+    });
+    if (!aligned || !disk_->isStill(fsPath(path_))) return std::nullopt;
+    switch (patchFile(fsPath(path_), patches)) {
+    case PatchResult::Refused: return std::nullopt;
+    case PatchResult::Failed: setError(error, T("Écriture interrompue : le fichier est peut-être partiellement modifié.")); return false;
+    case PatchResult::Done: break;
+    }
+    tree_ = pieces::make(disk_, 0, disk_->size());
+    return true;
+}
+
+// Met 'from' à la place de 'to'.
+static bool replaceFile(const std::filesystem::path& from, const std::filesystem::path& to)
+{
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    fs::rename(from, to, ec);
+#ifdef _WIN32
+    if (ec && fs::exists(to)) {
+        // Windows ne remplace pas un fichier ouvert (par nous, pour un gros fichier), mais accepte de le
+        // renommer ; supprimé ensuite, il disparaît quand son dernier descripteur se ferme.
+        // D'ici là son nom reste pris : un nouveau à chaque fois.
+        static std::atomic<unsigned> serial{0};
+        fs::path old = to;
+        old += ".dollydbg-old-" + std::to_string(GetCurrentProcessId()) + "-" + std::to_string(++serial);
+        std::error_code ignored;
+        fs::rename(to, old, ec);
+        if (ec) return false;
+        fs::rename(from, to, ec);
+        if (ec) {
+            fs::rename(old, to, ignored);
+            return false;
+        }
+        fs::remove(old, ignored);
+    }
+#endif
+    return !ec;
+}
+
+bool FileSource::saveAs(const std::string& path, std::string* error, const Progress& progress)
 {
     // Écrit à côté puis remplace : un enregistrement interrompu ne détruit pas le fichier.
     namespace fs = std::filesystem;
@@ -179,46 +297,56 @@ bool FileSource::saveAs(const std::string& path, std::string* error)
     fs::path tmp = target;
     tmp += ".dollydbg-tmp";
     std::error_code ec;
-    {
-        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-        bool ok = bool(f);
-        if (ok && streamed_) {
-            std::ifstream in(fsPath(path_), std::ios::binary);
-            std::vector<char> buffer(1 << 20);
-            while (in && f) {
-                in.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
-                const std::streamsize n = in.gcount();
-                if (n > 0) f.write(buffer.data(), n);
-            }
-            ok = bool(in.eof()) && bool(f);
-        } else if (ok && !data_.empty()) {
-            ok = bool(f.write(reinterpret_cast<const char*>(data_.data()), static_cast<std::streamsize>(data_.size())));
-        }
-        if (!ok) {
-            setError(error, T("Impossible d'écrire le fichier."));
-            fs::remove(tmp, ec);
+    auto fail = [&](const char* message) {
+        fs::remove(tmp, ec);
+        if (message) setError(error, message);
+        else if (error) error->clear();
+        return false;
+    };
+    if (streamed_) {
+        const fs::space_info space = fs::space(target.has_parent_path() ? target.parent_path() : fs::path("."), ec);
+        if (!ec && space.available < size()) {
+            setError(error, T("Espace disque insuffisant pour enregistrer une copie du fichier."));
             return false;
         }
     }
+    {
+        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+        bool ok = bool(f);
+        if (streamed_) {
+            std::vector<uint8_t> buffer(4 << 20);
+            for (uint64_t at = 0, total = size(); ok && at < total;) {
+                const size_t n = static_cast<size_t>(std::min<uint64_t>(buffer.size(), total - at));
+                if (read(at, buffer.data(), n) != n) {
+                    f.close();
+                    return fail(T("Le fichier d'origine n'est plus lisible en entier (modifié par un autre programme ?)."));
+                }
+                ok = bool(f.write(reinterpret_cast<const char*>(buffer.data()), static_cast<std::streamsize>(n)));
+                at += n;
+                if (progress && !progress(static_cast<double>(at) / static_cast<double>(total))) {
+                    f.close();
+                    return fail(nullptr);
+                }
+            }
+        } else if (ok && !data_.empty()) {
+            ok = bool(f.write(reinterpret_cast<const char*>(data_.data()), static_cast<std::streamsize>(data_.size())));
+        }
+        f.close(); // le tampon peut ne trouver le disque plein qu'ici
+        if (!ok || !f) return fail(T("Impossible d'écrire le fichier."));
+    }
+    std::shared_ptr<DiskStore> disk;
+    if (streamed_ && !(disk = DiskStore::open(tmp))) return fail(T("Impossible d'écrire le fichier."));
     // Garde les droits du fichier remplacé (un exécutable reste exécutable).
     const fs::file_status old = fs::status(target, ec);
     if (!ec && fs::exists(old)) fs::permissions(tmp, old.permissions(), fs::perm_options::replace, ec);
-    fs::rename(tmp, target, ec); // remplace le fichier existant, y compris sous Windows
-    if (ec) {
-        fs::remove(tmp, ec);
-        setError(error, T("Impossible d'écrire le fichier."));
-        return false;
-    }
+    if (!replaceFile(tmp, target)) return fail(T("Impossible d'écrire le fichier."));
     path_ = path;
     name_ = baseName(path);
     if (streamed_) {
-        // Le fichier reste en mode paginé après un « Enregistrer sous » :
-        // son contenu n'est toujours pas chargé en mémoire.
-        readOnly_ = true;
-        return true;
+        // Repart du nouveau fichier. L'ancien reste ouvert tant que l'historique en garde un extrait.
+        tree_ = pieces::make(disk, 0, disk->size());
+        disk_ = std::move(disk);
     }
-    streamed_ = false;
-    size_ = data_.size();
     readOnly_ = false;
     return true;
 }
@@ -291,7 +419,15 @@ void EditHistory::beginGroup()
 
 void EditHistory::endGroup()
 {
-    if (group_ > 0 && --group_ == 0 && !undo_.empty() && undo_.back().steps.empty()) undo_.pop_back();
+    if (group_ == 0 || --group_ > 0) return;
+    if (!undo_.empty() && undo_.back().steps.empty()) undo_.pop_back();
+    if (std::exchange(groupChanged_, false)) notify();
+}
+
+void EditHistory::notify()
+{
+    if (group_ > 0) groupChanged_ = true;
+    else if (changed) changed();
 }
 
 void EditHistory::push(Step s)
@@ -306,21 +442,36 @@ void EditHistory::push(Step s)
 
 void EditHistory::mark(const Step& s, bool forward)
 {
-    auto bump = [&](uint64_t a) {
-        if (forward) modified_[a] = true;
-        else modified_.erase(a);
-    };
-    switch (s.kind) {
-    case Kind::Overwrite:
-        for (size_t i = 0; i < s.after.size(); ++i) bump(s.offset + i);
-        break;
-    case Kind::Insert:
-        for (size_t i = 0; i < s.after.size(); ++i) bump(s.offset + i);
-        break;
-    case Kind::Erase:
-        bump(s.offset);
-        break;
+    markRange(s.offset, s.offset + (s.kind == Kind::Erase ? 1 : s.after.size()), forward);
+}
+
+void EditHistory::markRange(uint64_t begin, uint64_t end, bool on)
+{
+    // Retire [begin, end) des plages connues, puis l'ajoute en la soudant à ses voisines.
+    auto it = modified_.upper_bound(begin);
+    if (it != modified_.begin() && std::prev(it)->second > begin) --it;
+    while (it != modified_.end() && it->first < end) {
+        const auto [b, e] = *it;
+        it = modified_.erase(it);
+        modifiedCount_ -= e - b;
+        if (b < begin) {
+            modified_.emplace(b, begin);
+            modifiedCount_ += begin - b;
+        }
+        if (e > end) {
+            it = modified_.emplace(end, e).first;
+            modifiedCount_ += e - end;
+            break;
+        }
     }
+    if (!on) return;
+    modifiedCount_ += end - begin;
+    if (it != modified_.end() && it->first == end) {
+        end = it->second;
+        it = modified_.erase(it);
+    }
+    if (it != modified_.begin() && std::prev(it)->second == begin) std::prev(it)->second = end;
+    else modified_.emplace(begin, end);
 }
 
 bool EditHistory::apply(const Step& s, bool forward, std::string* error)
@@ -336,7 +487,8 @@ bool EditHistory::apply(const Step& s, bool forward, std::string* error)
         ok = forward ? src_.insert(s.offset, s.after.data(), s.after.size(), error) : src_.erase(s.offset, s.after.size(), error);
         break;
     case Kind::Erase:
-        ok = forward ? src_.erase(s.offset, s.before.size(), error) : src_.insert(s.offset, s.before.data(), s.before.size(), error);
+        if (s.clip) ok = forward ? src_.erase(s.offset, static_cast<size_t>(s.clipLength), error) : src_.insertClip(s.offset, s.clip, error);
+        else ok = forward ? src_.erase(s.offset, s.before.size(), error) : src_.insert(s.offset, s.before.data(), s.before.size(), error);
         break;
     }
     if (ok) {
@@ -349,53 +501,69 @@ bool EditHistory::apply(const Step& s, bool forward, std::string* error)
 bool EditHistory::overwrite(uint64_t offset, const std::vector<uint8_t>& bytes, std::string* error, bool merge)
 {
     if (bytes.empty()) return true;
-    if (merge && group_ == 0 && redo_.empty() && !undo_.empty() && undo_.size() != savedDepth_ && undo_.back().steps.size() == 1) {
+    if (merge && group_ == 0 && redo_.empty() && !undo_.empty() && dirty() && undo_.back().steps.size() == 1) {
         Step& last = undo_.back().steps.back();
-        if (last.kind == Kind::Overwrite && last.offset == offset && last.after.size() == bytes.size()) {
+        if (last.kind != Kind::Erase && last.offset == offset && last.after.size() == bytes.size()) {
             if (!src_.write(offset, bytes.data(), bytes.size(), error)) return false;
             last.after = bytes;
             ++contentRevision_;
-            if (changed) changed();
+            notify();
             return true;
         }
     }
-    Step s{Kind::Overwrite, offset, std::vector<uint8_t>(bytes.size()), bytes};
+    // Ce qui dépasse la fin d'un fichier l'agrandit : c'est une insertion, pour que l'annuler le raccourcisse.
+    if (src_.resizable() && offset <= src_.end() && bytes.size() > src_.end() - offset) {
+        const auto inside = static_cast<std::ptrdiff_t>(src_.end() - offset);
+        if (!inside) return insert(offset, bytes, error);
+        beginGroup();
+        const bool done = overwrite(offset, {bytes.begin(), bytes.begin() + inside}, error) &&
+                          insert(offset + static_cast<uint64_t>(inside), {bytes.begin() + inside, bytes.end()}, error);
+        endGroup();
+        return done;
+    }
+    Step s{Kind::Overwrite, offset, std::vector<uint8_t>(bytes.size()), bytes, nullptr, 0};
     std::vector<bool> ok;
     src_.read(offset, s.before.data(), s.before.size(), &ok);
-    // Écrire au-delà de la fin d'un fichier l'agrandit : l'annulation ne peut pas le raccourcir.
-    if (!src_.resizable() || offset + bytes.size() <= src_.end())
-        for (bool b : ok)
-            if (!b) {
-                setError(error, T("Mémoire illisible à cet endroit."));
-                return false;
-            }
+    if (std::find(ok.begin(), ok.end(), false) != ok.end()) {
+        setError(error, T("Mémoire illisible à cet endroit."));
+        return false;
+    }
     if (!apply(s, true, error)) return false;
     push(std::move(s));
-    if (changed) changed();
+    notify();
     return true;
 }
 
 bool EditHistory::insert(uint64_t offset, const std::vector<uint8_t>& bytes, std::string* error)
 {
     if (bytes.empty()) return true;
-    Step s{Kind::Insert, offset, {}, bytes};
+    Step s{Kind::Insert, offset, {}, bytes, nullptr, 0};
     if (!apply(s, true, error)) return false;
     push(std::move(s));
-    if (changed) changed();
+    notify();
     return true;
 }
 
 bool EditHistory::erase(uint64_t offset, uint64_t length, std::string* error)
 {
     if (!length) return true;
-    Step s{Kind::Erase, offset, std::vector<uint8_t>(static_cast<size_t>(length)), {}};
-    if (src_.read(offset, s.before.data(), s.before.size()) != s.before.size()) {
+    if (offset > src_.end() || length > src_.end() - offset) {
         setError(error, T("Décalage hors du fichier."));
         return false;
     }
+    Step s{Kind::Erase, offset, {}, {}, nullptr, 0};
+    if (length > (1u << 20)) s.clip = src_.clip(offset, length);
+    if (s.clip) s.clipLength = length;
+    else {
+        s.before.resize(static_cast<size_t>(length));
+        if (src_.read(offset, s.before.data(), s.before.size()) != s.before.size()) {
+            setError(error, T("Impossible de lire le fichier."));
+            return false;
+        }
+    }
     if (!apply(s, true, error)) return false;
     push(std::move(s));
-    if (changed) changed();
+    notify();
     return true;
 }
 
@@ -433,13 +601,18 @@ std::optional<uint64_t> EditHistory::redo(std::string* error)
     return at;
 }
 
-bool EditHistory::modified(uint64_t offset) const { return modified_.count(offset) != 0; }
+bool EditHistory::modified(uint64_t offset) const
+{
+    const auto it = modified_.upper_bound(offset);
+    return it != modified_.begin() && offset < std::prev(it)->second;
+}
 
 void EditHistory::clear()
 {
     undo_.clear();
     redo_.clear();
     modified_.clear();
+    modifiedCount_ = 0;
     group_ = 0;
     savedDepth_ = 0;
     savedReachable_ = true;
@@ -451,6 +624,7 @@ void EditHistory::markSaved()
     savedDepth_ = undo_.size();
     savedReachable_ = true;
     modified_.clear();
+    modifiedCount_ = 0;
     if (changed) changed();
 }
 
@@ -727,11 +901,22 @@ void scan(const ByteSource& src, const Pattern& p, uint64_t begin, uint64_t end,
                 anchor = i;
                 break;
             }
+    // Ailleurs : valeurs possibles d'un octet du motif, pour ne comparer le motif entier que s'il a une chance.
+    size_t probe = 0;
+    while (probe + 1 < len && !p.mask[probe]) ++probe;
+    std::array<bool, 256> possible{};
+    for (int v = 0; v < 256; ++v) {
+        const Pattern one{{p.bytes[probe]}, {p.mask[probe]}, p.caseInsensitive};
+        const auto byte = static_cast<uint8_t>(v);
+        possible[static_cast<size_t>(v)] = matchAt(one, &byte);
+    }
     std::vector<uint8_t> buf;
     std::vector<bool> ok;
     auto scanBlock = [&](uint64_t blockStart, size_t blockLen) -> bool {
         buf.resize(blockLen);
-        src.read(blockStart, buf.data(), blockLen, &ok);
+        // Le détail octet par octet n'est demandé que s'il y a un trou.
+        if (src.read(blockStart, buf.data(), blockLen) == blockLen) ok.assign(blockLen, true);
+        else src.read(blockStart, buf.data(), blockLen, &ok);
         // Suites d'octets lisibles.
         size_t i = 0;
         std::vector<std::pair<size_t, size_t>> runs;
@@ -742,7 +927,7 @@ void scan(const ByteSource& src, const Pattern& p, uint64_t begin, uint64_t end,
             if (j - i >= len) runs.push_back({i, j});
             i = j;
         }
-        auto test = [&](size_t pos) { return matchAt(p, buf.data() + pos); };
+        auto test = [&](size_t pos) { return possible[buf[pos + probe]] && matchAt(p, buf.data() + pos); };
         if (!backward) {
             for (auto [a, b] : runs) {
                 const size_t last = b - len; // dernière position de départ

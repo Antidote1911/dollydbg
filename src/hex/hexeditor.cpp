@@ -12,7 +12,6 @@
 #include <QDateTime>
 #include <QDialog>
 #include <QDialogButtonBox>
-#include <QFile>
 #include <QFileDialog>
 #include <QFormLayout>
 #include <QHelpEvent>
@@ -27,6 +26,8 @@
 #include <QMessageBox>
 #include <QPainter>
 #include <QPlainTextEdit>
+#include <QProgressDialog>
+#include <QSaveFile>
 #include <QScrollBar>
 #include <QSettings>
 #include <QTimer>
@@ -35,6 +36,19 @@
 #include <algorithm>
 
 using namespace hex;
+
+Progress modalProgress(QWidget* parent, const QString& label)
+{
+    auto dialog = std::make_shared<QProgressDialog>(label, QCoreApplication::translate("HexEditor", "Annuler"), 0, 1000, parent);
+    // Toute l'application : un panneau détaché pourrait sinon modifier ou fermer le document en cours de lecture.
+    dialog->setWindowModality(Qt::ApplicationModal);
+    dialog->setMinimumDuration(300);
+    dialog->setAutoReset(false);
+    return [dialog](double done) {
+        dialog->setValue(static_cast<int>(1000 * done)); // traite aussi les événements
+        return !dialog->wasCanceled();
+    };
+}
 
 // ====================================================================== document
 
@@ -72,12 +86,12 @@ QString HexDocument::path() const
 
 bool HexDocument::dirty() const { return !isMemory() && history_.dirty(); }
 
-bool HexDocument::save(QString* error)
+bool HexDocument::save(QString* error, const Progress& progress)
 {
     auto* f = file();
     if (!f) return true;
     std::string e;
-    if (!f->save(&e)) {
+    if (!f->save(&e, progress)) {
         if (error) *error = QString::fromStdString(e);
         return false;
     }
@@ -86,12 +100,12 @@ bool HexDocument::save(QString* error)
     return true;
 }
 
-bool HexDocument::saveAs(const QString& path, QString* error)
+bool HexDocument::saveAs(const QString& path, QString* error, const Progress& progress)
 {
     auto* f = file();
     if (!f) return false;
     std::string e;
-    if (!f->saveAs(path.toStdString(), &e)) {
+    if (!f->saveAs(path.toStdString(), &e, progress)) {
         if (error) *error = QString::fromStdString(e);
         return false;
     }
@@ -242,6 +256,8 @@ namespace {
 constexpr int kMid = 500;
 constexpr int kHeaderGap = 4;
 
+constexpr uint64_t kMaxSelectionInMemory = 256ull << 20;
+
 QString hexText(uint64_t v, int digits) { return QStringLiteral("%1").arg(v, digits, 16, QLatin1Char('0')).toUpper(); }
 } // namespace
 
@@ -265,7 +281,7 @@ HexEditor::HexEditor(HexDocument* doc, QWidget* parent) : QAbstractScrollArea(pa
             scrollRows(v - kMid);
             return;
         }
-        top_ = static_cast<uint64_t>(v) * static_cast<uint64_t>(bpr_);
+        top_ = v == verticalScrollBar()->maximum() ? lastTop() : static_cast<uint64_t>(v) * rowsPerStep_ * static_cast<uint64_t>(bpr_);
         emit topChanged(top_);
         viewport()->update();
     });
@@ -308,15 +324,22 @@ void HexEditor::updateScrollBar()
         sb->setPageStep(20);
         return;
     }
-    const uint64_t size = doc_->source().size() + 1; // + la position d'ajout
-    const uint64_t rows = (size + static_cast<uint64_t>(bpr_) - 1) / static_cast<uint64_t>(bpr_);
-    const int vis = visibleRows();
-    const uint64_t maxTop = rows > static_cast<uint64_t>(vis) ? rows - static_cast<uint64_t>(vis) : 0;
-    sb->setRange(0, static_cast<int>(std::min<uint64_t>(maxTop, INT_MAX)));
-    sb->setPageStep(vis);
+    const uint64_t last = lastTop(), bpr = static_cast<uint64_t>(bpr_), maxTop = last / bpr;
+    // Au-delà de 2 milliards de lignes, la barre avance de plusieurs lignes par cran.
+    constexpr uint64_t kMaxSteps = 1'000'000'000;
+    rowsPerStep_ = maxTop / kMaxSteps + 1;
+    sb->setRange(0, static_cast<int>((maxTop + rowsPerStep_ - 1) / rowsPerStep_));
+    sb->setPageStep(static_cast<int>(std::max<uint64_t>(1, static_cast<uint64_t>(visibleRows()) / rowsPerStep_)));
     sb->setSingleStep(1);
-    if (top_ / static_cast<uint64_t>(bpr_) > maxTop) top_ = maxTop * static_cast<uint64_t>(bpr_);
-    sb->setValue(static_cast<int>(top_ / static_cast<uint64_t>(bpr_)));
+    top_ = std::min(top_, last);
+    sb->setValue(top_ == last ? sb->maximum() : static_cast<int>(top_ / bpr / rowsPerStep_));
+}
+
+uint64_t HexEditor::lastTop() const
+{
+    const uint64_t bpr = static_cast<uint64_t>(bpr_), vis = static_cast<uint64_t>(visibleRows());
+    const uint64_t rows = doc_->source().size() / bpr + 1; // avec la position d'ajout
+    return rows > vis ? (rows - vis) * bpr : 0;
 }
 
 void HexEditor::setTopOffset(uint64_t top)
@@ -331,10 +354,7 @@ void HexEditor::scrollRows(int64_t rows)
     const int64_t delta = rows * bpr_;
     if (delta < 0 && static_cast<uint64_t>(-delta) > top_) top_ = 0;
     else top_ += static_cast<uint64_t>(delta);
-    if (!scrollVirtual_) {
-        updateScrollBar();
-        top_ = static_cast<uint64_t>(verticalScrollBar()->value()) * static_cast<uint64_t>(bpr_);
-    }
+    if (!scrollVirtual_) updateScrollBar(); // borne top_
     emit topChanged(top_);
     viewport()->update();
 }
@@ -356,8 +376,15 @@ uint64_t HexEditor::selectionEnd() const { return (hasSelection() ? std::max(anc
 std::vector<uint8_t> HexEditor::selectedBytes() const
 {
     const uint64_t b = selectionBegin(), e = selectionEnd();
-    if (e - b > (256u << 20)) return {}; // 256 Mio au plus
+    if (e - b > kMaxSelectionInMemory) return {};
     return doc_->read(b, static_cast<size_t>(e - b));
+}
+
+bool HexEditor::tooLarge()
+{
+    if (selectionEnd() - selectionBegin() <= kMaxSelectionInMemory) return false;
+    showError(tr("Sélection trop grande (%1 Mio au plus).").arg(kMaxSelectionInMemory >> 20));
+    return true;
 }
 
 void HexEditor::setCursorInternal(uint64_t to)
@@ -871,6 +898,7 @@ void HexEditor::redo()
 
 void HexEditor::copy(CopyFormat format)
 {
+    if (tooLarge()) return;
     const auto bytes = selectedBytes();
     if (bytes.empty()) return;
     const std::string s = formatBytes(bytes, format);
@@ -937,6 +965,8 @@ void HexEditor::deleteSelection()
 
 void HexEditor::fillSelection()
 {
+    const uint64_t b = selectionBegin(), len = selectionEnd() - b;
+    if (len > (64u << 20)) return showError(tr("Sélection trop grande (%1 Mio au plus).").arg(64));
     bool ok = false;
     const QString text = QInputDialog::getText(this, tr("Remplir la sélection"),
                                                tr("Octets répétés sur %n octet(s) (hexa, ex. 90 ou DE AD BE EF) :", nullptr,
@@ -945,8 +975,6 @@ void HexEditor::fillSelection()
     if (!ok) return;
     auto pat = parseHexBytes(text.toStdString());
     if (!pat) return showError(tr("Octets hexa attendus."));
-    const uint64_t b = selectionBegin(), len = selectionEnd() - b;
-    if (len > (64u << 20)) return showError(tr("Sélection trop grande (64 Mio au plus)."));
     std::vector<uint8_t> out(static_cast<size_t>(len));
     for (size_t i = 0; i < out.size(); ++i) out[i] = (*pat)[i % pat->size()];
     write(b, out, false);
@@ -1013,6 +1041,7 @@ void HexEditor::previewXor()
 // Opérations sur la sélection (comme les « opérations binaires » de 010 Editor et le permuteur d'ImHex).
 void HexEditor::transformSelection()
 {
+    if (tooLarge()) return;
     QDialog dlg(this);
     dlg.setWindowTitle(tr("Opérations sur la sélection"));
     auto* form = new QFormLayout(&dlg);
@@ -1088,7 +1117,7 @@ void HexEditor::addBookmarkForSelection()
 {
     bool ok = false;
     const uint64_t b = selectionBegin(), len = selectionEnd() - b;
-    const QString name = QInputDialog::getText(this, tr("Nouveau signet"), tr("Nom du signet (%n octet(s)) :", nullptr, static_cast<int>(len)),
+    const QString name = QInputDialog::getText(this, tr("Nouveau signet"), tr("Nom du signet (%n octet(s)) :", nullptr, static_cast<int>(std::min<uint64_t>(len, INT_MAX))),
                                                QLineEdit::Normal, tr("Signet %1").arg(doc_->bookmarks().size() + 1), &ok);
     if (!ok) return;
     static const QColor palette[] = {QColor(0xe6, 0x8a, 0x35), QColor(0x4f, 0xa3, 0xe0), QColor(0x7c, 0xc3, 0x6a), QColor(0xc6, 0x78, 0xdd),
@@ -1103,15 +1132,37 @@ void HexEditor::addBookmarkForSelection()
 
 void HexEditor::exportSelection()
 {
-    const auto bytes = selectedBytes();
-    if (bytes.empty()) return;
+    const uint64_t begin = selectionBegin();
+    const uint64_t end = fileMode() ? std::min(selectionEnd(), doc_->source().size()) : selectionEnd();
+    if (begin >= end) return;
     const QString path = QFileDialog::getSaveFileName(this, tr("Exporter la sélection"),
                                                       QStringLiteral("%1.bin").arg(hexText(selectionBegin(), 1)));
     if (path.isEmpty()) return;
-    QFile f(path);
-    if (!f.open(QIODevice::WriteOnly) || f.write(reinterpret_cast<const char*>(bytes.data()), static_cast<qint64>(bytes.size())) != static_cast<qint64>(bytes.size()))
-        return showError(tr("Impossible d'écrire le fichier."));
-    emit status(tr("%n octet(s) exporté(s).", nullptr, static_cast<int>(bytes.size())));
+    QString error;
+    if (exportRange(path, begin, end, &error)) emit status(tr("%1 octet(s) exporté(s).").arg(end - begin));
+    else showError(error);
+}
+
+bool HexEditor::exportRange(const QString& path, uint64_t begin, uint64_t end, QString* error)
+{
+    // Par blocs : la sélection peut dépasser la mémoire. QSaveFile : arrêté, rien n'est remplacé (et exporter
+    // sur le fichier ouvert ne le détruit pas pendant qu'on le lit).
+    QSaveFile f(path);
+    bool ok = f.open(QIODevice::WriteOnly);
+    const auto progress = modalProgress(this, tr("Exportation…"));
+    for (uint64_t at = begin; ok && at < end;) {
+        const auto block = doc_->read(at, static_cast<size_t>(std::min<uint64_t>(4 << 20, end - at)));
+        if (block.empty()) {
+            *error = tr("Lecture impossible en %1.").arg(QString::fromStdString(cm::hexAddress(at)));
+            return false;
+        }
+        ok = f.write(reinterpret_cast<const char*>(block.data()), static_cast<qint64>(block.size())) == static_cast<qint64>(block.size());
+        at += block.size();
+        if (!progress(static_cast<double>(at - begin) / static_cast<double>(end - begin))) return false;
+    }
+    if (ok && f.commit()) return true;
+    *error = tr("Impossible d'écrire le fichier.");
+    return false;
 }
 
 void HexEditor::contextMenuEvent(QContextMenuEvent* e)
@@ -1158,6 +1209,7 @@ void HexEditor::contextMenuEvent(QContextMenuEvent* e)
     m.addSeparator();
     m.addAction(tr("Exporter la sélection…"), this, &HexEditor::exportSelection);
     m.addAction(tr("Ouvrir la sélection comme document"), this, [this] {
+        if (tooLarge()) return;
         const auto bytes = selectedBytes();
         if (bytes.empty()) return;
         emit openAsDocument(QStringLiteral("%1-%2.bin").arg(doc_->name()).arg(hexText(selectionBegin(), 1)),

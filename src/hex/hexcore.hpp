@@ -18,6 +18,12 @@ class Process;
 
 namespace hex {
 
+struct PieceNode; // piecetree.hpp
+class DiskStore;
+
+// Extrait d'un document gardé sans être copié (grosse suppression à annuler).
+struct Clip;
+
 // ====================================================================== sources de données
 
 // Une suite d'octets adressable : un fichier (décalages 0..size) ou la mémoire d'un processus (adresses).
@@ -43,6 +49,13 @@ public:
         return false;
     }
     virtual bool readOnly() const { return false; }
+    // Extrait de [offset, offset + n) à remettre plus tard, ou nul si la source ne sait que copier des octets.
+    virtual std::shared_ptr<const Clip> clip(uint64_t, uint64_t) { return nullptr; }
+    virtual bool insertClip(uint64_t, const std::shared_ptr<const Clip>&, std::string* error)
+    {
+        if (error) *error = "taille fixe";
+        return false;
+    }
     // Plages lisibles (la mémoire : régions ; un fichier : une seule plage).
     struct Range {
         uint64_t begin = 0, end = 0;
@@ -54,31 +67,48 @@ public:
     bool readExact(uint64_t offset, void* out, size_t n) const { return read(offset, static_cast<uint8_t*>(out), n) == n; }
 };
 
-// Fichier chargé en mémoire (insertion et suppression possibles), enregistré à la demande.
+// Avancement de 0 à 1 ; renvoyer faux pour arrêter.
+using Progress = std::function<bool(double)>;
+
+// Fichier modifiable, enregistré à la demande. Jusqu'à 'threshold' octets il est chargé en mémoire ; au-delà,
+// seules les modifications le sont et le reste est lu sur le disque au besoin.
 class FileSource : public ByteSource {
 public:
-    static std::unique_ptr<FileSource> open(const std::string& path, std::string* error, bool readOnly = false);
+    static constexpr uint64_t kStreamThreshold = 256ull << 20;
+    static std::unique_ptr<FileSource> open(const std::string& path, std::string* error, bool readOnly = false,
+                                            uint64_t threshold = kStreamThreshold);
     static std::unique_ptr<FileSource> fromBytes(std::string name, std::vector<uint8_t> data);
     uint64_t base() const override { return 0; }
-    uint64_t size() const override { return streamed_ ? size_ : data_.size(); }
+    uint64_t size() const override;
     size_t read(uint64_t offset, uint8_t* out, size_t n, std::vector<bool>* ok = nullptr) const override;
     bool write(uint64_t offset, const uint8_t* data, size_t n, std::string* error) override;
     bool resizable() const override { return !readOnly_; }
     bool insert(uint64_t offset, const uint8_t* data, size_t n, std::string* error) override;
     bool erase(uint64_t offset, size_t n, std::string* error) override;
+    std::shared_ptr<const Clip> clip(uint64_t offset, uint64_t n) override;
+    bool insertClip(uint64_t offset, const std::shared_ptr<const Clip>& clip, std::string* error) override;
     bool readOnly() const override { return readOnly_; }
+    // Lu sur le disque au besoin (gros fichier).
     bool streamed() const { return streamed_; }
+    // État actuel, figé : lisible depuis un autre fil pendant que le document est modifié ou fermé.
+    std::shared_ptr<const ByteSource> snapshot() const;
     int addressDigits() const override;
     std::string name() const override;
     const std::string& path() const { return path_; }
-    bool save(std::string* error);
-    bool saveAs(const std::string& path, std::string* error);
-    const std::vector<uint8_t>& bytes() const { return data_; }
+    // Gros fichier dont la taille n'a pas changé : seuls les octets modifiés sont écrits, sur place. Sinon une
+    // copie complète remplace le fichier ; arrêtée par 'progress', elle échoue sans message.
+    bool save(std::string* error, const Progress& progress = {});
+    bool saveAs(const std::string& path, std::string* error, const Progress& progress = {});
+    const std::vector<uint8_t>& bytes() const { return data_; } // vide pour un gros fichier
 
 private:
+    bool check(uint64_t offset, uint64_t n, std::string* error) const;
+    std::optional<bool> saveInPlace(std::string* error);
     std::string path_, name_;
     std::vector<uint8_t> data_;
-    uint64_t size_ = 0;
+    std::shared_ptr<const PieceNode> tree_; // gros fichier : contenu
+    std::shared_ptr<DiskStore> disk_;       // et le fichier d'où viennent les octets non modifiés
+    std::vector<std::weak_ptr<const Clip>> clips_;
     bool streamed_ = false;
     bool readOnly_ = false;
 };
@@ -125,10 +155,10 @@ public:
     bool dirty() const { return !savedReachable_ || undo_.size() != savedDepth_; }
     void markSaved();
     void clear(); // oublie tout (autre processus ouvert)
-    size_t modifiedCount() const { return modified_.size(); }
+    uint64_t modifiedCount() const { return modifiedCount_; }
     uint64_t contentRevision() const { return contentRevision_; }
     ByteSource& source() { return src_; }
-    // Appelé après chaque modification (y compris annulation).
+    // Appelé après chaque modification (y compris annulation) ; une seule fois pour un groupe.
     std::function<void()> changed;
 
 private:
@@ -137,20 +167,27 @@ private:
         Kind kind;
         uint64_t offset;
         std::vector<uint8_t> before, after;
+        std::shared_ptr<const Clip> clip; // grosse suppression : remplace 'before'
+        uint64_t clipLength = 0;
     };
     struct Entry {
         std::vector<Step> steps;
     };
     bool apply(const Step& s, bool forward, std::string* error);
     void mark(const Step& s, bool forward);
+    void markRange(uint64_t begin, uint64_t end, bool on);
     void push(Step s);
+    void notify();
     ByteSource& src_;
     uint64_t contentRevision_ = 0;
     std::vector<Entry> undo_, redo_;
     int group_ = 0;
+    bool groupChanged_ = false;
     size_t savedDepth_ = 0;      // taille de la pile d'annulation au dernier enregistrement
     bool savedReachable_ = true; // faux : l'état enregistré a été défait puis remplacé
-    std::map<uint64_t, bool> modified_; // décalages modifiés (insertion : décalage des suivants non suivi)
+    // Plages modifiées [début, fin), disjointes (insertion : décalage des suivantes non suivi).
+    std::map<uint64_t, uint64_t> modified_;
+    uint64_t modifiedCount_ = 0;
 };
 
 // ====================================================================== recherche

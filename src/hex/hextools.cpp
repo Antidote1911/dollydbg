@@ -58,6 +58,8 @@
 #include <atomic>
 #include <functional>
 #include <cmath>
+#include <cstring>
+#include <type_traits>
 #include <memory>
 
 using namespace hex;
@@ -429,9 +431,10 @@ bool HexHub::saveDocument(HexDocument* doc, QWidget* parent, bool saveAs)
         if (path.isEmpty()) return false;
     }
     QString err;
-    const bool ok = path == doc->path() ? doc->save(&err) : doc->saveAs(path, &err);
+    const Progress progress = doc->file() && doc->file()->streamed() ? modalProgress(parent, tr("Enregistrement de « %1 »…").arg(doc->name())) : Progress{};
+    const bool ok = path == doc->path() ? doc->save(&err, progress) : doc->saveAs(path, &err, progress);
     if (!ok) {
-        QMessageBox::warning(parent, tr("Enregistrer"), err);
+        if (!err.isEmpty()) QMessageBox::warning(parent, tr("Enregistrer"), err); // vide : arrêté par l'utilisateur
         return false;
     }
     emit documentsChanged();
@@ -1184,7 +1187,7 @@ private:
         rangeL_->setText(tr("%1 – %2 (%3 octets)").arg(where(doc, b), hexNum(end - 1)).arg(len));
         // Lecture par blocs, avec une fenêtre de progression (annulable).
         QProgressDialog progress(tr("Analyse…"), tr("Annuler"), 0, 1000, this);
-        progress.setWindowModality(Qt::WindowModal);
+        progress.setWindowModality(Qt::ApplicationModal);
         progress.setMinimumDuration(300);
         constexpr int kBlocks = 512;
         const uint64_t blockSize = std::max<uint64_t>(1, (len + kBlocks - 1) / kBlocks);
@@ -1287,6 +1290,7 @@ public:
         grid->setContentsMargins(8, 6, 8, 6);
         auto* findRow = new QHBoxLayout;
         query_ = new QLineEdit;
+        query_->setObjectName("hexSearchQuery");
         query_->setClearButtonEnabled(true);
         query_->setPlaceholderText(tr("DE AD ?? EF, texte, nombre…"));
         kind_ = new QComboBox;
@@ -1328,6 +1332,7 @@ public:
         auto* prevB = new QPushButton(tr("◀ Précédent"));
         auto* nextB = new QPushButton(tr("Suivant ▶"));
         auto* allB = new QPushButton(icon("search"), tr("Tout trouver"));
+        allB->setObjectName("hexFindAll");
         nextB->setToolTip(tr("F3 dans l'éditeur ; Maj+F3 : précédent"));
         optRow->addWidget(prevB);
         optRow->addWidget(nextB);
@@ -1415,6 +1420,32 @@ private:
 
     bool busy() const { return cancel_ != nullptr; }
 
+    // Lance 'work' en arrière-plan (bouton Annuler), puis donne son résultat à 'done'. La source est un
+    // instantané pour un gros fichier, qui peut être modifié ou fermé pendant ce temps.
+    template <class Work, class Done> void inBackground(HexDocument* doc, const QString& message, Work work, Done done)
+    {
+        cancel_ = std::make_shared<std::atomic<bool>>(false);
+        setBusy(true, message);
+        std::shared_ptr<const ByteSource> src;
+        if (doc->isMemory()) src = std::shared_ptr<const ByteSource>(std::shared_ptr<void>(), &doc->source());
+        else src = doc->file()->snapshot();
+        using Result = std::invoke_result_t<Work, const ByteSource&, const std::function<bool()>&>;
+        auto* w = new QFutureWatcher<Result>(this);
+        connect(w, &QFutureWatcher<Result>::finished, this,
+                [this, w, done, cancel = cancel_, doc = QPointer<HexDocument>(doc), revision = doc->history().contentRevision()] {
+                    w->deleteLater();
+                    setBusy(false);
+                    if (cancel->load()) return info_->setText(tr("Recherche arrêtée."));
+                    if (!doc) return info_->clear();
+                    if (!doc->isMemory() && revision != doc->history().contentRevision())
+                        return info_->setText(tr("Le document a changé pendant la recherche : relancez-la."));
+                    done(doc.data(), w->result());
+                });
+        w->setFuture(QtConcurrent::run([src, work, cancel = cancel_] { return work(*src, std::function<bool()>([cancel] { return cancel->load(); })); }));
+    }
+
+    static bool slow(HexDocument* doc) { return doc->isMemory() || doc->file()->streamed(); } // plusieurs Gio possibles
+
     void setBusy(bool on, const QString& message = {})
     {
         cancelB_->setVisible(on);
@@ -1431,25 +1462,16 @@ private:
         if (!p) return info_->setText(err);
         HexDocument* doc = e->document();
         const uint64_t from = backward ? e->selectionBegin() : (e->hasSelection() ? e->selectionBegin() + 1 : e->cursor() + 1);
-        auto done = [this, doc, len = p->bytes.size(), backward](std::optional<uint64_t> at) {
-            setBusy(false);
+        auto done = [this, len = p->bytes.size(), backward](HexDocument* doc, std::optional<uint64_t> at) {
             HexEditor* ed = hub_->editorFor(doc);
             if (!at) return info_->setText(backward ? tr("Aucune occurrence avant le curseur.") : tr("Aucune occurrence après le curseur."));
             if (ed) ed->selectRange(*at, *at + len);
             info_->setText(tr("Trouvé en %1.").arg(where(doc, *at)));
         };
-        if (!doc->isMemory()) return done(findNext(doc->source(), *p, from, backward));
-        // Mémoire : en arrière-plan (plusieurs Gio possibles).
-        cancel_ = std::make_shared<std::atomic<bool>>(false);
-        setBusy(true, tr("Recherche…"));
-        auto cancel = cancel_;
-        auto* w = new QFutureWatcher<std::optional<uint64_t>>(this);
-        connect(w, &QFutureWatcher<std::optional<uint64_t>>::finished, this, [w, done] {
-            done(w->result());
-            w->deleteLater();
-        });
-        const ByteSource* src = &doc->source();
-        w->setFuture(QtConcurrent::run([src, pat = *p, from, backward, cancel] { return findNext(*src, pat, from, backward, [cancel] { return cancel->load(); }); }));
+        if (!slow(doc)) return done(doc, findNext(doc->source(), *p, from, backward));
+        inBackground(doc, tr("Recherche…"), [pat = *p, from, backward](const ByteSource& src, const std::function<bool()>& cancel) {
+            return findNext(src, pat, from, backward, cancel);
+        }, done);
     }
 
     void findAll()
@@ -1467,21 +1489,11 @@ private:
         }
         searched_ = doc;
         hitLen_ = p->bytes.size();
-        auto done = [this, doc](std::vector<uint64_t> hits) {
-            setBusy(false);
-            showHits(doc, std::move(hits));
-        };
-        if (!doc->isMemory()) return done(hex::findAll(doc->source(), *p, b, end));
-        cancel_ = std::make_shared<std::atomic<bool>>(false);
-        setBusy(true, tr("Recherche dans la mémoire…"));
-        auto cancel = cancel_;
-        auto* w = new QFutureWatcher<std::vector<uint64_t>>(this);
-        connect(w, &QFutureWatcher<std::vector<uint64_t>>::finished, this, [w, done] {
-            done(w->result());
-            w->deleteLater();
-        });
-        const ByteSource* src = &doc->source();
-        w->setFuture(QtConcurrent::run([src, pat = *p, b, end, cancel] { return hex::findAll(*src, pat, b, end, 100000, [cancel] { return cancel->load(); }); }));
+        auto done = [this](HexDocument* doc, std::vector<uint64_t> hits) { showHits(doc, std::move(hits)); };
+        if (!slow(doc)) return done(doc, hex::findAll(doc->source(), *p, b, end));
+        inBackground(doc, doc->isMemory() ? tr("Recherche dans la mémoire…") : tr("Recherche…"),
+                     [pat = *p, b, end](const ByteSource& src, const std::function<bool()>& cancel) { return hex::findAll(src, pat, b, end, kMaxHits, cancel); },
+                     done);
     }
 
     void showHits(HexDocument* doc, std::vector<uint64_t> hits)
@@ -1499,7 +1511,7 @@ private:
             items << it;
         }
         results_->addTopLevelItems(items);
-        info_->setText(hits.size() >= 100000 ? tr("100 000 occurrences ou plus (recherche arrêtée).")
+        info_->setText(hits.size() >= kMaxHits ? tr("100 000 occurrences ou plus (recherche arrêtée).")
                                              : tr("%n occurrence(s).", nullptr, static_cast<int>(hits.size())) +
                                                    (hits.size() > shown ? tr(" Les %1 premières sont listées.").arg(shown) : QString()));
         doc->setHits(std::move(hits), hitLen_);
@@ -1565,13 +1577,25 @@ private:
             end = e->selectionEnd();
         } else if (doc->isMemory())
             return info_->setText(tr("En mémoire, « Tout remplacer » agit seulement dans la sélection."));
-        auto hits = hex::findAll(doc->source(), *p, b, end);
+        std::vector<uint64_t> hits;
+        if (doc->isMemory() || !doc->file()->streamed()) hits = hex::findAll(doc->source(), *p, b, end, kMaxHits);
+        else {
+            const auto progress = modalProgress(this, tr("Recherche…"));
+            bool stopped = false;
+            uint64_t blocks = 0; // la recherche avance de 1 Mio entre deux appels
+            hits = hex::findAll(doc->source(), *p, b, end, kMaxHits, [&] {
+                return stopped = stopped || !progress(std::min(1.0, static_cast<double>(blocks++ << 20) / static_cast<double>(end - b)));
+            });
+            if (stopped) return info_->setText(tr("Recherche arrêtée."));
+        }
         // Occurrences qui se chevauchent : seule la première est remplacée.
         std::vector<uint64_t> kept;
         for (uint64_t h : hits)
             if (kept.empty() || h >= kept.back() + p->bytes.size()) kept.push_back(h);
         if (kept.empty()) return info_->setText(tr("Aucune occurrence."));
-        if (QMessageBox::question(this, tr("Tout remplacer"), tr("Remplacer %n occurrence(s) ?", nullptr, static_cast<int>(kept.size()))) != QMessageBox::Yes)
+        QString question = tr("Remplacer %n occurrence(s) ?", nullptr, static_cast<int>(kept.size()));
+        if (hits.size() >= kMaxHits) question += QStringLiteral("\n") + tr("Le document en contient davantage : seules les premières seront remplacées.");
+        if (QMessageBox::question(this, tr("Tout remplacer"), question) != QMessageBox::Yes)
             return;
         doc->history().beginGroup();
         bool ok = true;
@@ -1582,6 +1606,7 @@ private:
         doc->setHits({}, 0);
     }
 
+    static constexpr size_t kMaxHits = 100000;
     HexHub* hub_;
     QLineEdit *query_, *replace_;
     QComboBox* kind_;
@@ -1650,8 +1675,11 @@ public:
         connect(patcher_, &QPushButton::clicked, this, [this] {
             if (docA() && docB() && docA() != docB()) PatcherDialog(docA(), docB(), this).exec();
         });
+        delay_.setSingleShot(true);
+        connect(&delay_, &QTimer::timeout, this, &CompareTool::compareInBackground);
         fillCombos();
     }
+    ~CompareTool() override { stopComparing(); }
 
 private:
     void fillCombos()
@@ -1712,36 +1740,103 @@ private:
         computeDiffs();
     }
 
+    struct Differences {
+        std::vector<std::pair<uint64_t, uint64_t>> ranges;
+        uint64_t bytes = 0, sizeA = 0, sizeB = 0;
+        bool unreadable = false;
+    };
+
+    static Differences compare(const ByteSource& a, const ByteSource& b, const std::function<bool()>& cancel)
+    {
+        Differences d;
+        d.sizeA = a.size();
+        d.sizeB = b.size();
+        const uint64_t common = std::min(d.sizeA, d.sizeB);
+        constexpr size_t kChunk = 1 << 20, kBlock = 4096;
+        std::vector<uint8_t> x(kChunk), y(kChunk);
+        for (uint64_t at = 0; at < common && d.ranges.size() < 100000; at += kChunk) {
+            if (cancel && cancel()) return d;
+            const size_t n = static_cast<size_t>(std::min<uint64_t>(kChunk, common - at));
+            if (a.read(at, x.data(), n) != n || b.read(at, y.data(), n) != n) d.unreadable = true;
+            for (size_t o = 0; o < n; o += kBlock) {
+                const size_t e = std::min(n, o + kBlock);
+                if (!std::memcmp(x.data() + o, y.data() + o, e - o)) continue;
+                for (size_t i = o; i < e; ++i)
+                    if (x[i] != y[i]) {
+                        ++d.bytes;
+                        if (!d.ranges.empty() && d.ranges.back().second == at + i) ++d.ranges.back().second;
+                        else d.ranges.push_back({at + i, at + i + 1});
+                    }
+            }
+        }
+        if (d.sizeA != d.sizeB) d.ranges.push_back({common, std::max(d.sizeA, d.sizeB)});
+        return d;
+    }
+
+    void stopComparing()
+    {
+        delay_.stop();
+        if (cancel_) *cancel_ = true;
+        cancel_.reset();
+    }
+
     void computeDiffs()
     {
+        stopComparing();
         diffs_.clear();
         patcher_->setEnabled(false);
         HexDocument* a = docA();
         HexDocument* b = docB();
         if (!a || !b || a == b) return;
-        const uint64_t na = a->source().size(), nb = b->source().size();
-        const uint64_t common = std::min(na, nb);
-        std::vector<uint8_t> x, y;
-        constexpr uint64_t kChunk = 1 << 20;
-        uint64_t diffBytes = 0;
-        for (uint64_t at = 0; at < common && diffs_.size() < 100000; at += kChunk) {
-            const size_t n = static_cast<size_t>(std::min(kChunk, common - at));
-            x = a->read(at, n);
-            y = b->read(at, n);
-            for (size_t i = 0; i < n; ++i)
-                if (x[i] != y[i]) {
-                    ++diffBytes;
-                    if (!diffs_.empty() && diffs_.back().second == at + i) ++diffs_.back().second;
-                    else diffs_.push_back({at + i, at + i + 1});
-                }
-        }
-        if (na != nb) diffs_.push_back({common, std::max(na, nb)});
-        patcher_->setEnabled(!diffs_.empty());
-        summary_->setText(diffs_.empty() ? tr("Contenus identiques (%1 octets).").arg(na)
+        if (!a->file()->streamed() && !b->file()->streamed()) return showDiffs(compare(a->source(), b->source(), {}));
+        // Gros fichiers : en arrière-plan, quand l'outil est visible et que la saisie marque une pause.
+        summary_->setText(tr("Comparaison…"));
+        if (isVisible()) delay_.start(300);
+        else stale_ = true;
+    }
+
+    void compareInBackground()
+    {
+        HexDocument* a = docA();
+        HexDocument* b = docB();
+        if (!a || !b || a == b) return;
+        cancel_ = std::make_shared<std::atomic<bool>>(false);
+        auto* w = new QFutureWatcher<Differences>(this);
+        connect(w, &QFutureWatcher<Differences>::finished, this, [this, w, cancel = cancel_] {
+            w->deleteLater();
+            if (cancel->load()) return; // remplacée par une autre
+            cancel_.reset();
+            showDiffs(w->result());
+        });
+        w->setFuture(QtConcurrent::run([x = a->file()->snapshot(), y = b->file()->snapshot(), cancel = cancel_] {
+            return compare(*x, *y, [cancel] { return cancel->load(); });
+        }));
+    }
+
+    void showEvent(QShowEvent* e) override
+    {
+        QWidget::showEvent(e);
+        if (stale_) computeDiffs();
+        stale_ = false;
+    }
+
+    void hideEvent(QHideEvent* e) override
+    {
+        QWidget::hideEvent(e);
+        if (delay_.isActive() || cancel_) stale_ = true;
+        stopComparing();
+    }
+
+    void showDiffs(Differences d)
+    {
+        diffs_ = std::move(d.ranges);
+        patcher_->setEnabled(!diffs_.empty() && !d.unreadable);
+        if (d.unreadable) return summary_->setText(tr("Un des fichiers n'est plus lisible en entier (modifié par un autre programme ?)."));
+        summary_->setText(diffs_.empty() ? tr("Contenus identiques (%1 octets).").arg(d.sizeA)
                                          : tr("%1 plage(s) différente(s), %2 octet(s) différent(s)%3.")
                                                .arg(diffs_.size())
-                                               .arg(diffBytes)
-                                               .arg(na != nb ? tr(" ; tailles différentes : %1 et %2 octets").arg(na).arg(nb) : QString()));
+                                               .arg(d.bytes)
+                                               .arg(d.sizeA != d.sizeB ? tr(" ; tailles différentes : %1 et %2 octets").arg(d.sizeA).arg(d.sizeB) : QString()));
     }
 
     void jump(bool backward)
@@ -1779,6 +1874,9 @@ private:
     QSplitter* split_;
     QPointer<EditorPane> paneA_, paneB_;
     std::vector<std::pair<uint64_t, uint64_t>> diffs_;
+    QTimer delay_;
+    std::shared_ptr<std::atomic<bool>> cancel_; // comparaison en cours
+    bool stale_ = false;                        // à refaire quand l'outil sera affiché
 };
 
 } // namespace
