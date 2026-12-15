@@ -1,0 +1,353 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DollyDbg — tutoriel 02 : une table de triche complète</title>
+<link rel="stylesheet" href="tuto.css">
+</head>
+<body>
+<header>
+  <div class="bar"><a class="logo" href="../">DOLLY<b>DBG</b></a><span>Tutoriels · 02 · Une table de triche complète</span></div>
+</header>
+<div class="crumbs"><a href="index.html">Tutoriels</a> › 02</div>
+
+<div class="layout">
+<nav>
+  <p>Étapes</p>
+  <a href="#besoin">Ce qu'il vous faut</a>
+  <a href="#but">Ce qu'on va obtenir</a>
+  <a href="#lancer">1 · Lancer le jeu</a>
+  <a href="#vies">2 · Trouver les vies</a>
+  <a href="#infinies">3 · Vies infinies</a>
+  <a href="#pointeur">4 · Pointeur vers la partie</a>
+  <a href="#valeurs">5 · Les valeurs</a>
+  <a href="#invuln">6 · Invulnérabilité</a>
+  <a href="#score">7 · Score ×10</a>
+  <a href="#finir">8 · Ranger, enregistrer, rouvrir</a>
+  <a href="#methode">La méthode en bref</a>
+  <a href="#retenir">À retenir</a>
+</nav>
+
+<main>
+<h1>Une table de triche complète</h1>
+<p class="lead">Ce tutoriel construit pas à pas une table de triche pour le jeu Chenille Néon, sans lire son code source :
+uniquement en observant la mémoire et le code machine. Vous trouverez les vies, puis le code qui les retire, un pointeur
+vers la partie en cours et les autres valeurs du jeu, et enfin des scripts qui rendent invincible et multiplient le
+score. La table se recharge à chaque lancement, même quand le jeu est placé à une autre adresse (ASLR).</p>
+
+<div class="card tip" id="besoin"><h4>Ce qu'il vous faut</h4>
+<ul>
+  <li>DollyDbg sous Linux (le jeu est un programme Linux 64 bits).</li>
+  <li>Le jeu <strong>Chenille Néon</strong>, fourni avec DollyDbg : source Rust dans <code>examples/chenille-neon</code>.
+      Pour le compiler : <code>cargo build --release --manifest-path examples/chenille-neon/Cargo.toml</code> ; le
+      programme est ensuite <code>examples/chenille-neon/target/release/chenille-neon</code>.</li>
+  <li>Avoir fait le <a href="01-premiers-pas.html">tutoriel 01</a> aide : on y voit les pages, le CPU et les points d'arrêt.</li>
+  <li>Dans le jeu : <kbd>Entrée</kbd> lance une partie, les flèches dirigent le chat, <kbd>P</kbd> met en pause.</li>
+</ul></div>
+
+<h2 id="but">Ce qu'on va obtenir</h2>
+<div class="summary">
+  <div><b>Vies infinies</b><span>Le compteur ne baisse plus à la mort.</span></div>
+  <div><b>Invulnérabilité</b><span>Ni la tête de la chenille ni les spores ne tuent le chat.</span></div>
+  <div><b>Score ×10</b><span>Chaque point gagné compte dix fois.</span></div>
+  <div><b>Pointeur vers la partie</b><span>Donne accès à toutes les valeurs du jeu.</span></div>
+  <div><b>9 valeurs</b><span>Score, vies, record, niveau, état, minuteurs, combo…</span></div>
+</div>
+<p>Les scripts reposent sur des <strong>signatures</strong> (AOB, une suite d'octets avec des jokers) : à chaque
+activation, ils retrouvent leur code dans le module, où qu'il soit chargé.</p>
+<div class="card warn"><h4>Les adresses de ce tutoriel</h4>
+<p>Les décalages comme <code>chenille-neon+13EE78</code> ou <code>Game::update+3808</code> sont ceux du binaire utilisé
+pour les captures. Si vous compilez le jeu autrement (autre version de Rust, autres options), ils changent : suivez la
+démarche, chaque étape dit comment retrouver l'endroit.</p></div>
+
+<h2 id="lancer"><span class="n">1</span>Lancer le jeu sous DollyDbg</h2>
+<ol>
+  <li><span class="ui">Fichier › Lancer un programme…</span> (<kbd>Ctrl</kbd>+<kbd>L</kbd>) et choisissez
+      <code>chenille-neon</code>. En ligne de commande : <code>dollydbg --run ./chenille-neon</code>.</li>
+  <li>Le jeu s'arrête sur son point d'entrée. Pendant ce temps, DollyDbg <strong>analyse le module</strong> : le
+      Journal annonce « 1534 fonctions (1534 nommées) … switchs … chaînes » en une fraction de seconde.</li>
+  <li>Appuyez sur <kbd>F9</kbd> (Continuer) : la fenêtre du jeu s'ouvre sur l'écran titre. <kbd>Entrée</kbd> lance une
+      partie avec 3 vies.</li>
+</ol>
+<div class="card tip"><h4>Pourquoi lancer plutôt qu'attacher ?</h4>
+<p>Sous Linux, <code>ptrace_scope</code> vaut souvent 1 : on ne peut déboguer que ses propres processus enfants.
+Lancer le jeu depuis DollyDbg évite ce blocage. Pour un jeu déjà ouvert, <span class="ui">Fichier › Ouvrir un
+processus…</span> (<kbd>Ctrl</kbd>+<kbd>O</kbd>) fonctionne si <code>ptrace_scope</code> vaut 0 ou si DollyDbg a la
+capacité <code>CAP_SYS_PTRACE</code>.</p></div>
+<p>Les pages sont en bas de la fenêtre : <span class="ui">Débogage</span>, <span class="ui">Mémoire</span>,
+<span class="ui">Triche</span>, <span class="ui">Analyse</span> et <span class="ui">Hexa</span>. Ce tutoriel passe
+surtout par Triche et Analyse.</p>
+
+<h2 id="vies"><span class="n">2</span>Trouver les vies</h2>
+<h3>Par la recherche de valeurs</h3>
+<ol>
+  <li>Dans le jeu, lancez une partie et mettez-la en pause (<kbd>P</kbd>) : vous avez <strong>3 vies</strong>.</li>
+  <li>Page <span class="ui">Triche</span>. Dans <span class="ui">Valeur recherchée</span>, saisissez <code>3</code>,
+      laissez le type de valeur sur <span class="ui">4 octets</span>, puis cliquez sur <span class="ui">Premier scan</span>.
+      Des milliers d'adresses contiennent 3.</li>
+  <li>Reprenez la partie et laissez la chenille vous attraper (il suffit de ne pas bouger). Avec <strong>2 vies</strong>,
+      remettez en pause, saisissez <code>2</code> et cliquez sur <span class="ui">Scan suivant</span>. Lors des
+      captures, il restait encore trois adresses.</li>
+  <li>Perdez une autre vie, puis <span class="ui">Scan suivant</span> avec <code>1</code>.</li>
+</ol>
+<figure><a href="img/02-scan.webp" target="_blank"><img src="img/02-scan.webp" alt="Page Triche : un seul résultat après le troisième scan"></a>
+<figcaption>Après le troisième scan, une seule adresse reste. Elle change à chaque lancement : ne la notez pas, on va
+trouver mieux.</figcaption></figure>
+<ol start="5">
+  <li>Clic droit sur le résultat › <span class="ui">Qu'est-ce qui écrit à cette adresse ?</span> Une fenêtre s'ouvre :
+      « Surveillance en cours (point d'arrêt matériel)… Jouez pour déclencher l'accès. »</li>
+  <li>Reprenez la partie et perdez votre dernière vie. L'instruction qui a écrit apparaît dans la fenêtre.</li>
+</ol>
+<div class="card warn"><h4>Une valeur qui change sans arrêt</h4>
+<p>Si vous lancez la surveillance sur une mauvaise adresse (un compteur interne du pilote graphique, par exemple), la
+fenêtre se remplit de centaines de passages dans une bibliothèque (<code>libgallium…</code>) avant même que vous jouiez.
+Arrêtez-la et faites un scan de plus.</p></div>
+<figure><a href="img/02-qui-ecrit.webp" target="_blank"><img src="img/02-qui-ecrit.webp" alt="Fenêtre Qu'est-ce qui écrit : mov dword ptr [r13 + 0x190], eax"></a>
+<figcaption>Une seule instruction écrit les vies : <code>mov dword ptr [r13 + 0x190], eax</code>. En bas, les registres
+au dernier passage : <code>r13</code> plus <code>0x190</code> donne bien l'adresse trouvée par le scan.</figcaption></figure>
+<p>On sait maintenant deux choses : les vies sont au <strong>décalage <code>+0x190</code></strong> d'une structure, et
+<code>r13</code> pointe sur cette structure, la partie en cours. Cliquez sur <span class="ui">Voir dans le
+désassembleur</span>, puis sur <span class="ui">Arrêter</span> pour retirer la surveillance.</p>
+
+<h3>Tous les accès à ce champ</h3>
+<p>Dans le CPU, clic droit sur l'instruction › <span class="ui">Accès au même champ (+0x190)</span>. DollyDbg liste
+toutes les lectures et écritures de ce champ dans le module, sans rien exécuter. La liste s'ouvre dans le panneau
+<span class="ui">Résultats</span> de la page Analyse :</p>
+<figure><a href="img/02-champ.webp" target="_blank"><img src="img/02-champ.webp" alt="Page Analyse : les accès au champ +0x190"></a>
+<figcaption>Cinq accès : la perte d'une vie (<code>Game::update+3808</code> à <code>+3817</code>), la vie bonus
+(<code>inc</code> dans <code>Game::add_score</code>), l'affichage (<code>Gfx::draw</code>). Le cinquième est un faux ami :
+un autre <code>+0x190</code>, dans le moteur de rendu.</figcaption></figure>
+<p>Double-cliquez sur la première ligne : le CPU affiche le code qui retire une vie.</p>
+<pre>Game::update+3808   mov   eax, dword ptr [r13 + 0x190]   <span class="c">; vies</span>
+Game::update+380F   xor   ecx, ecx
+Game::update+3811   sub   eax, 1                         <span class="c">; une vie de moins</span>
+Game::update+3814   cmovb eax, ecx                       <span class="c">; pas en dessous de 0</span>
+Game::update+3817   mov   dword ptr [r13 + 0x190], eax</pre>
+<p>Un peu plus haut, DollyDbg a annoté <code>cas 3</code> : ce code est la branche « 3 » d'un switch. On y reviendra à
+l'étape 4.</p>
+
+<h2 id="infinies"><span class="n">3</span>Vies infinies</h2>
+<ol>
+  <li>Sélectionnez <code>sub eax, 1</code> et appuyez sur <kbd>F2</kbd> (<span class="ui">Modifier l'instruction…</span>).</li>
+  <li>Saisissez <code>sub eax, 0</code>. DollyDbg assemble l'instruction, montre ses octets et vérifie qu'elle a la même
+      taille que l'originale.</li>
+  <li>Cliquez sur <span class="ui">Créer un script</span> plutôt que sur <span class="ui">Appliquer</span> : le patch
+      devient une ligne de la table de triche (page Triche), avec une signature qui le retrouve à chaque lancement.</li>
+</ol>
+<figure><a href="img/02-modifier.webp" target="_blank"><img src="img/02-modifier.webp" alt="Dialogue Modifier l'instruction : sub eax, 0"></a>
+<figcaption>« Même taille que l'instruction d'origine » : rien d'autre n'est écrasé.</figcaption></figure>
+<p>La ligne s'appelle « Patch : sub eax, 0 ». Double-cliquez sur sa description : l'éditeur de script s'ouvre, et vous
+pouvez la renommer <em>Vies infinies</em>. Le script généré ressemble à ceci :</p>
+<pre>[ENABLE]
+<span class="c">// sub eax, 1  ->  sub eax, 0</span>
+<span class="k">aobscanmodule</span>(cm_222e81, chenille-neon, 83 E8 01 0F 42 C1)
+<span class="k">registersymbol</span>(cm_222e81)
+<span class="l">cm_222e81:</span>
+  db 83 E8 00
+
+[DISABLE]
+<span class="l">cm_222e81:</span>
+  db 83 E8 01
+<span class="k">unregistersymbol</span>(cm_222e81)</pre>
+<p><code>aobscanmodule</code> cherche les octets <code>83 E8 01 0F 42 C1</code> (<code>sub eax, 1</code> suivi de
+<code>cmovb</code>) dans le module <code>chenille-neon</code> et nomme l'endroit trouvé. DollyDbg a choisi la signature la
+plus courte qui soit unique dans le module. Le nom du symbole (<code>cm_222e81</code>) vient de l'adresse : le vôtre sera
+peut-être différent.</p>
+<p>Cochez la case de la ligne : le CPU marque l'instruction modifiée et rappelle le nom du script.</p>
+<figure><a href="img/02-vies.webp" target="_blank"><img src="img/02-vies.webp" alt="Instruction modifiée par un script, surlignée dans le CPU"></a>
+<figcaption>La barre violette dans la marge, les octets <code>83 E8 00</code> et le commentaire <code>[Vies infinies]</code>
+signalent le code modifié par la table. Décochez la case : l'instruction d'origine revient.</figcaption></figure>
+
+<h2 id="pointeur"><span class="n">4</span>Un pointeur vers la partie</h2>
+<p>Les valeurs du jeu sont dans une structure dont l'adresse change à chaque lancement. Il faut un
+<strong>pointeur</strong> qui la suit. Le plus simple : copier le registre qui pointe dessus, à un endroit exécuté
+<strong>à chaque image</strong>. Le code des vies ne s'exécute qu'à la mort : il ne convient pas.</p>
+<h3>Choisir l'endroit</h3>
+<p>Le <code>cas 3</code> vu plus haut appartient au switch qui fait avancer la partie selon son état. Pour le trouver,
+allez dans le CPU à <code>Game::update+94D</code> (champ <span class="ui">Aller à</span> au-dessus du CPU, ou panneau
+<span class="ui">Fonctions</span> de la page Analyse, puis descendre dans <code>Game::update</code>). On y lit :</p>
+<pre>Game::update+94D   movzx eax, byte ptr [r13 + 0x201]   <span class="c">; l'état de la partie</span>
+Game::update+955   lea   rcx, [rip - 0x124dcc]
+Game::update+95C   movsxd rax, dword ptr [rcx + rax*4]
+Game::update+960   add   rax, rcx
+Game::update+96B   jmp   rax                           <span class="c">; switch : 6 cas</span>
+Game::update+96D   lea   r15, [r13 + 0x88]             <span class="c">; cas 0</span></pre>
+<p>DollyDbg reconnaît la table de sauts et annote le <code>jmp rax</code> « switch : 6 cas », puis chaque destination
+« cas N ». L'octet lu, <code>[r13 + 0x201]</code>, est l'état de la partie ; cette instruction s'exécute à chaque image
+et <code>r13</code> y vaut l'adresse de la partie.</p>
+<h3>Générer le script</h3>
+<ol>
+  <li>Clic droit sur <code>movzx eax, byte ptr [r13 + 0x201]</code> › <span class="ui">Script pour la table</span> ›
+      <span class="ui">Capturer r13 dans un pointeur (structure à [r13+201])</span>.</li>
+  <li>L'éditeur s'ouvre, déjà rempli ; cliquez sur <span class="ui">OK</span>. Le script est ajouté à la table.</li>
+</ol>
+<figure><a href="img/02-menu-script.webp" target="_blank"><img src="img/02-menu-script.webp" alt="Menu Script pour la table"></a>
+<figcaption>Le sous-menu propose aussi de supprimer l'instruction (NOP), l'injection de code et la capture d'un autre
+registre. Sur un saut conditionnel, il ajoute « Inverser », « Toujours sauter », « Ne jamais sauter » et « Rediriger ».</figcaption></figure>
+<figure><a href="img/02-pointeur.webp" target="_blank"><img src="img/02-pointeur.webp" alt="Script de capture de r13 généré"></a>
+<figcaption>Le code injecté copie <code>r13</code> dans <code>p_13BFBD</code>, puis exécute l'instruction d'origine. Le
+symbole est enregistré : les valeurs de la structure s'écrivent <code>[p_13BFBD]+décalage</code>.</figcaption></figure>
+<p>Renommez la ligne <em>Pointeur vers la partie</em> et cochez-la. Le nom du symbole dépend de l'adresse de
+l'instruction : dans la suite, remplacez <code>p_13BFBD</code> par le vôtre.</p>
+
+<h2 id="valeurs"><span class="n">5</span>Les valeurs</h2>
+<p>Le pointeur actif, ajoutez chaque valeur avec le bouton <span class="ui">Ajouter une adresse…</span> au-dessus de la
+table (ou <span class="ui">Triche › Recherche et mémoire › Ajouter une adresse…</span>). Dans le dialogue, saisissez
+une description, l'adresse <code>[p_13BFBD]+190</code> et le type : la ligne <span class="ui">Valeur actuelle</span>
+affiche aussitôt l'adresse calculée et ce qu'elle contient.</p>
+<table>
+  <tr><th>Valeur</th><th>Adresse</th><th>Type</th><th>Comment on la trouve</th></tr>
+  <tr><td>Score</td><td><code>[p_13BFBD]+18C</code></td><td>4 octets</td><td><code>Game::add_score</code> : <code>add esi, dword ptr [rdi + 0x18c]</code></td></tr>
+  <tr><td>Vies</td><td><code>[p_13BFBD]+190</code></td><td>4 octets</td><td>Étape 2</td></tr>
+  <tr><td>Prochaine vie bonus</td><td><code>[p_13BFBD]+194</code></td><td>4 octets</td><td>Mise à 10000 (<code>0x2710</code>) au début de partie, comparée au score dans <code>add_score</code> juste avant le <code>inc</code> des vies</td></tr>
+  <tr><td>Record</td><td><code>[p_13BFBD]+198</code></td><td>4 octets</td><td>Mis à jour dans <code>add_score</code> quand le score le dépasse ; passé à <code>Game::save_record</code></td></tr>
+  <tr><td>Niveau</td><td><code>[p_13BFBD]+188</code></td><td>4 octets</td><td>Lu par <code>Game::start_level</code>, incrémenté (<code>inc</code>) en fin de niveau</td></tr>
+  <tr><td>État de la partie</td><td><code>[p_13BFBD]+201</code></td><td>Octet</td><td>Le switch de l'étape 4 : 0 titre, 1 prêt, 2 en jeu, 3 mort, 4 niveau fini, 5 partie perdue</td></tr>
+  <tr><td>Minuteur d'invincibilité</td><td><code>[p_13BFBD]+1CC</code></td><td>Float</td><td>Comparé à 0 juste avant la mort (étape 6)</td></tr>
+  <tr><td>Chenille assommée</td><td><code>[p_13BFBD]+B4</code></td><td>Float</td><td>Mis à <code>2.5f</code> quand la tête touche un chat invincible (étape 6)</td></tr>
+  <tr><td>Combo de spores</td><td><code>[p_13BFBD]+1D4</code></td><td>4 octets</td><td>Incrémenté à chaque spore mangée ; les points valent <code>0x64</code> décalé de ce compte (200, 400, 800, 1600)</td></tr>
+</table>
+<p>Pour trouver ces champs, la même méthode sert à chaque fois : clic droit sur une instruction qui touche la structure
+› <span class="ui">Accès au même champ</span>. Depuis le <code>movzx</code> de l'étape 4, par exemple,
+<span class="ui">Accès au même champ (+0x201)</span> liste toutes les écritures de l'état : <code>mov byte ptr [r13 + 0x201], 2</code>,
+<code>…, 5</code>, et <code>mov byte ptr [r14 + 0x201], 3</code>, qui va servir tout de suite.</p>
+<p>Pour ranger les valeurs, sélectionnez-les (clic, puis <kbd>Maj</kbd>+clic), puis clic droit ›
+<span class="ui">Grouper la sélection…</span> et donnez un nom au groupe.</p>
+<div class="card tip"><h4>Trouver un champ à partir du code</h4>
+<p>Le panneau <span class="ui">Fonctions</span> de la page Analyse liste les 1534 fonctions du jeu ; tapez
+<code>Game::</code> dans son filtre. Les noms Rust y sont lisibles (<code>Game::add_score</code>,
+<code>Game::save_record</code>…). Dans le CPU, les constantes sont décodées (<code>40200000 = 2.5f</code>) et les sauts
+qui arrivent sur une instruction sont comptés (« ← 4 réf. »).</p></div>
+
+<h2 id="invuln"><span class="n">6</span>Invulnérabilité</h2>
+<p>Au lieu de chercher tout ce qui peut tuer le chat, on cherche <strong>comment le jeu entre dans l'état « mort »</strong>
+(état 3).</p>
+<h3>Trouver les chemins vers la mort</h3>
+<ol>
+  <li>Dans la liste des accès au champ <code>+0x201</code>, double-cliquez sur <code>mov byte ptr [r14 + 0x201], 3</code>
+      (<code>Game::update+7D5A</code>).</li>
+  <li>Juste au-dessus, le bloc commence par <code>mov r14, qword ptr [rsp + 8]</code> (<code>Game::update+7D55</code>).
+      Sélectionnez cette ligne et appuyez sur <kbd>X</kbd> (<span class="ui">Références à cette adresse…</span>).</li>
+</ol>
+<figure><a href="img/02-refs.webp" target="_blank"><img src="img/02-refs.webp" alt="Les deux sauts qui mènent à l'état mort"></a>
+<figcaption>Deux sauts conditionnels seulement mènent à la mort : un <code>jbe</code> en <code>Game::update+7844</code> et un
+<code>jne</code> en <code>Game::update+7B73</code>.</figcaption></figure>
+
+<h3>Contact avec la tête de la chenille</h3>
+<p>Double-cliquez sur la première référence. Juste avant, le jeu compare le minuteur d'invincibilité à 0 :</p>
+<pre>Game::update+7835   movss   xmm0, dword ptr [r14 + 0x1cc]   <span class="c">; minuteur d'invincibilité</span>
+Game::update+783E   xorps   xmm1, xmm1
+Game::update+7841   ucomiss xmm0, xmm1
+Game::update+7844   jbe     …                               <span class="c">; écoulé : la mort</span>
+Game::update+784A   mov     r14, qword ptr [rsp + 8]
+Game::update+784F   mov     dword ptr [r14 + 0xb4], 0x40200000   <span class="c">; sinon, chenille assommée 2,5 s</span></pre>
+<ol>
+  <li>Clic droit sur le <code>jbe</code> › <span class="ui">Script pour la table</span> › <span class="ui">Ne jamais sauter</span>.</li>
+  <li>L'éditeur s'ouvre (« Saut jamais pris : Game::update+7844 ») : renommez-le <em>Invulnérable : la tête</em>, puis
+      <span class="ui">OK</span>.</li>
+</ol>
+<p>Le script remplace les six octets du <code>jbe</code> par des <code>nop</code>. Sa signature,
+<code>0F 86 ?? ?? ?? ?? 4C 8B 74 24 08</code>, met des jokers à la place du décalage du saut, qui change dès que le code
+est recompilé.</p>
+
+<h3>Contact avec une spore</h3>
+<p>Seconde référence : un <code>jne</code> vers la mort, juste après un <code>jbe</code> qui saute vers « pas de
+contact » :</p>
+<pre>Game::update+7B65   ucomiss xmm5, xmm0
+Game::update+7B68   jbe     …                         <span class="c">; trop loin : spore suivante</span>
+Game::update+7B6E   cmp     byte ptr [rax + r14], 1   <span class="c">; la spore est-elle effrayée ?</span>
+Game::update+7B73   jne     …                         <span class="c">; non : la mort</span></pre>
+<p>Ici, « Ne jamais sauter » ne suffit pas : le code qui suit traite la spore effrayée (le chat la mange). On
+<strong>redirige</strong> le <code>jne</code> vers la même destination que le <code>jbe</code>.</p>
+<ol>
+  <li>Sélectionnez le <code>jbe</code> du dessus, clic droit › <span class="ui">Suivre le saut / l'appel</span> : la marge
+      du CPU donne sa destination, <code>Game::update+7A50</code>. Revenez avec la flèche ← à gauche du champ
+      <span class="ui">Aller à</span>.</li>
+  <li>Clic droit sur le <code>jne</code> › <span class="ui">Script pour la table</span> ›
+      <span class="ui">Rediriger le saut vers…</span>, saisissez <code>Game::update+7A50</code>, puis <span class="ui">OK</span>.
+      Renommez le script <em>Invulnérable : les spores</em>.</li>
+</ol>
+<p>Le script réécrit le <code>jne</code> avec un nouveau décalage (<code>0F 85 D7 FE FF FF</code>) : les deux sauts mènent
+maintenant au même endroit. Une fois les deux scripts cochés, le CPU montre les <code>nop</code> à la place du saut vers
+la mort :</p>
+<figure><a href="img/02-invuln.webp" target="_blank"><img src="img/02-invuln.webp" alt="Le saut vers la mort remplacé par des NOP"></a>
+<figcaption>Six <code>nop</code> à la place du <code>jbe</code> : le jeu prend toujours le chemin « invincible », qui
+assomme la chenille (<code>mov [r14 + 0xb4], 0x40200000</code>, annoté <code>2.5f</code>).</figcaption></figure>
+
+<h2 id="score"><span class="n">7</span>Score ×10</h2>
+<ol>
+  <li>Page Analyse, panneau <span class="ui">Fonctions</span> : filtrez <code>add_score</code> et double-cliquez sur
+      <code>Game::add_score</code>.</li>
+  <li>Le début de la fonction ajoute les points (<code>esi</code>) au score :
+<pre>Game::add_score+11   mov  r14, rdi
+Game::add_score+14   add  esi, dword ptr [rdi + 0x18c]
+Game::add_score+1A   mov  dword ptr [rdi + 0x18c], esi</pre></li>
+  <li>Clic droit sur <code>mov r14, rdi</code> › <span class="ui">Script pour la table</span> ›
+      <span class="ui">Injection de code…</span>. Le modèle déplace les deux premières instructions dans une zone allouée
+      (<code>newmem</code>), saute dessus, puis revient.</li>
+  <li>Sous <code>newmem:</code>, à la place du commentaire « votre code ici », ajoutez deux lignes qui multiplient
+      <code>esi</code> par 5, puis par 2 :</li>
+</ol>
+<pre><span class="l">newmem:</span>
+  lea  esi, [rsi+rsi*4]     <span class="c">// points × 5</span>
+  add  esi, esi             <span class="c">// × 2</span>
+
+<span class="l">code:</span>
+  mov  r14, rdi             <span class="c">// code d'origine</span>
+  add  esi, dword ptr [rdi + 0x18c]
+  jmp  return</pre>
+<p>Le bouton <span class="ui">Vérifier</span> de l'éditeur répond « Section [ENABLE] valide : toutes les adresses sont
+résolues. » Cliquez sur <span class="ui">OK</span>, renommez le script <em>Score ×10</em> et cochez-le : chaque anneau
+croqué rapporte 1000 au lieu de 100.</p>
+
+<h2 id="finir"><span class="n">8</span>Ranger, enregistrer, rouvrir</h2>
+<ol>
+  <li>Rangez les scripts dans un groupe, comme les valeurs (<span class="ui">Grouper la sélection…</span>).</li>
+  <li>Cochez les scripts : la colonne Valeur affiche <code>&lt;script actif&gt;</code> et les valeurs se mettent à jour en
+      direct pendant la partie.</li>
+  <li><span class="ui">Triche › Tables › Enregistrer la table</span> (<kbd>Ctrl</kbd>+<kbd>S</kbd>) : un fichier
+      <code>.cmt</code>, au format JSON <code>dollydbg-table</code>. Pour le rouvrir :
+      <span class="ui">Triche › Tables › Ouvrir une table…</span> (<kbd>Ctrl</kbd>+<kbd>Maj</kbd>+<kbd>O</kbd>), ou
+      directement au lancement : <code>dollydbg --run ./chenille-neon --table chenille-neon.cmt</code>.</li>
+  <li>Pour un joueur sans DollyDbg : <span class="ui">Triche › Trainer › Générer un trainer autonome…</span>
+      (<kbd>Ctrl</kbd>+<kbd>T</kbd>).</li>
+</ol>
+<figure><a href="img/02-table.webp" target="_blank"><img src="img/02-table.webp" alt="La table complète, scripts actifs et valeurs lues en direct"></a>
+<figcaption>La table rouverte au lancement suivant (le jeu est chargé ailleurs en mémoire) : les signatures ont retrouvé
+leur code, les scripts sont actifs et les valeurs se lisent en direct.</figcaption></figure>
+
+<h2 id="methode">La méthode en bref</h2>
+<table>
+  <tr><th>Question</th><th>Outil de DollyDbg</th></tr>
+  <tr><td>Où est cette valeur ?</td><td>Recherche de valeurs (page Triche) : premier scan, scan suivant</td></tr>
+  <tr><td>Quel code la modifie ?</td><td>Clic droit sur le résultat › Qu'est-ce qui écrit à cette adresse ?</td></tr>
+  <tr><td>Qui d'autre touche ce champ ?</td><td>Clic droit dans le CPU › Accès au même champ (+X)</td></tr>
+  <tr><td>Qui saute ici ?</td><td><kbd>X</kbd> · Références à cette adresse</td></tr>
+  <tr><td>Que fait cette fonction ?</td><td>Panneau Fonctions, noms Rust et C++ décodés, switchs et constantes annotés</td></tr>
+  <tr><td>Comment le patcher durablement ?</td><td><kbd>F2</kbd> › Créer un script, ou clic droit › Script pour la table (NOP, sauts, injection, pointeur)</td></tr>
+  <tr><td>Comment évolue cette valeur ?</td><td>Clic droit sur une valeur de la table › Historique de la valeur</td></tr>
+  <tr><td>Et sans cliquer ?</td><td>La console Lua : voir le <a href="08-lua.html">tutoriel 08</a></td></tr>
+</table>
+
+<h2 id="retenir">À retenir</h2>
+<div class="summary">
+  <div><b>Premier scan, scan suivant</b><span>Changer la valeur dans le jeu entre deux scans jusqu'à une seule adresse.</span></div>
+  <div><b>Qu'est-ce qui écrit ?</b><span>Point d'arrêt matériel : l'instruction, son décalage et son registre de base.</span></div>
+  <div><b>Accès au même champ</b><span>Toutes les lectures et écritures d'un champ, sans rien exécuter.</span></div>
+  <div><b>F2 › Créer un script</b><span>Un patch qui devient une ligne de table, retrouvé par signature.</span></div>
+  <div><b>Capturer r13 dans un pointeur</b><span>Un symbole qui suit la structure : <code>[p_…]+décalage</code>.</span></div>
+  <div><b>X</b><span>Les sauts qui mènent à un bloc : ici, les deux chemins vers la mort.</span></div>
+  <div><b>Ne jamais sauter, rediriger, injecter</b><span>Les modèles de script, restaurés quand on décoche.</span></div>
+  <div><b>Ctrl+S, --table</b><span>Une table <code>.cmt</code> rechargée malgré l'ASLR.</span></div>
+</div>
+
+<div class="pager">
+  <a href="01-premiers-pas.html">← 01 · Premiers pas</a>
+  <a href="03-patch-et-patcher.html">03 · Du bug au patcher autonome →</a>
+</div>
+</main>
+</div>
+<footer>DollyDbg — logiciel libre sous licence GPL-3.0 · <a href="https://github.com/Antidote1911/dollydbg">github.com/Antidote1911/dollydbg</a></footer>
+</body>
+</html>

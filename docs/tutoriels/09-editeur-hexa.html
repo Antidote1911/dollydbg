@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DollyDbg — tutoriel 09 : l'éditeur hexadécimal et ses modèles</title>
+<link rel="stylesheet" href="tuto.css">
+</head>
+<body>
+<header>
+  <div class="bar"><a class="logo" href="../">DOLLY<b>DBG</b></a><span>Tutoriels · 09 · L'éditeur hexadécimal et ses modèles</span></div>
+</header>
+<div class="crumbs"><a href="index.html">Tutoriels</a> › 09</div>
+
+<div class="layout">
+<nav>
+  <p>Étapes</p>
+  <a href="#besoin">Ce qu'il vous faut</a>
+  <a href="#ouvrir">1 · Ouvrir un fichier</a>
+  <a href="#comparer">2 · Comparer deux fichiers</a>
+  <a href="#explorer">3 · Explorer l'ELF</a>
+  <a href="#elf">4 · Le modèle ELF</a>
+  <a href="#recherche">5 · Rechercher</a>
+  <a href="#signet">6 · Un signet</a>
+  <a href="#modele">7 · Écrire un modèle</a>
+  <a href="#memoire">8 · Un modèle en mémoire</a>
+  <a href="#retenir">À retenir</a>
+</nav>
+
+<main>
+<h1>L'éditeur hexadécimal et ses modèles</h1>
+<p class="lead">DollyDbg contient un éditeur hexadécimal complet, pour les fichiers comme pour la mémoire d'un programme.
+Dans ce tutoriel, vous ouvrez le crackme comme un simple fichier, vous lisez son en-tête ELF avec un modèle tout prêt,
+vous cherchez une table d'octets, vous la marquez d'un signet, vous comparez le fichier à une copie modifiée, puis vous
+écrivez un petit modèle qui décode le mot de passe, dans le fichier et dans la mémoire du programme lancé.</p>
+
+<div class="card tip" id="besoin"><h4>Ce qu'il vous faut</h4>
+<ul>
+  <li>Le programme <code>crackme</code>, source <code>examples/crackme.cpp</code>, compilé avec DollyDbg :
+      <code>cmake --build build</code> produit <code>build/crackme</code>.</li>
+  <li>Une <strong>copie</strong> sur laquelle travailler, pour ne pas abîmer l'original, par exemple
+      <code>cp build/crackme /tmp/crackme</code>. Toutes les modifications de ce tutoriel se font sur des copies.</li>
+  <li>Pour l'étape 2, une seconde copie modifiée : <code>cp build/crackme /tmp/crackme-patche</code> (vous la modifierez
+      dans DollyDbg).</li>
+</ul></div>
+<div class="card warn"><h4>Les décalages de ce tutoriel</h4>
+<p>Les décalages cités (<code>0x2048</code> pour la table, <code>0x12C0</code> pour le patch) sont ceux du crackme
+compilé pour ces captures. Si votre compilateur produit un binaire un peu différent, ils changent : l'étape 5 montre
+comment les retrouver par une recherche.</p></div>
+
+<h2 id="ouvrir"><span class="n">1</span>Ouvrir un fichier dans l'éditeur hexa</h2>
+<ol>
+  <li><span class="ui">Fichier › Ouvrir dans l'éditeur hexa…</span> (<kbd>Ctrl</kbd>+<kbd>Maj</kbd>+<kbd>H</kbd>) et
+      choisissez votre copie de <code>crackme</code>. Vous pouvez en choisir plusieurs : chaque fichier a son onglet.
+      En ligne de commande : <code>dollydbg --hex /tmp/crackme</code> (l'option se répète, et un nom de fichier seul
+      suffit aussi : <code>dollydbg /tmp/crackme</code>).</li>
+  <li>DollyDbg passe sur la page <span class="ui">Hexa</span> (<kbd>Maj</kbd>+<kbd>5</kbd>) : l'éditeur au centre,
+      l'<strong>inspecteur de données</strong>, les signets et les informations à droite au-dessus des
+      <strong>modèles</strong>, et en bas la recherche et la comparaison.</li>
+  <li>Dans le champ <span class="ui">Aller à</span> au-dessus des octets (<kbd>Ctrl</kbd>+<kbd>G</kbd>), tapez
+      <code>18</code> puis <kbd>Entrée</kbd>. Les décalages sont en hexa ; <code>#24</code> serait du décimal,
+      <code>+10</code> un saut relatif, <code>fin</code> la fin du fichier.</li>
+</ol>
+<p>L'inspecteur lit les octets sous le curseur de toutes les façons possibles : binaire, entiers de 8 à 64 bits signés
+ou non, flottants, dates, GUID, couleur… Au décalage <code>0x18</code> se trouve le point d'entrée du programme : la
+ligne <code>uint64</code> affiche <code>4448</code>, soit <code>0x1160</code> (cochez <span class="ui">Entiers en
+hexa</span> pour le lire directement en hexadécimal, <span class="ui">Gros-boutiste</span> pour l'autre ordre des
+octets).</p>
+<figure><a href="img/09-page-hexa.webp" target="_blank"><img src="img/09-page-hexa.webp" alt="La page Hexa avec crackme ouvert, curseur au décalage 0x18, inspecteur de données à droite"></a>
+<figcaption>Le curseur sur le décalage 0x18 : l'inspecteur, à droite, lit 4448 (0x1160) en uint64, le point d'entrée
+du programme.</figcaption></figure>
+
+<h2 id="comparer"><span class="n">2</span>Comparer deux fichiers</h2>
+<p>Préparez d'abord la copie modifiée. Ouvrez <code>/tmp/crackme-patche</code> (<kbd>Ctrl</kbd>+<kbd>Maj</kbd>+<kbd>H</kbd>),
+allez au décalage <code>12C0</code> : vous y trouvez <code>31 C0 5B C3</code>, la fin de <code>checkPassword</code>
+qui renvoie « faux » (<code>xor eax, eax</code>, <code>pop rbx</code>, <code>ret</code>). Cliquez sur
+<code>31</code> et tapez <code>B0 01</code> par-dessus : l'instruction devient <code>mov al, 1</code>, et la
+fonction renvoie toujours « vrai ». Les octets modifiés sont surlignés, l'onglet prend une étoile et la barre d'état
+indique <code>2 octet(s) modifié(s)</code> ; <kbd>Ctrl</kbd>+<kbd>Z</kbd> annule. Enregistrez avec l'icône disquette
+<span class="ui">Enregistrer</span> de la barre de l'éditeur (ou <span class="ui">Enregistrer sous…</span>).</p>
+<div class="card warn"><h4>Ctrl+S</h4>
+<p>Dans cette version, <kbd>Ctrl</kbd>+<kbd>S</kbd> est aussi le raccourci de <span class="ui">Triche › Tables › Enregistrer la
+table</span> et n'enregistre pas le fichier hexa : utilisez l'icône.</p></div>
+<ol>
+  <li>En bas, ouvrez l'onglet <span class="ui">Comparer</span>. Les listes <span class="ui">A</span> et
+      <span class="ui">B</span> proposent les fichiers ouverts : choisissez <code>crackme</code> et
+      <code>crackme-patche</code>.</li>
+  <li>Le résumé indique <code>1 plage(s) différente(s), 2 octet(s) différent(s)</code>. Cliquez sur
+      <span class="ui">Différence suivante ▶</span> : les deux vues, qui défilent ensemble, sautent à
+      <code>0x12C0</code> et sélectionnent les octets qui diffèrent.</li>
+</ol>
+<figure><a href="img/09-comparer.webp" target="_blank"><img src="img/09-comparer.webp" alt="Onglet Comparer : crackme et crackme-patche côte à côte, différence en 0x12C0"></a>
+<figcaption>La comparaison (zone du bas agrandie en tirant le séparateur) : <code>31 C0</code> d'un côté,
+<code>B0 01</code> de l'autre.</figcaption></figure>
+<div class="card tip"><h4>Un patcher à partir des différences</h4>
+<p>Le bouton <span class="ui">Générer un patcher…</span> fabrique un petit exécutable qui transforme l'un des fichiers
+en l'autre. Le tutoriel <a href="03-patch-et-patcher.html">03</a> le détaille.</p></div>
+
+<h2 id="explorer"><span class="n">3</span>Explorer l'ELF sans le lancer</h2>
+<p>Revenez à l'onglet <code>crackme</code> et cliquez sur <span class="ui">Explorer ELF</span>, à droite du champ
+<span class="ui">Aller à</span>. Le même explorateur s'ouvre par <span class="ui">Fichier › Explorer un ELF hors
+ligne…</span> ou <code>dollydbg --elf /tmp/crackme</code>.</p>
+<ol>
+  <li>Tapez <code>check</code> dans <span class="ui">Filtrer les fonctions…</span> et cliquez sur
+      <code>(anonymous namespace)::checkPassword</code> : son désassemblage s'affiche, avec l'adresse ELF, le décalage
+      dans le fichier et les octets de chaque instruction.</li>
+  <li>Cliquez sur une instruction, par exemple <code>jne 0x12c0</code> : ses octets sont sélectionnés dans l'éditeur
+      juste en dessous. Dans l'autre sens, <span class="ui">Instruction au curseur hexa</span> retrouve l'instruction
+      qui contient l'octet sous le curseur.</li>
+  <li>Cliquez de nouveau sur <span class="ui">Explorer ELF</span> pour refermer l'explorateur.</li>
+</ol>
+<figure><a href="img/09-explorer-elf.webp" target="_blank"><img src="img/09-explorer-elf.webp" alt="Explorateur ELF : checkPassword désassemblée, l'instruction jne sélectionnée dans l'éditeur"></a>
+<figcaption>L'explorateur ELF sur <code>checkPassword</code> (68 octets) : le <code>jne</code> choisi est sélectionné
+dans l'éditeur, en <code>0x128D</code>.</figcaption></figure>
+
+<h2 id="elf"><span class="n">4</span>Lire l'en-tête avec le modèle ELF</h2>
+<p>Un <strong>modèle</strong> décrit la structure des octets dans un langage proche du C ; DollyDbg l'applique au
+fichier et en tire un arbre de champs, et colore les octets de chaque champ. Pour avoir de la place, élargissez la
+colonne de droite et agrandissez le panneau <span class="ui">Modèles</span> en tirant les séparateurs.</p>
+<ol>
+  <li>Dans le panneau <span class="ui">Modèles</span>, ouvrez la liste <span class="ui">Exemples…</span> et choisissez
+      <span class="ui">ELF 64 bits (en-têtes)</span>. Le texte du modèle se charge et il est aussitôt exécuté :
+      <code>« crackme » : 500 champ(s)</code>. Les autres exemples lisent les en-têtes PE, les images PNG et BMP, les sons
+      WAV.</li>
+  <li>Dépliez <code>header</code> : <code>type</code> vaut <code>DYN (3)</code> (un exécutable PIE),
+      <code>machine</code> <code>X86_64 (62)</code>, <code>entry</code> <code>4448 (0x1160)</code>, la valeur lue à
+      l'étape 1. <code>programs</code> et <code>sections</code> donnent les 15 segments et les 31 sections.</li>
+  <li>Cliquez sur un champ : ses octets sont sélectionnés dans l'éditeur. Un double-clic sur la valeur d'un champ simple
+      permet de la modifier.</li>
+</ol>
+<figure><a href="img/09-modele-elf.webp" target="_blank"><img src="img/09-modele-elf.webp" alt="Modèle ELF appliqué : octets colorés, arbre de l'en-tête avec le champ entry sélectionné"></a>
+<figcaption>Le modèle ELF : chaque champ a sa couleur dans l'éditeur ; <code>entry</code>, cliqué dans l'arbre,
+sélectionne les 8 octets en <code>0x18</code>.</figcaption></figure>
+
+<h2 id="recherche"><span class="n">5</span>Rechercher des octets, un texte, une valeur</h2>
+<p>Le crackme compare le mot de passe à une table <code>expected</code> dont le source donne les premiers octets :
+<code>0x1E, 0x0A, 0x14, 0x15, 0x07, 0x68</code>. Retrouvons-la dans le fichier.</p>
+<ol>
+  <li>En bas, onglet <span class="ui">Rechercher (hexa)</span>. Tapez <code>1E 0A 14 15 07 68</code> dans
+      <span class="ui">Rechercher</span>, type <span class="ui">Hexa (?? = joker)</span> : <code>??</code> remplace un
+      octet quelconque.</li>
+  <li>Cliquez sur <span class="ui">Tout trouver</span> : <code>1 occurrence(s)</code>, en <code>0x2048 (8264)</code>.
+      Cliquez sur le résultat pour y aller. <span class="ui">Suivant ▶</span> et <span class="ui">◀ Précédent</span>
+      avancent d'une occurrence à la fois.</li>
+</ol>
+<p>La liste des types propose aussi le texte (UTF-8 ou UTF-16) et les nombres. Avec <span class="ui">Texte
+(UTF-8)</span>, <code>Bravo</code> est trouvé en <code>0x2017</code> ; avec <span class="ui">Entier 64 bits</span>,
+<code>4448</code> est trouvé deux fois, dont l'en-tête en <code>0x18</code>. <span class="ui">Remplacer par</span>
+remplace dans le même type.</p>
+<figure><a href="img/09-recherche.webp" target="_blank"><img src="img/09-recherche.webp" alt="Recherche hexa 1E 0A 14 15 07 68 : une occurrence en 0x2048"></a>
+<figcaption>Les octets de la table <code>expected</code>, trouvés en <code>0x2048</code>, juste après le message
+« Mot de passe incorrect. ».</figcaption></figure>
+
+<h2 id="signet"><span class="n">6</span>Marquer la table d'un signet</h2>
+<ol>
+  <li>Tapez <code>2048</code> dans <span class="ui">Aller à</span>, <kbd>Entrée</kbd>, puis
+      <kbd>Maj</kbd>+<kbd>→</kbd> neuf fois : les 10 octets de la table sont sélectionnés (la barre d'état l'indique :
+      <code>Sélection : 0x2048 – 0x2051 (10 octets)</code>). Un glisser à la souris fait la même chose.</li>
+  <li><kbd>Ctrl</kbd>+<kbd>B</kbd> (ou clic droit › <span class="ui">Ajouter un signet…</span>) : nommez-le
+      <code>expected</code> et validez.</li>
+  <li>L'onglet <span class="ui">Signets</span>, à droite, liste le signet avec son début, sa taille et sa valeur. Le
+      bouton <span class="ui">Modifier</span> change le nom, la plage, le commentaire et la couleur.</li>
+</ol>
+<figure><a href="img/09-signets.webp" target="_blank"><img src="img/09-signets.webp" alt="Onglet Signets : le signet expected en 0x2048, 10 octets"></a>
+<figcaption>Le signet <code>expected</code> : début <code>0x2048</code>, 10 octets.</figcaption></figure>
+
+<h2 id="modele"><span class="n">7</span>Écrire son propre modèle</h2>
+<p>Le source du crackme dit : <code>expected[i] = (motDePasse[i] + i) ^ 0x5A</code>. Donc
+<code>motDePasse[i] = (expected[i] ^ 0x5A) - i</code>. Un modèle peut faire ce calcul pour chaque case de la table.
+Effacez le texte du panneau <span class="ui">Modèles</span> et tapez :</p>
+<pre><span class="c">// Table expected du crackme : attendu[i] = (motDePasse[i] + i) ^ 0x5A</span>
+<span class="k">struct</span> Case {
+    u8 code [[color("E68A35")]];
+    <span class="k">let</span> i = addressof(code) - 0x2048;
+    <span class="k">let char</span> lettre = (code ^ 0x5A) - i;
+};
+
+Case attendu[10] @ 0x2048;</pre>
+<ul>
+  <li><code>u8 code</code> lit un octet ; l'attribut <code>[[color(…)]]</code> choisit sa couleur dans l'éditeur.</li>
+  <li><code>let</code> crée un champ <strong>calculé</strong>, qui ne lit aucun octet ; <code>let char</code> l'affiche
+      comme un caractère. <code>addressof(code)</code> donne la position du champ : ici, le décalage dans le fichier.</li>
+  <li><code>Case attendu[10] @ 0x2048;</code> place un tableau de 10 cases au décalage <code>0x2048</code>.</li>
+</ul>
+<ol>
+  <li>Appuyez sur <kbd>F5</kbd> dans le texte du modèle (ou <span class="ui">Exécuter</span>) :
+      <code>« crackme » : 41 champ(s)</code>. Une erreur s'afficherait à la place, avec son numéro de ligne.</li>
+  <li>Cliquez sur <code>attendu</code> dans l'arbre, puis sur l'onglet <span class="ui">Tableau de structures</span> :
+      une ligne par case, une colonne par champ. Sous le tableau, <span class="ui">Texte de lettre</span> met bout à
+      bout la colonne <code>lettre</code> : <code>DOLLY-2026</code>, le mot de passe.</li>
+</ol>
+<figure><a href="img/09-mon-modele.webp" target="_blank"><img src="img/09-mon-modele.webp" alt="Modèle écrit à la main : tableau de structures code, i, lettre et texte DOLLY-2026"></a>
+<figcaption>Le modèle décode la table : la colonne <code>lettre</code> se lit <code>DOLLY-2026</code>.</figcaption></figure>
+<div class="card tip"><h4>Le langage des modèles</h4>
+<p>Le texte proposé quand le panneau est vide résume la syntaxe : types <code>u8</code> à <code>u64</code>,
+<code>i8</code> à <code>i64</code>, <code>float</code>, <code>double</code>, <code>char</code> (<code>be</code> ou
+<code>le</code> devant pour le boutisme), <code>struct</code>, <code>union</code>, <code>enum</code>, champs de bits,
+tableaux, placement <code>@</code>, <code>if</code> et <code>while</code>, fonctions <code>size()</code>,
+<code>eof()</code>, <code>sizeof()</code>, <code>addressof()</code>, attributs <code>color</code>, <code>name</code>,
+<code>comment</code>, <code>hidden</code>. Les boutons du panneau ouvrent et enregistrent un modèle
+(<code>.hexpat</code>, <code>.bt</code>), et exportent l'arbre en JSON ou en CSV. <span class="ui">Auto</span> relance
+le modèle à chaque modification.</p></div>
+
+<h2 id="memoire"><span class="n">8</span>Appliquer un modèle à la mémoire d'un programme</h2>
+<p>Un modèle s'applique aussi à la mémoire d'un processus. Lancez le crackme sous le débogueur
+(<kbd>Ctrl</kbd>+<kbd>L</kbd>) : il s'arrête sur son point d'entrée, et la table est déjà en mémoire, à
+<code>crackme+2048</code> (le module est chargé à une adresse qui change à chaque lancement).</p>
+<ol>
+  <li>Page <span class="ui">Hexa</span>, onglet <span class="ui">Hexa (mémoire)</span> en bas : cliquez dans cette vue
+      pour qu'elle soit le document actif des modèles.</li>
+  <li>Dans le panneau <span class="ui">Modèles</span>, remplacez le placement par <code>@ 0</code> et le calcul de
+      <code>i</code> : en mémoire, les positions comptent à partir de l'adresse de départ.
+<pre><span class="k">struct</span> Case {
+    u8 code [[color("E68A35")]];
+    <span class="k">let char</span> lettre = (code ^ 0x5A) - addressof(code);
+};
+Case attendu[10] @ 0;</pre></li>
+  <li>Dans <span class="ui">Appliquer à</span>, tapez <code>crackme+2048</code> puis <kbd>Entrée</kbd> : ce champ
+      accepte une adresse ou une expression (<code>module+décalage</code>, <code>[rsp+8]</code>…). Vide, il part du
+      curseur de la vue mémoire.</li>
+  <li>Le résumé devient <code>« Mémoire de crackme » : 31 champ(s)</code> et le <span class="ui">Tableau de
+      structures</span> redonne <code>DOLLY-2026</code>, lu cette fois dans le processus.</li>
+</ol>
+<figure><a href="img/09-memoire.webp" target="_blank"><img src="img/09-memoire.webp" alt="Modèle appliqué à la mémoire de crackme : Appliquer à crackme+2048, DOLLY-2026"></a>
+<figcaption>Le même décodage dans la mémoire du programme lancé : <span class="ui">Appliquer à</span>
+<code>crackme+2048</code>.</figcaption></figure>
+<p>En Lua (console ou script), une ligne fait tout cela :</p>
+<pre><span class="k">hexTemplate</span>(address(<span class="l">"crackme+2048"</span>), [==[
+struct Case { u8 code; let char lettre = (code ^ 0x5A) - addressof(code); };
+Case attendu[10] @ 0;
+]==])</pre>
+<div class="card warn"><h4>Un fichier ouvert à côté</h4>
+<p>Si un fichier est ouvert dans l'éditeur hexa, <code>hexTemplate</code> montre bien la mémoire mais applique le
+modèle au document actif, le fichier : l'erreur « Lecture impossible… (au-delà des données ?) » s'affiche. Cliquez
+alors dans la vue mémoire et appuyez sur <kbd>Entrée</kbd> dans <span class="ui">Appliquer à</span>.</p></div>
+
+<h2 id="retenir">À retenir</h2>
+<div class="summary">
+  <div><b>Ctrl+Maj+H, --hex</b><span>Ouvrir un ou plusieurs fichiers ; <code>--elf</code> pour l'explorateur ELF.</span></div>
+  <div><b>Inspecteur</b><span>Les octets sous le curseur lus comme entiers, flottants, dates, GUID…</span></div>
+  <div><b>Ctrl+G</b><span>Aller à un décalage : hexa, <code>#</code>décimal, <code>+/-</code>relatif, <code>fin</code>.</span></div>
+  <div><b>Rechercher</b><span>Hexa avec jokers <code>??</code>, texte, entiers, flottants ; Tout trouver.</span></div>
+  <div><b>Ctrl+B</b><span>Signet sur la sélection, listé dans l'onglet Signets.</span></div>
+  <div><b>Comparer</b><span>Deux documents côte à côte, différence suivante, patcher.</span></div>
+  <div><b>Modèles, F5</b><span>Exemples ELF, PE, PNG… ou le vôtre ; Tableau de structures pour un tableau.</span></div>
+  <div><b>Appliquer à</b><span>Un modèle sur la mémoire : <code>module+décalage</code>, ou <code>hexTemplate</code> en Lua.</span></div>
+</div>
+
+<div class="pager">
+  <a href="08-lua.html">← 08 · Automatiser avec Lua</a>
+  <a href="10-wine.html">10 · Un programme Windows sous Wine →</a>
+</div>
+</main>
+</div>
+<footer>DollyDbg — logiciel libre sous licence GPL-3.0 · <a href="https://github.com/Antidote1911/dollydbg">github.com/Antidote1911/dollydbg</a></footer>
+</body>
+</html>

@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DollyDbg — tutoriel 04 : analyse statique d'un binaire Rust</title>
+<link rel="stylesheet" href="tuto.css">
+</head>
+<body>
+<header>
+  <div class="bar"><a class="logo" href="../">DOLLY<b>DBG</b></a><span>Tutoriels · 04 · Analyse statique d'un binaire Rust</span></div>
+</header>
+<div class="crumbs"><a href="index.html">Tutoriels</a> › 04</div>
+
+<div class="layout">
+<nav>
+  <p>Étapes</p>
+  <a href="#besoin">Ce qu'il vous faut</a>
+  <a href="#page">1 · La page Analyse</a>
+  <a href="#fonctions">2 · Les fonctions Rust</a>
+  <a href="#graphe">3 · Le graphe (G)</a>
+  <a href="#naviguer">4 · Naviguer</a>
+  <a href="#switch">5 · Un switch</a>
+  <a href="#xrefs">6 · Références (X)</a>
+  <a href="#champ">7 · Accès à un champ</a>
+  <a href="#chaines">8 · Les chaînes</a>
+  <a href="#notes">9 · Commentaires, étiquettes</a>
+  <a href="#module">10 · Un autre module</a>
+  <a href="#retenir">À retenir</a>
+</nav>
+
+<main>
+<h1>Analyse statique d'un binaire Rust</h1>
+<p class="lead">On n'a pas toujours besoin de faire tourner un programme pour le comprendre. Ce tutoriel explore
+Chenille Néon, un jeu écrit en Rust, sans exécuter une seule instruction : le programme reste arrêté à son point
+d'entrée, et tout le travail se fait avec l'analyse de DollyDbg. Le but : retrouver, dans le code machine, la logique
+des vies que l'on voit dans le source.</p>
+
+<div class="card tip" id="besoin"><h4>Ce qu'il vous faut</h4>
+<ul>
+  <li>DollyDbg sous Linux (les captures sont faites sous Linux x86-64 ; sous Windows, les menus sont les mêmes).</li>
+  <li>Le jeu Chenille Néon, fourni avec DollyDbg : source Rust dans <code>examples/chenille-neon/src</code>. Compilez-le
+      avec <code>cargo build --release --manifest-path examples/chenille-neon/Cargo.toml</code> ; le programme est
+      <code>examples/chenille-neon/target/release/chenille-neon</code>.</li>
+  <li>Avoir fait le tutoriel <a href="03-patch-et-patcher.html">03</a> aide : on retrouve ici, par l'analyse, ce qu'il
+      trouvait en jouant.</li>
+</ul></div>
+<div class="card warn"><h4>Les adresses de ce tutoriel</h4>
+<p>Les décalages comme <code>Game::update+37CD</code> ou <code>chenille-neon+15C70</code> sont ceux du binaire des
+captures. Avec une autre version de Rust ou du jeu, ils peuvent différer, de même que les nombres (fonctions, switchs…).
+Les noms de fonctions et les instructions, eux, restent : suivez-les.</p></div>
+
+<h2 id="page"><span class="n">1</span>La page Analyse</h2>
+<p>Lancez le jeu (<span class="ui">Fichier › Lancer un programme…</span>, <kbd>Ctrl</kbd>+<kbd>L</kbd>). DollyDbg
+s'arrête au point d'entrée, <code>_start</code>, et analyse aussitôt le programme. La barre d'état l'annonce :</p>
+<pre>Analyse de chenille-neon : 1534 fonctions (1534 nommées), 66779 références, 217 switchs, 1444 chaînes en 180 ms</pre>
+<p>N'appuyez pas sur <kbd>F9</kbd> : le jeu n'a pas besoin de tourner. Passez à la page <span class="ui">Analyse</span>
+(<kbd>Maj</kbd>+<kbd>4</kbd>, ou l'onglet en bas de la fenêtre).</p>
+<figure><a href="img/04-analyse.webp" target="_blank"><img src="img/04-analyse.webp" alt="La page Analyse de DollyDbg sur Chenille Néon"></a>
+<figcaption>La page Analyse : à gauche les Fonctions (et l'onglet Chaînes), au centre le graphe de la fonction
+choisie, à droite le CPU, en bas les Résultats et les Notes. En bas, la barre d'état résume l'analyse.</figcaption></figure>
+
+<h2 id="fonctions"><span class="n">2</span>Les fonctions, avec leurs noms Rust</h2>
+<p>Le panneau <span class="ui">Fonctions</span> liste toutes les fonctions du module choisi en haut
+(<code>chenille-neon</code>), avec quatre colonnes : <span class="ui">Adresse</span>, <span class="ui">Fonction</span>,
+<span class="ui">Taille</span> et <span class="ui">Appels</span> (le nombre d'endroits qui l'appellent). Cliquez sur un
+en-tête pour trier.</p>
+<p>Le binaire n'est pas « strippé » : il garde ses symboles, et DollyDbg décode les noms Rust. Le nom affiché est court :
+<code>Game::update</code>, <code>Game::add_score</code>, <code>Gfx::draw</code>. Laissez la souris sur un nom : la bulle
+donne le nom complet, par exemple <code>&lt;chenille_neon::game::Game&gt;::update</code>, c'est-à-dire la méthode
+<code>update</code> du type <code>Game</code> défini dans <code>src/game.rs</code>.</p>
+<p>Tapez <code>Game::</code> dans <span class="ui">Filtrer…</span> : il ne reste qu'une vingtaine de lignes (« 25 /
+1534 » dans les captures). Le filtre ne tient pas compte des majuscules, et cherche aussi dans le nom complet : un filtre
+<code>chenille_neon::game</code> marche aussi. Les fonctions du jeu sont là : <code>Game::new</code>,
+<code>Game::update</code>, <code>Game::add_score</code>, <code>Game::start_level</code>,
+<code>Game::save_record</code>… Le reste vient de la bibliothèque standard de Rust (<code>RawVec::grow_one</code>,
+<code>format::format_inner</code>…).</p>
+<p>Un double-clic sur une fonction l'affiche dans le CPU. Le menu <span class="ui">Analyse › Fonctions</span>
+(<kbd>Ctrl</kbd>+<kbd>Maj</kbd>+<kbd>F</kbd>) ouvre directement ce panneau.</p>
+
+<h2 id="graphe"><span class="n">3</span>Le graphe d'une fonction</h2>
+<p>Dans le CPU ou la liste, appuyez sur <kbd>G</kbd> (clic droit › <span class="ui">Graphe de la fonction</span>) : la
+fonction s'affiche en blocs reliés par des flèches. Chaque bloc est une suite d'instructions sans saut au milieu.</p>
+<ul>
+  <li>Flèche <b>verte</b> : le saut conditionnel est pris ; <b>rouge</b> : il ne l'est pas ; <b>orange</b> : saut
+      inconditionnel.</li>
+  <li>En haut : <span class="ui">Ajuster</span> (toute la fonction dans la fenêtre), <span class="ui">100 %</span>,
+      <span class="ui">Réorganiser</span>, <span class="ui">Suivre rip</span>, et le nombre de blocs et d'instructions.</li>
+</ul>
+<figure><a href="img/04-graphe.webp" target="_blank"><img src="img/04-graphe.webp" alt="Graphe de Game::primary_action"></a>
+<figcaption>Le graphe de <code>Game::primary_action</code> (14 blocs, 59 instructions), la fonction de la touche
+Entrée. Le deuxième bloc lit l'état de la partie, <code>byte ptr [rbx + 0x201]</code>, puis le compare à 5 (partie
+terminée). On voit l'appel à <code>Game::start_level</code>.</figcaption></figure>
+<p>Les grosses fonctions restent lisibles : <code>Game::update</code> fait 1344 blocs et 7468 instructions ;
+<span class="ui">Ajuster</span> puis le zoom permettent de s'y promener.</p>
+
+<h2 id="naviguer"><span class="n">4</span>Naviguer dans le code</h2>
+<p>Dans le CPU, quelques touches suffisent :</p>
+<ul>
+  <li><kbd>Entrée</kbd> sur un <code>call</code> ou un saut : on suit la destination (par exemple de
+      <code>call … ; → Game::save_record</code> vers <code>Game::save_record</code>).</li>
+  <li><kbd>Retour arrière</kbd> (ou la flèche ← à gauche de la barre) : on revient d'où l'on vient.</li>
+  <li>La barre <span class="ui">Aller à</span> accepte une adresse, un nom (<code>Game::update</code>), un module et un
+      décalage (<code>chenille-neon+13EE81</code>), ou <code>Game::update+3811</code>.</li>
+</ul>
+<p>Les commentaires gris à droite sont ajoutés par l'analyse : destination d'un appel (<code>; → Game::save_record</code>),
+valeur d'une constante lue en mémoire (<code>; [chenille-neon+16AA8] = 1.8</code>), nombre de références
+(<code>← 4 réf.</code>).</p>
+
+<h2 id="switch"><span class="n">5</span>Un switch : l'état de la partie</h2>
+<p>Dans le source, <code>Game::update</code> fait un <code>match self.state</code> sur six états (titre, prêt, en jeu,
+mort, niveau terminé, partie terminée). Le compilateur en a fait une <em>table de sauts</em>. Allez à
+<code>Game::update</code> et cherchez <code>jmp rax</code> suivi du commentaire <code>; switch : 6 cas</code> :</p>
+<figure><a href="img/04-switch.webp" target="_blank"><img src="img/04-switch.webp" alt="Le switch sur l'état de la partie"></a>
+<figcaption>Le switch : <code>movzx eax, byte ptr [r13 + 0x201]</code> lit l'état, <code>lea rcx, [rip - …]</code>
+charge l'adresse de la table (<code>chenille-neon+17200</code>), <code>movsxd</code> et <code>add</code> calculent la
+destination, <code>jmp rax</code> y saute. Juste après : « cas 1 » (attente 2,2 s), puis « cas 3 », la mort.</figcaption></figure>
+<p>DollyDbg a lu la table : il marque le début de chaque cas (<code>; cas 3 ← 4 réf.</code>). Le cas 3 est celui
+qui nous intéresse : après 1,8 seconde (<code>[r13 + 0x184]</code> comparé à <code>1.8</code>), il lit
+<code>[r13 + 0x190]</code>, lui retire 1 (<code>sub eax, 1</code>) et le réécrit : c'est le compteur de vies. Si le
+résultat est 0, il écrit 5 dans l'état : partie terminée. L'analyse a compté 217 switchs dans tout le programme.</p>
+
+<h2 id="xrefs"><span class="n">6</span>Les références croisées (X)</h2>
+<p>Cliquez sur une adresse et appuyez sur <kbd>X</kbd> (clic droit › <span class="ui">Références à cette
+adresse…</span>). Le panneau <span class="ui">Résultats</span> liste tout ce qui y mène, avec une colonne
+<span class="ui">Type</span> :</p>
+<ul>
+  <li>sur le premier cas 3 (<code>Game::update+37F2</code>) : « Références à … — 4 résultat(s) », de type
+      <code>cas de switch</code> (<code>jmp rax</code>) : quatre switchs différents de <code>Game::update</code>
+      mènent à la mort ;</li>
+  <li>sur <code>Game::add_score</code> : 6 résultats de type <code>appel</code>, tous dans
+      <code>Game::update</code>.</li>
+</ul>
+<p>Le champ <span class="ui">Filtrer (fonction, instruction…)</span> du panneau réduit la liste ; un double-clic va à la
+ligne.</p>
+
+<h2 id="champ"><span class="n">7</span>Tous les accès à un champ</h2>
+<p>Où d'autre le programme touche-t-il aux vies ? Faites un clic droit sur <code>mov eax, dword ptr [r13 + 0x190]</code>
+› <span class="ui">Accès au même champ (+0x190)</span>. DollyDbg cherche, dans tout le module, les instructions qui lisent
+ou écrivent à <code>+0x190</code> d'un registre, avec la même taille :</p>
+<pre><span class="c">Accès au champ +0x190 (4 octet(s)) dans chenille-neon — 5 résultat(s)</span>
+Game::update+3808                  lecture   mov eax, dword ptr [r13 + 0x190]
+Game::update+3817                  <span class="k">écriture</span>  mov dword ptr [r13 + 0x190], eax
+Game::add_score+C6                 <span class="k">écriture</span>  inc dword ptr [r14 + 0x190]
+Gfx::draw+2C2E                     lecture   mov eax, dword ptr [r14 + 0x190]
+mesh_rasterizer::render_command+…  <span class="k">écriture</span>  movss dword ptr [rsi + rdi*8 + 0x190], xmm3</pre>
+<p>On reconnaît la perte d'une vie, la <b>vie bonus</b> (<code>inc</code> dans <code>Game::add_score</code>, quand le
+score passe un palier), et l'affichage des points verts dans <code>Gfx::draw</code>. La dernière ligne est un « faux
+ami » : un autre type de structure qui a aussi quelque chose à <code>+0x190</code>. La recherche se fait sur le
+décalage, pas sur le type : c'est à vous de trier.</p>
+<figure><a href="img/04-vie-bonus.webp" target="_blank"><img src="img/04-vie-bonus.webp" alt="La vie bonus dans Game::add_score"></a>
+<figcaption>La vie bonus : <code>inc dword ptr [r14 + 0x190]</code> dans <code>Game::add_score</code>, juste après
+la comparaison du score au palier (<code>[r14 + 0x194]</code>), qui est ensuite relevé de <code>0x3a98</code>
+(15 000). Le commentaire « vie bonus » a été ajouté à l'étape 9.</figcaption></figure>
+
+<h2 id="chaines"><span class="n">8</span>Les chaînes</h2>
+<p>L'onglet <span class="ui">Chaînes</span>, à côté de Fonctions, liste les textes trouvés dans le programme. Filtrez par
+<code>TERMIN</code> : « PARTIE TERMINÉE » et « NIVEAU TERMINÉ ». Avec <code>record</code>, on trouve
+<code>record.txt</code>, le fichier du meilleur score. Un double-clic sur une chaîne qui n'a qu'une référence emmène
+directement au code qui l'utilise (sinon, <kbd>X</kbd> les liste).</p>
+<figure><a href="img/04-chaine.webp" target="_blank"><img src="img/04-chaine.webp" alt="Le code qui affiche PARTIE TERMINÉE"></a>
+<figcaption>« PARTIE TERMINÉE » est chargée par <code>Gfx::draw+3759</code> (<code>lea rsi, [rip - …]</code>,
+commentaire <code>; [chenille-neon+15C70] = "PARTIE TERMINÉE"</code>), puis passée à <code>Gfx::text</code>.</figcaption></figure>
+<div class="card warn"><h4>Le nombre de chaînes</h4>
+<p>Le nombre de chaînes annoncé peut changer d'un lancement à l'autre (de 1440 à plus de 2800 dans nos essais), car
+l'analyse lit aussi des données du programme en mémoire. Les chaînes du jeu, elles, sont toujours là.</p></div>
+
+<h2 id="notes"><span class="n">9</span>Commentaires et étiquettes</h2>
+<p>Mettez vos découvertes par écrit, directement dans le code :</p>
+<ul>
+  <li><kbd>;</kbd> sur une ligne du CPU (clic droit › <span class="ui">Commentaire…</span>) : « Commentaire pour
+      chenille-neon+13EE81 (vide pour le supprimer) ». Tapez <code>une vie de moins</code>.</li>
+  <li><kbd>N</kbd> (clic droit › <span class="ui">Étiquette…</span>) sur le début du cas 3 : « Nom pour … (vide pour
+      retirer l'étiquette) ». Tapez <code>chat_mort</code>.</li>
+</ul>
+<p>Cliquez d'abord sur la ligne du CPU : si le curseur est dans la barre <span class="ui">Aller à</span>, le
+<kbd>;</kbd> s'y écrit.</p>
+<figure><a href="img/04-etiquette.webp" target="_blank"><img src="img/04-etiquette.webp" alt="L'étiquette chat_mort dans le CPU"></a>
+<figcaption>L'étiquette sert de nom partout : les lignes s'appellent <code>chat_mort+16</code>,
+<code>chat_mort+1F</code>…, le saut de <code>Game::update+37ED</code> indique <code>; → chat_mort+1C5</code>, et le
+commentaire « une vie de moins » suit <code>sub eax, 1</code>.</figcaption></figure>
+<p>L'effet ne se limite pas au CPU : <code>chat_mort</code> s'utilise dans la barre <span class="ui">Aller à</span>,
+dans les colonnes Fonction des Résultats (« chat_mort+16 ») et dans les scripts. Le panneau
+<span class="ui">Notes</span> rassemble tout ; un double-clic y retourne.</p>
+<figure><a href="img/04-notes.webp" target="_blank"><img src="img/04-notes.webp" alt="Le panneau Notes"></a>
+<figcaption>Le panneau Notes : une étiquette, deux commentaires, rangés en <code>module+décalage</code>.</figcaption></figure>
+<p>Tout est enregistré dans la session du programme : au prochain lancement, le Journal annonce « Session chargée : … note(s), 1 étiquette(s)… » et vos noms sont revenus.</p>
+<div class="card warn"><h4>Deux petits défauts</h4>
+<p>Après avoir posé une étiquette, le CPU revient à l'instruction courante (<code>_start</code>) : tapez le nom de
+l'étiquette dans <span class="ui">Aller à</span> pour y retourner. Et une étiquette « déborde » : les adresses qui la
+suivent, jusqu'au symbole suivant, sont nommées par rapport à elle, même au-delà de la fin de
+<code>Game::update</code>.</p></div>
+
+<h2 id="module"><span class="n">10</span>Analyser un autre module</h2>
+<p>Seul le programme est analysé au lancement. Pour une bibliothèque, affichez une de ses adresses dans le CPU (tapez
+<code>malloc</code> dans <span class="ui">Aller à</span>), puis <span class="ui">Analyse › Analyser le module du
+CPU</span> (<kbd>Ctrl</kbd>+<kbd>Maj</kbd>+<kbd>A</kbd>). Quelques centaines de millisecondes plus tard :</p>
+<pre>Analyse de libc.so.6 : 3511 fonctions (2324 nommées), 91309 références, 77 switchs, 4451 chaînes en 295 ms</pre>
+<p>La liste déroulante du panneau Fonctions propose alors <code>libc.so.6</code>. Les fonctions sans symbole y sont
+nommées <code>sub_</code> suivi de leur adresse, en gris.</p>
+
+<h2 id="retenir">À retenir</h2>
+<div class="summary">
+  <div><b>Maj+4</b><span>Page Analyse : fonctions, chaînes, graphe, résultats, sans exécuter le programme.</span></div>
+  <div><b>Filtrer…</b><span>Sur le nom court ou complet des fonctions Rust (<code>Game::</code>, <code>chenille_neon::game</code>).</span></div>
+  <div><b>G</b><span>Graphe de la fonction : vert pris, rouge non pris, orange inconditionnel.</span></div>
+  <div><b>Entrée, Retour arrière</b><span>Suivre un appel ou un saut ; revenir.</span></div>
+  <div><b>X</b><span>Références : appels, sauts, cas de switch, lectures de chaînes.</span></div>
+  <div><b>Accès au même champ</b><span>Toutes les instructions qui touchent <code>+0x190</code> d'une structure, dans tout le module.</span></div>
+  <div><b>; et N</b><span>Commentaire et étiquette, visibles partout et gardés dans la session.</span></div>
+  <div><b>Ctrl+Maj+A</b><span>Analyser le module affiché dans le CPU (une bibliothèque, par exemple).</span></div>
+</div>
+
+<div class="pager">
+  <a href="03-patch-et-patcher.html">← 03 · Du bug au patcher autonome</a>
+  <a href="05-crackme.html">05 · Un crackme pas à pas →</a>
+</div>
+</main>
+</div>
+<footer>DollyDbg — logiciel libre sous licence GPL-3.0 · <a href="https://github.com/Antidote1911/dollydbg">github.com/Antidote1911/dollydbg</a></footer>
+</body>
+</html>

@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DollyDbg — tutoriels</title>
+<link rel="stylesheet" href="tuto.css">
+</head>
+<body>
+<header>
+  <div class="bar"><a class="logo" href="../">DOLLY<b>DBG</b></a><span>Tutoriels</span></div>
+</header>
+<div class="layout single">
+<main>
+<h1>Tutoriels</h1>
+<p class="lead">Dix pas-à-pas courts, chacun centré sur une partie de DollyDbg. Les programmes utilisés sont fournis avec
+DollyDbg, dans le dossier <code>examples</code> du dépôt : <code>testgame</code>, le <code>crackme</code> et le jeu
+<code>Chenille Néon</code>. Les captures sont produites par les scripts de <code>docs/tutoriels/captures</code>, refaits à
+chaque version.</p>
+
+<div class="tutos">
+  <a href="01-premiers-pas.html"><span class="n">01</span><b>Premiers pas</b><span>Lancer un programme, poser un point d'arrêt, avancer pas à pas, exécuter jusqu'au ret ou jusqu'à une condition.</span><em>testgame · débutant</em></a>
+  <a href="02-table-de-triche.html"><span class="n">02</span><b>Une table de triche complète</b><span>Trouver les valeurs d'un jeu, un pointeur vers la partie, et des scripts qui survivent à l'ASLR.</span><em>Chenille Néon · intermédiaire</em></a>
+  <a href="03-patch-et-patcher.html"><span class="n">03</span><b>Du bug au patcher autonome</b><span>Trouver ce qui retire une vie, le neutraliser par un patch, puis générer un patcher à distribuer.</span><em>Chenille Néon · intermédiaire</em></a>
+  <a href="04-analyse-statique.html"><span class="n">04</span><b>Analyse statique d'un binaire Rust</b><span>Fonctions, graphe, références croisées, chaînes et étiquettes, sans exécuter le code.</span><em>Chenille Néon · intermédiaire</em></a>
+  <a href="05-crackme.html"><span class="n">05</span><b>Un crackme pas à pas</b><span>Trouver le contrôle, le saut qui décide, le patcher, puis retrouver le vrai mot de passe.</span><em>crackme · débutant</em></a>
+  <a href="06-programme-compresse.html"><span class="n">06</span><b>Un programme compressé</b><span>Laisser UPX décompresser le programme en mémoire, puis l'analyser comme un autre.</span><em>crackme.upx · intermédiaire</em></a>
+  <a href="07-assistant.html"><span class="n">07</span><b>L'assistant d'analyse</b><span>Brancher un modèle local ou en ligne, suivre sa réflexion, lui faire trouver puis patcher.</span><em>crackme · débutant</em></a>
+  <a href="08-lua.html"><span class="n">08</span><b>Automatiser avec Lua</b><span>Lire et écrire la mémoire, réagir aux points d'arrêt, journaliser sans s'arrêter.</span><em>Chenille Néon · avancé</em></a>
+  <a href="09-editeur-hexa.html"><span class="n">09</span><b>L'éditeur hexadécimal et ses modèles</b><span>Explorer un fichier ELF, l'inspecteur de données, écrire un modèle de structure.</span><em>fichier ELF · intermédiaire</em></a>
+  <a href="10-wine.html"><span class="n">10</span><b>Un programme Windows sous Wine</b><span>Lancer un .exe sous Wine, retrouver ses modules et ses symboles PDB, le déboguer.</span><em>testgame.exe · intermédiaire</em></a>
+</div>
+</main>
+</div>
+<footer>DollyDbg — logiciel libre sous licence GPL-3.0 · <a href="https://github.com/Antidote1911/dollydbg">github.com/Antidote1911/dollydbg</a></footer>
+</body>
+</html>

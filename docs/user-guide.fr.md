@@ -260,7 +260,10 @@ avec Python pour lire le signal enregistré, le PID, le TID sélectionné et le 
 ## Lua, greffons et interface
 
 - Console **Lua** : mémoire, symboles, désassemblage, table de triche, débogueur, analyse ; complétion par Tab,
-  scripts de démarrage (dossier `autorun`, `--script`).
+  scripts de démarrage (dossier `autorun`, `--script`). La table `ui` pilote l'interface : `ui.page("analysis")`,
+  `ui.show("functions")`, `ui.code(a)`, `ui.graph(a)`, `ui.resize(l, h)` et `ui.screenshot(fichier[, panneau])`, qui
+  enregistre une capture de la fenêtre ou d'un panneau (aussi en `--headless`). Les captures des tutoriels sont
+  produites ainsi : `scripts/tutorial-captures.sh`.
 - **Greffons** Qt qui ajoutent leurs propres panneaux. Quatre sont fournis :
   - **UPX Unpack** — choisir un exécutable compressé avec UPX pour obtenir une copie décompressée à côté
     de l’original (par exemple `jeu.unpacked.exe`). Nécessite `upx` dans le PATH.
@@ -328,6 +331,7 @@ Les scripts Lua ont `dbg.runToRet()`, `dbg.runToBranch()`, `dbg.runToUser()` et
 En ligne de commande : `dollydbg --run <programme>`, `--attach <pid>`, `--table <fichier.cmt>`,
 `--script <fichier.lua>`, `--lang fr|en|auto`, `--no-plugins`, `--hex <fichier>` (ou simplement les noms de fichiers).
 
-Le guide [infos.html](https://antidote1911.github.io/dollydbg/infos.html), refait pas à pas et captures à
-l'appui une table de triche complète pour un jeu dont on n'a pas le code source : vies infinies,
-invulnérabilité, score.
+Les [tutoriels](https://antidote1911.github.io/dollydbg/tutoriels/), installés avec DollyDbg (**Aide › Tutoriels…**),
+reprennent pas à pas, captures à l'appui, les usages courants : premiers pas, crackme, patch et patcher, table de
+triche, analyse statique, programme compressé, assistant, Lua, éditeur hexa et Wine. <kbd>F1</kbd> dans un panneau
+ouvre son aide (`docs/aide.html`).

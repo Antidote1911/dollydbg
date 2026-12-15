@@ -246,7 +246,10 @@ to the debugger. In Lua, use `ai.core(path)`, `ai.tool("gdb_core_summary")` and 
 ## Lua, plugins and interface
 
 - **Lua** console: memory, symbols, disassembly, cheat table, debugger, analysis; Tab completion, startup scripts
-  (`autorun` folder, `--script`).
+  (`autorun` folder, `--script`). The `ui` table drives the interface: `ui.page("analysis")`, `ui.show("functions")`,
+  `ui.code(a)`, `ui.graph(a)`, `ui.resize(w, h)` and `ui.screenshot(file[, panel])`, which saves a capture of the
+  window or of a panel (also with `--headless`). The tutorial screenshots are made this way:
+  `scripts/tutorial-captures.sh`.
 - Qt **plugins** that add their own panels. Four are bundled:
   - **UPX Unpack** — choose a UPX-packed executable to write a decompressed copy next to it
     (for example, `game.unpacked.exe`). Requires `upx` on the PATH.
@@ -311,6 +314,7 @@ Lua scripts have `dbg.runToRet()`, `dbg.runToBranch()`, `dbg.runToUser()` and
 Command line: `dollydbg --run <program>`, `--attach <pid>`, `--table <file.cmt>`, `--script <file.lua>`,
 `--lang en|fr|auto`, `--no-plugins`, `--hex <file>` (or just the file names).
 
-The guide [infos.html](https://antidote1911.github.io/dollydbg/infos.html) (in French) walks step by step, with
-screenshots, through building a complete cheat table for a game without its source code: infinite lives,
-invulnerability, score.
+The [tutorials](https://antidote1911.github.io/dollydbg/tutoriels/) (in French), installed with DollyDbg
+(**Help › Tutorials…**), walk step by step, with screenshots, through common tasks: first steps, crackme, patch and
+patcher, cheat table, static analysis, packed program, assistant, Lua, hex editor and Wine. <kbd>F1</kbd> in a panel
+opens its help (`docs/aide.html`).

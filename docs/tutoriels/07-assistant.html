@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DollyDbg — tutoriel 07 : l'assistant d'analyse</title>
+<link rel="stylesheet" href="tuto.css">
+</head>
+<body>
+<header>
+  <div class="bar"><a class="logo" href="../">DOLLY<b>DBG</b></a><span>Tutoriels · 07 · L'assistant d'analyse</span></div>
+</header>
+<div class="crumbs"><a href="index.html">Tutoriels</a> › 07</div>
+
+<div class="layout">
+<nav>
+  <p>Étapes</p>
+  <a href="#besoin">Ce qu'il vous faut</a>
+  <a href="#serveur">1 · Brancher un serveur</a>
+  <a href="#question">2 · Poser une question</a>
+  <a href="#reflexion">3 · Suivre la réflexion</a>
+  <a href="#verifier">4 · Vérifier la réponse</a>
+  <a href="#patch">5 · « Patch-le »</a>
+  <a href="#budget">6 · Le budget d'outils</a>
+  <a href="#garder">7 · Garder une trace</a>
+  <a href="#releve">8 · Le relevé automatique</a>
+  <a href="#retenir">À retenir</a>
+</nav>
+
+<main>
+<h1>L'assistant d'analyse</h1>
+<p class="lead">Le panneau Assistant relie DollyDbg à un modèle de langage. Le modèle ne devine pas : il appelle des
+outils de DollyDbg (désassemblage, chaînes, mémoire, état du débogueur, petits calculs en Lua) et vous voyez chacun de
+ces appels. Dans ce tutoriel, vous lui faites trouver le mot de passe du crackme, puis le patcher, en gardant la main
+sur tout ce qui modifie le programme.</p>
+
+<div class="card tip" id="besoin"><h4>Ce qu'il vous faut</h4>
+<ul>
+  <li>Le crackme : <code>examples/crackme.cpp</code>, compilé par <code>cmake --build build</code> en
+      <code>build/crackme</code>. C'est le programme du <a href="05-crackme.html">tutoriel 05</a> : vous pourrez comparer
+      ce que trouve l'assistant à ce que vous avez trouvé vous-même.</li>
+  <li>Un <strong>serveur de modèles</strong>. En local, sur votre machine : <a href="https://ollama.com">Ollama</a> ou
+      <code>llama-server</code> de llama.cpp, avec un modèle qui sait appeler des outils. Les captures ont été faites avec
+      llama.cpp et le modèle <code>qwen4-35b</code>, sur un socket local. Sinon, un service en ligne avec une clé d'API
+      (étape 1).</li>
+  <li>Facultatif : Ghidra. S'il est installé, l'assistant s'en sert pour une vue d'ensemble du programme
+      (outil <code>ghidra_program</code>).</li>
+</ul></div>
+<div class="card warn"><h4>Les réponses changent d'une séance à l'autre</h4>
+<p>Un modèle de langage ne répond jamais deux fois exactement de la même façon. Les captures montrent une séance réelle :
+la vôtre suivra sans doute un autre chemin, avec d'autres outils, et vos adresses seront différentes (ASLR).</p></div>
+
+<h2 id="serveur"><span class="n">1</span>Brancher un serveur</h2>
+<p>Le panneau <span class="ui">Assistant</span> est un onglet en bas de la page Débogage (sinon :
+<span class="ui">Affichage › Processus › Assistant</span>). Il est petit : double-cliquez sur son onglet pour en faire une
+fenêtre flottante, que vous pouvez agrandir (c'est ce que montrent les captures).</p>
+<ol>
+  <li>Cliquez sur <span class="ui">Serveur…</span>, en haut du panneau.</li>
+  <li>Dans <span class="ui">Adresse</span>, choisissez ou tapez l'adresse du serveur :
+    <ul>
+      <li>Ollama : <code>http://localhost:11434</code> (déjà dans la liste) ;</li>
+      <li>llama.cpp : l'adresse de <code>llama-server</code>, par exemple <code>http://localhost:8080</code>, ou son socket
+          local, <code>unix:/chemin/du/socket</code>. DollyDbg reconnaît tout seul que ce n'est pas Ollama.</li>
+    </ul></li>
+  <li>Laissez <span class="ui">Clé d'API</span> vide pour un serveur local, puis <span class="ui">OK</span>. La liste
+      <span class="ui">Modèle</span>, en haut à gauche du panneau, se remplit avec les modèles du serveur.</li>
+</ol>
+<figure><a href="img/07-serveur.webp" target="_blank"><img src="img/07-serveur.webp" alt="Dialogue Serveur de modèles : adresse, clé d'API, appels d'outils par question"></a>
+<figcaption>Le dialogue <span class="ui">Serveur…</span> : l'adresse (ici le socket local de llama.cpp), la clé d'API
+(aucune pour un serveur local) et le nombre d'appels d'outils permis par question (étape 6).</figcaption></figure>
+<figure><a href="img/07-serveur-liste.webp" target="_blank"><img src="img/07-serveur-liste.webp" alt="La liste des adresses proposées"></a>
+<figcaption>La liste des adresses : celles déjà utilisées, Ollama, puis les services en ligne compatibles OpenAI
+(OpenRouter, OpenAI, Anthropic, DeepSeek).</figcaption></figure>
+
+<h3>Un service en ligne</h3>
+<p>Choisissez son adresse dans la liste (<code>https://openrouter.ai/api</code>, <code>https://api.openai.com</code>,
+<code>https://api.anthropic.com</code> ou <code>https://api.deepseek.com</code>) et collez votre clé d'API. Ce tutoriel
+n'en utilise aucun, mais voici ce qu'il faut savoir avant de le faire :</p>
+<ul>
+  <li><strong>Ce qui est envoyé.</strong> Tout ce que lit l'assistant part chez ce service : désassemblage, chaînes,
+      octets et mémoire du programme, état du débogueur. Le panneau le rappelle au début de chaque conversation
+      (« Assistant en ligne (…) : le désassemblage, les chaînes, la mémoire et l'état du débogueur qu'il lit sont envoyés
+      à ce service »). N'étudiez pas ainsi un programme confidentiel.</li>
+  <li><strong>La clé.</strong> Elle est rangée pour cette adresse seulement, dans un fichier à part lisible par vous seul
+      (<code>DollyDbg-keys.ini</code>, à côté des réglages), et n'est envoyée à aucun autre serveur. La variable
+      d'environnement <code>DOLLYDBG_API_KEY</code>, si elle existe, la remplace.</li>
+  <li><strong>Le coût.</strong> Chaque question coûte des jetons. Le panneau affiche le coût de la conversation
+      (« conversation : 0,0123 $ ») quand le service le donne, comme OpenRouter, sinon le nombre de jetons consommés.
+      Avec les modèles Claude, le début de la conversation est mis en cache, ce qui réduit le coût des longues séances.</li>
+  <li><strong>Les modèles.</strong> Avec un service en ligne, la liste des modèles est classée par fournisseur, les
+      derniers choisis en tête ; tapez un fragment (« sonnet », « free ») pour la filtrer.</li>
+</ul>
+<p>Avec un serveur local, rien ne sort de votre machine : le panneau l'écrit en tête de conversation (« Assistant local :
+le modèle tourne sur cette machine […], rien n'est envoyé ailleurs »).</p>
+
+<h2 id="question"><span class="n">2</span>Poser une question</h2>
+<ol>
+  <li>Lancez le crackme : <span class="ui">Fichier › Lancer un programme…</span> (<kbd>Ctrl</kbd>+<kbd>L</kbd>). Il
+      s'arrête à son point d'entrée et DollyDbg l'analyse.</li>
+  <li>Dans le champ du bas du panneau Assistant, tapez <code>Trouve le mot de passe de ce programme.</code> puis
+      <kbd>Entrée</kbd> (<kbd>Maj</kbd>+<kbd>Entrée</kbd> passe à la ligne).</li>
+</ol>
+<p>La conversation se remplit au fil du travail du modèle :</p>
+<figure><a href="img/07-q1-en-cours.webp" target="_blank"><img src="img/07-q1-en-cours.webp" alt="L'assistant au travail : puces de réflexion et appels d'outils"></a>
+<figcaption>Pendant la recherche. Chaque ligne « → nom {arguments} (N lignes) — heure, thread » est un appel d'outil ;
+« ▸ réflexion du modèle » est une phase de réflexion, repliée. En haut à droite, l'état du moment :
+« réflexion… (N mots) », « outil : read_memory »…</figcaption></figure>
+<ul>
+  <li>Cliquez sur une ligne d'outil : son résultat complet s'affiche dans un volet, sous la conversation (visible
+      dans les captures suivantes).</li>
+  <li>Les adresses soulignées dans les réponses sont des liens : un clic montre l'adresse dans le CPU.</li>
+  <li><span class="ui">Arrêter</span> interrompt le modèle à tout moment.</li>
+</ul>
+<p>Quand le modèle a fini, DollyDbg lui demande de <strong>vérifier sa réponse</strong> avant de la donner pour
+définitive (« vérification de la réponse… ») : il relit avec les outils ce qu'il avait seulement supposé. Le premier jet
+reste affiché, la réponse vérifiée arrive dessous.</p>
+<figure><a href="img/07-reponse.webp" target="_blank"><img src="img/07-reponse.webp" alt="La réponse de l'assistant : le mot de passe et sa justification"></a>
+<figcaption>La réponse, après vérification : un mot de passe, la longueur exigée par <code>checkPassword</code>
+(<code>cmp rax, 0xa</code>), la table lue en mémoire, la formule <code>(input[i] + i) ^ 0x5A</code> et son inversion,
+calculée par un petit script Lua (<code>run_script</code>). Tout a l'air solide… et pourtant, dans la séance capturée
+ici, le mot de passe annoncé est faux (étape 4).</figcaption></figure>
+<p>Le modèle ne calcule pas de tête : pour inverser la formule, il écrit un court script Lua que DollyDbg exécute
+(outil <code>run_script</code>). Ce script ne peut que lire la mémoire et calculer : ni fichiers, ni système, ni
+écriture, 3 secondes au plus.</p>
+
+<h2 id="reflexion"><span class="n">3</span>Suivre la réflexion</h2>
+<p>Un clic sur « ▸ réflexion du modèle » déplie la réflexion juste en dessous, même pendant qu'elle s'écrit ; le titre
+indique alors son nombre de mots. Un second clic la replie.</p>
+<figure><a href="img/07-reflexion.webp" target="_blank"><img src="img/07-reflexion.webp" alt="Une phase de réflexion dépliée"></a>
+<figcaption>La deuxième phase de réflexion, dépliée : le modèle a lu <code>checkPassword</code>, il pose la formule à
+inverser et décide de lire la table en mémoire. Les modèles réfléchissent souvent en anglais, même quand ils répondent
+en français.</figcaption></figure>
+<p>C'est là qu'on voit comment le modèle est arrivé à sa réponse, et où il s'est trompé en chemin. Dans nos séances, il
+s'est plusieurs fois trompé dans ses propres scripts (une conversion qui affichait des points, une vérification qui
+oubliait le <code>^ 0x5A</code> et répondait <code>false</code>), puis s'en est rendu compte en relisant le résultat et a
+corrigé. Rien de tout cela n'apparaît dans la réponse finale : seule la réflexion le montre.</p>
+
+<h2 id="verifier"><span class="n">4</span>Vérifier la réponse</h2>
+<p>Le panneau le dit lui-même : « Ses réponses peuvent être fausses : vérifiez les adresses qu'il cite ». La séance des
+captures en est un bon exemple. Le modèle a tout lu correctement : la table, la formule, et même le résultat de son
+inversion, <code>44 4F 4C 4C 59 2D 32 30 32 36</code>. Mais en recopiant ces octets en texte, il a écrit
+<code>COLLY-2026</code> au lieu de <code>DOLLY-2026</code> (<code>0x44</code> est un <code>D</code>), puis il a
+« vérifié » ce mauvais mot de passe et conclu qu'« aucun point ne reste ouvert ». Dans nos autres séances, le même
+modèle a trouvé <code>DOLLY-2026</code>.</p>
+<p>Le contrôle le plus sûr est le plus simple : essayer.</p>
+<pre>$ echo COLLY-2026 | ./crackme
+Mot de passe : Mot de passe incorrect.
+$ echo DOLLY-2026 | ./crackme
+Mot de passe : Bravo, accès accordé !</pre>
+<p>Pour les détails, reprenez ses adresses : un clic sur un lien montre le code dans le CPU, et vous refaites le
+raisonnement du <a href="05-crackme.html">tutoriel 05</a>. Méfiez-vous en particulier :</p>
+<ul>
+  <li>de ce qu'il <strong>recopie ou convertit</strong> : octets en texte (comme ci-dessus), adresses en décalages. Dans
+      la réponse au patch, il a écrit <code>crackme+2280</code> pour <code>checkPassword</code> (dans une autre séance
+      <code>crackme+280</code>) au lieu de <code>crackme+1280</code> : l'adresse absolue citée à côté était juste, le
+      décalage faux ;</li>
+  <li>de ce qu'il n'a <strong>pas exécuté</strong>. Un bon modèle le dit (« vérification d'exécution : non observée ») ;
+      un moins bon présente une déduction comme un fait ;</li>
+  <li>de la <strong>langue</strong> : après la vérification, il est arrivé qu'un modèle local réponde en anglais à une
+      question posée en français.</li>
+</ul>
+
+<h2 id="patch"><span class="n">5</span>« Patch-le »</h2>
+<p>Sans changer de conversation, demandez : <code>Patch-le pour que tout mot de passe soit accepté.</code> L'assistant
+garde ce qu'il a déjà lu ; il propose un nouveau code pour <code>checkPassword</code> et appelle l'outil
+<code>apply_patch</code>. Rien n'est écrit sans votre accord :</p>
+<figure><a href="img/07-accord.webp" target="_blank"><img src="img/07-accord.webp" alt="Demande de confirmation du patch : code avant et après"></a>
+<figcaption>La demande de confirmation : l'adresse, la raison donnée par le modèle, les octets et les instructions
+<strong>avant</strong> et <strong>après</strong>. Ici, <code>mov eax, 1 ; ret</code> au début de
+<code>checkPassword</code> : la fonction renvoie toujours « vrai ». <span class="ui">Oui</span> applique,
+<span class="ui">Non</span> refuse.</figcaption></figure>
+<p>Les autres actions qui font avancer ou modifient le programme demandent aussi votre accord : pas à pas, exécution
+jusqu'à une adresse, trace, exécution jusqu'au programme décompressé (<a href="06-programme-compresse.html">tutoriel 06</a>).
+La lecture (désassemblage, mémoire, chaînes) n'en demande pas. Après votre réponse, la conversation note
+« action autorisée » ou « action refusée ».</p>
+<figure><a href="img/07-reponse-patch.webp" target="_blank"><img src="img/07-reponse-patch.webp" alt="Réponse après le patch"></a>
+<figcaption>Après l'accord : l'appel <code>apply_patch</code>, puis la réponse et sa vérification (octets relus en
+mémoire). Le modèle précise que le patch n'a pas encore été exécuté.</figcaption></figure>
+<p>Le patch va dans l'onglet <span class="ui">Patchs</span>, comme un patch fait à la main : vous pouvez le désactiver,
+le restaurer ou l'exporter (patcher autonome, <a href="03-patch-et-patcher.html">tutoriel 03</a>). Il reste dans la
+session, et un commentaire rappelle sa raison à son adresse dans le CPU.</p>
+<figure><a href="img/07-patchs.webp" target="_blank"><img src="img/07-patchs.webp" alt="Onglet Patchs : le patch de l'assistant, appliqué"></a>
+<figcaption>L'onglet Patchs : <code>crackme+1280</code>, état « appliqué », octets d'origine
+<code>53 48 89 FB E8 C7 FD FF FF</code>.</figcaption></figure>
+<p>Vérifiez-le en l'exécutant. Le crackme a été lancé avec un mauvais mot de passe (<code>ABCDEFGHIJ</code>, par
+<span class="ui">Fichier › Lancer avec des arguments…</span>, champ <span class="ui">Entrée standard</span>). Posez un point
+d'arrêt (<kbd>F5</kbd>) sur le <code>test al, al</code> qui suit <code>call checkPassword</code> dans <code>main</code>,
+puis <kbd>F9</kbd> :</p>
+<figure><a href="img/07-verification.webp" target="_blank"><img src="img/07-verification.webp" alt="Registres au retour du contrôle patché : RAX vaut 1"></a>
+<figcaption>Arrêt en <code>main+77</code>, au retour du contrôle : <code>RAX</code> vaut 1 alors que <code>RDI</code>
+pointe sur <code>"ABCDEFG…"</code>. Le patch fonctionne : le programme affichera « Bravo, accès accordé ! ».</figcaption></figure>
+
+<h2 id="budget"><span class="n">6</span>Le budget d'appels d'outils</h2>
+<p>Pour qu'un modèle qui tourne en rond ne travaille pas indéfiniment, chaque question a un budget d'allers-retours
+d'outils : <strong>16</strong> pour un modèle local, <strong>48</strong> pour un modèle en ligne. Le champ
+<span class="ui">Appels d'outils par question</span> du dialogue <span class="ui">Serveur…</span> le change
+(« automatique » garde ces valeurs).</p>
+<p>Une fois le budget épuisé, le modèle doit répondre avec ce qu'il a trouvé. Écrivez alors simplement
+<code>continue</code> : il repart avec un budget neuf, sans perdre ce qu'il a déjà lu. Dans la séance des captures, le
+crackme est simple et le modèle a fini largement avant (une dizaine d'appels pour le mot de passe, quelques-uns pour
+le patch) ; sur un vrai programme, c'est courant.</p>
+
+<h2 id="garder"><span class="n">7</span>Garder une trace</h2>
+<h3>Le bouton Copier</h3>
+<p>L'icône à côté d'<span class="ui">Effacer</span> copie toute la conversation dans le presse-papiers, y compris le
+contenu des résultats d'outils et des réflexions (même repliés). L'état affiche « conversation copiée ».
+<span class="ui">Effacer</span> commence une nouvelle conversation.</p>
+<h3>Le Journal d'observation</h3>
+<p>Cochez <span class="ui">Journal d'observation</span> : la séance est recopiée au fil de l'eau dans
+<code>~/.local/share/DollyDbg/assistant-session.log</code> (vidé au-delà de 50 Mo) : questions, réflexions, chaque appel
+d'outil avec son résultat, demandes d'accord, réponses. Vous pouvez le suivre depuis un terminal
+(<code>tail -f</code>). Un extrait d'une de nos séances :</p>
+<pre>=== 04:10:13 question (qwen4-35b · crackme)
+Patch-le pour que tout mot de passe soit accepté.
+
+=== 04:10:19 demande d'accord
+L'assistant veut patcher le programme à 0x55860DFDC280 (checkPassword renvoie toujours 1 : tout mot de passe est accepté) :
+Avant  53 48 89 FB E8 C7 FD FF FF   push rbx ; mov rbx, rdi ; call 0x55860dfdc050
+Après  B8 01 00 00 00 C3 90 90 90   mov eax, 1 ; ret ; nop ; nop ; nop
+
+=== 04:10:21 outil apply_patch {"address":"55860DFDC280","instructions":"mov eax, 1; ret", …}
+patch applied and verified at 55860DFDC280: […] It is listed in the Patches tab […]</pre>
+<p>Ce fichier contient tout ce que lit l'assistant : laissez la case décochée pour un programme confidentiel. La
+variable d'environnement <code>DOLLYDBG_AI_LOG=fichier</code> choisit un autre fichier et passe avant la case.</p>
+
+<h2 id="releve"><span class="n">8</span>Le relevé automatique</h2>
+<p>Cochez <span class="ui">Relevé automatique</span> : à chaque arrêt du programme (point d'arrêt, pas à pas, pause), le
+panneau affiche en haut le thread, le motif de l'arrêt et l'instruction courante avec ses octets. Il se masque pendant
+l'exécution. Ce relevé fonctionne même sans modèle.</p>
+<figure><a href="img/07-releve.webp" target="_blank"><img src="img/07-releve.webp" alt="Relevé automatique après un pas à pas"></a>
+<figcaption>Après un pas à pas (<kbd>F7</kbd>) : « Arrêt du thread … — Pas à pas », puis l'instruction. À droite,
+l'état « conversation copiée » laissé par le bouton Copier.</figcaption></figure>
+<div class="card tip"><h4>L'assistant dans un script Lua</h4>
+<p><code>ai.ask(question, function(réponse, erreur) … end)</code> pose une question au modèle depuis un script, et
+<code>ai.tool("disassemble", {address = "main"})</code> appelle directement un outil de l'assistant. Personne n'étant là
+pour confirmer, les actions sont refusées dans un script, sauf après <code>ai.allowActions(true)</code>. Ces fonctions
+utilisent un assistant à part : la conversation n'apparaît pas dans le panneau. Voir le
+<a href="08-lua.html">tutoriel 08</a>.</p></div>
+
+<h2 id="retenir">À retenir</h2>
+<div class="summary">
+  <div><b>Serveur…</b><span>Ollama, llama.cpp (http ou <code>unix:</code>), ou un service en ligne avec sa clé.</span></div>
+  <div><b>En ligne = envoyé</b><span>Code, chaînes et mémoire lus partent chez le service ; coût affiché.</span></div>
+  <div><b>Tout est visible</b><span>Chaque appel d'outil et chaque réflexion, dépliables d'un clic.</span></div>
+  <div><b>Vous gardez la main</b><span>Patch, pas à pas, exécution : seulement avec votre accord.</span></div>
+  <div><b>Vérifiez</b><span>Adresses, décalages, « vérifié » sans exécution : contrôlez dans le CPU ou en lançant.</span></div>
+  <div><b>16 / 48 appels</b><span>Budget par question ; « continue » en redonne un.</span></div>
+  <div><b>Traces</b><span>Copier, Journal d'observation, Relevé automatique.</span></div>
+</div>
+
+<div class="pager">
+  <a href="06-programme-compresse.html">← 06 · Un programme compressé</a>
+  <a href="08-lua.html">08 · Automatiser avec Lua →</a>
+</div>
+</main>
+</div>
+<footer>DollyDbg — logiciel libre sous licence GPL-3.0 · <a href="https://github.com/Antidote1911/dollydbg">github.com/Antidote1911/dollydbg</a></footer>
+</body>
+</html>

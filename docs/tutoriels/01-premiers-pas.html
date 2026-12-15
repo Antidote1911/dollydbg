@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DollyDbg — tutoriel 01 : premiers pas</title>
+<link rel="stylesheet" href="tuto.css">
+</head>
+<body>
+<header>
+  <div class="bar"><a class="logo" href="../">DOLLY<b>DBG</b></a><span>Tutoriels · 01 · Premiers pas</span></div>
+</header>
+<div class="crumbs"><a href="index.html">Tutoriels</a> › 01</div>
+
+<div class="layout">
+<nav>
+  <p>Étapes</p>
+  <a href="#besoin">Ce qu'il vous faut</a>
+  <a href="#lancer">1 · Lancer testgame</a>
+  <a href="#panneaux">2 · Le tour des panneaux</a>
+  <a href="#fonction">3 · Trouver takeDamage</a>
+  <a href="#arret">4 · Point d'arrêt et F9</a>
+  <a href="#lire">5 · Registres et piles</a>
+  <a href="#pas">6 · Pas à pas</a>
+  <a href="#ret">7 · Jusqu'au ret, au saut</a>
+  <a href="#condition">8 · Jusqu'à une condition</a>
+  <a href="#libc">9 · Revenir de la libc</a>
+  <a href="#relancer">10 · Relancer, terminer</a>
+  <a href="#session">11 · La session</a>
+  <a href="#retenir">À retenir</a>
+</nav>
+
+<main>
+<h1>Premiers pas</h1>
+<p class="lead">Ce premier tutoriel fait le tour des gestes de base de DollyDbg sur un petit programme de démonstration :
+le lancer sous le débogueur, s'y retrouver dans la page Débogage, s'arrêter dans une fonction, avancer instruction par
+instruction, puis utiliser les commandes qui font avancer « jusqu'à » quelque chose. Pour finir, vous verrez que vos
+notes sont gardées d'une fois sur l'autre.</p>
+
+<div class="card tip" id="besoin"><h4>Ce qu'il vous faut</h4>
+<ul>
+  <li>DollyDbg sous Linux (les captures sont faites sous Linux x86-64 ; sous Windows, les commandes sont les mêmes).</li>
+  <li>Le programme <code>testgame</code>, fourni avec DollyDbg : source <code>examples/testgame.cpp</code>, compilé par
+      <code>cmake --build build</code> en <code>build/testgame</code>. C'est une petite boucle de jeu en console : un
+      héros perd 7 points de vie tous les trois tours, gagne de l'or, de la mana… L'option <code>--fast</code> fait
+      un tour toutes les 100 ms au lieu d'une seconde.</li>
+  <li>Aucune connaissance préalable de DollyDbg. Savoir ce qu'est un registre aide, mais n'est pas indispensable.</li>
+</ul></div>
+<div class="card warn"><h4>Les adresses de ce tutoriel</h4>
+<p>Les adresses absolues (<code>0x55…</code>) changent à chaque lancement (ASLR). Les décalages comme
+<code>testgame+13C0</code> ou <code>main+191</code> correspondent au binaire des captures : avec un autre compilateur,
+ils peuvent différer. Suivez les noms de fonctions et les instructions, les captures montrent quoi chercher.</p></div>
+
+<h2 id="lancer"><span class="n">1</span>Lancer testgame sous DollyDbg</h2>
+<p>Deux façons de lancer un programme sous le débogueur, dans le menu <span class="ui">Fichier</span> :</p>
+<ul>
+  <li><span class="ui">Lancer un programme…</span> (<kbd>Ctrl</kbd>+<kbd>L</kbd>) : choisissez le fichier, il démarre sans
+      argument. Pour <code>testgame</code>, cela fait un tour par seconde, ce qui suffit.</li>
+  <li><span class="ui">Lancer avec des arguments…</span> (<kbd>Ctrl</kbd>+<kbd>Maj</kbd>+<kbd>L</kbd>) : une petite fenêtre
+      demande le <span class="ui">Programme</span>, les <span class="ui">Arguments</span> et, au besoin, un fichier pour
+      l'<span class="ui">Entrée standard</span>. Indiquez <code>build/testgame</code> et l'argument <code>--fast</code>,
+      puis cliquez sur <span class="ui">Lancer</span>.</li>
+</ul>
+<p>Dans les deux cas, le programme est créé puis <strong>arrêté sur son point d'entrée</strong>, avant d'avoir exécuté
+la moindre instruction à lui. Le Journal annonce « Arrêté au point d'entrée du programme. » et la barre d'outils
+affiche <span class="ui">Arrêté : pas</span>. En même temps, DollyDbg analyse le module (fonctions, références, chaînes) :
+« Analyse de testgame : 20 fonctions (20 nommées)… ».</p>
+<figure><a href="img/01-point-entree.webp" target="_blank"><img src="img/01-point-entree.webp" alt="Le CPU arrêté sur _start et le panneau des registres"></a>
+<figcaption>À gauche le CPU : la ligne surlignée, marquée d'un triangle, est la prochaine instruction à exécuter
+(<code>_start</code>, le point d'entrée). À droite les registres de ce moment.</figcaption></figure>
+<div class="card tip"><h4>Où va le texte du programme ?</h4>
+<p><code>testgame</code> écrit dans la console : ce texte sort dans le terminal d'où vous avez lancé DollyDbg. Lancez
+DollyDbg depuis un terminal pour le voir défiler à côté.</p></div>
+
+<h2 id="panneaux"><span class="n">2</span>Le tour de la page Débogage</h2>
+<p>Les pages sont en bas de la fenêtre : <span class="ui">Débogage</span>, <span class="ui">Mémoire</span>,
+<span class="ui">Triche</span>, <span class="ui">Analyse</span> et <span class="ui">Hexa</span> (<kbd>Maj</kbd>+<kbd>1</kbd>
+à <kbd>5</kbd>). Chaque page a sa disposition, et chaque panneau se déplace, se range en onglet ou se ferme ; le menu
+<span class="ui">Affichage</span> les fait revenir. Sur la page Débogage, vous trouvez :</p>
+<table>
+  <tr><th>Panneau</th><th>Ce qu'il montre</th></tr>
+  <tr><td>CPU</td><td>Le code désassemblé : adresse (nom de fonction + décalage), octets, instruction, commentaires
+      (chaînes, appels, « ← 1 réf. » quand un saut arrive ici). Les flèches de la marge relient les sauts à leur destination.
+      Le champ <span class="ui">Aller à</span> accepte une adresse, un nom (<code>main</code>) ou <code>main+191</code>.</td></tr>
+  <tr><td>Registres</td><td>Les registres du thread arrêté. En rouge : ce qui a changé depuis l'arrêt précédent. La
+      colonne Info dit ce que vise la valeur (une chaîne, un module…). Double-clic : modifier une valeur.</td></tr>
+  <tr><td>Pile, Pile d'appels</td><td>Le contenu de la pile autour de <code>rsp</code>, et la suite des fonctions
+      appelantes, retrouvée même sans informations de débogage.</td></tr>
+  <tr><td>Points d'arrêt, Patchs, Notes</td><td>Les listes de ce que vous posez : points d'arrêt (avec leur nombre de
+      passages), modifications du code, commentaires et étiquettes.</td></tr>
+  <tr><td>Journal</td><td>Les événements : lancement, modules chargés, arrêts, fin du programme.</td></tr>
+  <tr><td>Console Lua, Assistant, Hexa (mémoire)</td><td>Les scripts (<a href="08-lua.html">tutoriel 08</a>),
+      l'assistant d'analyse (<a href="07-assistant.html">tutoriel 07</a>), la mémoire en hexadécimal.</td></tr>
+</table>
+<p>Les commandes du débogueur sont dans le menu <span class="ui">Débogage</span>, rangées en trois sous-menus :
+<span class="ui">Exécution</span> (continuer, pause, relancer, terminer), <span class="ui">Pas à pas</span> et
+<span class="ui">Points d'arrêt</span>. Les plus courantes ont aussi un bouton dans la barre d'outils.</p>
+
+<h2 id="fonction"><span class="n">3</span>Trouver la fonction qui retire de la vie</h2>
+<ol>
+  <li><span class="ui">Analyse › Fonctions</span> (<kbd>Ctrl</kbd>+<kbd>Maj</kbd>+<kbd>F</kbd>) ouvre la liste des
+      fonctions du module. Tapez <code>take</code> dans le champ <span class="ui">Filtrer…</span>.</li>
+  <li>Deux lignes apparaissent : <code>takeDamage</code> et <code>takeDamage [clone .constprop.0]</code>. Regardez la
+      colonne <span class="ui">Appels</span> (le nombre d'endroits qui appellent la fonction) : 1 pour le clone, 0 pour
+      l'autre.</li>
+</ol>
+<figure><a href="img/01-fonctions.webp" target="_blank"><img src="img/01-fonctions.webp" alt="Le panneau Fonctions de testgame"></a>
+<figcaption>Les 20 fonctions de <code>testgame</code>. <code>takeDamage [clone .constprop.0]</code> est appelée une
+fois, <code>takeDamage</code> jamais.</figcaption></figure>
+<p>Le compilateur a remarqué que <code>takeDamage</code> est toujours appelée avec 7 : il en a fait une copie spécialisée,
+le « clone », où 7 est écrit en dur. C'est elle que le programme exécute. Un point d'arrêt sur l'autre ne se
+déclencherait jamais : la colonne Appels évite ce piège.</p>
+
+<h2 id="arret"><span class="n">4</span>Poser un point d'arrêt et continuer</h2>
+<ol>
+  <li>Double-cliquez sur <code>takeDamage [clone .constprop.0]</code> : le CPU affiche son code.</li>
+  <li>La première instruction est sélectionnée. Appuyez sur <kbd>F5</kbd> (<span class="ui">Débogage › Points d'arrêt ›
+      Point d'arrêt</span>, ou clic droit › <span class="ui">Point d'arrêt</span>). Un rond rouge apparaît dans la marge et
+      le panneau Points d'arrêt affiche la ligne <code>testgame+13C0</code>, type <span class="ui">Exécution (int3)</span>.</li>
+  <li>Appuyez sur <kbd>F9</kbd> (<span class="ui">Débogage › Exécution › Continuer</span>). Le programme démarre, affiche
+      ses premières lignes, puis s'arrête dès qu'il entre dans la fonction. La barre d'outils indique
+      <span class="ui">Arrêté : point d'arrêt</span>, et le Journal « Arrêt sur point d'arrêt en testgame+13C0 ».</li>
+</ol>
+<figure><a href="img/01-point-arret.webp" target="_blank"><img src="img/01-point-arret.webp" alt="Arrêt sur le point d'arrêt dans takeDamage : CPU, registres et pile d'appels"></a>
+<figcaption>Arrêt au début du clone de <code>takeDamage</code> : le rond rouge (le point d'arrêt) et le triangle (la
+prochaine instruction) sont sur la même ligne. En haut à droite les registres, en bas la pile d'appels.</figcaption></figure>
+
+<h2 id="lire"><span class="n">5</span>Lire les registres et les piles</h2>
+<p>La première instruction est <code>mov eax, dword ptr [rdi + 0x10]</code>. Sous Linux, le premier argument d'une
+fonction arrive dans <code>rdi</code> : ici, le pointeur vers le joueur. La colonne Info du registre <code>RDI</code>
+affiche <code>"Heros"</code>, le nom rangé au début de la structure. Au décalage <code>+0x10</code> se trouve la vie.</p>
+<p>La <span class="ui">Pile d'appels</span> se lit de haut en bas : cadre 0, la fonction arrêtée ; cadre 1,
+<code>main+1D0</code>, l'endroit où <code>main</code> reprendra au retour ; puis le démarrage du programme dans la libc.
+Les cadres grisés sont « probables » (retrouvés en lisant la pile) ; la case <span class="ui">Cadres probables</span>
+les masque.</p>
+<figure><a href="img/01-pile.webp" target="_blank"><img src="img/01-pile.webp" alt="Le panneau Pile : RSP contient le retour vers main+1D0"></a>
+<figcaption>Le panneau Pile : le mot pointé par <code>RSP</code> est l'adresse de retour, que DollyDbg annonce en clair
+(« retour vers main+1D0 »).</figcaption></figure>
+
+<h2 id="pas"><span class="n">6</span>Avancer pas à pas</h2>
+<p>Trois commandes de base, dans <span class="ui">Débogage › Pas à pas</span> :</p>
+<table>
+  <tr><th>Commande</th><th>Touche</th><th>Effet</th></tr>
+  <tr><td>Pas à pas détaillé</td><td><kbd>F7</kbd></td><td>Exécute une instruction ; sur un <code>call</code>, entre dans la fonction appelée.</td></tr>
+  <tr><td>Pas à pas principal</td><td><kbd>F8</kbd></td><td>Exécute une instruction ; un <code>call</code> est exécuté en entier.</td></tr>
+  <tr><td>Pas à pas sortant</td><td><kbd>Maj</kbd>+<kbd>F8</kbd></td><td>Continue jusqu'au retour de la fonction en cours.</td></tr>
+  <tr><td>Exécuter jusqu'au curseur</td><td><kbd>F4</kbd></td><td>Continue jusqu'à l'instruction sélectionnée dans le CPU.</td></tr>
+</table>
+<ol>
+  <li><kbd>F7</kbd> : <code>mov eax, [rdi + 0x10]</code> s'exécute, <code>RAX</code> vaut maintenant
+      <code>0x64</code> (100, la vie) et passe en rouge.</li>
+  <li><kbd>F7</kbd> : <code>sub eax, 7</code> s'exécute, <code>RAX</code> vaut <code>0x5D</code> (93).</li>
+  <li><kbd>F8</kbd> : <code>mov dword ptr [rdi + 0x10], eax</code> range la nouvelle vie dans la structure. Il n'y a pas
+      de <code>call</code> ici : <kbd>F8</kbd> et <kbd>F7</kbd> font la même chose.</li>
+</ol>
+
+<h2 id="ret"><span class="n">7</span>Jusqu'au ret, jusqu'au prochain saut</h2>
+<p>Le bas du menu <span class="ui">Débogage › Pas à pas</span> propose des commandes qui avancent seules et s'arrêtent
+<strong>sur</strong> une instruction, avant qu'elle ne s'exécute.</p>
+<h3>Exécuter jusqu'au ret (<kbd>Ctrl</kbd>+<kbd>F9</kbd>)</h3>
+<p>Le programme avance (les <code>call</code> en entier) et s'arrête sur le <code>ret</code> de la fonction en cours.
+Contrairement à <kbd>Maj</kbd>+<kbd>F8</kbd>, vous êtes encore dans la fonction : la valeur de retour, dans
+<code>rax</code>, peut encore être changée (double-clic sur <code>RAX</code> dans les registres).</p>
+<figure><a href="img/01-jusquau-ret.webp" target="_blank"><img src="img/01-jusquau-ret.webp" alt="Arrêt sur le ret de takeDamage, RAX = 5D"></a>
+<figcaption>Après <kbd>Ctrl</kbd>+<kbd>F9</kbd> : arrêt sur le <code>ret</code> (<code>+D</code>), le test
+<code>if (p->health &lt;= 0)</code> est passé. <code>RAX</code> vaut toujours <code>0x5D</code>. Le commentaire
+<code>testgame.cpp:42</code> vient des informations de débogage du programme.</figcaption></figure>
+<h3>Exécuter jusqu'au prochain saut (<kbd>Ctrl</kbd>+<kbd>F8</kbd>)</h3>
+<p>Appuyez sur <kbd>F7</kbd> : le <code>ret</code> s'exécute, vous voilà dans <code>main</code>, sur un
+<code>jmp</code> (<code>main+1D0</code>). <kbd>Ctrl</kbd>+<kbd>F8</kbd> l'exécute, puis avance jusqu'au prochain
+<code>jmp</code>, saut conditionnel ou <code>ret</code> : ici <code>ja</code> en <code>main+143</code> (le test
+« un tour sur cinq, gagner de l'or »). Les drapeaux du panneau Registres disent s'il va sauter, et vous pouvez encore
+les changer pour forcer l'autre chemin.</p>
+
+<h2 id="condition"><span class="n">8</span>Exécuter jusqu'à une condition</h2>
+<ol>
+  <li><kbd>F9</kbd> : le programme repart et s'arrête de nouveau au début de <code>takeDamage</code>. La vie vaut
+      maintenant 93.</li>
+  <li><span class="ui">Débogage › Pas à pas › Exécuter jusqu'à une condition…</span> (<kbd>Maj</kbd>+<kbd>F4</kbd>).
+      Dans <span class="ui">Condition</span>, tapez <code>rax &lt; #90</code>. Laissez <span class="ui">Au plus
+      (instructions)</span> à 1 000 000 et <span class="ui">Exécuter les call en entier</span> coché, puis
+      <span class="ui">OK</span>.</li>
+</ol>
+<p>DollyDbg avance instruction par instruction et vérifie la condition après chacune. Après le <code>mov</code>,
+<code>rax</code> vaut 93 : faux. Après <code>sub eax, 7</code>, il vaut 86 : vrai, arrêt. Le Journal note « Condition
+vraie : rax &lt; #90 ».</p>
+<figure><a href="img/01-condition.webp" target="_blank"><img src="img/01-condition.webp" alt="Arrêt après sub eax, 7 grâce à la condition rax < #90"></a>
+<figcaption>Arrêt juste après <code>sub eax, 7</code> : la vie, dans <code>rax</code>, vient de passer sous 90.</figcaption></figure>
+<div class="card tip"><h4>Écrire une condition</h4>
+<ul>
+  <li>Les nombres sont en <strong>hexadécimal</strong> par défaut : <code>90</code> vaut 144. Le préfixe <code>#</code>
+      donne du décimal (<code>#90</code>), <code>0x</code> de l'hexadécimal explicite.</li>
+  <li>Comparaisons <code>==</code> <code>!=</code> <code>&lt;</code> <code>&gt;</code> <code>&lt;=</code> <code>&gt;=</code>,
+      reliées par <code>&amp;&amp;</code> et <code>||</code> ; <code>[adresse]</code> lit 8 octets en mémoire,
+      par exemple <code>[rbp-0x14] == 1</code> ; <code>rip == main+191</code> s'arrête à une adresse.</li>
+  <li>C'est plus lent qu'un point d'arrêt conditionnel, mais la condition est vérifiée partout, pas à un seul endroit.</li>
+  <li>Partez de la fonction qui vous intéresse. Depuis le point d'entrée, avec <span class="ui">Exécuter les call en
+      entier</span>, tout <code>main</code> se déroule à l'intérieur d'un seul <code>call</code> (celui de
+      <code>__libc_start_main</code>) : la condition ne serait jamais examinée dedans.</li>
+</ul></div>
+<p>Pour ressortir de la fonction, <kbd>Maj</kbd>+<kbd>F8</kbd> (pas à pas sortant) : vous revenez dans
+<code>main</code>, juste après le <code>call</code>.</p>
+
+<h2 id="libc"><span class="n">9</span>Revenir de la libc : jusqu'au code du programme</h2>
+<p>Avec <kbd>F7</kbd>, on entre facilement dans une bibliothèque, et on s'y perd. <span class="ui">Exécuter jusqu'au code
+du programme</span> (<kbd>Alt</kbd>+<kbd>F9</kbd>) vous ramène dans le module principal.</p>
+<ol>
+  <li>Retirez le point d'arrêt de <code>takeDamage</code> : sélectionnez sa ligne dans le CPU et appuyez de nouveau sur
+      <kbd>F5</kbd>.</li>
+  <li>Dans le champ <span class="ui">Aller à</span> du CPU, tapez <code>main</code>. Descendez jusqu'au second
+      <code>call … ; → fflush@plt</code>, celui de la boucle (<code>main+191</code>), juste avant
+      <code>nanosleep@plt</code>. Posez-y un point d'arrêt (<kbd>F5</kbd>) et appuyez sur <kbd>F9</kbd>.</li>
+  <li>Retirez ce point d'arrêt (<kbd>F5</kbd>), puis <kbd>F7</kbd> deux fois : la première entre dans le petit tremplin
+      <code>fflush@plt</code>, la seconde dans la vraie fonction <code>fflush</code>, au cœur de la libc.</li>
+</ol>
+<figure><a href="img/01-libc.webp" target="_blank"><img src="img/01-libc.webp" alt="Pile d'appels arrêtée dans fflush de la libc"></a>
+<figcaption>Arrêt dans <code>fflush</code>, une fonction de la libc. Le cadre 1 indique où le programme reprendra :
+<code>main+196</code>.</figcaption></figure>
+<ol start="4">
+  <li><kbd>Alt</kbd>+<kbd>F9</kbd>. DollyDbg cherche dans la pile l'adresse de retour vers le module principal et continue
+      jusque-là. Le Journal l'annonce : « Exécution jusqu'au code du programme : retour attendu en testgame+1236. »</li>
+</ol>
+<figure><a href="img/01-code-programme.webp" target="_blank"><img src="img/01-code-programme.webp" alt="Retour dans main, juste après le call fflush"></a>
+<figcaption>Retour dans <code>main</code>, sur l'instruction qui suit le <code>call fflush</code> : <code>fflush</code>
+a fini son travail.</figcaption></figure>
+<p>C'est aussi la commande à connaître quand un point d'arrêt sur une fonction de bibliothèque (<code>printf</code>,
+<code>strcmp</code>…) vous arrête loin de votre code : elle vous ramène directement à l'appelant.</p>
+
+<h2 id="relancer"><span class="n">10</span>Relancer, terminer</h2>
+<p>Dans <span class="ui">Débogage › Exécution</span> :</p>
+<ul>
+  <li><span class="ui">Relancer</span> (<kbd>Ctrl</kbd>+<kbd>F2</kbd>) termine le programme et le relance avec les mêmes
+      arguments (et la même entrée standard). Il s'arrête de nouveau au point d'entrée ; points d'arrêt, patchs et notes
+      sont rechargés. Cela marche aussi quand le programme s'est déjà terminé.</li>
+  <li><span class="ui">Terminer le programme</span> (<kbd>Alt</kbd>+<kbd>F2</kbd>) le tue. Le Journal note
+      « Programme terminé. » puis « Le processus s'est terminé. » ; la session est enregistrée.</li>
+</ul>
+<p><span class="ui">Fichier › Fermer le processus</span> termine aussi un programme lancé depuis DollyDbg, mais laisse
+tourner un processus auquel le débogueur s'était seulement attaché.</p>
+
+<h2 id="session"><span class="n">11</span>La session : commentaires et étiquettes</h2>
+<p>Ce que vous apprenez sur un programme se note directement dans le CPU :</p>
+<ol>
+  <li>Sélectionnez <code>sub eax, 7</code> dans le clone de <code>takeDamage</code> et appuyez sur <kbd>;</kbd>
+      (<span class="ui">Commentaire…</span>). Tapez <code>la vie baisse de 7</code>.</li>
+  <li>Sélectionnez la première ligne de la fonction et appuyez sur <kbd>N</kbd> (<span class="ui">Étiquette…</span>).
+      Tapez <code>perdre_vie</code> : lettres, chiffres et <code>_</code>, sans espace. Le nom remplace l'ancien partout :
+      dans le CPU comme dans le panneau Registres (colonne Info, choix du thread).</li>
+  <li>Terminez le programme (<kbd>Alt</kbd>+<kbd>F2</kbd>) puis relancez-le (<kbd>Ctrl</kbd>+<kbd>F2</kbd>), ou fermez
+      DollyDbg et revenez demain.</li>
+</ol>
+<p>Au lancement suivant, le Journal annonce « Session chargée : 1 note(s), 1 étiquette(s), 0 point(s) d'arrêt, 0 patch(s)
+à réappliquer. » Tapez <code>perdre_vie</code> dans <span class="ui">Aller à</span> : tout est là.</p>
+<figure><a href="img/01-session.webp" target="_blank"><img src="img/01-session.webp" alt="Le commentaire et l'étiquette retrouvés au lancement suivant"></a>
+<figcaption>Après un nouveau lancement : l'étiquette <code>perdre_vie</code> et le commentaire sont revenus, et le
+panneau Notes les liste. Double-cliquez sur une note pour y aller.</figcaption></figure>
+<p>La session est propre à chaque programme et enregistrée au fil des modifications : un plantage ne fait rien perdre.
+Les adresses y sont rangées sous la forme <code>module+décalage</code>, elles restent donc justes malgré l'ASLR. Elle
+garde aussi les points d'arrêt, les marque-pages (<kbd>Ctrl</kbd>+<kbd>B</kbd>) et les patchs.</p>
+
+<h2 id="retenir">À retenir</h2>
+<div class="summary">
+  <div><b>Ctrl+L, Ctrl+Maj+L</b><span>Lancer sous le débogueur, avec ou sans arguments et entrée standard : arrêt au point d'entrée.</span></div>
+  <div><b>F5 puis F9</b><span>Point d'arrêt, puis continuer. La colonne Appels des Fonctions dit quelle copie est vraiment appelée.</span></div>
+  <div><b>F7, F8, Maj+F8, F4</b><span>Pas détaillé, principal, sortant ; exécuter jusqu'au curseur.</span></div>
+  <div><b>Ctrl+F9, Ctrl+F8</b><span>Arrêt sur le prochain <code>ret</code>, sur le prochain saut, avant qu'il ne s'exécute.</span></div>
+  <div><b>Maj+F4</b><span>Jusqu'à une condition : <code>rax &lt; #90</code>, vérifiée après chaque instruction.</span></div>
+  <div><b>Alt+F9</b><span>Depuis une bibliothèque, retour au code du programme.</span></div>
+  <div><b>Ctrl+F2, Alt+F2</b><span>Relancer avec les mêmes arguments ; terminer le programme.</span></div>
+  <div><b>; et N</b><span>Commentaire et étiquette, gardés dans la session du programme.</span></div>
+</div>
+
+<div class="pager">
+  <span></span>
+  <a href="02-table-de-triche.html">02 · Une table de triche complète →</a>
+</div>
+</main>
+</div>
+<footer>DollyDbg — logiciel libre sous licence GPL-3.0 · <a href="https://github.com/Antidote1911/dollydbg">github.com/Antidote1911/dollydbg</a></footer>
+</body>
+</html>

@@ -86,6 +86,10 @@ jobs:
           mkdir -p "$dist"
           cp build/dollydbg.exe LICENSE README.md README.fr.md THIRD-PARTY.md "$dist/"
           cp -r build/stubs "$dist/stubs"
+          # Aide des panneaux (F1) et tutoriels, ouverts depuis le menu Aide.
+          mkdir -p "$dist/docs"
+          cp docs/aide.html "$dist/docs/"
+          cp -r docs/tutoriels "$dist/docs/tutoriels"
           if [ -d build/plugins ]; then cp -r build/plugins "$dist/plugins"; fi
           # Sans les traductions de windeployqt (il lui faut lconvert) : seuls les boutons standard de Qt
           # en français sont copiés.
@@ -217,10 +221,47 @@ jobs:
           path: DollyDbg-x86_64.AppImage
           if-no-files-found: error
 
+  examples:
+    name: Examples (${{ matrix.os }})
+    # Programmes des tutoriels (docs/tutoriels) : Chenille Néon, crackme, testgame. Publiés avec chaque release,
+    # pour que les adresses des tutoriels correspondent au binaire téléchargé.
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2-dev libx11-dev libxi-dev libgl1-mesa-dev libudev-dev upx-ucl
+
+      - name: Build
+        shell: bash
+        run: |
+          cargo build --release --manifest-path examples/chenille-neon/Cargo.toml
+          mkdir -p examples-out
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            cp examples/chenille-neon/target/release/chenille-neon examples-out/
+            g++ -O2 -o examples-out/crackme examples/crackme.cpp
+            g++ -O2 -g -o examples-out/testgame examples/testgame.cpp
+            upx -q -f -o examples-out/crackme.upx examples-out/crackme
+          else
+            cp examples/chenille-neon/target/release/chenille-neon.exe examples-out/
+          fi
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: examples-${{ runner.os }}
+          path: examples-out
+          if-no-files-found: error
+
   release:
     name: Release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [windows, linux]
+    needs: [windows, linux, examples]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -238,6 +279,16 @@ jobs:
         with:
           name: dollydbg-linux-x86_64
 
+      - uses: actions/download-artifact@v5
+        with:
+          name: examples-Linux
+          path: examples-linux
+
+      - uses: actions/download-artifact@v5
+        with:
+          name: examples-Windows
+          path: examples-windows
+
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
@@ -247,5 +298,10 @@ jobs:
           mv DollyDbg-x86_64.AppImage "DollyDbg-$TAG-x86_64.AppImage"
           mv DollyDbg-windows-x64-setup.exe "DollyDbg-$TAG-windows-x64-setup.exe"
           chmod +x "DollyDbg-$TAG-x86_64.AppImage"
+          # Exemples des tutoriels (le nom ne finit pas par -windows-x64.zip : la mise à jour ne les prend pas).
+          chmod +x examples-linux/*
+          tar -czf "DollyDbg-$TAG-examples-linux-x86_64.tar.gz" -C examples-linux .
+          (cd examples-windows && zip -q "../DollyDbg-$TAG-examples-windows.zip" *)
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "DollyDbg $TAG" --generate-notes \
-            "DollyDbg-$TAG-windows-x64-setup.exe" "DollyDbg-$TAG-windows-x64.zip" "DollyDbg-$TAG-x86_64.AppImage"
+            "DollyDbg-$TAG-windows-x64-setup.exe" "DollyDbg-$TAG-windows-x64.zip" "DollyDbg-$TAG-x86_64.AppImage" \
+            "DollyDbg-$TAG-examples-linux-x86_64.tar.gz" "DollyDbg-$TAG-examples-windows.zip"

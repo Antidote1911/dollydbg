@@ -1,6 +1,98 @@
 # TODO — DollyDbg
 
-Ce qui reste de la feuille de route et des manques relevés en construisant la table de chenille-neon.
+Ce qui reste de la feuille de route, ce qui est fait, et les manques relevés en route (table de Chenille Néon,
+défis de rétro-ingénierie, séances de l'assistant, tutoriels).
+
+## En cours et prochains chantiers
+- [ ] **Tutoriels** (`docs/tutoriels/`) : dix pas-à-pas sur les programmes de `examples/`, captures produites par
+      script (`scripts/tutorial-captures.sh`, table Lua `ui`) : premiers pas, table de triche, patch et patcher
+      autonome, analyse statique, crackme, programme compressé, assistant, Lua, éditeur hexa, Wine. En rédaction.
+- [ ] **Tutoriels en anglais** : le site est bilingue, les tutoriels seulement en français.
+- [ ] **UPX fourni** : exécutable officiel (empreinte SHA-256 vérifiée) joint au zip, à l'installateur et à
+      l'AppImage ; cherché à côté de `dollydbg`, puis dans le PATH ; licence dans `THIRD-PARTY.md`.
+- [ ] **Compresser les patchers, loaders et trainers** avec UPX : case décochée par défaut (faux positifs des
+      antivirus sous Windows), vérification par `upx -t`, version non compressée gardée en cas d'échec.
+- [ ] **Télécharger UPX** quand il est introuvable (compilation maison, paquet de distribution) : version fixée,
+      empreinte vérifiée, rangé dans le dossier de données de l'utilisateur ; Windows et Linux.
+
+## Défauts connus
+- [ ] **`lua_headless`** échoue de temps en temps à la fermeture : assertion dans le HPack HTTP/2 de Qt, pendant
+      une requête réseau encore en cours (environ une série sur cinq).
+- [ ] **`ld.so.cache`** apparaît comme « Module chargé » dans le journal au lancement d'un programme Linux :
+      fichier projeté par le chargeur, pas un module.
+- [ ] **Taille de `_fini` trop grande** (B0C dans testgame) : les données de `.rodata` qui suivent sont nommées
+      `_fini+…` (références, colonne Info des registres).
+- [ ] **Chaînes en double et nombre instable** : chaque chaîne réapparaît dans la page du segment RW (`+3004…`,
+      0 référence), et leur nombre change d'un lancement à l'autre (31 / 32 / 37 pour crackme ; de 1441 à 2878 pour
+      Chenille Néon : fausses chaînes lues dans les données ?).
+- [ ] **X dans le panneau Chaînes** ne fait rien (il faut « Code qui l'utilise » ou un double-clic).
+- [ ] **Appels PLT dans le graphe** : `call _init+…` au lieu de `strlen@plt` ; `describe()` donne `_init+70` pour
+      `fflush@plt` (le CPU, lui, nomme bien).
+- [ ] **Symboles de données dans le CPU** : `expected` affiché `crackme+2048` (l'outil `disassemble` le nomme).
+- [ ] **Fin du programme** : ni code de sortie ni sortie du programme dans l'interface (« Le processus s'est
+      terminé. », `ev.message` vide).
+- [ ] **`dbg.kill()` sur un programme arrêté**, parfois : « Le processus exécute maintenant … » et session rechargée,
+      comme un `execve`.
+- [ ] **Lua, manques** : appliquer un patch visible dans Patchs, Relancer / Terminer, générer un patcher, lancer un
+      scan, remplir les Résultats (références, accès au champ), régler le filtre d'un panneau ; `address()` refuse
+      les noms Rust complets (`<chenille_neon::game::Game>::update`) que le filtre accepte.
+- [ ] **Étiquette posée (N)** : le CPU revient sur rip, et Retour ne ramène pas à l'adresse (aussi par `set_label`).
+- [ ] **Étiquette qui déborde** : le remplissage `int3` entre deux fonctions est nommé `étiquette+661A` au lieu de
+      `module+décalage`.
+- [ ] **`--headless` reprend les réglages de l'utilisateur** (disposition, historique du journal, serveur et clé de
+      l'assistant) : voulu pour l'assistant, gênant pour des captures ou des tests ; une option `--clean-settings`
+      (réglages vierges) éviterait de passer par `XDG_CONFIG_HOME` comme `scripts/tutorial-captures.sh`.
+- [ ] **`QT_QPA_PLATFORM=offscreen` hérité** : un programme lancé depuis un DollyDbg `--headless` (dont un second
+      DollyDbg) n'a pas de fenêtre ; ne pas transmettre cette variable aux programmes lancés.
+- [ ] **Points d'arrêt jamais atteints avec `chenille-neon --auto`** (0 passage en 5 s, contre ~400 sans `--auto`) :
+      pilote automatique du jeu ou DollyDbg, à examiner.
+- [ ] **Scripts générés pour un saut** (« Ne jamais sauter ») : leur commentaire contient l'adresse absolue
+      (`// jbe 0x55f6…`), différente à chaque lancement.
+- [ ] **Dossier autorun** sous Linux : `~/.local/share/DollyDbg/DollyDbg/autorun` (« DollyDbg » deux fois).
+- [ ] **Lua et la triche** : pas de fonction pour charger une table, ajouter une ligne de script ou lancer une
+      recherche de valeurs.
+- [ ] **Image décompressée par UPX** (`/memfd:upx (deleted)`, r-x) : points d'arrêt logiciels et patchs refusés
+      (« Impossible d'écrire le point d'arrêt (int3) », sans proposer un point d'arrêt matériel) ; F8 sur un `call`
+      et Ctrl+F9 y laissent le programme aller jusqu'au bout (int3 temporaire impossible à poser).
+- [ ] **Relecture de la réponse (modèle local)** : peut basculer la réponse en anglais (« user's last message is
+      English ») ; consigne de langue à préciser.
+- [ ] **Assistant non pilotable depuis Lua** : `ai.ask` passe par un autre assistant que le panneau (pas de
+      question, réflexion ni confirmation visibles dans le panneau).
+- [ ] **Fin de fonction sans symbole** : la dernière fonction d'un segment s'étend jusqu'à sa fin (`sub_…280` :
+      0xD80 octets au lieu de 0x44, comme `_fini`) ; tableau `expected` annoncé « 4096 × 1 o » au lieu de 10.
+- [ ] **`ai.ask` sur un programme compressé** : pas de réponse en 10 minutes (`crackme.upx`, modèle local).
+- [ ] **Plantage à `quit()`** après un script qui a bloqué quelques secondes (`os.execute("sleep 5"); quit(0)` en
+      `--headless`) : « corrupted double-linked list », code 134 ; aussi depuis un minuteur.
+- [ ] **`hexTemplate` sur le mauvais document** : un fichier ouvert dans l'éditeur hexa reçoit le modèle destiné à
+      la mémoire (« Lecture impossible en 0x55…048 »).
+- [ ] **Ctrl+S n'enregistre pas un fichier hexa** : raccourci pris par « Enregistrer la table ».
+- [ ] **Lancer un fichier non exécutable** : « Impossible de lancer le programme. » sans parler des droits.
+- [ ] **Wine, symboles** : `address("fflush")` donne celle de la libc Linux, pas celle d'`ucrtbase.dll` ;
+      `kernel32.dll!Sleep` refusé ; noms douteux dans la pile d'appels (`operator new+1C`, `_msize+A9`).
+- [ ] **Trainer / patcher `--screenshot x.png`** écrit une image PPM malgré l'extension.
+- [ ] **Générer un patcher** : la fenêtre montre le chemin complet du fichier d'origine.
+- [ ] **Libellés** : le guide dit « Analyser un autre module », le menu « Analyser le module du CPU » ; colonne
+      Fonction trop étroite dans le panneau Fonctions.
+
+## Fait récemment
+- [x] **Exécution conditionnelle** : jusqu'au ret (Ctrl+F9), au prochain saut (Ctrl+F8), au code du programme
+      (Alt+F9), jusqu'à une condition (Maj+F4) ; Lua `dbg.runToRet/runToBranch/runToUser/runUntil`, action `step`
+      de l'assistant.
+- [x] **Session enregistrée au fil des modifications** (patchs, points d'arrêt, notes ; octets patchés gardés si le
+      programme meurt). **Relancer** (Ctrl+F2), **Terminer** (Alt+F2) ; Fermer tue un programme lancé par DollyDbg.
+- [x] **Listes Fonctions et Chaînes sans gel** (modèle de données, tri sur les valeurs) ; indicateur d'analyse dans
+      la barre d'état. Corbeille dans Notes.
+- [x] **Modules sous Wine** : un fichier projeté deux fois (`.nls`) n'englobe plus l'exe. Mode furtif sous Wine
+      (attente de 100 µs quand les appels système sont suivis).
+- [x] **Assistant en ligne** : OpenRouter, OpenAI, Anthropic, DeepSeek avec clé d'API ; coût affiché, cache des
+      modèles Claude, liste des modèles par fournisseur avec filtre ; réflexion en puces dépliables ; bouton Copier ;
+      journal d'observation ; 48 appels d'outils en ligne (réglable) ; outils `run_script`, `jump_table`,
+      `memory_uses`, action `apply_patch`.
+- [x] **Table Lua `ui`** : `ui.page`, `ui.show`, `ui.code`, `ui.data`, `ui.graph`, `ui.resize`, `ui.screenshot`.
+- [x] **Installateur Windows** : entrée du menu Démarrer et raccourci sur le bureau au choix, choix gardés par les
+      mises à jour. À propos : description de DollyDbg.
+- [x] **Programmes d'exemple** : jeu Chenille Néon (Rust) et `crackme` dans `examples/`, joints aux releases avec
+      `crackme.upx` et `testgame`.
 
 ## Patchs et triche
 - [x] **Rediriger un saut** vers une adresse choisie (patch direct et script pour la table).
@@ -26,7 +118,7 @@ Ce qui reste de la feuille de route et des manques relevés en construisant la t
 - [x] PDB (Windows), Wine / WoW64 : évalués (ci-dessous).
 
 ## Docs
-- [x] `docs/infos.html` : pas-à-pas de la table de chenille-neon dans DollyDbg, avec captures.
+- [x] Pas-à-pas de la table de Chenille Néon avec captures (`docs/infos.html`, devenu le tutoriel 02).
 
 ## Suite proposée
 - [x] **PDB** : symboles et lignes des fichiers PDB avec *raw_pdb*, sous Windows et sous Wine (testé sous Wine avec

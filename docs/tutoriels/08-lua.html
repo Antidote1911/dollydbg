@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DollyDbg — tutoriel 08 : automatiser avec Lua</title>
+<link rel="stylesheet" href="tuto.css">
+</head>
+<body>
+<header>
+  <div class="bar"><a class="logo" href="../">DOLLY<b>DBG</b></a><span>Tutoriels · 08 · Automatiser avec Lua</span></div>
+</header>
+<div class="crumbs"><a href="index.html">Tutoriels</a> › 08</div>
+
+<div class="layout">
+<nav>
+  <p>Étapes</p>
+  <a href="#besoin">Ce qu'il vous faut</a>
+  <a href="#console">1 · La console Lua</a>
+  <a href="#memoire">2 · Lire et écrire la mémoire</a>
+  <a href="#every">3 · Surveiller avec every()</a>
+  <a href="#compter">4 · Compter les morts</a>
+  <a href="#logpoint">5 · Journaliser les points</a>
+  <a href="#onstop">6 · Réagir aux arrêts</a>
+  <a href="#demarrage">7 · Un script de démarrage</a>
+  <a href="#ai">8 · Les outils de l'assistant</a>
+  <a href="#retenir">À retenir</a>
+</nav>
+
+<main>
+<h1>Automatiser avec Lua</h1>
+<p class="lead">Tout ce que vous faites à la souris dans DollyDbg, ou presque, se fait aussi en Lua : lire et écrire
+la mémoire, poser des points d'arrêt, réagir quand le programme s'arrête. Ce tutoriel reprend Chenille Néon et la table
+du <a href="02-table-de-triche.html">tutoriel 02</a> : on gèle les vies, on compte les morts sans arrêter le jeu, on
+note chaque point gagné dans le Journal, puis on range le tout dans un script qui se lance avec le jeu.</p>
+
+<div class="card tip" id="besoin"><h4>Ce qu'il vous faut</h4>
+<ul>
+  <li>DollyDbg sous Linux et le jeu <strong>Chenille Néon</strong> (<code>examples/chenille-neon</code>). Pour le
+      compiler : <code>cargo build --release --manifest-path examples/chenille-neon/Cargo.toml</code>.</li>
+  <li>La table du <a href="02-table-de-triche.html">tutoriel 02</a>, enregistrée sous <code>chenille-neon.cmt</code>.
+      Elle fournit le symbole <code>p_13BFBD</code>, qui pointe sur la partie en cours. Le nom du symbole dépend de
+      votre binaire : remplacez-le par le vôtre partout dans ce tutoriel.</li>
+  <li>Lancez le jeu avec sa table : <code>dollydbg --run ./chenille-neon --table chenille-neon.cmt</code>, puis
+      <kbd>F9</kbd> pour le laisser démarrer et <kbd>Entrée</kbd> dans le jeu pour commencer une partie.</li>
+</ul></div>
+
+<h2 id="console"><span class="n">1</span>La console Lua</h2>
+<p>La console est un panneau : sur la page <span class="ui">Triche</span>, c'est l'onglet <span class="ui">Console
+Lua</span> à côté du <span class="ui">Journal</span>, en bas à droite. En haut du panneau :
+<span class="ui">Exécuter</span>, un dossier (<span class="ui">Exécuter un fichier .lua…</span>), le menu
+<span class="ui">Démarrage</span>, le nombre de minuteurs actifs, <span class="ui">Effacer</span> et
+<span class="ui">Réinitialiser</span> (repart d'un état Lua vide).</p>
+<ul>
+  <li><kbd>Entrée</kbd> exécute la ligne ; <kbd>Maj</kbd>+<kbd>Entrée</kbd> ajoute une ligne. Dès que le code fait
+      plusieurs lignes, <kbd>Entrée</kbd> ajoute aussi une ligne : exécutez avec <kbd>Ctrl</kbd>+<kbd>Entrée</kbd>.</li>
+  <li><kbd>Tab</kbd> complète un nom. Tapez <code>dbg.r</code> puis <kbd>Tab</kbd> : la liste des fonctions qui
+      commencent ainsi s'affiche.</li>
+  <li><code>help()</code> affiche toute l'API, rangée par thème : Mémoire, Adresses, Processus, Table, Débogueur,
+      Analyse, Assistant, Interface, Minuteurs…</li>
+  <li>Les flèches ↑ et ↓ rappellent les commandes précédentes.</li>
+</ul>
+<figure><a href="img/08-console.webp" target="_blank"><img src="img/08-console.webp" alt="Console Lua : fin de help() et complétion de dbg.r"></a>
+<figcaption>La fin de <code>help()</code>, et la complétion de <code>dbg.r</code> : <code>registers</code>,
+<code>removeBreakpoint</code>, <code>runToRet</code>, <code>runUntil</code>…</figcaption></figure>
+
+<h2 id="memoire"><span class="n">2</span>Lire et écrire la mémoire du jeu</h2>
+<p>Activez le pointeur de la table, puis calculez l'adresse des vies avec <code>address()</code>. Elle comprend les mêmes
+expressions que le champ Adresse de la table : <code>[p_13BFBD]+190</code> veut dire « la valeur lue à
+<code>p_13BFBD</code>, plus <code>0x190</code> » (les nombres sont en hexadécimal).</p>
+<pre><span class="k">setActive</span>("Pointeur vers la partie")       <span class="c">-- coche la ligne de la table</span>
+vies = <span class="k">address</span>("[p_13BFBD]+190")
+<span class="k">print</span>(hex(vies), readInteger(vies))         <span class="c">-- l'adresse, puis 3</span>
+<span class="k">writeInteger</span>(vies, 9)                      <span class="c">-- neuf vies</span>
+<span class="k">print</span>(getValue("Vies"))                    <span class="c">-- la ligne « Vies » de la table : 9</span></pre>
+<figure><a href="img/08-memoire.webp" target="_blank"><img src="img/08-memoire.webp" alt="Lecture et écriture des vies dans la console"></a>
+<figcaption>Chaque commande est rappelée en orange, suivie de son résultat. Les fonctions qui ne renvoient rien d'utile
+affichent <code>true</code>.</figcaption></figure>
+<p>Les lignes de la table se désignent par leur description exacte ou leur numéro : <code>setActive(e[, on])</code>,
+<code>getValue(e)</code>, <code>setValue(e, v)</code>, et <code>addValue(desc, adr[, type])</code> pour en ajouter une.
+Pour les autres tailles : <code>readByte</code>, <code>readShort</code>, <code>readQword</code>,
+<code>readFloat</code>, <code>readDouble</code>, <code>readString</code>, et les <code>write…</code> correspondants.</p>
+
+<h2 id="every"><span class="n">3</span>Surveiller une valeur avec every()</h2>
+<p><code>every(ms, fonction)</code> appelle la fonction à intervalle régulier et renvoie un numéro de minuteur. Le jeu
+continue de tourner : rien n'est arrêté. Deux usages dans Chenille Néon :</p>
+<pre><span class="c">-- Le score dans le Journal, chaque fois qu'il change</span>
+score = <span class="k">address</span>("[p_13BFBD]+18C")
+dernier = -1
+suivi = <span class="k">every</span>(500, function()
+  local s = readInteger(score)
+  if s ~= dernier then <span class="k">log</span>("Score : " .. s); dernier = s end
+end)
+
+<span class="c">-- Vies gelées : jamais moins de 3</span>
+gel = <span class="k">every</span>(100, function()
+  if readInteger(vies) &lt; 3 then writeInteger(vies, 3) end
+end)</pre>
+<p><code>log()</code> écrit dans le panneau <span class="ui">Journal</span>, <code>print()</code> dans la console. Le
+haut de la console indique combien de minuteurs tournent. Pour en arrêter un : <code>stopTimer(gel)</code>.</p>
+<div class="card tip"><h4>Geler, c'est réécrire</h4>
+<p>Un gel par minuteur réécrit la valeur après coup : pendant un dixième de seconde, le jeu voit 2 vies. Pour que le
+compteur ne baisse jamais, le script « Vies infinies » du tutoriel 02 modifie le code ; le gel, lui, ne touche à rien
+dans le programme.</p></div>
+
+<h2 id="compter"><span class="n">4</span>Compter les morts sans s'arrêter</h2>
+<p><code>dbg.breakpoint(a, matériel, condition)</code> pose un point d'arrêt dont la condition est une fonction Lua. Elle
+reçoit les registres ; si elle renvoie faux (ou rien), le programme repart aussitôt, sans arrêt visible. Elle sert donc
+à <strong>compter</strong> ou à <strong>observer</strong>.</p>
+<p>Au tutoriel 02, on a vu que <code>Game::update+3808</code> lit les vies juste avant d'en retirer une, avec
+<code>r13</code> qui pointe sur la partie :</p>
+<pre>morts = 0
+<span class="k">dbg.breakpoint</span>("Game::update+3808", false, function(regs)
+  morts = morts + 1
+  <span class="k">log</span>("Mort " .. morts .. " : il restait " .. readInteger(regs.r13 + 0x190) .. " vies")
+  return false                      <span class="c">-- pas d'arrêt : le jeu continue</span>
+end)</pre>
+<p>Restez immobile dans le jeu : la chenille vous attrape et le Journal compte. La
+lecture se fait avant la soustraction : la valeur affichée est celle d'avant la mort. Avec le gel de l'étape 3, le
+nombre de vies ne descend jamais sous 3.</p>
+
+<h2 id="logpoint"><span class="n">5</span>Journaliser chaque point gagné</h2>
+<p>Un <strong>point d'arrêt journal</strong> écrit une ligne dans le Journal à chaque passage, sans arrêter le programme
+ni écrire de fonction. Le texte contient des expressions entre accolades :</p>
+<pre><span class="k">dbg.logpoint</span>("Game::add_score", "+{esi:d} points, score avant : {[rdi+0x18c]:4d}")</pre>
+<p>À l'entrée de <code>Game::add_score</code>, <code>esi</code> contient les points gagnés et <code>rdi</code> l'adresse
+de la partie (<code>add esi, dword ptr [rdi + 0x18c]</code>, vu au tutoriel 02). Les formats : <code>{rax}</code> en
+hexadécimal, <code>:d</code> en décimal, <code>:1</code>, <code>:2</code>, <code>:4</code> pour la taille lue en mémoire,
+<code>:s</code> pour une chaîne ; <code>{hits}</code> et <code>{thread}</code> donnent le numéro de passage et le thread.</p>
+<figure><a href="img/08-journal.webp" target="_blank"><img src="img/08-journal.webp" alt="Le Journal : morts comptées et points gagnés"></a>
+<figcaption>Le Journal, après les lignes « Module chargé » du lancement : deux morts comptées par le point d'arrêt de
+l'étape 4, puis un arbre croqué (« +150 points, score avant : 0 ») et une boule (« +500 points »), et le score suivi par
+<code>every()</code>. Pour marquer ces points sans mourir, les scripts « Invulnérable » de la table étaient cochés.</figcaption></figure>
+<p>Les deux points d'arrêt apparaissent dans le panneau <span class="ui">Points d'arrêt</span> de la page Débogage, avec
+leur nombre de passages ; on peut les désactiver ou les supprimer comme les autres. Depuis Lua :
+<code>dbg.removeBreakpoint("Game::update+3808")</code>.</p>
+<figure><a href="img/08-points-arret.webp" target="_blank"><img src="img/08-points-arret.webp" alt="Panneau Points d'arrêt : les deux points posés en Lua"></a>
+<figcaption>Le point d'arrêt à condition Lua et le point d'arrêt journal (« → journal »), avec leurs passages.</figcaption></figure>
+
+<h2 id="onstop"><span class="n">6</span>Réagir quand le programme s'arrête</h2>
+<p><code>dbg.onStop(fonction)</code> est appelée à chaque arrêt <em>visible</em> du programme : point d'arrêt, pas à pas,
+pause, fin du programme… Elle reçoit un tableau <code>ev</code> : <code>reason</code>, <code>address</code>,
+<code>thread</code>, <code>message</code>, <code>signal</code>, <code>breakpoint</code>.</p>
+<pre><span class="k">dbg.onStop</span>(function(ev)
+  print(ev.reason .. " en " .. describe(ev.address) .. ", morts : " .. morts)
+end)</pre>
+<p>Appuyez sur <kbd>F12</kbd> (Pause) : la console affiche la raison (<code>pause</code>), l'endroit de l'arrêt et le
+nombre de morts. <code>describe()</code> donne le nom de la fonction quand il le connaît ; ici, le jeu était dans une
+bibliothèque du système, sans nom : seule l'adresse s'affiche. <kbd>F9</kbd> relance. Les raisons possibles :
+<code>breakpoint</code>, <code>step</code>, <code>pause</code>, <code>trace</code>, <code>exited</code>,
+<code>detached</code>, <code>signal</code>, <code>newprocess</code>, <code>syscall</code>. Avec
+<code>exited</code>, par exemple, un script peut afficher un bilan de la partie quand on ferme le jeu.</p>
+<figure><a href="img/08-onstop.webp" target="_blank"><img src="img/08-onstop.webp" alt="La console après une pause : la ligne écrite par dbg.onStop"></a>
+<figcaption>Les blocs de code des étapes 3 à 6, exécutés avec <kbd>Ctrl</kbd>+<kbd>Entrée</kbd>, puis, après
+<kbd>F12</kbd>, la ligne écrite par la fonction de <code>dbg.onStop</code> : « pause en 7F399459515F, morts : 2 ».</figcaption></figure>
+
+<h2 id="demarrage"><span class="n">7</span>Un script de démarrage</h2>
+<p>Plutôt que de tout retaper, mettez le code dans un fichier, par exemple <code>chenille.lua</code> :</p>
+<pre><span class="c">-- chenille.lua : préparer Chenille Néon au lancement
+--   dollydbg --run ./chenille-neon --table chenille-neon.cmt --script chenille.lua</span>
+morts = 0
+local pret = false
+<span class="k">every</span>(200, function()
+  if pret or not dbg.stopped() then return end
+  if not pcall(address, "Game::update+3808") then return end <span class="c">-- analyse pas encore finie</span>
+  pret = true
+  <span class="k">setActive</span>("Pointeur vers la partie")
+  <span class="k">dbg.breakpoint</span>("Game::update+3808", false, function(regs)
+    morts = morts + 1
+    log("Mort n° " .. morts)
+    return false
+  end)
+  <span class="k">dbg.logpoint</span>("Game::add_score", "+{esi:d} points")
+  log("Chenille Néon prêt : pointeur actif, morts comptées")
+  <span class="k">dbg.continue</span>()
+end)</pre>
+<p>Au lancement, le jeu est arrêté sur son point d'entrée et DollyDbg analyse le module : le nom
+<code>Game::update</code> n'est connu qu'à la fin de l'analyse. Le minuteur attend donc que l'adresse se résolve, pose
+les points d'arrêt, puis relance le jeu une seule fois. Il y a deux façons de lancer ce script :</p>
+<ul>
+  <li><strong>Pour une session</strong> : <code>dollydbg --run ./chenille-neon --table chenille-neon.cmt --script chenille.lua</code>.
+      L'option <code>--script</code> peut être répétée. Le Journal confirme : « Script de démarrage exécuté : chenille.lua ».</li>
+  <li><strong>À chaque démarrage de DollyDbg</strong> : copiez le fichier dans le dossier <em>autorun</em>. Le menu
+      <span class="ui">Démarrage › Ouvrir le dossier des scripts de démarrage</span> de la console l'ouvre (sous Linux,
+      <code>~/.local/share/DollyDbg/DollyDbg/autorun</code>). <span class="ui">Démarrage › Exécuter les scripts de
+      démarrage maintenant</span> les relance sans redémarrer.</li>
+</ul>
+<p>Pour un fichier ponctuel, le bouton dossier de la console (<span class="ui">Exécuter un fichier .lua…</span>) suffit.</p>
+<figure><a href="img/08-demarrage.webp" target="_blank"><img src="img/08-demarrage.webp" alt="Le Journal après un lancement avec --script"></a>
+<figcaption>Lancé avec <code>--script chenille.lua</code> : le jeu repart seul après l'analyse, et la première mort de
+la partie est comptée (« Mort n° 1 »). La ligne « Chenille Néon prêt… » est plus haut, avant le chargement des
+bibliothèques du jeu.</figcaption></figure>
+<div class="card warn"><h4>Pas plus de 10 secondes</h4>
+<p>Un appel Lua est interrompu au bout de 10 s (« interrompu : plus de 10 s d'exécution ») : c'est une protection contre
+les boucles infinies, qui bloqueraient l'interface. N'attendez donc jamais dans une boucle : utilisez <code>every()</code>
+ou <code>dbg.onStop()</code>, qui rendent la main entre deux appels.</p></div>
+
+<h2 id="ai"><span class="n">8</span>Un mot sur ai.tool</h2>
+<p>L'assistant d'analyse (<a href="07-assistant.html">tutoriel 07</a>) s'appuie sur des outils : désassembler, lister
+les fonctions, chercher les références, lire l'état du débogueur… <code>ai.tool(nom, {arguments})</code> appelle l'un de
+ces outils directement et renvoie son texte. Aucun modèle n'est nécessaire :</p>
+<pre><span class="k">print</span>(ai.tool("list_functions", {filter = "Game::"}))</pre>
+<figure><a href="img/08-ai.webp" target="_blank"><img src="img/08-ai.webp" alt="ai.tool list_functions : les fonctions Game:: du jeu"></a>
+<figcaption>Les fonctions dont le nom contient <code>Game::</code>, avec leur adresse, leur taille et le nombre
+d'appelants : <code>Game::update</code> fait 35 173 octets.</figcaption></figure>
+<p><code>ai.ask(question, function(réponse, erreur) … end)</code>, lui, pose une question au modèle local configuré pour
+l'assistant ; la réponse arrive plus tard, dans la fonction.</p>
+
+<h2 id="retenir">À retenir</h2>
+<div class="summary">
+  <div><b>help(), Tab</b><span>Toute l'API dans la console ; Tab complète les noms.</span></div>
+  <div><b>address("[p_…]+190")</b><span>Les expressions de la table, pour lire et écrire avec <code>readInteger</code> / <code>writeInteger</code>.</span></div>
+  <div><b>every(ms, f)</b><span>Surveiller, geler, journaliser sans arrêter le jeu ; <code>stopTimer(id)</code>.</span></div>
+  <div><b>dbg.breakpoint(a, false, f)</b><span>La fonction renvoie faux : on compte sans s'arrêter.</span></div>
+  <div><b>dbg.logpoint(a, texte)</b><span>Une ligne de Journal par passage, avec <code>{registre}</code> et <code>{[mémoire]:4d}</code>.</span></div>
+  <div><b>dbg.onStop(f)</b><span>Réagir aux arrêts : pause, point d'arrêt, fin du programme.</span></div>
+  <div><b>--script, autorun</b><span>Le script prêt au lancement ; attendre la fin de l'analyse avec <code>every()</code>.</span></div>
+  <div><b>ai.tool</b><span>Les outils de l'assistant, sans modèle.</span></div>
+</div>
+
+<div class="pager">
+  <a href="07-assistant.html">← 07 · L'assistant d'analyse</a>
+  <a href="09-editeur-hexa.html">09 · L'éditeur hexadécimal et ses modèles →</a>
+</div>
+</main>
+</div>
+<footer>DollyDbg — logiciel libre sous licence GPL-3.0 · <a href="https://github.com/Antidote1911/dollydbg">github.com/Antidote1911/dollydbg</a></footer>
+</body>
+</html>

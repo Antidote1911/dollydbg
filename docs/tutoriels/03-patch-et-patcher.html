@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DollyDbg — tutoriel 03 : du bug au patcher autonome</title>
+<link rel="stylesheet" href="tuto.css">
+</head>
+<body>
+<header>
+  <div class="bar"><a class="logo" href="../">DOLLY<b>DBG</b></a><span>Tutoriels · 03 · Du bug au patcher autonome</span></div>
+</header>
+<div class="crumbs"><a href="index.html">Tutoriels</a> › 03</div>
+
+<div class="layout">
+<nav>
+  <p>Étapes</p>
+  <a href="#besoin">Ce qu'il vous faut</a>
+  <a href="#vies">1 · Trouver les vies</a>
+  <a href="#ecrit">2 · Qui écrit les vies ?</a>
+  <a href="#lire">3 · Lire le code</a>
+  <a href="#patch">4 · Modifier l'instruction</a>
+  <a href="#patchs">5 · L'onglet Patchs</a>
+  <a href="#relancer">6 · Après un relancement</a>
+  <a href="#generer">7 · Générer un patcher</a>
+  <a href="#tester">8 · Tester le patcher</a>
+  <a href="#loader">9 · Le loader, Windows</a>
+  <a href="#retenir">À retenir</a>
+</nav>
+
+<main>
+<h1>Du bug au patcher autonome</h1>
+<p class="lead">Dans Chenille Néon, chaque fois que le chat vous attrape, vous perdez une vie. Ce tutoriel part de ce
+constat et va jusqu'au bout : trouver la variable des vies, trouver l'instruction qui la diminue, la neutraliser par un
+patch, puis fabriquer un petit programme autonome, un <em>patcher</em>, qui fait la même modification sans DollyDbg.</p>
+
+<div class="card tip" id="besoin"><h4>Ce qu'il vous faut</h4>
+<ul>
+  <li>DollyDbg sous Linux (les captures sont faites sous Linux x86-64 ; sous Windows, les menus sont les mêmes).</li>
+  <li>Le jeu Chenille Néon, fourni avec DollyDbg : source Rust dans <code>examples/chenille-neon/src</code>. Compilez-le
+      avec <code>cargo build --release --manifest-path examples/chenille-neon/Cargo.toml</code> ; le programme est
+      <code>examples/chenille-neon/target/release/chenille-neon</code>.</li>
+  <li>Savoir chercher une valeur dans la page Triche (tutoriel <a href="02-table-de-triche.html">02</a>) aide, mais
+      tout est rappelé ici.</li>
+</ul></div>
+<div class="card warn"><h4>Les adresses de ce tutoriel</h4>
+<p>Les adresses absolues (<code>0x55…</code>) changent à chaque lancement. Les décalages comme
+<code>Game::update+3811</code> ou <code>chenille-neon+13EE81</code> sont ceux du binaire des captures : avec une autre
+version de Rust, ils peuvent différer. Suivez les noms de fonctions et les instructions.</p></div>
+
+<h2 id="vies"><span class="n">1</span>Trouver la valeur des vies</h2>
+<p>Lancez le jeu sous le débogueur (<span class="ui">Fichier › Lancer un programme…</span>, <kbd>Ctrl</kbd>+<kbd>L</kbd>).
+DollyDbg s'arrête au point d'entrée ; appuyez sur <kbd>F9</kbd> pour que le jeu démarre, puis sur <kbd>Entrée</kbd> dans
+la fenêtre du jeu pour commencer une partie. Les points verts en haut à gauche sont vos vies : il y en a 3.</p>
+<p>Ouvrez la page <span class="ui">Triche</span> (<kbd>Maj</kbd>+<kbd>3</kbd>) et cherchez la valeur :</p>
+<ol>
+  <li><span class="ui">Type de scan</span> : <span class="ui">Valeur exacte</span>, type <span class="ui">4 octets</span>,
+      valeur <code>3</code>, puis <span class="ui">Premier scan</span>. Il y a des milliers de résultats.</li>
+  <li>Laissez le chat vous attraper une fois. Les vies passent à 2 : tapez <code>2</code> et cliquez sur
+      <span class="ui">Scan suivant</span>.</li>
+  <li>Recommencez si besoin. Il ne reste vite qu'une adresse : celle des vies.</li>
+</ol>
+<p>Un clic droit sur le résultat propose <span class="ui">Ajouter à la table</span>, pour la garder sous les yeux.
+Dans le code source, c'est le champ <code>lives</code> de la structure <code>Game</code> ; il se trouve à
+<code>+0x190</code> du début de cette structure, ce que vous allez voir à l'étape suivante.</p>
+<div class="card tip"><h4>Sans jouer</h4>
+<p>On peut aussi trouver ce champ par l'analyse, sans rien exécuter : le tutoriel <a href="04-analyse-statique.html">04</a>
+montre comment.</p></div>
+
+<h2 id="ecrit"><span class="n">2</span>Qu'est-ce qui écrit ici ?</h2>
+<p>Connaître l'adresse ne suffit pas : on veut l'<em>instruction</em> qui retire une vie. Faites un clic droit sur le
+résultat du scan (ou sur la ligne de la table) et choisissez <span class="ui">Qu'est-ce qui écrit à cette adresse ?</span>.
+DollyDbg pose un point d'arrêt matériel sur ces 4 octets et ouvre une fenêtre « Qu'est-ce qui écrit à … » :
+« Surveillance en cours (point d'arrêt matériel)… Jouez pour déclencher l'accès. »</p>
+<p>Retournez dans le jeu et laissez le chat vous attraper. La fenêtre se remplit d'une ligne :</p>
+<pre><span class="c">Nombre  Adresse              Instruction</span>
+1       chenille-neon+13EE87 41 89 85 90 01 00 00   mov dword ptr [r13 + 0x190], eax</pre>
+<p>Le programme n'a pas été arrêté : cette fenêtre compte les écritures sans gêner le jeu, et montre les registres au
+moment de l'accès. Le bouton <span class="ui">Voir dans le désassembleur</span> affiche l'instruction dans le CPU.</p>
+<p>Si vous préférez que le jeu s'arrête, le même menu propose <span class="ui">Point d'arrêt à l'écriture</span>. Au
+prochain accès, le programme s'arrête juste <em>après</em> l'instruction qui a écrit (c'est ainsi que fonctionnent les
+points d'arrêt matériels sur les données) :</p>
+<figure><a href="img/03-ecriture.webp" target="_blank"><img src="img/03-ecriture.webp" alt="Arrêt après l'écriture des vies dans Game::update"></a>
+<figcaption>Le point d'arrêt à l'écriture (en bas, panneau Points d'arrêt : « Écriture, 4 octet(s) », 1 passage) a
+arrêté le jeu sur <code>Game::update+381E</code>, juste après <code>mov dword ptr [r13 + 0x190], eax</code>. Les vies
+valent maintenant 2.</figcaption></figure>
+<p>Retirez ensuite ce point d'arrêt (icône corbeille du panneau Points d'arrêt, ou <span class="ui">Arrêter</span> dans
+la fenêtre de surveillance) : il n'a plus d'utilité.</p>
+
+<h2 id="lire"><span class="n">3</span>Lire le code qui retire une vie</h2>
+<p>Remontez de quelques lignes dans le CPU. Le passage est court :</p>
+<pre>Game::update+37F2  movss   xmm0, dword ptr [r13 + 0x184]   <span class="c">; cas 3 : la chenille meurt</span>
+Game::update+37FB  ucomiss xmm0, [chenille-neon+16AA8]     <span class="c">; = 1.8</span>
+Game::update+3802  jbe     …                               <span class="c">; pas encore 1,8 s : on attend</span>
+Game::update+3808  mov     eax, dword ptr [r13 + 0x190]    <span class="c">; eax = vies</span>
+Game::update+380F  xor     ecx, ecx
+Game::update+3811  <span class="k">sub     eax, 1</span>                      <span class="c">; une vie de moins</span>
+Game::update+3814  cmovb   eax, ecx                        <span class="c">; pas en dessous de 0</span>
+Game::update+3817  mov     dword ptr [r13 + 0x190], eax    <span class="c">; vies = eax</span>
+Game::update+381E  ja      …                               <span class="c">; il en reste : on continue</span>
+Game::update+3824  mov     byte ptr [r13 + 0x201], 5       <span class="c">; sinon : partie terminée</span></pre>
+<p>C'est exactement la ligne Rust <code>self.lives = self.lives.saturating_sub(1)</code> de
+<code>examples/chenille-neon/src/game.rs</code>, après 1,8 seconde d'animation de mort. Le registre <code>r13</code>
+pointe sur la structure <code>Game</code> : <code>+0x190</code> est le champ des vies, <code>+0x201</code> l'état de la
+partie.</p>
+
+<h2 id="patch"><span class="n">4</span>Neutraliser la perte d'une vie</h2>
+<p>Il suffit de soustraire 0 au lieu de 1. Cliquez sur la ligne <code>sub eax, 1</code> et appuyez sur <kbd>F2</kbd>
+(ou clic droit › <span class="ui">Modifier l'instruction…</span>). Une fenêtre « Modifier l'instruction » s'ouvre :</p>
+<ul>
+  <li>en haut : « Adresse : chenille-neon+13EE81 » et « Actuelle : 83 E8 01 sub eax, 1 » ;</li>
+  <li>le champ <span class="ui">Instruction</span> : tapez <code>sub eax, 0</code> ; le champ
+      <span class="ui">Octets</span> affiche aussitôt <code>83 E8 00</code> et un message confirme « Même taille que
+      l'instruction d'origine. » ;</li>
+  <li>cliquez sur <span class="ui">Appliquer</span>.</li>
+</ul>
+<p>Un seul octet change. On aurait aussi pu remplacer l'écriture <code>mov dword ptr [r13 + 0x190], eax</code> par des
+<code>nop</code> (bouton <span class="ui">NOP</span> du même dialogue, ou clic droit › <span class="ui">Remplacer par des
+NOP</span>) : 7 octets <code>90</code>, même effet. Le changement d'un seul octet est plus propre.</p>
+<figure><a href="img/03-patch-applique.webp" target="_blank"><img src="img/03-patch-applique.webp" alt="L'instruction modifiée et l'onglet Patchs"></a>
+<figcaption>Après <span class="ui">Appliquer</span> : la ligne devient <code>83 E8 00 sub eax, 0 ; [modifié]</code>,
+avec une barre rouge dans la marge. En bas, l'onglet Patchs : <code>chenille-neon+13EE81</code>, appliqué,
+<code>83 E8 01</code> → <code>83 E8 00</code>.</figcaption></figure>
+<p>Faites <kbd>F9</kbd> et jouez : le chat vous attrape, « PRÊT ? » s'affiche, et vous avez toujours vos 3 vies.</p>
+<figure><a href="img/03-jeu-avant.webp" target="_blank"><img src="img/03-jeu-avant.webp" alt="Le jeu après une mort, sans patch : deux vies"></a>
+<figcaption>Sans le patch, après une mort : il reste 2 points verts en haut à gauche.</figcaption></figure>
+<figure><a href="img/03-jeu.webp" target="_blank"><img src="img/03-jeu.webp" alt="Le jeu après une mort, avec le patch : trois vies"></a>
+<figcaption>Avec le patch, après une mort : toujours 3 points verts.</figcaption></figure>
+
+<h2 id="patchs"><span class="n">5</span>L'onglet Patchs</h2>
+<p>L'onglet <span class="ui">Patchs</span> (en bas de la page Débogage, ou <span class="ui">Affichage</span>) liste toutes
+vos modifications du code : adresse, état, octets d'origine, octets modifiés.</p>
+<ul>
+  <li><b>Décocher</b> la case remet les octets d'origine : le CPU affiche de nouveau <code>sub eax, 1</code> et le jeu
+      reprend ses vies. <b>Recocher</b> réapplique le patch.</li>
+  <li>Double-cliquer sur une ligne (ou clic droit › <span class="ui">Afficher dans le code</span>) y emmène le CPU.</li>
+  <li>La corbeille (ou <span class="ui">Oublier</span>) retire le patch de la liste.</li>
+  <li>Le clic droit propose aussi <span class="ui">Tout réappliquer</span>, <span class="ui">Importer…</span>,
+      <span class="ui">Exporter…</span> et <span class="ui">Générer un patcher…</span>.</li>
+</ul>
+
+<h2 id="relancer"><span class="n">6</span>Après un relancement</h2>
+<p>Relancez le jeu (<span class="ui">Débogage › Exécution › Relancer</span>, <kbd>Ctrl</kbd>+<kbd>F2</kbd>). Le
+programme repart de son fichier, donc avec <code>sub eax, 1</code>. Mais la session de DollyDbg a gardé le patch :
+le Journal annonce « Session chargée : … 1 patch(s) à réappliquer. » et l'onglet Patchs le montre, désactivé.</p>
+<figure><a href="img/03-relance.webp" target="_blank"><img src="img/03-relance.webp" alt="Le patch désactivé après un relancement"></a>
+<figcaption>Au lancement suivant, le patch est toujours là, décoché : « désactivé ». Cochez-le, ou clic droit ›
+<span class="ui">Tout réappliquer</span>.</figcaption></figure>
+<p>DollyDbg ne réapplique pas seul les patchs : c'est volontaire, vous gardez la main. La session range les adresses
+sous la forme <code>module+décalage</code>, elles restent justes malgré l'ASLR.</p>
+
+<h2 id="generer"><span class="n">7</span>Générer un patcher</h2>
+<p>Pour que le patch existe sans DollyDbg, faites un clic droit dans l'onglet Patchs ›
+<span class="ui">Générer un patcher…</span> (le patch doit être dans la liste ; appliqué ou non, peu importe). La fenêtre
+« Générer un patcher ou un loader » s'ouvre. Elle produit « un exécutable sans aucune dépendance, avec la même fenêtre
+que les trainers ». On y choisit :</p>
+<ul>
+  <li><span class="ui">Type</span> : <span class="ui">Patcher : modifie le fichier sur le disque</span> ou
+      <span class="ui">Loader : lance le programme et le patche en mémoire</span>. Gardez <b>Patcher</b> pour l'instant.</li>
+  <li>La liste des modifications : module <code>chenille-neon</code>, décalage <code>13EE81</code>, origine
+      <code>83 E8 01</code>, modifié <code>83 E8 00</code>.</li>
+  <li><span class="ui">Module à patcher</span> et son <span class="ui">Fichier d'origine</span>, la case
+      <span class="ui">Garder une copie .bak du fichier avant de le modifier</span> (laissez-la cochée).</li>
+  <li>La présentation : <span class="ui">Titre</span> (« Patch chenille-neon »), <span class="ui">Fichier à
+      modifier</span>, <span class="ui">À propos</span>, <span class="ui">Musique</span>, <span class="ui">Logo</span>,
+      <span class="ui">Icône</span>, <span class="ui">Couleur d'accent</span>.</li>
+  <li><span class="ui">Plateforme cible</span> : <span class="ui">Linux (x86-64, statique)</span> ou
+      <span class="ui">Windows (x64 .exe)</span>.</li>
+  <li><span class="ui">Fichier de sortie</span> : par défaut <code>Patch_chenille-neon</code>, à côté du jeu.</li>
+</ul>
+<p>Cliquez sur <span class="ui">Générer</span>. Le message confirme : « Patcher créé : … 1 plage(s) modifiée(s).
+Placez-le à côté de « chenille-neon » et lancez-le. » Le fichier produit est un exécutable Linux statique d'environ
+4 Mo, qui fonctionne sans DollyDbg ni bibliothèque.</p>
+<div class="card warn"><h4>Le décalage dans le fichier</h4>
+<p>Le patch est noté en mémoire (<code>+13EE81</code>) ; le patcher le traduit en position dans le fichier (ici
+<code>0x13DE83</code> pour l'octet <code>01</code>, l'écart venant de l'en-tête et des sections). Vous n'avez rien à
+calculer : DollyDbg lit les en-têtes du fichier d'origine.</p></div>
+
+<h2 id="tester"><span class="n">8</span>Tester le patcher sur une copie</h2>
+<p>Ne testez jamais un patcher sur votre seul exemplaire. Faites une copie du jeu dans un dossier à part, posez le
+patcher à côté, et lancez-le :</p>
+<pre><span class="k">mkdir</span> essai &amp;&amp; <span class="k">cp</span> examples/chenille-neon/target/release/chenille-neon essai/
+<span class="k">cp</span> Patch_chenille-neon essai/ &amp;&amp; <span class="k">cd</span> essai
+./Patch_chenille-neon</pre>
+<p>Une fenêtre s'ouvre : « Patch chenille-neon », « Fichier : chenille-neon prêt à modifier », avec les boutons
+<span class="ui">Appliquer le patch</span>, <span class="ui">Rétablir le fichier d'origine</span> et
+<span class="ui">Choisir le fichier…</span>. On peut aussi l'utiliser en ligne de commande :</p>
+<pre>$ ./Patch_chenille-neon --apply
+Patch appliqué. Sauvegarde : chenille-neon.bak
+$ ./Patch_chenille-neon --apply
+Le patch est déjà appliqué.
+$ ./Patch_chenille-neon --restore
+Fichier d'origine rétabli.</pre>
+<p>Après <code>--apply</code>, <code>cmp -l chenille-neon.bak chenille-neon</code> montre un seul octet différent. Le
+patcher vérifie les octets d'origine avant d'écrire : sur un autre fichier, il refuse (« Ce n'est pas la version attendue
+du fichier : rien n'a été modifié. »). S'il n'est pas à côté du jeu, il répond « Fichier introuvable : chenille-neon » ;
+donnez alors le chemin : <code>./Patch_chenille-neon --apply chemin/vers/chenille-neon</code>, ou utilisez
+<span class="ui">Choisir le fichier…</span>.</p>
+<p>Ouvrez enfin la copie patchée dans DollyDbg : sans aucune session, le CPU montre directement <code>sub eax, 0</code>,
+sans la mention <code>[modifié]</code>, puisque c'est maintenant le contenu du fichier.</p>
+<figure><a href="img/03-copie.webp" target="_blank"><img src="img/03-copie.webp" alt="La copie patchée ouverte dans DollyDbg"></a>
+<figcaption>La copie patchée sur le disque : <code>83 E8 00 sub eax, 0</code> fait partie du programme.</figcaption></figure>
+<p>Si cette copie a une session qui contient le patch, DollyDbg le remarque : « 1 patch(s) de la session déjà présent(s)
+dans le programme (fichier patché ?) : comptés comme appliqués. »</p>
+
+<h2 id="loader"><span class="n">9</span>Le loader, et Windows</h2>
+<p>Le type <span class="ui">Loader</span> ne touche pas au fichier : il lance le jeu et écrit le patch en mémoire, à
+chaque lancement. Le fichier de sortie par défaut est <code>Loader_chenille-neon</code>, avec un champ
+<span class="ui">Arguments</span> pour le programme. Le message est « Loader créé : … 1 patch(s). Placez-le à côté de
+« chenille-neon » et lancez-le à la place du programme. » En ligne de commande, <code>./Loader_chenille-neon --apply</code>
+lance le jeu et répond « Patch appliqué en mémoire (1 modification(s)). » C'est utile quand le fichier ne doit pas
+changer (somme de contrôle, mise à jour automatique).</p>
+<p>La <span class="ui">Plateforme cible</span> <span class="ui">Windows (x64 .exe)</span> produit un <code>.exe</code>
+(environ 2 Mo), même depuis Linux. Mais un patcher ne vaut que pour le fichier qu'il connaît : il faut l'avoir préparé
+sur la version Windows du jeu (DollyDbg sous Windows, ou les mêmes octets dans l'exécutable Windows). Un patcher
+Windows fait à partir du binaire Linux refuserait le <code>chenille-neon.exe</code>, dont les octets diffèrent.</p>
+
+<h2 id="retenir">À retenir</h2>
+<div class="summary">
+  <div><b>Scan puis Scan suivant</b><span>Trouver une valeur qui change : 3, puis 2 après une mort.</span></div>
+  <div><b>Qu'est-ce qui écrit ici ?</b><span>Point d'arrêt matériel sur la donnée : l'instruction qui la modifie, sans arrêter le programme.</span></div>
+  <div><b>Point d'arrêt à l'écriture</b><span>Arrête le programme juste après l'instruction qui écrit.</span></div>
+  <div><b>F2</b><span>Modifier l'instruction : même taille, ou bouton NOP. La ligne est marquée [modifié].</span></div>
+  <div><b>Onglet Patchs</b><span>Cocher, décocher, oublier ; gardé dans la session, désactivé au lancement suivant.</span></div>
+  <div><b>Générer un patcher…</b><span>Patcher (fichier, avec .bak) ou loader (mémoire), pour Linux ou Windows.</span></div>
+  <div><b>--apply, --restore</b><span>Le patcher en ligne de commande ; il vérifie les octets d'origine.</span></div>
+</div>
+
+<div class="pager">
+  <a href="02-table-de-triche.html">← 02 · Une table de triche complète</a>
+  <a href="04-analyse-statique.html">04 · Analyse statique d'un binaire Rust →</a>
+</div>
+</main>
+</div>
+<footer>DollyDbg — logiciel libre sous licence GPL-3.0 · <a href="https://github.com/Antidote1911/dollydbg">github.com/Antidote1911/dollydbg</a></footer>
+</body>
+</html>

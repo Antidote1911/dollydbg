@@ -1,0 +1,89 @@
+:root {
+  --window: #18181a; --panel: #212124; --panel-alt: #262629; --header: #2a2a2e; --raised: #333338;
+  --border: #0e0e10; --border-soft: #36363b;
+  --text: #d6d6da; --dim: #8e8e96; --faint: #5c5c64;
+  --accent: #e68a35; --accent-soft: rgba(230,138,53,.18);
+  --good: #5cb87e; --bad: #e05a50; --comment: #86b095; --call: #6fa8dc; --patch: #c07cd8;
+  --mono: "JetBrains Mono", "DejaVu Sans Mono", ui-monospace, monospace;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body { margin: 0; background: var(--window); color: var(--text);
+       font: 15px/1.6 "Inter", "Noto Sans", system-ui, sans-serif; }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+
+header { background: var(--panel); border-bottom: 1px solid var(--border); }
+.bar { max-width: 1100px; margin: 0 auto; padding: 18px 24px; display: flex; align-items: baseline; gap: 18px; }
+.logo { font-weight: 600; letter-spacing: .22em; font-size: 15px; color: var(--text); }
+.logo b { color: var(--accent); font-weight: 600; }
+.bar span { color: var(--dim); font-size: 13px; }
+
+.layout { max-width: 1100px; margin: 0 auto; padding: 0 24px; display: grid; grid-template-columns: 220px 1fr; gap: 40px; }
+nav { position: sticky; top: 0; align-self: start; padding: 32px 0; font-size: 13px; }
+nav p { color: var(--faint); text-transform: uppercase; letter-spacing: .12em; font-size: 11px; margin: 0 0 10px; }
+nav a { display: block; color: var(--dim); padding: 4px 0 4px 12px; border-left: 2px solid var(--border-soft); }
+nav a:hover { color: var(--text); text-decoration: none; border-left-color: var(--accent); }
+main { padding: 32px 0 80px; min-width: 0; }
+
+h1 { font-size: 30px; line-height: 1.25; margin: 0 0 12px; font-weight: 600; }
+h2 { font-size: 21px; margin: 56px 0 12px; font-weight: 600; display: flex; align-items: center; gap: 12px; }
+h2 .n { display: inline-grid; place-items: center; width: 30px; height: 30px; border-radius: 6px;
+        background: var(--accent-soft); color: var(--accent); font-size: 15px; }
+h3 { font-size: 16px; margin: 28px 0 8px; color: var(--text); font-weight: 600; }
+.lead { color: var(--dim); font-size: 16px; max-width: 760px; }
+p, li { max-width: 780px; }
+ol, ul { padding-left: 22px; }
+li { margin: 4px 0; }
+li::marker { color: var(--accent); }
+
+code, kbd { font-family: var(--mono); font-size: 13px; }
+code { background: var(--panel-alt); border: 1px solid var(--border-soft); border-radius: 4px; padding: 1px 5px; color: var(--text); }
+kbd { background: var(--raised); border: 1px solid var(--border-soft); border-bottom-width: 2px; border-radius: 4px; padding: 0 6px; }
+.ui { color: var(--accent); white-space: nowrap; }
+pre { background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 14px 16px; overflow-x: auto;
+      font: 13px/1.55 var(--mono); max-width: 820px; }
+pre .c { color: var(--comment); font-style: italic; }
+pre .k { color: var(--call); }
+pre .l { color: var(--good); }
+
+figure { margin: 18px 0 22px; max-width: 100%; }
+figure a { display: inline-block; cursor: zoom-in; }
+figure img { display: block; max-width: 100%; border: 1px solid var(--border); border-radius: 6px; box-shadow: 0 8px 28px rgba(0,0,0,.35); }
+figcaption { color: var(--dim); font-size: 13px; margin-top: 8px; max-width: 780px; }
+
+.card { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 16px 20px; margin: 18px 0; max-width: 820px; }
+.card.tip { border-left: 3px solid var(--good); }
+.card.warn { border-left: 3px solid var(--accent); }
+.card h4 { margin: 0 0 6px; font-size: 13px; text-transform: uppercase; letter-spacing: .1em; color: var(--dim); }
+.card p:last-child, .card ul:last-child { margin-bottom: 0; }
+
+table { border-collapse: collapse; width: 100%; max-width: 820px; font-size: 14px; margin: 14px 0; }
+th { text-align: left; background: var(--header); color: var(--dim); font-weight: 500; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; }
+th, td { padding: 7px 12px; border-bottom: 1px solid var(--border-soft); vertical-align: top; }
+td code { white-space: nowrap; }
+tr:hover td { background: var(--panel); }
+
+.summary { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; margin: 22px 0; max-width: 820px; }
+.summary div { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; }
+.summary b { display: block; color: var(--accent); font-weight: 600; margin-bottom: 2px; }
+.summary span { color: var(--dim); font-size: 13px; }
+
+footer { border-top: 1px solid var(--border); color: var(--faint); font-size: 12px; text-align: center; padding: 20px; }
+@media (max-width: 860px) { .layout { grid-template-columns: 1fr; } nav { display: none; } }
+
+/* Index et navigation entre tutoriels */
+.crumbs { max-width: 1100px; margin: 0 auto; padding: 10px 24px 0; font-size: 13px; color: var(--faint); }
+.crumbs a { color: var(--dim); }
+.pager { display: flex; justify-content: space-between; gap: 16px; max-width: 820px; margin: 56px 0 0; font-size: 14px; }
+.pager a { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 12px 16px; color: var(--text); }
+.pager a:hover { border-color: var(--accent); text-decoration: none; }
+.pager small { display: block; color: var(--faint); font-size: 11px; text-transform: uppercase; letter-spacing: .1em; }
+.tutos { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 14px; margin: 26px 0; }
+.tutos a { display: block; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 16px 18px; color: var(--text); }
+.tutos a:hover { border-color: var(--accent); text-decoration: none; }
+.tutos .n { color: var(--accent); font: 600 13px var(--mono); }
+.tutos b { display: block; font-size: 16px; margin: 4px 0 6px; }
+.tutos span { color: var(--dim); font-size: 13px; }
+.tutos em { display: block; color: var(--faint); font-size: 12px; font-style: normal; margin-top: 8px; }
+.layout.single { grid-template-columns: 1fr; }

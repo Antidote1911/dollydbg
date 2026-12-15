@@ -82,7 +82,10 @@ réglage du système : voir les [notes d'installation](https://github.com/Antido
 2. **F5** pose un point d'arrêt, **F9** continue, **F7** et **F8** avancent pas à pas.
 3. **F1** ouvre le guide à la section du panneau en cours.
 
-Le [tutoriel](https://antidote1911.github.io/dollydbg/infos.html) refait pas à pas, captures à l'appui, une table de triche complète pour un jeu.
+Dix [tutoriels](https://antidote1911.github.io/dollydbg/tutoriels/) pas à pas, captures à l'appui : premiers pas, crackme,
+patch et patcher autonome, table de triche, analyse statique, programme compressé, assistant, Lua, éditeur hexa et
+programmes Windows sous Wine. Ils utilisent les programmes d'exemple du dossier [`examples`](examples), dont le jeu
+Chenille Néon.
 
 ## En savoir plus
 

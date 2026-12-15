@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DollyDbg — tutoriel 06 : un programme compressé</title>
+<link rel="stylesheet" href="tuto.css">
+</head>
+<body>
+<header>
+  <div class="bar"><a class="logo" href="../">DOLLY<b>DBG</b></a><span>Tutoriels · 06 · Un programme compressé</span></div>
+</header>
+<div class="crumbs"><a href="index.html">Tutoriels</a> › 06</div>
+
+<div class="layout">
+<nav>
+  <p>Étapes</p>
+  <a href="#besoin">Ce qu'il vous faut</a>
+  <a href="#lancer">1 · Lancer crackme.upx</a>
+  <a href="#reconnaitre">2 · Reconnaître UPX</a>
+  <a href="#decompresser">3 · Laisser UPX travailler</a>
+  <a href="#analyse">4 · La nouvelle analyse</a>
+  <a href="#controle">5 · Retrouver le contrôle</a>
+  <a href="#arret">6 · S'arrêter dans le contrôle</a>
+  <a href="#exporter">7 · Exporter l'image</a>
+  <a href="#retenir">À retenir</a>
+</nav>
+
+<main>
+<h1>Un programme compressé</h1>
+<p class="lead">Un programme compressé par UPX ne contient presque rien de lisible : une petite amorce, et le vrai programme
+sous forme compressée. Au lancement, l'amorce le décompresse en mémoire puis lui passe la main. Dans ce tutoriel, vous
+laissez UPX faire ce travail sous DollyDbg, puis vous analysez le programme décompressé comme n'importe quel autre.</p>
+
+<div class="card tip" id="besoin"><h4>Ce qu'il vous faut</h4>
+<ul>
+  <li>DollyDbg <strong>sous Linux</strong> : l'exécution jusqu'au programme décompressé n'existe que sous Linux.</li>
+  <li>Le programme <code>crackme.upx</code> : c'est le crackme du <a href="05-crackme.html">tutoriel 05</a>
+      (<code>examples/crackme.cpp</code>), compressé par UPX. <code>cmake --build build</code> produit
+      <code>build/crackme</code>, et <code>build/crackme.upx</code> si la commande <code>upx</code> est installée. Sinon :
+      <code>upx -o crackme.upx crackme</code>.</li>
+  <li>Avoir fait le tutoriel 05 aide : c'est le même programme, et on y retrouvera les mêmes instructions.</li>
+</ul></div>
+<div class="card warn"><h4>Les adresses de ce tutoriel</h4>
+<p>Les décalages comme <code>crackme.upx.mem+1280</code> correspondent au binaire utilisé pour les captures. Avec
+un autre compilateur ou une autre version d'UPX, ils peuvent changer : suivez la démarche, les captures montrent quoi
+chercher.</p></div>
+
+<h2 id="lancer"><span class="n">1</span>Lancer crackme.upx</h2>
+<ol>
+  <li><span class="ui">Fichier › Lancer avec des arguments…</span> (<kbd>Ctrl</kbd>+<kbd>Maj</kbd>+<kbd>L</kbd>).
+      Choisissez <code>crackme.upx</code> comme programme. Dans <span class="ui">Entrée standard</span>, indiquez un
+      petit fichier texte qui contient un mot de passe faux de 10 caractères, par exemple <code>ABCDEFGHIJ</code> : le
+      crackme le lira à la place du clavier. Cliquez sur <span class="ui">Lancer</span>.</li>
+  <li>Le programme s'arrête à son point d'entrée et DollyDbg l'analyse. Le Journal annonce :
+      « Analyse de crackme.upx : 13 fonctions (1 nommées), 348 références, 0 switchs, 9 chaînes ».</li>
+  <li>Passez sur la page <span class="ui">Analyse</span> (<kbd>Maj</kbd>+<kbd>4</kbd>) et regardez le panneau
+      <span class="ui">Fonctions</span>.</li>
+</ol>
+<figure><a href="img/06-amorce-fonctions.webp" target="_blank"><img src="img/06-amorce-fonctions.webp" alt="Page Analyse : treize fonctions sans nom dans crackme.upx"></a>
+<figcaption>Le programme compressé, arrêté au point d'entrée : 13 fonctions, toutes nommées <code>sub_…</code> sauf
+<code>_start</code>. Ni <code>main</code>, ni <code>checkPassword</code>. Le graphe montre le début de l'amorce.</figcaption></figure>
+<p>Pour comparer : le même crackme non compressé (<code>build/crackme</code>) donne 16 fonctions, toutes nommées, et
+31 chaînes. Ouvrez l'onglet <span class="ui">Chaînes</span>, à côté de <span class="ui">Fonctions</span> :</p>
+<figure><a href="img/06-amorce-chaines.webp" target="_blank"><img src="img/06-amorce-chaines.webp" alt="Panneau Chaînes : neuf fragments sans intérêt"></a>
+<figcaption>Neuf fragments sans sens (<code>"2RF!d"</code>, <code>"vpr\ttf"</code>…). Les messages du crackme
+(« Mot de passe incorrect. ») n'y sont pas : ils sont compressés.</figcaption></figure>
+
+<h2 id="reconnaitre"><span class="n">2</span>Reconnaître UPX</h2>
+<p>Peu de fonctions, aucune chaîne lisible, un fichier deux fois plus petit (7 368 octets contre 16 528) : tout
+indique un programme compressé. Reste à savoir par quoi. UPX laisse sa signature, <code>UPX!</code>, juste après
+l'en-tête ELF :</p>
+<ol>
+  <li>Page <span class="ui">Mémoire</span> (<kbd>Maj</kbd>+<kbd>2</kbd>).</li>
+  <li>Dans le champ <span class="ui">Aller à</span> de la vue hexa, tapez <code>crackme.upx+210</code> puis
+      <kbd>Entrée</kbd>.</li>
+</ol>
+<figure><a href="img/06-signature-upx.webp" target="_blank"><img src="img/06-signature-upx.webp" alt="Vue hexa : la signature UPX! au début du fichier"></a>
+<figcaption>Colonne de droite, deuxième ligne : <code>UPX!</code>. Un peu plus bas commence une autre en-tête
+<code>.ELF</code> : celle du programme d'origine, rangée par UPX.</figcaption></figure>
+<div class="card tip"><h4>D'autres indices</h4>
+<p>Dans le CPU, l'amorce contient <code>push 0x587075</code> (vers <code>_start+35</code>) : ces trois octets se lisent
+« upX ». Hors de DollyDbg, <code>upx -t crackme.upx</code> confirme le format.</p></div>
+
+<h2 id="decompresser"><span class="n">3</span>Laisser UPX travailler</h2>
+<p>Analyser l'amorce ne sert à rien : c'est le même code pour tous les programmes compressés par UPX. Il suffit de la
+laisser tourner jusqu'à ce que le vrai programme soit prêt en mémoire.</p>
+<ol>
+  <li>Le programme étant arrêté au point d'entrée, choisissez
+      <span class="ui">Débogage › Pas à pas › Exécuter jusqu'au programme décompressé</span>.</li>
+  <li>Une fraction de seconde plus tard, le programme s'arrête de nouveau. Le Journal explique ce qui s'est passé :</li>
+</ol>
+<figure><a href="img/06-journal-decompresse.webp" target="_blank"><img src="img/06-journal-decompresse.webp" alt="Journal : programme décompressé en mémoire, module crackme.upx.mem"></a>
+<figcaption>« Programme décompressé en mémoire : module crackme.upx.mem », les bibliothèques chargées par le programme
+d'origine, puis « Arrêté au point d'entrée du programme décompressé » et une nouvelle analyse.</figcaption></figure>
+<p>Le programme d'origine apparaît comme un module à part, <code>crackme.upx.mem</code> : une image ELF qui n'existe
+qu'en mémoire, sans fichier derrière. Le programme n'a pas encore lu son mot de passe : vous êtes à son vrai point
+d'entrée, comme au début du tutoriel 05.</p>
+<div class="card tip"><h4>En Lua</h4>
+<p>La même commande existe pour les scripts : <code>dbg.runToUnpacked()</code>. Le script des captures de ce tutoriel
+(<code>docs/tutoriels/captures/06-programme-compresse.lua</code>) l'utilise.</p></div>
+
+<h2 id="analyse"><span class="n">4</span>La nouvelle analyse</h2>
+<p>Retournez sur la page <span class="ui">Analyse</span>. Le panneau Fonctions affiche maintenant le module
+<code>crackme.upx.mem</code> (liste déroulante en haut du panneau) :</p>
+<figure><a href="img/06-programme-fonctions.webp" target="_blank"><img src="img/06-programme-fonctions.webp" alt="Page Analyse : main et les fonctions importées du programme décompressé"></a>
+<figcaption>14 fonctions, dont 9 nommées : <code>main</code>, <code>_start</code> et les appels à la bibliothèque C
+(<code>printf@plt</code>, <code>strlen@plt</code>, <code>fgets@plt</code>…). Le graphe montre le début de
+<code>main</code>.</figcaption></figure>
+<figure><a href="img/06-programme-chaines.webp" target="_blank"><img src="img/06-programme-chaines.webp" alt="Panneau Chaînes : les messages du crackme sont lisibles"></a>
+<figcaption>Les chaînes du programme d'origine : « Mot de passe : », « Bravo, accès accordé ! », « Mot de passe
+incorrect. », chacune utilisée une fois (colonne Réf.). <code>"hbm`e"</code> est la fin de la table chiffrée du
+mot de passe.</figcaption></figure>
+<p>Les noms comme <code>main</code> ou <code>printf@plt</code> viennent de ce que le programme garde en mémoire
+(table des imports, point d'entrée). Les autres noms, comme <code>checkPassword</code>, étaient dans la table des
+symboles du fichier : UPX ne la recharge pas en mémoire. Ces fonctions s'appellent donc <code>sub_</code> suivi de
+leur adresse.</p>
+
+<h2 id="controle"><span class="n">5</span>Retrouver le contrôle</h2>
+<p>Partez de ce que vous connaissez : le message d'échec.</p>
+<ol>
+  <li>Page <span class="ui">Débogage</span>, tapez <code>main</code> dans le champ <span class="ui">Aller à</span> du CPU.</li>
+  <li>Descendez jusqu'à <code>"Mot de passe incorrect."</code>, annoté en commentaire. Juste avant :
+<pre>call  sub_…280               <span class="c">; la fonction de contrôle</span>
+test  al, al                  <span class="c">; a-t-elle renvoyé vrai ?</span>
+jne   main+A1                 <span class="c">; oui : « Bravo, accès accordé ! »</span>
+lea   rdi, [rip + 0xf0e]      <span class="c">; non : « Mot de passe incorrect. »</span></pre></li>
+  <li>Double-cliquez sur le <code>call</code> (ou sélectionnez-le et appuyez sur <kbd>Entrée</kbd>) pour suivre l'appel.</li>
+</ol>
+<figure><a href="img/06-controle.webp" target="_blank"><img src="img/06-controle.webp" alt="CPU : la fonction de contrôle sans nom, avec xor edx, 0x5a"></a>
+<figcaption>La fonction appelée, <code>sub_…280</code> (<code>crackme.upx.mem+1280</code>) : <code>strlen</code> et
+<code>cmp rax, 0xa</code> (10 caractères), puis une boucle <code>add edx, eax</code> / <code>xor edx, 0x5a</code> /
+<code>cmp dl, [rcx + rax]</code> contre la table <code>crackme.upx.mem+2048</code>. C'est <code>checkPassword</code>,
+octet pour octet.</figcaption></figure>
+<p>Vous êtes en terrain connu : c'est exactement le code étudié au <a href="05-crackme.html">tutoriel 05</a>, au même
+décalage (<code>crackme+1280</code> dans le programme non compressé). Le calcul du mot de passe se fait de la même
+façon. Pour vous y retrouver, donnez-lui son nom : <kbd>N</kbd> (étiquette) sur la première instruction.</p>
+
+<h2 id="arret"><span class="n">6</span>S'arrêter dans le contrôle</h2>
+<p>Sélectionnez la première instruction de la fonction (<code>push rbx</code>) et appuyez sur <kbd>F5</kbd>. Cette
+fois, DollyDbg refuse :</p>
+<pre>Point d'arrêt impossible en 7FC759DA2280 : Impossible d'écrire le point d'arrêt (int3) à cette adresse.</pre>
+<p>Un point d'arrêt ordinaire remplace un octet du code par <code>int3</code>. Or UPX 5 range le programme décompressé
+dans une zone en lecture et exécution seulement (<code>/memfd:upx</code> dans la carte mémoire), que le système interdit
+au débogueur de modifier. Le <strong>point d'arrêt matériel</strong> ne touche pas au code : il utilise les registres de
+débogage du processeur.</p>
+<ol>
+  <li>Clic droit sur <code>push rbx</code> › <span class="ui">Point d'arrêt matériel (exécution)</span>. Le panneau
+      Points d'arrêt affiche le type « Exécution (matériel) ».</li>
+  <li><kbd>F9</kbd> : le crackme lit le mot de passe du fichier et s'arrête dans le contrôle.</li>
+</ol>
+<figure><a href="img/06-arret-controle.webp" target="_blank"><img src="img/06-arret-controle.webp" alt="Registres à l'entrée du contrôle : RDI pointe sur ABCDEFG"></a>
+<figcaption>Arrêt en <code>crackme.upx.mem+1280</code>. <code>RDI</code>, le premier argument, pointe sur le mot de passe
+lu : la colonne Info affiche <code>"ABCDEFG…"</code>.</figcaption></figure>
+<ol start="3">
+  <li>Pour voir le verdict, posez un second point d'arrêt matériel sur le <code>test al, al</code> qui suit l'appel dans
+      <code>main</code>, puis <kbd>F9</kbd>.</li>
+</ol>
+<figure><a href="img/06-verdict.webp" target="_blank"><img src="img/06-verdict.webp" alt="CPU : arrêt sur test al, al après l'appel du contrôle"></a>
+<figcaption>Arrêt sur <code>test al, al</code> (<code>crackme.upx.mem+1117</code>). <code>RAX</code> vaut 0 : le
+contrôle a répondu « faux », le <code>jne</code> ne sautera pas et le programme affichera « Mot de passe incorrect. ».</figcaption></figure>
+<figure><a href="img/06-journal-arret.webp" target="_blank"><img src="img/06-journal-arret.webp" alt="Journal : le point d'arrêt int3 refusé, puis les deux arrêts matériels"></a>
+<figcaption>Le Journal garde la trace des trois étapes : l'<code>int3</code> refusé, puis les arrêts sur les deux
+points d'arrêt matériels.</figcaption></figure>
+<div class="card warn"><h4>Pas de F8 ni de Ctrl+F9 ici</h4>
+<p>Le pas à pas principal (<kbd>F8</kbd>) sur un <code>call</code>, <span class="ui">Exécuter jusqu'au ret</span>
+(<kbd>Ctrl</kbd>+<kbd>F9</kbd>) posent eux aussi un <code>int3</code> provisoire. Dans cette image, ils ne peuvent
+pas l'écrire et le programme <strong>file jusqu'à la fin</strong>, sans avertissement. Le pas à pas détaillé
+(<kbd>F7</kbd>) et le pas à pas sortant (<kbd>Maj</kbd>+<kbd>F8</kbd>) fonctionnent ; sinon, utilisez des points
+d'arrêt matériels (quatre au plus). Pour que <kbd>F5</kbd> en pose un directement :
+<span class="ui">Débogage › Points d'arrêt matériels par défaut</span>. Pour la même raison, les patchs en mémoire sont
+refusés dans <code>crackme.upx.mem</code> : patchez plutôt le fichier exporté (étape suivante).</p></div>
+
+<h2 id="exporter"><span class="n">7</span>Exporter l'image décompressée</h2>
+<p>Pour ne plus repasser par l'amorce, enregistrez le programme décompressé dans un fichier :</p>
+<ol>
+  <li>Affichez une adresse de <code>crackme.upx.mem</code> dans le CPU (par exemple <code>main</code>).</li>
+  <li><span class="ui">Analyse › Enregistrer le module du CPU en ELF…</span> et choisissez un nom, par exemple
+      <code>crackme-decompresse.elf</code>. Le Journal confirme : « Module crackme.upx.mem enregistré en ELF ».</li>
+</ol>
+<p>Le fichier obtenu (12 360 octets ici) est un exécutable ELF complet. Il se lance tel quel :</p>
+<pre>$ chmod +x crackme-decompresse.elf
+$ echo DOLLY-2026 | ./crackme-decompresse.elf
+Mot de passe : Bravo, accès accordé !</pre>
+<p>Ouvert dans DollyDbg, il donne la même analyse que l'image en mémoire (<code>main</code>, <code>sub_…280</code>…),
+mais c'est un fichier ordinaire : <kbd>F5</kbd>, <kbd>F8</kbd> et les patchs y fonctionnent normalement. Vous pouvez
+donc y refaire tout le <a href="05-crackme.html">tutoriel 05</a> : patcher le saut qui décide, ou retrouver le mot de
+passe à partir de la table.</p>
+<div class="card tip"><h4>En Lua</h4>
+<p><code>dumpModule(adresse, chemin)</code> enregistre le module qui contient <code>adresse</code> et renvoie sa
+taille : <code>dumpModule(address("main"), "/tmp/crackme-decompresse.elf")</code>.</p></div>
+
+<h2 id="retenir">À retenir</h2>
+<div class="summary">
+  <div><b>Peu de fonctions, pas de chaînes</b><span>Signe d'un programme compressé ; <code>UPX!</code> après l'en-tête ELF signe UPX.</span></div>
+  <div><b>Exécuter jusqu'au programme décompressé</b><span>Débogage › Pas à pas ; en Lua <code>dbg.runToUnpacked()</code>.</span></div>
+  <div><b>Module « .mem »</b><span>Le programme d'origine, analysé de nouveau : <code>main</code>, imports, chaînes.</span></div>
+  <div><b>Pas de symboles</b><span>Les fonctions internes deviennent <code>sub_…</code> : partez des chaînes et de <code>main</code>.</span></div>
+  <div><b>Points d'arrêt matériels</b><span>Le code décompressé n'est pas modifiable : ni <code>int3</code>, ni patch en mémoire.</span></div>
+  <div><b>Exporter en ELF</b><span>Analyse › Enregistrer le module du CPU en ELF… : un fichier normal, à patcher comme au tutoriel 05.</span></div>
+</div>
+
+<div class="pager">
+  <a href="05-crackme.html">← 05 · Un crackme pas à pas</a>
+  <a href="07-assistant.html">07 · L'assistant d'analyse →</a>
+</div>
+</main>
+</div>
+<footer>DollyDbg — logiciel libre sous licence GPL-3.0 · <a href="https://github.com/Antidote1911/dollydbg">github.com/Antidote1911/dollydbg</a></footer>
+</body>
+</html>
