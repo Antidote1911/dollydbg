@@ -2657,14 +2657,19 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
         }
         if (found.isEmpty()) return {};
         const QString list = found.join(QStringLiteral(", "));
+#ifdef _WIN32
+        const QString hidden = QStringLiteral("IsDebuggerPresent, CheckRemoteDebuggerPresent and NtQueryInformationProcess");
+#else
+        const QString hidden = QStringLiteral("ptrace(PTRACE_TRACEME) and TracerPid");
+#endif
         if (ws_.stealth())
-            return QStringLiteral("NOTE: this program looks for a debugger (%1). Debug > Hide the debugger is on: ptrace(PTRACE_TRACEME) and "
-                                  "TracerPid are hidden from it, but other checks (timing, signals) may still notice the debugger.%2")
-                .arg(list, ws_.hideTime() ? QString() : QStringLiteral(" Hide time (rdtsc, clocks) is off."));
+            return QStringLiteral("NOTE: this program looks for a debugger (%1). Debug > Hide the debugger is on: %3 are hidden from it, "
+                                  "but other checks (timing, signals) may still notice the debugger.%2")
+                .arg(list, ws_.hideTime() ? QString() : QStringLiteral(" Hide time (rdtsc, clocks) is off."), hidden);
         return QStringLiteral("NOTE: this program looks for a debugger (%1). Under DollyDbg it can take another path on purpose: a correct "
                               "input may be refused or a value differ. Do not judge an input by running it under this debugger; give the "
-                              "answer for a run without the debugger, and tell the user that Debug > Hide the debugger avoids the ptrace "
-                              "and TracerPid checks.").arg(list);
+                              "answer for a run without the debugger, and tell the user that Debug > Hide the debugger avoids the checks "
+                              "through %2.").arg(list, hidden);
     };
     auto finish = [&]() {
         QString text = out.join('\n');

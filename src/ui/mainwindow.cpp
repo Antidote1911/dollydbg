@@ -507,13 +507,17 @@ void MainWindow::createActions()
         SignalsDialog dlg(this);
         if (dlg.exec() == QDialog::Accepted) ws_->applySignalPolicies();
     });
-#ifndef _WIN32
     auto* stealth = dbgMenu->addAction(tr("Cacher le débogueur"));
     stealth->setCheckable(true);
     stealth->setChecked(ws_->stealth());
+#ifdef _WIN32
+    stealth->setStatusTip(tr("Mode furtif : IsDebuggerPresent, CheckRemoteDebuggerPresent et NtQueryInformationProcess répondent comme sans débogueur."));
+#else
     stealth->setStatusTip(tr("Mode furtif : ptrace(PTRACE_TRACEME) réussit et TracerPid vaut 0 pour le programme débogué."));
+#endif
     stealth->setToolTip(stealth->statusTip());
     connect(stealth, &QAction::toggled, this, [this](bool on) { ws_->setStealth(on); });
+#ifndef _WIN32
     auto* hideTime = dbgMenu->addAction(tr("Cacher le temps passé à l'arrêt"));
     hideTime->setCheckable(true);
     hideTime->setChecked(ws_->hideTime());

@@ -159,7 +159,8 @@ slot or global address), to know which loop really uses which data.
 
 If the program tries to detect a debugger (`ptrace`, `TracerPid`, `IsDebuggerPresent`…), the assistant is told so:
 under DollyDbg, a correct answer may be refused on purpose. Turn on **Debug › Hide the debugger** to hide `ptrace`
-and `TracerPid` from the program.
+and `TracerPid` from the program; on Windows, `IsDebuggerPresent`, `CheckRemoteDebuggerPresent`,
+`NtQueryInformationProcess` and `ThreadHideFromDebugger`.
 
 ### Patching
 
@@ -308,6 +309,8 @@ to the debugger. In Lua, use `ai.core(path)`, `ai.tool("gdb_core_summary")` and 
 - Qt **plugins** that add their own panels. Four are bundled:
   - **UPX Unpack** — choose a UPX-packed executable to write a decompressed copy next to it
     (for example, `game.unpacked.exe`). Uses the bundled, downloaded or installed UPX (see above).
+    A modified (ELF, PE) or erased (PE) UPX signature and renamed `UPX0` / `UPX1` sections (PE), which `upx -d`
+    rejects, are repaired on a copy.
   - **Call tracer** — logs calls to chosen functions (malloc, fopen, CreateFileW…) with their arguments and
     caller, without stopping the program.
   - **Binary security** — a module's protections (PIE, NX, RELRO, canary, FORTIFY, CET; ASLR, DEP, CFG, SafeSEH),

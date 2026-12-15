@@ -4,9 +4,9 @@ Ce qui reste de la feuille de route, ce qui est fait, et les manques relevés en
 défis de rétro-ingénierie, séances de l'assistant, tutoriels).
 
 ## En cours et prochains chantiers
-- [ ] **Tutoriels** (`docs/tutoriels/`) : dix pas-à-pas sur les programmes de `examples/`, captures produites par
+- [x] **Tutoriels** (`docs/tutoriels/`) : dix pas-à-pas sur les programmes de `examples/`, captures produites par
       script (`scripts/tutorial-captures.sh`, table Lua `ui`) : premiers pas, table de triche, patch et patcher
-      autonome, analyse statique, crackme, programme compressé, assistant, Lua, éditeur hexa, Wine. En rédaction.
+      autonome, analyse statique, crackme, programme compressé, assistant, Lua, éditeur hexa, Wine. En ligne.
 - [ ] **Tutoriels en anglais** : le site est bilingue, les tutoriels seulement en français.
 - [x] **UPX fourni** : exécutable officiel (empreinte SHA-256 vérifiée) joint au zip, à l'installateur et à
       l'AppImage ; cherché à côté de `dollydbg`, puis dans le PATH ; licence dans `THIRD-PARTY.md`.
@@ -22,9 +22,9 @@ défis de rétro-ingénierie, séances de l'assistant, tutoriels).
 - [ ] **Plantage à `quit()`** (« corrupted double-linked list ») : jamais reproduit ; cause probable corrigée
       (`quit()` passe par la boucle Qt, sortie `_Exit` en `--headless`, plus de requête réseau sans fenêtre). À
       surveiller.
-- [ ] **Étiquette dans une fonction sans symbole** (`sub_…`) : bornée par le symbole suivant (64 Kio au plus), pas
-      par la taille calculée par l'analyse ; un symbole sans taille au milieu de `.text` nomme encore le remplissage
-      qui le suit.
+- [x] **Étiquette dans une fonction sans symbole** (`sub_…`) : s'arrête à la fin de la fonction trouvée par l'analyse
+      (`SymbolTable::setFunctionRanges`) ; un symbole sans taille au milieu de `.text` ne nomme plus le remplissage
+      qui le suit. Avant la fin de l'analyse : symbole suivant, 64 Kio au plus. Test : `core_test`.
 
 ## Fait récemment
 - [x] **Sortie du programme** (Linux) : sorties standard et d'erreur du programme lancé sur un pseudo-terminal, dans
@@ -241,8 +241,10 @@ suit. Classé par ordre d'utilité.
 - [x] **Temps caché pour les programmes 32 bits** : vecteur auxiliaire 32 bits (AT_SYSINFO_EHDR et AT_SYSINFO
       ignorés : la libc passe par int 0x80), `clock_gettime`, `clock_gettime64`, `gettimeofday`, `time` corrigés,
       rdtsc émulée. Sonde 32 bits arrêtée 2 s : 0 ms vu par le programme.
-- [ ] **Appels système, suite** : filtre du noyau (seccomp) pour ne pas arrêter le programme à chaque appel non
-      surveillé ; ~~échéances absolues des programmes 32 bits~~ (`clock_nanosleep`, `futex`, `timerfd_settime`,
+- [x] **Filtre du noyau (seccomp) pour les appels non surveillés : écarté.** Mesuré : 7,1 µs par appel suivi, 0,26 µs
+      avec le filtre. Mais sans débogueur, un appel filtré échoue en `ENOSYS` : enfants non suivis (`system`, `popen`)
+      et programme détaché cassés, et le filtre ne s'enlève pas ; il se voit aussi dans `/proc/self/status`.
+- [x] **Appels système, suite** : ~~échéances absolues des programmes 32 bits~~ (`clock_nanosleep`, `futex`, `timerfd_settime`,
       `timer_settime`, `mq_timed*`, formes anciennes et time64 : attente de 1 s après un arrêt de 2 s, 0,00 s →
       1,00 s).
 - [x] **Temps caché** (Débogueur › Cacher le temps passé à l'arrêt, `dbg.hideTime()`, `setHideTime`) : pour un
@@ -270,8 +272,13 @@ suit. Classé par ordre d'utilité.
       comme s'il était lancé depuis un terminal. Test : stealthprobe (`parent=zsh` au lieu de `core_test`).
 - [x] **TracerPid lu par `readv`** (`preadv`, `preadv2`) : tampons rassemblés, corrigés et répartis de nouveau,
       64 et 32 bits. (Les fichiers de `/proc` ne se projettent pas par `mmap` : pas d'indice de ce côté.)
-- [ ] **Autres indices** : équivalent Windows (`IsDebuggerPresent`, `NtQueryInformationProcess`). (`int3` et
-      sommes de contrôle du code : lecture sous un point d'arrêt signalée, « Qu'est-ce qui lit ce code ? ».)
+- [x] **Mode furtif sous Windows** (64 et 32 bits, programme lancé ou attaché) : `BeingDebugged` et `NtGlobalFlag`
+      remis à 0, tas ordinaire au lancement, `NtQueryInformationProcess` (port, objet, drapeaux) et
+      `NtSetInformationThread(ThreadHideFromDebugger)` détournées dans le ntdll du programme, exception de
+      `CloseHandle` absorbée. Essayé sous Wine (`win_stealth_test`, sonde `stealthprobe_win`) ; `BeingDebugged` y reste
+      à 1, Wine en a besoin pour transmettre les points d'arrêt. Vrai Windows : test ajouté à la CI, pas encore passé.
+- [ ] **Mode furtif Windows, suite** : temps caché ; contrôles par `NtQueryInformationThread`, `NtQueryObject` et `int 2D`.
+      (`int3` et sommes de contrôle du code : lecture sous un point d'arrêt signalée, « Qu'est-ce qui lit ce code ? ».)
 
 ### 2. Décompression manuelle (dollytest05)
 
@@ -307,7 +314,9 @@ suit. Classé par ordre d'utilité.
 - [x] **Assistant, données par enregistrements** : `decode_table` applique une formule à chaque enregistrement d'une
       table (petit bytecode, structures) ; `read_memory` signale la taille d'enregistrement visible. Contexte réel
       annoncé par llama.cpp utilisé à la place du réglage.
-- [ ] **Autres compresseurs** : signature UPX modifiée dans un PE.
+- [x] **Signature UPX modifiée dans un PE** : en-tête UPX reconnu à sa somme de contrôle, même signature effacée ;
+      signature et noms de sections réparés sur une copie, puis `upx -d` (`repairUpxHeader`, partagé avec la détection
+      de l'assistant). EXE et DLL, 32 et 64 bits ; aucune DLL de Wine prise pour un fichier UPX. Test : `testUpxRepair`.
 
 ### 3. Trace d'exécution (dollytest05, dollytest06)
 

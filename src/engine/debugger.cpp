@@ -489,8 +489,8 @@ struct DebugSession::Impl {
     void hideParentName(pid_t tid, user_regs_struct& r); // /proc/<débogueur>/comm, cmdline, status, exe
     bool atSyscallInsn(uint64_t rip) const;
     void finishSyscallStep(pid_t tid);  // sortie de l'appel système d'un pas (LThread::sysStep)
-    void stealthLog(const std::string& message) const;
 #endif
+    void stealthLog(const std::string& message) const;
     std::string tempMessage;  // message du prochain arrêt sur point d'arrêt temporaire
     bool launching = false;   // launch() en cours : le processus reste arrêté au premier événement
     LaunchOptions launchOptions; // arguments et entrée standard du programme lancé
@@ -1229,6 +1229,18 @@ struct DebugSession::Impl {
     void applyDrAll();
     void continueEvent(DWORD status);
     void handleException(const DEBUG_EVENT& ev);
+
+    // Mode furtif : PEB (BeingDebugged, NtGlobalFlag) et fonctions de ntdll détournées dans le programme.
+    std::vector<uint64_t> dllBases;                  // modules annoncés par LOAD_DLL_DEBUG_EVENT
+    std::map<uint64_t, std::vector<uint8_t>> detours; // adresse → octets d'origine
+    bool wowLoaderPending = false;                   // 32 bits lancé : second point d'arrêt du chargeur attendu
+    void resetStealth();
+    void applyStealth(bool on);
+    void setPebDebugged(bool debugged, bool flags);
+    bool installDetours(std::string* why);
+    void removeDetours();
+    bool readMem(uint64_t a, void* out, size_t n) const;
+    bool writeMem(uint64_t a, const void* in, size_t n) const;
 #endif
 };
 
@@ -1626,6 +1638,16 @@ void DebugSession::setOtherSignalsPolicy(SignalPolicy policy)
 
 SignalPolicy DebugSession::signalPolicy(uint32_t code) const { return d->policyFor(code); }
 
+void DebugSession::Impl::stealthLog(const std::string& message) const
+{
+    std::function<void(const std::string&)> l;
+    {
+        std::lock_guard lock(mtx);
+        l = logListener;
+    }
+    if (l) l(message);
+}
+
 void DebugSession::setStealth(bool on)
 {
     const bool was = d->followSyscalls();
@@ -1634,6 +1656,9 @@ void DebugSession::setStealth(bool on)
     d->post([this, was] { d->followSyscallsChanged(was); });
 #else
     (void)was;
+    d->post([this, on] {
+        if (d->isAttached) d->applyStealth(on);
+    });
 #endif
 }
 
@@ -2259,16 +2284,6 @@ __ptrace_request DebugSession::Impl::resumeRequest() const
 }
 
 // ---------------------------------------------------------------- mode furtif
-
-void DebugSession::Impl::stealthLog(const std::string& message) const
-{
-    std::function<void(const std::string&)> l;
-    {
-        std::lock_guard lock(mtx);
-        l = logListener;
-    }
-    if (l) l(message);
-}
 
 bool DebugSession::Impl::atSyscallInsn(uint64_t rip) const
 {
@@ -4410,7 +4425,220 @@ bool DebugSession::Impl::writeCode(uint64_t a, const void* buffer, size_t size)
 namespace {
 constexpr DWORD kWowBreakpoint = 0x4000001F; // STATUS_WX86_BREAKPOINT
 constexpr DWORD kWowSingleStep = 0x4000001E; // STATUS_WX86_SINGLE_STEP
+constexpr DWORD kInvalidHandle = 0xC0000008; // EXCEPTION_INVALID_HANDLE
+
+// ---------------------------------------------------------------- mode furtif
+// Fonctions de remplacement placées dans le programme. Page allouée : 0x000 NtQueryInformationProcess, 0x080
+// NtSetInformationThread, 0x100 et 0x140 copies des fonctions d'origine (code indépendant de sa position).
+constexpr size_t kOriginalQuery = 0x100, kOriginalSetThread = 0x140, kOriginalSize = 0x40;
+// Appelle l'original ; en cas de succès, rend ce que le programme lirait sans débogueur : ProcessDebugPort (7) → 0,
+// ProcessDebugObjectHandle (0x1E) → 0 et STATUS_PORT_NOT_SET, ProcessDebugFlags (0x1F) → 1. La longueur rendue est
+// réécrite en dernier, comme par le noyau (un programme peut la faire écrire dans le même tampon).
+// NtSetInformationThread(ThreadHideFromDebugger (0x11), longueur 0) : succès sans effet, sinon le débogueur ne
+// recevrait plus les événements du thread.
+constexpr uint8_t kQuery64[] = {
+    0x48, 0x89, 0x54, 0x24, 0x10, 0x4C, 0x89, 0x44, 0x24, 0x18, 0x48, 0x83, 0xEC, 0x38, 0x48, 0x8B, 0x44, 0x24, 0x60, 0x48,
+    0x89, 0x44, 0x24, 0x20, 0xE8, 0xE3, 0x00, 0x00, 0x00, 0x85, 0xC0, 0x78, 0x42, 0x8B, 0x54, 0x24, 0x48, 0x4C, 0x8B, 0x44,
+    0x24, 0x50, 0x4C, 0x8B, 0x4C, 0x24, 0x60, 0x4D, 0x85, 0xC9, 0x74, 0x03, 0x45, 0x8B, 0x11, 0x83, 0xFA, 0x07, 0x74, 0x18,
+    0x83, 0xFA, 0x1E, 0x74, 0x0E, 0x83, 0xFA, 0x1F, 0x75, 0x1D, 0x41, 0xC7, 0x00, 0x01, 0x00, 0x00, 0x00, 0xEB, 0x0C, 0xB8,
+    0x53, 0x03, 0x00, 0xC0, 0x49, 0xC7, 0x00, 0x00, 0x00, 0x00, 0x00, 0x4D, 0x85, 0xC9, 0x74, 0x03, 0x45, 0x89, 0x11, 0x48,
+    0x83, 0xC4, 0x38, 0xC3,
+};
+constexpr uint8_t kSetThread64[] = {
+    0x83, 0xFA, 0x11, 0x75, 0x08, 0x45, 0x85, 0xC9, 0x75, 0x03, 0x31, 0xC0, 0xC3, 0xE9, 0xAE, 0x00, 0x00, 0x00,
+};
+constexpr uint8_t kQuery32[] = {
+    0xFF, 0x74, 0x24, 0x14, 0xFF, 0x74, 0x24, 0x14, 0xFF, 0x74, 0x24, 0x14, 0xFF, 0x74, 0x24, 0x14, 0xFF, 0x74, 0x24, 0x14,
+    0xE8, 0xE7, 0x00, 0x00, 0x00, 0x85, 0xC0, 0x78, 0x3E, 0x53, 0x56, 0x8B, 0x4C, 0x24, 0x10, 0x8B, 0x54, 0x24, 0x14, 0x8B,
+    0x74, 0x24, 0x1C, 0x85, 0xF6, 0x74, 0x02, 0x8B, 0x1E, 0x83, 0xF9, 0x07, 0x74, 0x17, 0x83, 0xF9, 0x1E, 0x74, 0x0D, 0x83,
+    0xF9, 0x1F, 0x75, 0x19, 0xC7, 0x02, 0x01, 0x00, 0x00, 0x00, 0xEB, 0x0B, 0xB8, 0x53, 0x03, 0x00, 0xC0, 0xC7, 0x02, 0x00,
+    0x00, 0x00, 0x00, 0x85, 0xF6, 0x74, 0x02, 0x89, 0x1E, 0x5E, 0x5B, 0xC2, 0x14, 0x00,
+};
+constexpr uint8_t kSetThread32[] = {
+    0x83, 0x7C, 0x24, 0x08, 0x11, 0x75, 0x0C, 0x83, 0x7C, 0x24, 0x10, 0x00, 0x75, 0x05, 0x31, 0xC0, 0xC2, 0x10, 0x00, 0xE9,
+    0xA8, 0x00, 0x00, 0x00,
+};
 } // namespace
+
+// DollyDbg pour Windows lancé sous Wine : Wine n'envoie les exceptions au débogueur (points d'arrêt compris) que si
+// BeingDebugged vaut 1 dans le PEB du programme ; Windows ne regarde que le port de débogage du noyau.
+static bool underWine()
+{
+    static const bool wine = GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version") != nullptr;
+    return wine;
+}
+
+bool DebugSession::Impl::readMem(uint64_t a, void* out, size_t n) const
+{
+    SIZE_T got = 0;
+    return ReadProcessMemory(hProcess, reinterpret_cast<LPCVOID>(a), out, n, &got) && got == n;
+}
+
+bool DebugSession::Impl::writeMem(uint64_t a, const void* in, size_t n) const
+{
+    SIZE_T done = 0;
+    DWORD old = 0, unused = 0;
+    if (!VirtualProtectEx(hProcess, reinterpret_cast<LPVOID>(a), n, PAGE_EXECUTE_READWRITE, &old)) return false;
+    const bool ok = WriteProcessMemory(hProcess, reinterpret_cast<LPVOID>(a), in, n, &done) && done == n;
+    VirtualProtectEx(hProcess, reinterpret_cast<LPVOID>(a), n, old, &unused);
+    FlushInstructionCache(hProcess, reinterpret_cast<LPCVOID>(a), n);
+    return ok;
+}
+
+void DebugSession::Impl::resetStealth()
+{
+    dllBases.clear();
+    detours.clear();
+    wowLoaderPending = false;
+}
+
+// BeingDebugged du PEB (et des deux PEB d'un programme 32 bits) ; 'flags' : retire aussi de NtGlobalFlag les bits du
+// tas de débogage. Le PEB 32 bits n'est pas touché tant que son chargeur n'a pas atteint son point d'arrêt, qui
+// dépend de BeingDebugged.
+void DebugSession::Impl::setPebDebugged(bool debugged, bool flags)
+{
+    using Query = LONG(WINAPI*)(HANDLE, ULONG, PVOID, ULONG, PULONG);
+    static const auto query = reinterpret_cast<Query>(
+        reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationProcess")));
+    if (!query || !hProcess) return;
+    auto set = [&](uint64_t peb, uint64_t globalFlag) {
+        const uint8_t value = debugged || underWine();
+        writeMem(peb + 2, &value, 1);
+        uint32_t f = 0;
+        if (flags && readMem(peb + globalFlag, &f, 4) && (f & 0x70)) {
+            f &= ~0x70u;
+            writeMem(peb + globalFlag, &f, 4);
+        }
+    };
+    struct {
+        void *status, *peb, *affinity, *priority, *pid, *parent;
+    } basic{};
+    if (query(hProcess, 0, &basic, sizeof basic, nullptr) >= 0 && basic.peb) set(reinterpret_cast<uint64_t>(basic.peb), 0xBC);
+    ULONG_PTR peb32 = 0;
+    if (wow && !wowLoaderPending && query(hProcess, 26 /* ProcessWow64Information */, &peb32, sizeof peb32, nullptr) >= 0 && peb32)
+        set(peb32, 0x68);
+}
+
+// Détourne les deux fonctions du ntdll que le programme appelle (celui de 32 bits sous WOW64). Threads figés.
+bool DebugSession::Impl::installDetours(std::string* why)
+{
+    if (!detours.empty()) return true;
+    uint64_t query = 0, setThread = 0;
+    for (const uint64_t base : dllBases) {
+        auto u32 = [&](uint64_t rva) {
+            uint32_t v = 0;
+            return readMem(base + rva, &v, 4) ? v : 0u;
+        };
+        auto text = [&](uint64_t rva) {
+            char b[64] = {};
+            readMem(base + rva, b, sizeof b - 1);
+            return std::string(b);
+        };
+        const uint32_t nt = u32(0x3C);
+        if (!nt || u32(nt) != IMAGE_NT_SIGNATURE || (u32(nt + 4) & 0xFFFF) != (wow ? IMAGE_FILE_MACHINE_I386 : IMAGE_FILE_MACHINE_AMD64)) continue;
+        const uint32_t dir = u32(nt + 24 + (wow ? 96 : 112));
+        if (!dir || _stricmp(text(u32(dir + 12)).c_str(), "ntdll.dll") != 0) continue;
+        const uint32_t count = std::min<uint32_t>(u32(dir + 24), 1u << 16);
+        std::vector<uint32_t> names(count);
+        std::vector<uint16_t> ordinals(count);
+        if (!count || !readMem(base + u32(dir + 32), names.data(), count * 4ull) || !readMem(base + u32(dir + 36), ordinals.data(), count * 2ull)) continue;
+        auto find = [&](const char* name) -> uint64_t { // noms triés
+            size_t lo = 0, hi = count;
+            while (lo < hi) {
+                const size_t mid = (lo + hi) / 2;
+                const int c = text(names[mid]).compare(name);
+                if (!c) return base + u32(u32(dir + 28) + 4ull * ordinals[mid]);
+                if (c < 0) lo = mid + 1;
+                else hi = mid;
+            }
+            return 0;
+        };
+        query = find("NtQueryInformationProcess");
+        setThread = find("NtSetInformationThread");
+        break;
+    }
+    auto refuse = [&](const char* text) {
+        *why = text;
+        return false;
+    };
+    if (!query || !setThread) return refuse(T("fonctions de ntdll introuvables"));
+    const uint64_t targets[2] = {query, setThread};
+    const size_t patch = wow ? 5 : 14;
+    std::vector<uint8_t> page(0x180, 0xCC);
+    for (int i = 0; i < 2; ++i) {
+        uint8_t* original = page.data() + (i ? kOriginalSetThread : kOriginalQuery);
+        // Souche d'appel système intacte (mov r10, rcx ; mov eax, n — mov eax, n en 32 bits), pas déjà détournée.
+        static const uint8_t start64[] = {0x4C, 0x8B, 0xD1, 0xB8};
+        if (!readMem(targets[i], original, kOriginalSize) || (wow ? original[0] != 0xB8 : std::memcmp(original, start64, 4) != 0))
+            return refuse(T("fonctions de ntdll déjà modifiées"));
+    }
+    if (wow) {
+        std::memcpy(page.data(), kQuery32, sizeof kQuery32);
+        std::memcpy(page.data() + 0x80, kSetThread32, sizeof kSetThread32);
+    } else {
+        std::memcpy(page.data(), kQuery64, sizeof kQuery64);
+        std::memcpy(page.data() + 0x80, kSetThread64, sizeof kSetThread64);
+    }
+    // Un thread arrêté au milieu des octets remplacés reprendrait dans une instruction coupée.
+    for (auto& [tid, th] : threads) {
+        CpuRegisters r;
+        if (getContext(tid, r))
+            for (const uint64_t t : targets)
+                if (r.rip > t && r.rip < t + patch) return refuse(T("un thread exécute la fonction à détourner"));
+    }
+    void* cave = VirtualAllocEx(hProcess, nullptr, page.size(), MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+    const uint64_t at = reinterpret_cast<uint64_t>(cave);
+    if (!cave || (wow && at > 0xFFFFF000ull) || !writeMem(at, page.data(), page.size())) {
+        if (cave) VirtualFreeEx(hProcess, cave, 0, MEM_RELEASE);
+        return refuse(T("mémoire refusée dans le programme"));
+    }
+    DWORD old = 0;
+    VirtualProtectEx(hProcess, cave, page.size(), PAGE_EXECUTE_READ, &old);
+    for (int i = 0; i < 2; ++i) {
+        const uint64_t to = at + (i ? 0x80 : 0);
+        std::vector<uint8_t> jump;
+        if (wow) { // jmp rel32
+            const uint32_t rel = static_cast<uint32_t>(to - (targets[i] + 5));
+            jump = {0xE9, 0, 0, 0, 0};
+            std::memcpy(&jump[1], &rel, 4);
+        } else { // jmp [rip] ; adresse
+            jump = {0xFF, 0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+            std::memcpy(&jump[6], &to, 8);
+        }
+        const uint8_t* original = page.data() + (i ? kOriginalSetThread : kOriginalQuery);
+        if (!writeMem(targets[i], jump.data(), jump.size())) {
+            removeDetours();
+            return refuse(T("mémoire refusée dans le programme"));
+        }
+        detours[targets[i]].assign(original, original + jump.size());
+    }
+    return true;
+}
+
+// Octets d'origine remis. La page des fonctions de remplacement reste : un thread peut encore s'y trouver.
+void DebugSession::Impl::removeDetours()
+{
+    for (auto& [a, bytes] : detours) writeMem(a, bytes.data(), bytes.size());
+    detours.clear();
+}
+
+void DebugSession::Impl::applyStealth(bool on)
+{
+    if (!hProcess || (!on && detours.empty())) return;
+    const bool freeze = !eventPending; // un événement en attente fige déjà le programme
+    if (freeze)
+        for (auto& [tid, th] : threads) SuspendThread(th);
+    std::string why;
+    const bool first = on && detours.empty();
+    const bool ok = on ? installDetours(&why) : (removeDetours(), true);
+    setPebDebugged(!on, on);
+    if (freeze)
+        for (auto& [tid, th] : threads) ResumeThread(th);
+    if (!ok) stealthLog(std::string(T("Mode furtif : PEB corrigé, mais ntdll non détourné : ")) + why + ".");
+    else if (first && underWine())
+        stealthLog(T("Mode furtif : débogueur masqué, sauf IsDebuggerPresent (Wine en a besoin pour les points d'arrêt)."));
+    else if (first) stealthLog(T("Mode furtif : débogueur masqué (PEB, NtQueryInformationProcess, ThreadHideFromDebugger)."));
+}
 
 bool DebugSession::Impl::getContext(DWORD tid, CpuRegisters& out)
 {
@@ -4512,6 +4740,7 @@ bool DebugSession::Impl::platformAttach(std::string* error)
     reinsert.clear();
     stepping.clear();
     silentContinue.clear();
+    resetStealth();
     if (!DebugActiveProcess(pid)) {
         *error = T("DebugActiveProcess a échoué (code ") + std::to_string(GetLastError()) + ").\n" +
                  T("Une surveillance « Qu'est-ce qui écrit » ou un autre débogueur est peut-être déjà attaché.") +
@@ -4527,6 +4756,7 @@ bool DebugSession::Impl::platformAttach(std::string* error)
     // Événements initiaux (processus, threads, DLL) jusqu'au point d'arrêt d'attachement.
     const auto t0 = GetTickCount64();
     while (!attachBreakSeen && GetTickCount64() - t0 < 5000) pollEvent();
+    if (stealth && attachBreakSeen) applyStealth(true);
     return true;
 }
 
@@ -4543,6 +4773,7 @@ void DebugSession::Impl::platformDetach()
     dr7 = 0;
     applyDrAll();
     for (auto& [tid, th] : threads) setContextFlags(tid, 0, kTF);
+    removeDetours(); // le PEB n'est pas touché : Windows y remet BeingDebugged à 0 au détachement
     if (eventPending) continueEvent(DBG_CONTINUE);
     DebugActiveProcessStop(pid);
     if (hProcess) CloseHandle(hProcess);
@@ -4561,6 +4792,7 @@ bool DebugSession::Impl::platformLaunch(const std::string& path, const std::stri
     reinsert.clear();
     stepping.clear();
     silentContinue.clear();
+    resetStealth();
     auto wide = [](const std::string& u) {
         std::wstring w(static_cast<size_t>(MultiByteToWideChar(CP_UTF8, 0, u.c_str(), -1, nullptr, 0)), L'\0');
         if (!w.empty()) MultiByteToWideChar(CP_UTF8, 0, u.c_str(), -1, w.data(), static_cast<int>(w.size()));
@@ -4581,8 +4813,21 @@ bool DebugSession::Impl::platformLaunch(const std::string& path, const std::stri
     STARTUPINFOW si{};
     si.cb = sizeof si;
     PROCESS_INFORMATION pi{};
-    if (!CreateProcessW(app.c_str(), cmd.data(), nullptr, nullptr, FALSE, DEBUG_ONLY_THIS_PROCESS, nullptr,
-                        dir.empty() ? nullptr : dir.c_str(), &si, &pi)) {
+    // Mode furtif : _NO_DEBUG_HEAP=1 demande à Windows un tas ordinaire ; sinon un programme lancé sous un débogueur
+    // reçoit un tas de débogage, reconnaissable à son remplissage et à ses drapeaux.
+    std::wstring environment;
+    if (stealth)
+        if (wchar_t* block = GetEnvironmentStringsW()) {
+            const wchar_t* p = block;
+            while (*p) p += std::wcslen(p) + 1;
+            environment.assign(block, static_cast<size_t>(p - block));
+            FreeEnvironmentStringsW(block);
+            environment += L"_NO_DEBUG_HEAP=1";
+            environment.append(2, L'\0');
+        }
+    if (!CreateProcessW(app.c_str(), cmd.data(), nullptr, nullptr, FALSE,
+                        DEBUG_ONLY_THIS_PROCESS | (environment.empty() ? 0 : CREATE_UNICODE_ENVIRONMENT),
+                        environment.empty() ? nullptr : environment.data(), dir.empty() ? nullptr : dir.c_str(), &si, &pi)) {
         *error = T("Impossible de lancer le programme.") + std::string(" (code ") + std::to_string(GetLastError()) + ")";
         return false;
     }
@@ -4602,6 +4847,8 @@ bool DebugSession::Impl::platformLaunch(const std::string& path, const std::stri
         *error = T("Impossible de lancer le programme.");
         return false;
     }
+    wowLoaderPending = wow;
+    if (stealth) applyStealth(true);
     isStopped = true;
     return true;
 }
@@ -4620,9 +4867,12 @@ void DebugSession::Impl::stopAll()
     // Un événement en attente fige déjà tout le processus.
     if (eventPending) return;
     pauseRequested = true;
+    // Le thread créé par DebugBreakProcess ne s'arrête que si le PEB annonce un débogueur : remis le temps de l'arrêt.
+    if (stealth) setPebDebugged(true, false);
     DebugBreakProcess(hProcess);
     const auto t0 = GetTickCount64();
     while (pauseRequested && isAttached && GetTickCount64() - t0 < 5000) pollEvent();
+    if (stealth && isAttached) setPebDebugged(false, false);
 }
 
 void DebugSession::Impl::resumeAll(uint32_t except)
@@ -4701,7 +4951,12 @@ void DebugSession::Impl::handleException(const DEBUG_EVENT& ev)
             continueEvent(DBG_CONTINUE);
             return;
         }
-        if (code == kWowBreakpoint && !wowBreakSeen) {
+        // Chargeur 32 bits passé (son point d'arrêt, ou déjà celui de l'utilisateur) : son PEB peut être corrigé.
+        if (wowLoaderPending && (swAt(a) || (code == kWowBreakpoint && !wowBreakSeen))) {
+            wowLoaderPending = false;
+            if (stealth) setPebDebugged(false, true);
+        }
+        if (code == kWowBreakpoint && !wowBreakSeen && !swAt(a)) {
             wowBreakSeen = true; // second point d'arrêt initial d'un processus 32 bits (WOW64)
             continueEvent(DBG_CONTINUE);
             return;
@@ -4775,6 +5030,12 @@ void DebugSession::Impl::handleException(const DEBUG_EVENT& ev)
         continueEvent(DBG_EXCEPTION_NOT_HANDLED);
         return;
     }
+    // Fermeture d'un descripteur invalide : cette exception n'existe que sous un débogueur. Absorbée, la fonction
+    // rend seulement son code d'erreur.
+    if (stealth && firstChance && code == kInvalidHandle) {
+        continueEvent(DBG_CONTINUE);
+        return;
+    }
     // Exception du programme : arrêt selon le réglage ; sinon il la traite lui-même. La seconde chance
     // (aucun gestionnaire) arrête toujours si le code est surveillé.
     const SignalPolicy pol = policyFor(code);
@@ -4819,6 +5080,7 @@ bool DebugSession::Impl::pollEvent()
         break;
     case LOAD_DLL_DEBUG_EVENT:
         if (ev.u.LoadDll.hFile) CloseHandle(ev.u.LoadDll.hFile);
+        dllBases.push_back(reinterpret_cast<uint64_t>(ev.u.LoadDll.lpBaseOfDll));
         continueEvent(DBG_CONTINUE);
         break;
     case EXIT_PROCESS_DEBUG_EVENT:

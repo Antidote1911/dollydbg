@@ -80,6 +80,14 @@ jobs:
       - name: Build
         run: cmake --build build
 
+      # Moteur de débogage sur un vrai Windows : mode furtif (PEB, ntdll), points d'arrêt, pause, détachement.
+      - name: Engine test
+        run: |
+          cmake -S . -B build-tests -G Ninja -DCMAKE_BUILD_TYPE=Release -DDOLLYDBG_BUILD_GUI=OFF \
+            -DDOLLYDBG_ENGINE_TESTS_ONLY=ON -DDOLLYDBG_BUILD_TESTS=ON
+          cmake --build build-tests --target stealthprobe_win win_stealth_test
+          ctest --test-dir build-tests -R win_stealth --output-on-failure
+
       - name: Package
         run: |
           dist=dist/DollyDbg

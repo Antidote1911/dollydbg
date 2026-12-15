@@ -165,7 +165,8 @@ suivent un tampon (case de pile ou adresse globale), pour savoir quelle boucle u
 
 Si le programme cherche à détecter un débogueur (`ptrace`, `TracerPid`, `IsDebuggerPresent`…), l'assistant en est
 averti : sous DollyDbg, une bonne réponse peut être refusée exprès. Active **Débogage › Cacher le débogueur** pour
-masquer `ptrace` et `TracerPid` au programme.
+masquer `ptrace` et `TracerPid` au programme ; sous Windows, `IsDebuggerPresent`, `CheckRemoteDebuggerPresent`,
+`NtQueryInformationProcess` et `ThreadHideFromDebugger`.
 
 ### Patcher
 
@@ -323,6 +324,8 @@ avec Python pour lire le signal enregistré, le PID, le TID sélectionné et le 
 - **Greffons** Qt qui ajoutent leurs propres panneaux. Quatre sont fournis :
   - **UPX Unpack** — choisir un exécutable compressé avec UPX pour obtenir une copie décompressée à côté
     de l’original (par exemple `jeu.unpacked.exe`). Utilise l'UPX fourni, téléchargé ou installé (voir plus haut).
+    Une signature UPX modifiée (ELF, PE) ou effacée (PE) et des sections `UPX0` / `UPX1` renommées (PE), que `upx -d`
+    refuse, sont réparées sur une copie.
   - **Traceur d'appels** — note les appels à des fonctions choisies (malloc, fopen, CreateFileW…) avec leurs
     arguments et l'appelant, sans arrêter le programme.
   - **Fiche de sécurité** — les protections d'un module (PIE, NX, RELRO, canari, FORTIFY, CET ; ASLR, DEP, CFG,

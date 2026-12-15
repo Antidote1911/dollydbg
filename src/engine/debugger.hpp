@@ -244,12 +244,14 @@ public:
     bool signalPending() const;
     void discardSignal();
 
-    // Mode furtif (Linux, programmes 64 bits) : cache le débogueur au programme. Les appels système sont
+    // Mode furtif : cache le débogueur au programme. Linux : les appels système sont
     // suivis (PTRACE_SYSCALL) pour corriger ce qu'ils révèlent :
     //   - ptrace(PTRACE_TRACEME) réussit la première fois (puis échoue, comme sans débogueur) ;
     //   - la ligne TracerPid lue dans /proc/<pid>/status vaut 0.
     // Chaque correction est signalée au journal (setLogListener). Réglable avant launch() ou attach(), et
-    // en cours de session. Sans effet sous Windows.
+    // en cours de session. Windows (64 et 32 bits) : BeingDebugged et NtGlobalFlag du PEB remis à 0, tas ordinaire au
+    // lancement, NtQueryInformationProcess (port, objet et drapeaux de débogage) et NtSetInformationThread
+    // (ThreadHideFromDebugger) détournées dans le ntdll du programme, exception de CloseHandle absorbée.
     void setStealth(bool on);
     bool stealth() const;
 
