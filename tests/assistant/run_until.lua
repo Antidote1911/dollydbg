@@ -55,6 +55,16 @@ dbg.onStop(function(ev)
     if not ok then return fail(12, "runToUser : " .. tostring(why)) end
   elseif stage == 7 then
     if not describe(ev.address):find("main") then return fail(13, "pas revenu dans main : " .. describe(ev.address)) end
+    -- ui.* : page, panneau, capture (le fichier doit exister et ne pas être vide).
+    if not ui.page("analysis") or ui.page("nope") then return fail(16, "ui.page") end
+    local shot = os.tmpname() .. ".png"
+    local ok, why = ui.screenshot(shot, "functions")
+    local f = ok and io.open(shot, "rb")
+    local size = f and f:seek("end") or 0
+    if f then f:close() end
+    os.remove(shot)
+    if not ok or size < 100 then return fail(17, "ui.screenshot : " .. tostring(why)) end
+    if ui.screenshot(shot, "pas-un-panneau") then return fail(18, "panneau inconnu accepté") end
     print("exécution conditionnelle : ok")
     dbg.kill()
     quit(0)

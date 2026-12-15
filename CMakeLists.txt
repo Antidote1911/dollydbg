@@ -250,6 +250,18 @@ endif()
 # ---------------------------------------------------------------- jeu d'exemple et tests
 if(DOLLYDBG_BUILD_TESTS)
     add_executable(testgame examples/testgame.cpp)
+    # Crackme des tutoriels (docs/tutoriels), et sa version compressée par UPX quand upx est installé.
+    add_executable(crackme examples/crackme.cpp)
+    if(NOT MSVC)
+        target_compile_options(crackme PRIVATE -O2)
+    endif()
+    find_program(UPX_FOR_CRACKME upx)
+    if(UPX_FOR_CRACKME AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/crackme.upx
+            COMMAND ${UPX_FOR_CRACKME} -q -f -o ${CMAKE_BINARY_DIR}/crackme.upx $<TARGET_FILE:crackme>
+            DEPENDS crackme VERBATIM)
+        add_custom_target(crackme_upx ALL DEPENDS ${CMAKE_BINARY_DIR}/crackme.upx)
+    endif()
     # Comme les paquets Ubuntu : printf devient __printf_chk(2, …), que l'analyse des chaînes doit reconnaître.
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang)$")
         target_compile_options(testgame PRIVATE $<$<CONFIG:Release>:-U_FORTIFY_SOURCE> $<$<CONFIG:Release>:-D_FORTIFY_SOURCE=2>)

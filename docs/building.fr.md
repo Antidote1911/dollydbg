@@ -87,7 +87,8 @@ src/tools      outils déclarés dans builtins.cpp (un outil = une entrée de me
 src/plugin     interface des greffons (dollydbgplugin.h)
 src/speedhack  bibliothèque chargée dans le jeu (speedhack)
 src/trainer    modèle de trainer autonome (X11 / Win32, musique libxm)
-examples       jeu d'exemple et greffon d'exemple
+examples       programmes des tutoriels (testgame, crackme, jeu Chenille Néon en Rust : cargo build --release
+               --manifest-path examples/chenille-neon/Cargo.toml) et greffon d'exemple
 tests          tests du moteur et des symboles PDB
 ```
 

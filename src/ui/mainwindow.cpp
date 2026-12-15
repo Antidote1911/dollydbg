@@ -22,6 +22,7 @@
 #include "titlebar.h"
 #include "toolregistry.h"
 #include "updater.h"
+#include "luaengine.h"
 #include "workspace.h"
 #include "hexeditor.h"
 #include "hextools.h"
@@ -214,6 +215,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), ws_(new Workspace
     connect(ws_, &Workspace::historyRequested, this, [this] { showDock("history"); });
     connect(ws_, &Workspace::graphRequested, this, [this] { showDock("graph"); });
     connect(ws_, &Workspace::toolRequested, this, &MainWindow::showDock);
+    installLuaUi();
     connect(ws_, &Workspace::analysisStarted, this, [this](const QString& m) { statusBar()->showMessage(tr("Analyse de %1…").arg(m)); });
     connect(ws_, &Workspace::logMessage, this, [this](const QString& m) { statusBar()->showMessage(m.section(QStringLiteral("  "), 1), 6000); });
     connect(ws_, &Workspace::debugEvent, this, [this](const StopEvent& e) {
@@ -244,8 +246,47 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), ws_(new Workspace
     ws_->log(tr("DollyDbg prêt. Fichier › Ouvrir un processus (Ctrl+O) ou Lancer un programme (Ctrl+L)."));
 }
 
+void MainWindow::installLuaUi()
+{
+    auto& hooks = LuaEngine::uiHooks();
+    // Capture : la fenêtre, ou le contenu d'un panneau (identifiant : cpu, registers, functions, assistant…).
+    hooks.screenshot = [this](const QString& path, const QString& tool, QString* error) {
+        QWidget* target = this;
+        if (!tool.isEmpty()) {
+            target = toolWidget(tool);
+            if (!target) {
+                *error = QStringLiteral("unknown panel '%1'").arg(tool);
+                return false;
+            }
+            showDock(tool);
+        }
+        // Mises en page et repeints en attente (panneau qui vient d'être montré, liste remplie).
+        for (int i = 0; i < 3; ++i) QCoreApplication::processEvents();
+        const QImage image = target->grab().toImage();
+        if (image.isNull() || image.width() < 2) {
+            *error = QStringLiteral("nothing to capture (hidden panel?)");
+            return false;
+        }
+        if (!image.save(path)) {
+            *error = QStringLiteral("cannot write %1 (supported formats: png, jpg)").arg(path);
+            return false;
+        }
+        return true;
+    };
+    hooks.setPage = [this](const QString& name) {
+        static const QHash<QString, Page> pages{{"debug", PageDebug}, {"memory", PageMemory}, {"cheat", PageCheat},
+                                                {"analysis", PageAnalysis}, {"hex", PageHex}};
+        const auto it = pages.find(name.toLower());
+        if (it == pages.end()) return false;
+        setPage(*it);
+        return true;
+    };
+    hooks.resize = [this](int width, int height) { resize(std::max(640, width), std::max(400, height)); };
+}
+
 MainWindow::~MainWindow()
 {
+    LuaEngine::uiHooks() = {};
     qApp->removeEventFilter(this);
     // Les panneaux sont détruits après la fenêtre et l'annoncent : plus rien de la fenêtre ne doit être appelé.
     if (auto* manager = findChild<ads::CDockManager*>()) {
@@ -693,7 +734,7 @@ void MainWindow::createActions()
     connect(previousDock, &QAction::triggered, this, [this] { cycleDockFocus(-1); });
 
     auto* help = menuBar()->addMenu(tr("&Aide"));
-    help->addAction(theme::icon("info"), tr("Guide de prise en main…"), this, [this] { openGuide(); });
+    help->addAction(theme::icon("info"), tr("Tutoriels…"), this, [this] { openGuide(); });
     help->addAction(theme::icon("modules"), tr("Greffons…"), this, [this] { showPluginsDialog(); });
 #ifdef Q_OS_WIN
     // Mise à jour : seulement la version Windows (sous Linux, pacman ou l'AppImage s'en chargent).
@@ -774,9 +815,10 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event)
 void MainWindow::openGuide(const QString& fragment)
 {
     const QString app = QCoreApplication::applicationDirPath();
-    const QStringList candidates = {app + QStringLiteral("/docs/infos.html"),
-                                    QDir::cleanPath(app + QStringLiteral("/../docs/infos.html")),
-                                    QDir::cleanPath(app + QStringLiteral("/../share/doc/dollydbg/infos.html"))};
+    // Aide des panneaux (F1) ; sans fragment, l'index des tutoriels installés avec DollyDbg.
+    const QString page = fragment.isEmpty() ? QStringLiteral("tutoriels/index.html") : QStringLiteral("aide.html");
+    const QStringList candidates = {app + QStringLiteral("/docs/") + page, QDir::cleanPath(app + QStringLiteral("/../docs/") + page),
+                                    QDir::cleanPath(app + QStringLiteral("/../share/doc/dollydbg/") + page)};
     for (const QString& path : candidates)
         if (QFileInfo::exists(path)) {
             QUrl url = QUrl::fromLocalFile(path);
@@ -784,7 +826,7 @@ void MainWindow::openGuide(const QString& fragment)
             QDesktopServices::openUrl(url);
             return;
         }
-    QMessageBox::warning(this, tr("Guide"), tr("Le guide de prise en main est introuvable."));
+    QMessageBox::warning(this, tr("Guide"), tr("Les tutoriels et l'aide sont introuvables (dossier docs)."));
 }
 
 void MainWindow::cycleDockFocus(int direction)

@@ -78,6 +78,7 @@ private:
     void createActions();
     QWidget* createPageBar();
     void setPage(Page page);
+    void installLuaUi();
     void applyDefaultLayout(Page page);
     void placeCenter(Page page);
     void flushFloatingContainers();

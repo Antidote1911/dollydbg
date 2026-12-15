@@ -1085,6 +1085,49 @@ int l_stopTimer(lua_State* L)
     return 1;
 }
 
+// --- Interface (ui.*) : panneaux, adresses montrées, captures ---
+int l_uiShow(lua_State* L)
+{
+    emit ws(L).toolRequested(QString::fromUtf8(luaL_checkstring(L, 1)));
+    return 0;
+}
+int l_uiPage(lua_State* L)
+{
+    const auto& hook = LuaEngine::uiHooks().setPage;
+    lua_pushboolean(L, hook && hook(QString::fromUtf8(luaL_checkstring(L, 1))));
+    return 1;
+}
+int l_uiCode(lua_State* L)
+{
+    emit ws(L).codeRequested(checkAddress(L, 1));
+    return 0;
+}
+int l_uiData(lua_State* L)
+{
+    emit ws(L).dataRequested(checkAddress(L, 1));
+    return 0;
+}
+int l_uiGraph(lua_State* L)
+{
+    emit ws(L).graphRequested(checkAddress(L, 1));
+    return 0;
+}
+int l_uiResize(lua_State* L)
+{
+    if (const auto& hook = LuaEngine::uiHooks().resize) hook(int(luaL_checkinteger(L, 1)), int(luaL_checkinteger(L, 2)));
+    return 0;
+}
+// ui.screenshot(chemin[, panneau]) → vrai, ou faux et la raison : fenêtre entière, ou contenu d'un panneau.
+int l_uiScreenshot(lua_State* L)
+{
+    const auto& hook = LuaEngine::uiHooks().screenshot;
+    QString err = QStringLiteral("no window");
+    const bool ok = hook && hook(QString::fromUtf8(luaL_checkstring(L, 1)), QString::fromUtf8(luaL_optstring(L, 2, "")), &err);
+    lua_pushboolean(L, ok);
+    if (ok) return 1;
+    lua_pushstring(L, err.toUtf8().constData());
+    return 2;
+}
 int l_help(lua_State* L)
 {
     static constexpr const char* lines[] = {
@@ -1123,6 +1166,9 @@ int l_help(lua_State* L)
         "            ai.tool(nom[, {arguments}]) → texte : outil de l'assistant (disassemble, list_functions, xrefs, debug_state…)",
         "            ai.model([nom]) → modèle utilisé, ai.context([jetons]) → taille du contexte, ai.clear() : nouvelle conversation",
         "            ai.allowActions(oui) : le modèle peut tracer le programme sans confirmation (refusé sinon dans un script)",
+        "Interface   ui.show(panneau), ui.page(\"debug\" | \"memory\" | \"cheat\" | \"analysis\" | \"hex\"), ui.resize(l, h)",
+        "            ui.code(a), ui.data(a), ui.graph(a) : montrer a dans le CPU, la vue hexa, le graphe",
+        "            ui.screenshot(chemin[, panneau]) → ok[, raison] : capture de la fenêtre ou d'un panneau (PNG, JPEG)",
         "Minuteurs   id = every(ms, fonction), stopTimer(id)",
         "Divers      print(…), log(texte) → Journal, help(), quit([code]) : ferme DollyDbg (scripts --headless)",
         "Console     Tab : compléter un nom (« dbg. » puis Tab : ses fonctions)",
@@ -1510,6 +1556,18 @@ void LuaEngine::open()
     };
     luaL_newlib(L_, ai);
     lua_setglobal(L_, "ai");
+    static const luaL_Reg ui[] = {
+        {"show", l_uiShow}, {"page", l_uiPage}, {"code", l_uiCode}, {"data", l_uiData}, {"graph", l_uiGraph},
+        {"resize", l_uiResize}, {"screenshot", l_uiScreenshot}, {nullptr, nullptr},
+    };
+    luaL_newlib(L_, ui);
+    lua_setglobal(L_, "ui");
+}
+
+LuaEngine::UiHooks& LuaEngine::uiHooks()
+{
+    static UiHooks hooks;
+    return hooks;
 }
 
 Assistant& LuaEngine::assistant()

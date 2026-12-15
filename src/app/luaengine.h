@@ -46,6 +46,14 @@ public:
     // Mode sans interface (--headless) : print(), résultats et erreurs vont aussi sur la sortie standard
     // (les erreurs sur la sortie d'erreur).
     static void setConsoleEcho(bool on);
+    // Fonctions ui.* fournies par la fenêtre principale (captures pour la doc, page affichée). Absentes : ui.*
+    // signale qu'il n'y a pas d'interface.
+    struct UiHooks {
+        std::function<bool(const QString& path, const QString& tool, QString* error)> screenshot;
+        std::function<bool(const QString& page)> setPage;
+        std::function<void(int width, int height)> resize;
+    };
+    static UiHooks& uiHooks();
     int addTimer(int ms, int callbackRef);
     // Assistant (modèle local) des fonctions ai.* ; créé à la demande.
     Assistant& assistant();

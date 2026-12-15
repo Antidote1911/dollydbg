@@ -1,0 +1,15 @@
+[package]
+name = "chenille-neon"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+macroquad = { version = "0.4", features = ["audio"] }
+gilrs = "0.11"
+
+[profile.release]
+opt-level = 3
+lto = true
+
+[profile.dev.package."*"]
+opt-level = 2

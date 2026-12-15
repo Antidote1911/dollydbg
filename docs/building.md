@@ -86,7 +86,8 @@ src/tools      tools declared in builtins.cpp (one tool = one menu entry = one p
 src/plugin     plugin interface (dollydbgplugin.h)
 src/speedhack  library loaded into the game (speedhack)
 src/trainer    standalone trainer template (X11 / Win32, libxm music)
-examples       example game and example plugin
+examples       tutorial programs (testgame, crackme, the Rust game Chenille Néon: cargo build --release
+               --manifest-path examples/chenille-neon/Cargo.toml) and example plugin
 tests          engine and PDB tests
 ```
 
