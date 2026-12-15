@@ -98,6 +98,6 @@ tests          tests du moteur et des symboles PDB
 **Greffons** : une bibliothèque Qt qui implémente `DollyDbgPlugin` (`src/plugin/dollydbgplugin.h`) et déclare
 ses outils avec `tools::add()`. Elle doit être construite avec les mêmes en-têtes et la même version de Qt
 que DollyDbg (exemple : `examples/plugins/calculator`). Dossiers cherchés : `$DOLLYDBG_PLUGIN_PATH`,
-`~/.local/share/DollyDbg/DollyDbg/plugins`, `<dossier de dollydbg>/plugins`, `<préfixe>/lib/dollydbg/plugins`.
+`~/.local/share/DollyDbg/plugins` (ou l'ancien `~/.local/share/DollyDbg/DollyDbg/plugins`), `<dossier de dollydbg>/plugins`, `<préfixe>/lib/dollydbg/plugins`.
 
 La suite du travail est dans [todo.md](../todo.md).

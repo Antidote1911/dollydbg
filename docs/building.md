@@ -96,7 +96,7 @@ shows up in the View menu and can be placed on any page.
 
 **Plugins**: a Qt library that implements `DollyDbgPlugin` (`src/plugin/dollydbgplugin.h`) and declares its
 tools with `tools::add()`. It must be built with the same headers and Qt version as DollyDbg (example:
-`examples/plugins/calculator`). Search paths: `$DOLLYDBG_PLUGIN_PATH`, `~/.local/share/DollyDbg/DollyDbg/plugins`,
+`examples/plugins/calculator`). Search paths: `$DOLLYDBG_PLUGIN_PATH`, `~/.local/share/DollyDbg/plugins` (or the former `~/.local/share/DollyDbg/DollyDbg/plugins`),
 `<dollydbg directory>/plugins`, `<prefix>/lib/dollydbg/plugins`.
 
 Planned work is listed in [todo.md](../todo.md) (in French).

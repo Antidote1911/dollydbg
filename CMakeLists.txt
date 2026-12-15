@@ -288,6 +288,15 @@ if(DOLLYDBG_BUILD_TESTS)
                  COMMAND ${CMAKE_COMMAND} -DDOLLYDBG=$<TARGET_FILE:dollydbg> -DTESTGAME=$<TARGET_FILE:testgame>
                          -DSCRIPT=${CMAKE_SOURCE_DIR}/tests/lua_headless.lua -P ${CMAKE_SOURCE_DIR}/tests/lua_headless.cmake)
         set_tests_properties(lua_headless PROPERTIES TIMEOUT 60)
+        add_test(NAME lua_api
+                 COMMAND ${CMAKE_COMMAND} -E env QT_QPA_PLATFORM=offscreen QT_QPA_PLATFORMTHEME=none TESTGAME=$<TARGET_FILE:testgame>
+                         $<TARGET_FILE:dollydbg> --headless --clean-settings --no-plugins --ai-url http://127.0.0.1:9
+                         --ai-model modele-du-test --script ${CMAKE_SOURCE_DIR}/tests/lua_api.lua)
+        set_tests_properties(lua_api PROPERTIES TIMEOUT 60)
+        add_test(NAME autorun_dir
+                 COMMAND ${CMAKE_COMMAND} -DDOLLYDBG=$<TARGET_FILE:dollydbg> -DWORK=${CMAKE_BINARY_DIR}
+                         -P ${CMAKE_SOURCE_DIR}/tests/autorun_dir.cmake)
+        set_tests_properties(autorun_dir PROPERTIES TIMEOUT 60)
         if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|i.86)$")
             if(CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang)$")
                 add_executable(exec_worker tests/assistant/exec_worker.cpp)

@@ -18,6 +18,7 @@
 #include "codetools.h"
 #include "stubform.h"
 #include "../src/trainer/png.hpp"
+#include "luaengine.h"
 #include "process.hpp"
 #include "sourcelines.hpp"
 #include "theme.h"
@@ -1285,6 +1286,101 @@ static bool testRestartAndClose(MainWindow& window)
     const uint32_t third = ws->process().pid();
     ws->closeProcess();
     if (!waitFor([&] { return gone(third); })) return fail("Fermer n'a pas tué le programme lancé");
+    return true;
+}
+
+// Assistant piloté par un script (faux serveur Ollama) : ai.ask sans personne pour confirmer reçoit sa réponse au lieu
+// d'attendre un accord (l'action est refusée au modèle) ; la relecture nomme la langue de la question ; ai.ask(…,
+// {panel = true}) pose la question dans le panneau, où la demande d'accord apparaît et reçoit la réponse de onAction.
+static bool testScriptAssistant(MainWindow& window)
+{
+    auto* ws = window.findChild<Workspace*>();
+    auto* panel = assistantPanel();
+    auto* chat = panel ? panel->findChild<QTextBrowser*>("AssistantConversation") : nullptr;
+    const QString game = qEnvironmentVariable("TESTGAME");
+    if (!ws || !chat || game.isEmpty()) return true;
+    auto fail = [](const QString& what) {
+        std::fprintf(stderr, "\nAssistant piloté par Lua : %s\n", qPrintable(what));
+        return false;
+    };
+    auto line = [](const QJsonObject& message) {
+        return QJsonDocument(QJsonObject{{"message", message}, {"done", false}}).toJson(QJsonDocument::Compact) + '\n';
+    };
+    auto say = [&](const QString& text) { return line(QJsonObject{{"role", "assistant"}, {"content", text}}); };
+    const QByteArray done = "{\"done\":true}\n";
+    const QByteArray step = line(QJsonObject{{"role", "assistant"}, {"content", ""},
+                                             {"tool_calls", QJsonArray{QJsonObject{{"function", QJsonObject{{"name", "step"},
+                                                                                                         {"arguments", QJsonObject{{"kind", "over"}}}}}}}}}) + done;
+    // Réponses dans l'ordre ; la relecture (« Before this answer is shown ») reçoit la réponse vérifiée.
+    QList<QByteArray> replies = {step, say("Premier jet du script.") + done, step, say("Premier jet du panneau.") + done};
+    QList<QByteArray> reviews;
+    QTcpServer server;
+    if (!server.listen(QHostAddress::LocalHost)) return fail("écoute");
+    QObject::connect(&server, &QTcpServer::newConnection, &server, [&] {
+        QTcpSocket* socket = server.nextPendingConnection();
+        auto buffer = std::make_shared<QByteArray>();
+        QObject::connect(socket, &QTcpSocket::readyRead, socket, [&, socket, buffer] {
+            *buffer += socket->readAll();
+            const qsizetype head = buffer->indexOf("\r\n\r\n");
+            if (head < 0) return;
+            static const QRegularExpression length(QStringLiteral("Content-Length: *(\\d+)"), QRegularExpression::CaseInsensitiveOption);
+            const auto m = length.match(QString::fromLatin1(buffer->left(head)));
+            if (buffer->size() < head + 4 + (m.hasMatch() ? m.captured(1).toLongLong() : 0)) return;
+            const QByteArray body = buffer->mid(head + 4);
+            QByteArray reply;
+            if (body.contains("Before this answer is shown")) {
+                reviews << body;
+                reply = say(reviews.size() == 1 ? "Réponse vérifiée du script." : "Réponse vérifiée du panneau.") + done;
+            } else if (!replies.isEmpty()) {
+                reply = replies.takeFirst();
+            } else {
+                reply = say("Hors scénario.") + done;
+            }
+            socket->write("HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nConnection: close\r\n\r\n" + reply);
+            socket->disconnectFromHost();
+        });
+        QObject::connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+    });
+    Assistant::setServerUrl(QStringLiteral("http://127.0.0.1:%1").arg(server.serverPort()));
+    Assistant::setModel(QStringLiteral("faux"));
+    auto waitFor = [](const std::function<bool()>& ok, int ms = 10000) {
+        QElapsedTimer t;
+        t.start();
+        while (!ok() && t.elapsed() < ms) QApplication::processEvents(QEventLoop::AllEvents, 20);
+        return ok();
+    };
+    QString err;
+    if (!ws->launch(game, &err) || !waitFor([&] { return ws->stopped(); })) return fail("lancement de testgame");
+    const auto closeGame = qScopeGuard([ws] { ws->closeProcess(); });
+    QStringList out;
+    LuaEngine lua(*ws);
+    lua.output = [&](const QString& text, bool) { out << text; };
+    auto answered = [&](const char* prefix) {
+        return std::any_of(out.cbegin(), out.cend(), [prefix](const QString& l) { return l.startsWith(QLatin1String(prefix)); });
+    };
+    // Sans receveur des demandes d'accord : l'action est refusée au modèle, la réponse arrive (avant : attente sans fin).
+    if (!lua.run(QStringLiteral("ai.ask('Que fait ce programme ?', function(r, e) print('SCRIPT:' .. tostring(r) .. '|' .. tostring(e)) end)")))
+        return fail("ai.ask : " + out.join('\n'));
+    if (!waitFor([&] { return answered("SCRIPT:"); })) return fail("pas de réponse à ai.ask : " + out.join('\n'));
+    if (!out.contains(QStringLiteral("SCRIPT:Réponse vérifiée du script.|nil")) ||
+        !std::any_of(out.cbegin(), out.cend(), [](const QString& l) { return l.contains(QLatin1String("ai.allowActions(true)")); }))
+        return fail("réponse du script : " + out.join('\n'));
+    // Relecture : la langue de la question est nommée (le modèle croyait sinon l'utilisateur anglophone).
+    if (reviews.size() != 1 || !reviews[0].contains("Write the answer in French, the language of the user's original question"))
+        return fail("consigne de langue absente de la relecture");
+    // Dans le panneau : question, demande d'accord (refusée par onAction), réponse vérifiée.
+    out.clear();
+    if (!lua.run(QStringLiteral("ai.ask('Que fait main ?', function(r, e) print('PANNEAU:' .. tostring(r) .. '|' .. tostring(e)) end, "
+                                "{panel = true, onAction = function(d) print('ACCORD:' .. d) return false end})")))
+        return fail("ai.ask panneau : " + out.join('\n'));
+    if (!waitFor([&] { return answered("PANNEAU:"); })) return fail("pas de réponse du panneau : " + out.join('\n'));
+    const QString text = chat->toPlainText();
+    if (!out.contains(QStringLiteral("PANNEAU:Réponse vérifiée du panneau.|nil")) || !answered("ACCORD:") ||
+        !text.contains(QStringLiteral("> Que fait main ?")) || !text.contains(QObject::tr("action refusée")) ||
+        !text.contains(QStringLiteral("Réponse vérifiée du panneau.")))
+        return fail("panneau : " + out.join('\n') + "\n---\n" + text.right(600));
+    if (!ws->stopped()) return fail("le programme a bougé malgré le refus");
+    std::printf("Assistant piloté par Lua : réponse sans accord possible, langue nommée à la relecture, question et accord dans le panneau.\n");
     return true;
 }
 
@@ -2819,7 +2915,7 @@ int runUiAppearanceTest(QApplication& app, const QString& elfPath)
         const bool ok = elfPath.isEmpty()
             ? testTitleBar(window) && testAppearance(window) && testCenterTools(window) && testKeyboardAccess(window) && testSaveShortcut(window) && testPngEncoder() && testStubPaths() &&
               testOfflineElf(window, qEnvironmentVariable("TESTGAME"), "takeDamage(Player*, int)") &&
-              testTraceDialog() && testUpdater() && testUpxCompression() && testHexCompare(window) && testAssistantOpenAi(window) && testServerDialog() && testAssistantPanel(window) && testAssistantLoop(window) && testRestartAndClose(window) && testAssistantMarkdown() && testDialogNames(window)
+              testTraceDialog() && testUpdater() && testUpxCompression() && testHexCompare(window) && testAssistantOpenAi(window) && testServerDialog() && testAssistantPanel(window) && testAssistantLoop(window) && testScriptAssistant(window) && testRestartAndClose(window) && testAssistantMarkdown() && testDialogNames(window)
             : testOfflineElf(window, elfPath, qEnvironmentVariable("DOLLYDBG_TEST_ELF_FUNCTION"));
         settings.remove();
         // Comme le smoke test ADS, quitter avant la destruction des conteneurs flottants hors écran.

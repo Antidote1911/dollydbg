@@ -147,6 +147,21 @@ private:
     {
         if (error.empty()) error = e;
     }
+    // Avance après le groupe <…>, (…) ou {…} qui commence en pos, imbriqués entre eux. Faux s'il n'est pas fermé.
+    bool skipGroup()
+    {
+        std::string closers;
+        do {
+            const char ch = src[pos++];
+            if (ch == '<') closers.push_back('>');
+            else if (ch == '(') closers.push_back(')');
+            else if (ch == '{') closers.push_back('}');
+            else if (ch == closers.back()) closers.pop_back();
+            // « -> » d'un type de fonction (fn() -> u32) : pas un chevron fermant.
+            else if (ch == '-' && pos < src.size() && src[pos] == '>') ++pos;
+        } while (!closers.empty() && pos < src.size());
+        return closers.empty();
+    }
     void skip()
     {
         while (pos < src.size() && std::isspace(static_cast<unsigned char>(src[pos]))) ++pos;
@@ -284,7 +299,18 @@ private:
                 ++pos;
             else if (ch == ':' && pos + 2 < src.size() && src[pos + 1] == ':' && pos > start)
                 pos += 2; // chemin de fonction : Game::update
-            else
+            else if (ch == '<' || ch == '{' || (ch == '(' && pos > start && src[pos - 1] != ':')) {
+                // Nom complet démanglé, tel que l'affiche le panneau Fonctions : <chenille_neon::game::Game>::update,
+                // <T as Trait>::f, Vec<u8>::push, f::{closure#0}, ns::f(int, char const*). Le groupe entre chevrons,
+                // accolades ou parenthèses (imbriqués, espaces compris) fait partie du nom ; '<' et '{' n'ont pas
+                // d'autre sens dans une expression, '(' seulement collée à un nom.
+                const size_t open = pos;
+                if (!skipGroup()) {
+                    pos = open;
+                    if (open == start) fail(T("chevron, parenthèse ou accolade non fermé"));
+                    break;
+                }
+            } else
                 break;
         }
         if (start == pos) {

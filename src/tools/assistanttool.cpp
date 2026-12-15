@@ -3,6 +3,7 @@
 #include "assistant.h"
 #include "corereport.h"
 #include "hextools.h"
+#include "luaengine.h"
 #include <QFileDialog>
 #include <QDir>
 #include <QFileInfo>
@@ -433,6 +434,10 @@ AssistantTool::AssistantTool(Workspace& ws, QWidget* parent) : QWidget(parent), 
         dialog->setAttribute(Qt::WA_DeleteOnClose);
         dialog->setDefaultButton(QMessageBox::Yes);
         connect(&ws_, &Workspace::processChanged, dialog, &QDialog::reject);
+        confirmation_ = dialog;
+        // Sans fenêtre, personne ne voit la boîte : la demande va au journal (sortie standard), un script y répond.
+        if (qApp->property("dollydbg.headless").toBool())
+            ws_.log(tr("L'assistant demande votre accord : %1 — ai.confirm(true) l'autorise, ai.confirm(false) la refuse.").arg(description));
         connect(dialog, &QDialog::finished, this, [this, session = session_, confirmation = assistant_->pendingConfirmation()](int choice) {
             if (session != session_ || confirmation != assistant_->pendingConfirmation()) return;
             const bool ok = choice == QMessageBox::Yes;
@@ -474,7 +479,36 @@ AssistantTool::AssistantTool(Workspace& ws, QWidget* parent) : QWidget(parent), 
         append(error, theme::Bad);
         setBusy(false);
     });
-    assistant_->listModels();
+    // Lua : ai.ask(question, fonction, {panel = true}) pose la question ici, ai.confirm répond aux demandes d'accord.
+    auto& hooks = LuaEngine::uiHooks();
+    hooks.assistantPanel = [this] { return assistant_; };
+    hooks.askPanel = [this](const QString& question) {
+        if (assistant_->busy()) return false;
+        send(question);
+        return true;
+    };
+    hooks.stopPanel = [this] { stopBtn_->click(); };
+    hooks.confirmPanel = [this](bool allowed) {
+        if (!confirmation_ || !assistant_->pendingConfirmation()) return false;
+        confirmation_->done(allowed ? QMessageBox::Yes : QMessageBox::No);
+        return true;
+    };
+    // Sans fenêtre (--headless) : pas de requête au serveur pour la liste des modèles (elle partirait vers le serveur de
+    // l'utilisateur, en ligne peut-être, et resterait en cours à la fermeture) ; le modèle choisi reste affiché.
+    if (qApp->property("dollydbg.headless").toBool()) {
+        if (!Assistant::model().isEmpty()) fillModels({Assistant::model()});
+    } else {
+        assistant_->listModels();
+    }
+}
+
+AssistantTool::~AssistantTool()
+{
+    auto& hooks = LuaEngine::uiHooks();
+    hooks.assistantPanel = {};
+    hooks.askPanel = {};
+    hooks.stopPanel = {};
+    hooks.confirmPanel = {};
 }
 
 void insertMarkdown(QTextCursor& cursor, const QString& markdown)

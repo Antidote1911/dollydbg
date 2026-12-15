@@ -282,6 +282,15 @@ void MainWindow::installLuaUi()
         return true;
     };
     hooks.resize = [this](int width, int height) { resize(std::max(640, width), std::max(400, height)); };
+    // Champ de filtre d'un panneau (nommé « filter » : Fonctions, Chaînes, Résultats).
+    hooks.filter = [this](const QString& tool, const QString& text) {
+        QWidget* content = toolWidget(tool);
+        auto* field = content ? content->findChild<QLineEdit*>(QStringLiteral("filter")) : nullptr;
+        if (!field) return false;
+        showDock(tool);
+        field->setText(text);
+        return true;
+    };
 }
 
 MainWindow::~MainWindow()

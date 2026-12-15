@@ -3,11 +3,14 @@
 #include "assistant.h"
 
 #include "analysis.hpp"
+#include "analysistools.h"
+#include "assembler.hpp"
 #include "cheattable.h"
 #include "debugger.hpp"
 #include "disasm.hpp"
 #include "expression.hpp"
 #include "i18n.hpp"
+#include "patchdialog.h"
 #include "process.hpp"
 #include "symbols.hpp"
 #include "syscalls.hpp"
@@ -17,6 +20,8 @@
 #include <QApplication>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QFile>
+#include <QFileInfo>
 #include <QRegularExpression>
 #include <QStandardPaths>
 #include <QStringList>
@@ -28,6 +33,7 @@
 #include <csignal>
 #include <cstdio>
 #include <set>
+#include <utility>
 #include <cstring>
 
 extern "C" {
@@ -158,11 +164,13 @@ int l_quit(lua_State* L)
     Workspace* w = &ws(L);
     QTimer::singleShot(0, qApp, [code, w] {
         if (consoleEcho()) {
-            // Sans interface : le débogueur est détaché, puis sortie directe (la destruction de la fenêtre hors
-            // écran n'est pas sûre : conteneurs flottants détruits deux fois par la plateforme virtuelle).
+            // Sans interface : le débogueur est détaché, puis la boucle d'événements rend la main à main(), qui
+            // termine le processus (voir main.cpp). Pas std::exit ici : destructeurs statiques pendant que d'autres
+            // fils tournent. Pas closeAllWindows : une table modifiée ouvrirait un dialogue que personne ne fermerait.
             w->closeProcess();
             std::fflush(nullptr);
-            std::exit(code);
+            QCoreApplication::exit(code);
+            return;
         }
         QApplication::closeAllWindows(); // enregistre la disposition, détache le débogueur
         QCoreApplication::exit(code);
@@ -969,18 +977,61 @@ int l_aiTool(lua_State* L)
     return 1;
 }
 
-// ai.ask(question, function(réponse, erreur) … end) : pose une question au modèle local ; la fonction reçoit la
-// réponse entière, ou nil et le message d'erreur.
+// ai.ask(question, function(réponse, erreur) … end[, {panel = bool, timeout = s, onAction = function(description) … end}]) :
+// pose une question au modèle ; la fonction reçoit la réponse entière, ou nil et le message d'erreur. panel : dans le
+// panneau Assistant (question, réflexion, outils et demandes d'accord visibles) ; onAction y répond (vrai : autoriser,
+// faux : refuser, nil : laisser la demande ouverte, voir ai.confirm). timeout : abandon au-delà de tant de secondes.
 int l_aiAsk(lua_State* L)
 {
     const char* question = luaL_checkstring(L, 1);
     luaL_checktype(L, 2, LUA_TFUNCTION);
-    Assistant& a = engine(L).assistant();
-    if (a.busy()) return luaL_error(L, T("l'assistant répond déjà à une question"));
+    bool panel = false;
+    double timeout = 0;
+    if (lua_istable(L, 3)) {
+        lua_getfield(L, 3, "panel");
+        panel = lua_toboolean(L, -1);
+        lua_getfield(L, 3, "timeout");
+        timeout = lua_isnumber(L, -1) ? lua_tonumber(L, -1) : 0;
+        lua_pop(L, 2);
+        lua_getfield(L, 3, "onAction");
+        if (!lua_isnil(L, -1)) luaL_checktype(L, -1, LUA_TFUNCTION);
+    } else {
+        if (!lua_isnoneornil(L, 3)) luaL_checktype(L, 3, LUA_TTABLE);
+        lua_pushnil(L);
+    }
+    LuaEngine& e = engine(L);
+    Assistant* a = nullptr;
+    if (panel) {
+        const auto& hooks = LuaEngine::uiHooks();
+        a = hooks.assistantPanel ? hooks.assistantPanel() : nullptr;
+        if (!a || !hooks.askPanel) return luaL_error(L, T("pas de panneau Assistant"));
+    } else {
+        a = &e.assistant();
+    }
+    if (a->busy() || e.asking()) return luaL_error(L, T("l'assistant répond déjà à une question"));
+    lua_setfield(L, LUA_REGISTRYINDEX, "dollydbg.aiOnAction");
     lua_pushvalue(L, 2);
     lua_setfield(L, LUA_REGISTRYINDEX, "dollydbg.aiAsk");
-    a.ask(QString::fromUtf8(question));
+    e.beginAsk(a, panel, timeout > 0 ? int(std::min(timeout, 86400.0) * 1000) : 0);
+    if (panel) LuaEngine::uiHooks().askPanel(QString::fromUtf8(question));
+    else a->ask(QString::fromUtf8(question));
     return 0;
+}
+
+// ai.confirm(oui) → vrai si une demande d'accord du panneau Assistant attendait : l'autorise ou la refuse.
+int l_aiConfirm(lua_State* L)
+{
+    const auto& hook = LuaEngine::uiHooks().confirmPanel;
+    lua_pushboolean(L, hook && hook(lua_toboolean(L, 1)));
+    return 1;
+}
+
+// ai.server([adresse]) → serveur de l'assistant ; avec un argument, le choisit (http://hôte:port, unix:/chemin).
+int l_aiServer(lua_State* L)
+{
+    if (!lua_isnoneornil(L, 1)) Assistant::setServerUrl(QString::fromUtf8(luaL_checkstring(L, 1)));
+    lua_pushstring(L, Assistant::serverUrl().toUtf8().constData());
+    return 1;
 }
 
 // ai.core(chemin) : choisit le core pour cette conversation ; nil revient au débogueur.
@@ -1064,6 +1115,246 @@ int l_fieldUses(lua_State* L)
     return 1;
 }
 
+// --- Patchs (onglet Patchs) ---
+
+int pushFailure(lua_State* L, const QString& error)
+{
+    lua_pushboolean(L, false);
+    lua_pushstring(L, error.toUtf8().constData());
+    return 2;
+}
+
+// patch(a, code) → vrai, ou faux et la raison : remplace le code en 'a', comme F2 dans le CPU ou l'outil apply_patch
+// de l'assistant ; le patch va dans l'onglet Patchs (désactivable, enregistré dans la session). code : instructions
+// (« nop; nop », « jmp main »), table d'octets ({0x90, 0x90}) ou {bytes = "90 90"}.
+int l_patch(lua_State* L)
+{
+    const uint64_t a = checkAddress(L, 1);
+    Process& p = openProcess(L);
+    std::optional<std::vector<uint8_t>> bytes;
+    if (lua_istable(L, 2)) {
+        lua_getfield(L, 2, "bytes");
+        if (lua_isstring(L, -1)) {
+            bytes = parseHexBytes(lua_tostring(L, -1));
+        } else {
+            bytes.emplace();
+            const lua_Integer n = luaL_len(L, 2);
+            for (lua_Integer k = 1; k <= n; ++k) {
+                lua_geti(L, 2, k);
+                bytes->push_back(static_cast<uint8_t>(luaL_checkinteger(L, -1)));
+                lua_pop(L, 1);
+            }
+        }
+        lua_pop(L, 1);
+        if (!bytes || bytes->empty()) return pushFailure(L, QString::fromUtf8(T("octets invalides")));
+    } else {
+        std::string err;
+        bytes = assemble(luaL_checkstring(L, 2), a, p.is64Bit(), &err,
+                         [&p](std::string_view name) { return evaluateAddress(&p, name); });
+        if (!bytes || bytes->empty()) return pushFailure(L, QString::fromStdString(err));
+    }
+    QString err;
+    if (!writeCodePatch(p, *ws(L).patches(), a, *bytes, &err)) return pushFailure(L, err);
+    ws(L).notifyPatchesChanged();
+    lua_pushboolean(L, true);
+    return 1;
+}
+
+// unpatch(a[, oublier]) → vrai, ou faux et la raison : remet le code d'origine de la zone modifiée qui contient 'a' ;
+// le patch reste dans l'onglet Patchs, désactivé (repatch le réapplique), sauf si 'oublier' est vrai.
+int l_unpatch(lua_State* L)
+{
+    const uint64_t a = checkAddress(L, 1);
+    openProcess(L);
+    QString err;
+    if (!ws(L).restorePatch(a, &err, !lua_toboolean(L, 2)))
+        return pushFailure(L, err.isEmpty() ? QString::fromUtf8(T("aucun patch appliqué à cette adresse")) : err);
+    lua_pushboolean(L, true);
+    return 1;
+}
+
+// repatch(a) → vrai, ou faux et la raison : réapplique le patch désactivé de l'onglet Patchs qui couvre 'a'.
+int l_repatch(lua_State* L)
+{
+    const uint64_t a = checkAddress(L, 1);
+    openProcess(L);
+    Workspace& w = ws(L);
+    const auto saved = w.savedPatches();
+    for (int i = 0; i < saved.size(); ++i) {
+        const auto at = w.resolve(saved[i].address);
+        if (!at || a < *at || a - *at >= uint64_t(std::max<qsizetype>(saved[i].original.size(), 1))) continue;
+        QString err;
+        if (!w.applySavedPatch(i, &err)) return pushFailure(L, err);
+        lua_pushboolean(L, true);
+        return 1;
+    }
+    return pushFailure(L, QString::fromUtf8(T("aucun patch désactivé à cette adresse")));
+}
+
+// patches() → {{address, size, original, patched, active}…} : la liste de l'onglet Patchs (octets en hexadécimal).
+int l_patches(lua_State* L)
+{
+    Workspace& w = ws(L);
+    lua_newtable(L);
+    int i = 1;
+    auto push = [&](uint64_t address, const QByteArray& original, const QByteArray& patched, bool active) {
+        lua_createtable(L, 0, 5);
+        lua_pushinteger(L, lua_Integer(address));
+        lua_setfield(L, -2, "address");
+        lua_pushinteger(L, lua_Integer(original.size()));
+        lua_setfield(L, -2, "size");
+        lua_pushstring(L, original.toHex(' ').toUpper().constData());
+        lua_setfield(L, -2, "original");
+        lua_pushstring(L, patched.toHex(' ').toUpper().constData());
+        lua_setfield(L, -2, "patched");
+        lua_pushboolean(L, active);
+        lua_setfield(L, -2, "active");
+        lua_rawseti(L, -2, i++);
+    };
+    if (w.isOpen())
+        for (const auto& [a, orig] : *w.patches()) {
+            QByteArray now(qsizetype(orig.size()), 0);
+            w.process().read(a, now.data(), orig.size());
+            push(a, QByteArray(reinterpret_cast<const char*>(orig.data()), qsizetype(orig.size())), now, true);
+        }
+    for (const auto& p : w.savedPatches())
+        if (const auto a = w.resolve(p.address)) push(*a, p.original, p.patched, false);
+    return 1;
+}
+
+// dbg.restart() → vrai, ou faux et la raison : relance le dernier programme lancé (mêmes arguments), comme le menu.
+int l_dbgRestart(lua_State* L)
+{
+    QString err;
+    if (!ws(L).restart(&err)) return pushFailure(L, err);
+    lua_pushboolean(L, true);
+    return 1;
+}
+
+// dbg.terminate() → vrai si un programme était ouvert : le termine (session enregistrée), comme Débogage › Terminer.
+int l_dbgTerminate(lua_State* L)
+{
+    lua_pushboolean(L, ws(L).isOpen());
+    ws(L).terminateProgram();
+    return 1;
+}
+
+// --- Table de triche ---
+
+// loadTable(chemin) → nombre d'entrées : ouvre une table (.cmt, ou .ct de Cheat Engine).
+int l_loadTable(lua_State* L)
+{
+    QString err;
+    auto* t = ws(L).table();
+    if (!t->load(QString::fromUtf8(luaL_checkstring(L, 1)), &err)) return luaL_error(L, "%s", err.toUtf8().constData());
+    ws(L).log(QObject::tr("%1 entrée(s) chargée(s).").arg(t->rowCount()));
+    lua_pushinteger(L, t->rowCount());
+    return 1;
+}
+
+// saveTable(chemin) : enregistre la table (.cmt).
+int l_saveTable(lua_State* L)
+{
+    QString err;
+    if (!ws(L).table()->save(QString::fromUtf8(luaL_checkstring(L, 1)), &err)) return luaL_error(L, "%s", err.toUtf8().constData());
+    return 0;
+}
+
+// addScript(description, script) → numéro de ligne : ajoute un script (Auto Assembler) à la table, inactif.
+int l_addScript(lua_State* L)
+{
+    ws(L).addScript(QString::fromUtf8(luaL_checkstring(L, 1)), QString::fromUtf8(luaL_checkstring(L, 2)));
+    lua_pushinteger(L, ws(L).table()->rowCount());
+    return 1;
+}
+
+// --- Recherche de valeurs (panneau) ---
+
+QString textArg(lua_State* L, int i)
+{
+    size_t len = 0;
+    const char* s = luaL_tolstring(L, i, &len);
+    QString v = QString::fromUtf8(s, qsizetype(len));
+    lua_pop(L, 1);
+    return v;
+}
+
+LuaEngine::UiHooks::ScanRequest scanRequest(lua_State* L, bool first)
+{
+    LuaEngine::UiHooks::ScanRequest r;
+    r.first = first;
+    if (lua_isnoneornil(L, 1)) return r;
+    if (!lua_istable(L, 1)) { // scan.first(100)
+        r.value = textArg(L, 1);
+        return r;
+    }
+    auto field = [&](const char* name) {
+        lua_getfield(L, 1, name);
+        const QString v = lua_isnil(L, -1) ? QString() : textArg(L, -1);
+        lua_pop(L, 1);
+        return v;
+    };
+    r.value = field("value");
+    r.value2 = field("value2");
+    r.type = field("type");
+    r.compare = field("compare");
+    lua_getfield(L, 1, "hex");
+    if (!lua_isnil(L, -1)) r.hex = lua_toboolean(L, -1);
+    lua_pop(L, 1);
+    return r;
+}
+
+int scanRun(lua_State* L, bool first)
+{
+    const auto& hooks = LuaEngine::uiHooks();
+    if (!hooks.scan) return luaL_error(L, T("pas de panneau Recherche de valeurs"));
+    openProcess(L);
+    QString err;
+    if (!hooks.scan(scanRequest(L, first), &err)) {
+        lua_pushnil(L);
+        lua_pushstring(L, err.toUtf8().constData());
+        return 2;
+    }
+    lua_pushinteger(L, lua_Integer(hooks.scanCount ? std::max<qint64>(hooks.scanCount(), 0) : 0));
+    return 1;
+}
+
+// scan.first(valeur | {value, value2, type, compare, hex}) → nombre de résultats, ou nil et la raison.
+int l_scanFirst(lua_State* L) { return scanRun(L, true); }
+// scan.next(…) → nombre de résultats : affine la recherche (compare : exact, increased, decreased, changed…).
+int l_scanNext(lua_State* L) { return scanRun(L, false); }
+// scan.count() → nombre de résultats (0 sans recherche).
+int l_scanCount(lua_State* L)
+{
+    const auto& hooks = LuaEngine::uiHooks();
+    lua_pushinteger(L, hooks.scanCount ? std::max<qint64>(hooks.scanCount(), 0) : 0);
+    return 1;
+}
+// scan.results([max]) → {{address, value}…} : premiers résultats (100 par défaut).
+int l_scanResults(lua_State* L)
+{
+    const auto& hooks = LuaEngine::uiHooks();
+    const int max = int(std::clamp<lua_Integer>(luaL_optinteger(L, 1, 100), 0, 100000));
+    const auto rows = hooks.scanResults ? hooks.scanResults(max) : QList<QPair<quint64, QString>>();
+    lua_createtable(L, int(rows.size()), 0);
+    int i = 1;
+    for (const auto& [address, value] : rows) {
+        lua_createtable(L, 0, 2);
+        lua_pushinteger(L, lua_Integer(address));
+        lua_setfield(L, -2, "address");
+        lua_pushstring(L, value.toUtf8().constData());
+        lua_setfield(L, -2, "value");
+        lua_rawseti(L, -2, i++);
+    }
+    return 1;
+}
+// scan.reset() : nouvelle recherche (bouton « Nouveau scan »).
+int l_scanReset(lua_State*)
+{
+    if (const auto& hook = LuaEngine::uiHooks().scanReset) hook();
+    return 0;
+}
+
 // --- Minuteurs ---
 
 int l_every(lua_State* L)
@@ -1115,7 +1406,59 @@ int l_uiResize(lua_State* L)
     if (const auto& hook = LuaEngine::uiHooks().resize) hook(int(luaL_checkinteger(L, 1)), int(luaL_checkinteger(L, 2)));
     return 0;
 }
-// ui.screenshot(chemin[, panneau]) → vrai, ou faux et la raison : fenêtre entière, ou contenu d'un panneau.
+// ui.filter(panneau, texte) → vrai si le panneau a un champ de filtre (functions, strings, results).
+int l_uiFilter(lua_State* L)
+{
+    const auto& hook = LuaEngine::uiHooks().filter;
+    lua_pushboolean(L, hook && hook(QString::fromUtf8(luaL_checkstring(L, 1)), QString::fromUtf8(luaL_optstring(L, 2, ""))));
+    return 1;
+}
+// ui.references(a) → vrai : références à 'a' dans le panneau Résultats (comme X dans le CPU) ; faux sans analyse.
+int l_uiReferences(lua_State* L)
+{
+    const uint64_t a = checkAddress(L, 1);
+    const bool ok = analysisqueries::references(ws(L), a);
+    if (ok) emit ws(L).toolRequested(QStringLiteral("results"));
+    lua_pushboolean(L, ok);
+    return 1;
+}
+// ui.fieldAccesses(décalage[, a[, taille]]) → vrai : accès au même champ ([reg+décalage]) dans le module de 'a'.
+int l_uiFieldAccesses(lua_State* L)
+{
+    const int64_t disp = luaL_checkinteger(L, 1);
+    const uint64_t a = lua_isnoneornil(L, 2) ? ws(L).defaultCodeAddress() : checkAddress(L, 2);
+    const bool ok = analysisqueries::fieldAccesses(ws(L), a, disp, static_cast<uint8_t>(luaL_optinteger(L, 3, 0)));
+    if (ok) emit ws(L).toolRequested(QStringLiteral("results"));
+    lua_pushboolean(L, ok);
+    return 1;
+}
+// ui.results(titre, {a | {address = a, kind = texte}…}) : remplit le panneau Résultats.
+int l_uiResults(lua_State* L)
+{
+    const QString title = QString::fromUtf8(luaL_checkstring(L, 1));
+    luaL_checktype(L, 2, LUA_TTABLE);
+    QList<Workspace::ResultRow> rows;
+    const lua_Integer n = luaL_len(L, 2);
+    for (lua_Integer k = 1; k <= n; ++k) {
+        lua_geti(L, 2, k);
+        Workspace::ResultRow row;
+        if (lua_istable(L, -1)) {
+            lua_getfield(L, -1, "address");
+            row.address = checkAddress(L, lua_gettop(L));
+            lua_getfield(L, -2, "kind");
+            if (lua_isstring(L, -1)) row.kind = QString::fromUtf8(lua_tostring(L, -1));
+            lua_pop(L, 2);
+        } else {
+            row.address = checkAddress(L, lua_gettop(L));
+        }
+        lua_pop(L, 1);
+        rows << row;
+    }
+    ws(L).showResults(title, rows);
+    emit ws(L).toolRequested(QStringLiteral("results"));
+    return 0;
+}
+// ui.screenshot(chemin[, panneau]) → ok[, raison] : fenêtre entière, ou contenu d'un panneau.
 int l_uiScreenshot(lua_State* L)
 {
     const auto& hook = LuaEngine::uiHooks().screenshot;
@@ -1133,12 +1476,21 @@ int l_help(lua_State* L)
         "            writeByte/Short/Integer/Qword/Float/Double(a, v), writeString(a, s), writeBytes(a, {…})",
         "Adresses    address(expr) → entier, describe(a), hex(n), disassemble(a) → texte, taille",
         "            a : entier ou expression « module+décalage », « [pgame]+18C », symbole",
+        "            noms complets acceptés : « <chenille_neon::game::Game>::update+10 », « ns::f(int) » (aussi entre guillemets)",
+        "Patchs      patch(a, \"nop; nop\" | {0x90, 0x90} | {bytes = \"90 90\"}) → ok[, raison] : dans l'onglet Patchs (comme F2)",
+        "            unpatch(a[, oublier]), repatch(a) : désactiver / réappliquer ; patches() → {{address, size, original, patched, active}…}",
         "Processus   process() → {pid, name, is64}, modules() → {{name, path, base, size}…}",
         "            regions() → {{base, size, read, write, exec, image, shared, file}…}, launch(chemin) → pid, dbg.kill()",
+        "            dbg.restart() → ok[, raison] : relance le dernier programme ; dbg.terminate() : le termine (menu Débogage)",
         "            launch(chemin, {arg1, arg2…, stdin = \"fichier\"}) : avec des arguments et une entrée standard",
         "            dumpModule(a, chemin) → taille : image mémoire du module en fichier ELF (Linux)",
         "Table       tableEntries(), setActive(e[, on]), getValue(e), setValue(e, v), addValue(desc, adr[, type])",
         "            e : numéro de ligne ou description exacte",
+        "            loadTable(chemin) → nombre d'entrées, saveTable(chemin), addScript(desc, script) → ligne",
+        "Recherche   scan.first(valeur | {value, value2, type, compare, hex}) → nombre, scan.next({compare = \"decreased\"…})",
+        "            scan.results([max]) → {{address, value}…}, scan.count(), scan.reset() : panneau Recherche de valeurs",
+        "            type : byte, int16, int32, int64, float, double, string, string16, bytes ; compare : exact, greater, less,",
+        "            between, unknown, increased, increasedBy, decreased, decreasedBy, changed, unchanged",
         "Débogueur   dbg.pause(), dbg.continue(), dbg.step(), dbg.stepOver(), dbg.stepOut(), dbg.detach()",
         "            dbg.runToRet(), dbg.runToBranch() : arrêt sur le prochain ret / saut, avant qu'il ne s'exécute",
         "            dbg.runToUser() → ok[, raison] ; dbg.runUntil(condition[, max[, parDessusLesCall]]) → ok[, erreur]",
@@ -1160,13 +1512,18 @@ int l_help(lua_State* L)
         "Analyse     functions([a]), xrefs(a), fieldUses(décalage[, a]), constants([a]) → {{address, name, data}…}",
         "            dataTables([a]) → {{address, elementSize, count, users, template}…} : tableaux indexés par le code",
         "            hexTemplate(a, texte) : mémoire du processus sur a dans l'éditeur hexa, modèle appliqué avec a pour base (« u32 K[8] @ 0; »)",
-        "Assistant   ai.ask(question, function(réponse, erreur) … end) : question au modèle local (Ollama)",
+        "Assistant   ai.ask(question, function(réponse, erreur) … end[, options]) : question au modèle (serveur du panneau)",
+        "            options : {panel = true} dans le panneau Assistant (réflexion, outils, accords visibles), timeout = secondes,",
+        "            onAction = function(description) return true / false end ; ai.confirm(oui) : répond à la demande d'accord",
+        "            ai.server([adresse]) → serveur de l'assistant (http://hôte:port, unix:/chemin)",
         "            ai.tool(nom[, {arguments}]) → texte : outil de l'assistant (disassemble, list_functions, xrefs, debug_state…)",
         "            ai.model([nom]) → modèle utilisé, ai.context([jetons]) → taille du contexte, ai.clear() : nouvelle conversation",
         "            ai.allowActions(oui) : le modèle peut tracer le programme sans confirmation (refusé sinon dans un script)",
         "Interface   ui.show(panneau), ui.page(\"debug\" | \"memory\" | \"cheat\" | \"analysis\" | \"hex\"), ui.resize(l, h)",
         "            ui.code(a), ui.data(a), ui.graph(a) : montrer a dans le CPU, la vue hexa, le graphe",
         "            ui.screenshot(chemin[, panneau]) → ok[, raison] : capture de la fenêtre ou d'un panneau (PNG, JPEG)",
+        "            ui.filter(panneau, texte) : filtre de functions, strings ou results",
+        "            ui.references(a), ui.fieldAccesses(décalage[, a[, taille]]), ui.results(titre, {a | {address, kind}…}) : panneau Résultats",
         "Minuteurs   id = every(ms, fonction), stopTimer(id)",
         "Divers      print(…), log(texte) → Journal, help(), quit([code]) : ferme DollyDbg (scripts --headless)",
         "Console     Tab : compléter un nom (« dbg. » puis Tab : ses fonctions)",
@@ -1505,6 +1862,13 @@ void LuaEngine::open()
         {"getValue", l_getValue},
         {"setValue", l_setValue},
         {"addValue", l_addValue},
+        {"addScript", l_addScript},
+        {"loadTable", l_loadTable},
+        {"saveTable", l_saveTable},
+        {"patch", l_patch},
+        {"unpatch", l_unpatch},
+        {"repatch", l_repatch},
+        {"patches", l_patches},
         {"functions", l_functions},
         {"xrefs", l_xrefs},
         {"fieldUses", l_fieldUses},
@@ -1544,6 +1908,8 @@ void LuaEngine::open()
         {"watch", l_dbgWatch},
         {"unwatch", l_dbgUnwatch},
         {"kill", l_dbgKill},
+        {"restart", l_dbgRestart},
+        {"terminate", l_dbgTerminate},
         {"catchSyscall", l_dbgCatchSyscall},
         {"signal", l_dbgSignal},
         {"uncatchSyscall", l_dbgUncatchSyscall},
@@ -1554,16 +1920,25 @@ void LuaEngine::open()
     luaL_newlib(L_, dbg);
     lua_setglobal(L_, "dbg");
     static const luaL_Reg ai[] = {
-        {"tool", l_aiTool}, {"core", l_aiCore}, {"ask", l_aiAsk}, {"model", l_aiModel}, {"context", l_aiContext}, {"clear", l_aiClear}, {"allowActions", l_aiAllowActions}, {nullptr, nullptr},
+        {"tool", l_aiTool},   {"core", l_aiCore},     {"ask", l_aiAsk},         {"model", l_aiModel},
+        {"server", l_aiServer}, {"context", l_aiContext}, {"clear", l_aiClear},   {"confirm", l_aiConfirm},
+        {"allowActions", l_aiAllowActions}, {nullptr, nullptr},
     };
     luaL_newlib(L_, ai);
     lua_setglobal(L_, "ai");
     static const luaL_Reg ui[] = {
         {"show", l_uiShow}, {"page", l_uiPage}, {"code", l_uiCode}, {"data", l_uiData}, {"graph", l_uiGraph},
-        {"resize", l_uiResize}, {"screenshot", l_uiScreenshot}, {nullptr, nullptr},
+        {"resize", l_uiResize}, {"screenshot", l_uiScreenshot}, {"filter", l_uiFilter}, {"references", l_uiReferences},
+        {"fieldAccesses", l_uiFieldAccesses}, {"results", l_uiResults}, {nullptr, nullptr},
     };
     luaL_newlib(L_, ui);
     lua_setglobal(L_, "ui");
+    static const luaL_Reg scan[] = {
+        {"first", l_scanFirst}, {"next", l_scanNext}, {"count", l_scanCount}, {"results", l_scanResults}, {"reset", l_scanReset},
+        {nullptr, nullptr},
+    };
+    luaL_newlib(L_, scan);
+    lua_setglobal(L_, "scan");
 }
 
 LuaEngine::UiHooks& LuaEngine::uiHooks()
@@ -1576,37 +1951,88 @@ Assistant& LuaEngine::assistant()
 {
     if (assistant_) return *assistant_;
     assistant_ = new Assistant(ws_, this);
-    // Réponse (ou erreur) rendue à la fonction donnée à ai.ask.
-    auto answer = [this](const QString& error) {
-        if (!L_) return;
-        lua_getfield(L_, LUA_REGISTRYINDEX, "dollydbg.aiAsk");
-        if (!lua_isfunction(L_, -1)) {
-            lua_pop(L_, 1);
-            return;
-        }
-        lua_pushnil(L_);
-        lua_setfield(L_, LUA_REGISTRYINDEX, "dollydbg.aiAsk");
-        if (error.isEmpty()) {
-            lua_pushstring(L_, aiAnswer_.toUtf8().constData());
-            lua_pushnil(L_);
-        } else {
-            lua_pushnil(L_);
-            lua_pushstring(L_, error.toUtf8().constData());
-        }
-        aiAnswer_.clear();
-        protectedCall(L_, *this, 2, 0);
-    };
     connect(&ws_, &Workspace::processChanged, this, [this] { aiAnswer_.clear(); });
-    connect(assistant_, &Assistant::textAdded, this, [this](const QString& chunk) { aiAnswer_ += chunk; });
-    connect(assistant_, &Assistant::toolCalled, this, [this](const QString&, const QString&, const QString&) { aiAnswer_.clear(); });
-    connect(assistant_, &Assistant::revising, this, [this] { aiAnswer_.clear(); });
-    connect(assistant_, &Assistant::finished, this, [answer] { answer(QString()); });
-    connect(assistant_, &Assistant::failed, this, [answer](const QString& error) { answer(error.isEmpty() ? QStringLiteral("?") : error); });
     return *assistant_;
+}
+
+void LuaEngine::beginAsk(Assistant* a, bool panel, int timeoutMs)
+{
+    delete aiGuard_;
+    aiGuard_ = new QObject(this);
+    aiAnswer_.clear();
+    connect(a, &Assistant::textAdded, aiGuard_, [this](const QString& chunk) { aiAnswer_ += chunk; });
+    connect(a, &Assistant::toolCalled, aiGuard_, [this, panel](const QString& name, const QString&, const QString& result) {
+        aiAnswer_.clear();
+        // Personne pour confirmer : l'action est refusée au modèle, le script le dit (sinon la réponse surprend).
+        if (!panel && result.startsWith(QLatin1String("error: actions on the program are not allowed here")))
+            emitOutput(tr("ai.ask : action « %1 » refusée au modèle (ai.allowActions(true) pour l'autoriser, ou ai.ask(…, {panel = true}))")
+                           .arg(name),
+                       true);
+    });
+    connect(a, &Assistant::revising, aiGuard_, [this] { aiAnswer_.clear(); });
+    connect(a, &Assistant::finished, aiGuard_, [this] { deliverAnswer(QString()); });
+    connect(a, &Assistant::failed, aiGuard_, [this](const QString& error) { deliverAnswer(error.isEmpty() ? QStringLiteral("?") : error); });
+    if (panel)
+        // Demande d'accord du panneau : la fonction onAction répond (vrai, faux), ou la laisse ouverte (nil, ai.confirm).
+        connect(a, &Assistant::actionRequested, aiGuard_, [this](const QString& description) {
+            if (!L_) return;
+            lua_getfield(L_, LUA_REGISTRYINDEX, "dollydbg.aiOnAction");
+            if (!lua_isfunction(L_, -1)) {
+                lua_pop(L_, 1);
+                return;
+            }
+            lua_pushstring(L_, description.toUtf8().constData());
+            if (!protectedCall(L_, *this, 1, 1)) return;
+            if (lua_isboolean(L_, -1)) {
+                const bool allowed = lua_toboolean(L_, -1);
+                // Après le retour du signal : le panneau a ouvert sa demande, l'assistant attend la réponse.
+                QTimer::singleShot(0, aiGuard_ ? aiGuard_ : static_cast<QObject*>(this), [allowed] {
+                    if (const auto& confirm = uiHooks().confirmPanel) confirm(allowed);
+                });
+            }
+            lua_pop(L_, 1);
+        });
+    if (timeoutMs > 0)
+        QTimer::singleShot(timeoutMs, aiGuard_, [this, a, panel, timeoutMs] {
+            if (panel && uiHooks().stopPanel) uiHooks().stopPanel();
+            else a->stop();
+            deliverAnswer(tr("pas de réponse en %1 s (question abandonnée)").arg(timeoutMs / 1000));
+        });
+}
+
+// Réponse (ou erreur) rendue à la fonction donnée à ai.ask.
+void LuaEngine::deliverAnswer(const QString& error)
+{
+    if (!aiGuard_) return;
+    aiGuard_->deleteLater(); // plus aucun signal de cette question
+    for (QObject* sender : {static_cast<QObject*>(assistant_), static_cast<QObject*>(uiHooks().assistantPanel ? uiHooks().assistantPanel() : nullptr)})
+        if (sender) sender->disconnect(aiGuard_);
+    aiGuard_ = nullptr;
+    const QString answer = std::exchange(aiAnswer_, QString());
+    if (!L_) return;
+    lua_pushnil(L_);
+    lua_setfield(L_, LUA_REGISTRYINDEX, "dollydbg.aiOnAction");
+    lua_getfield(L_, LUA_REGISTRYINDEX, "dollydbg.aiAsk");
+    if (!lua_isfunction(L_, -1)) {
+        lua_pop(L_, 1);
+        return;
+    }
+    lua_pushnil(L_);
+    lua_setfield(L_, LUA_REGISTRYINDEX, "dollydbg.aiAsk");
+    if (error.isEmpty()) {
+        lua_pushstring(L_, answer.toUtf8().constData());
+        lua_pushnil(L_);
+    } else {
+        lua_pushnil(L_);
+        lua_pushstring(L_, error.toUtf8().constData());
+    }
+    protectedCall(L_, *this, 2, 0);
 }
 
 void LuaEngine::close()
 {
+    delete aiGuard_; // question en cours : sa réponse n'a plus de destinataire
+    aiGuard_ = nullptr;
     for (auto& [id, t] : timers_) delete t.first;
     timers_.clear();
     if (L_) lua_close(L_);
@@ -1666,8 +2092,24 @@ std::vector<LuaEngine::Completion> LuaEngine::completions(const QString& express
 
 QString LuaEngine::autorunDirectory()
 {
-    const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/autorun");
+    // --clean-settings : dossier temporaire, sans les scripts de l'utilisateur.
+    if (const QString isolated = qApp ? qApp->property("dollydbg.dataDir").toString() : QString(); !isolated.isEmpty()) {
+        QDir().mkpath(isolated + QStringLiteral("/autorun"));
+        return isolated + QStringLiteral("/autorun");
+    }
+    // À côté des sessions : ~/.local/share/DollyDbg/autorun, %LOCALAPPDATA%\DollyDbg\autorun.
+    const QString base = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
+    const QString dir = base + QStringLiteral("/DollyDbg/autorun");
+    // Ancien dossier (AppDataLocation : « DollyDbg » deux fois sous Linux, Roaming sous Windows) : ses scripts
+    // sont déplacés une fois ; un script du même nom déjà présent dans le nouveau dossier est gardé.
+    const QString old = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/autorun");
     QDir().mkpath(dir);
+    if (QDir::cleanPath(old) != QDir::cleanPath(dir) && QFileInfo::exists(old)) {
+        QDir from(old);
+        for (const QString& name : from.entryList(QDir::Files | QDir::Hidden)) QFile::rename(from.filePath(name), dir + QLatin1Char('/') + name);
+        from.rmdir(old); // seulement s'il est vide
+        QDir().rmdir(QFileInfo(old).absolutePath()); // …/DollyDbg/DollyDbg, s'il ne contient plus rien
+    }
     return dir;
 }
 
