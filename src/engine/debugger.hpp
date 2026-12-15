@@ -82,6 +82,7 @@ struct StopEvent {
     uint64_t sequence = 0; // identifie cet arrêt, même si le thread revient à la même adresse
     bool reachedRunTarget = false; // l'adresse demandée (pas par-dessus ou exécution jusqu'à) a aussi été atteinte
     uint64_t breakpointHits = 0; // compteur au moment de cet arrêt sur point d'arrêt
+    std::optional<int> exitCode; // Exited : code de sortie, s'il est connu (sinon signal, s'il l'a tué)
 
     const char* reasonName() const;
     bool hasMemoryFaultAddress() const;

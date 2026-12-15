@@ -1730,7 +1730,7 @@
 // ---- Lua : régions, surveillances, arrêts, mode sans interface
 {"            regions() → {{base, size, read, write, exec, image, shared, file}…}, launch(chemin) → pid, dbg.kill()", "            regions() → {{base, size, read, write, exec, image, shared, file}…}, launch(path) → pid, dbg.kill()"},
 {"            dbg.watch(a[, taille[, \"w\" | \"rw\"]]), dbg.unwatch(a) : point d'arrêt matériel sur des données", "            dbg.watch(a[, size[, \"w\" | \"rw\"]]), dbg.unwatch(a): hardware breakpoint on data"},
-{"            dbg.onStop(function(ev) … end) ; ev : {reason, address, thread, message, signal, breakpoint}", "            dbg.onStop(function(ev) … end); ev: {reason, address, thread, message, signal, breakpoint}"},
+{"            dbg.onStop(function(ev) … end) ; ev : {reason, address, thread, message, signal, breakpoint, code}", "            dbg.onStop(function(ev) … end); ev: {reason, address, thread, message, signal, breakpoint, code}"},
 {"Divers      print(…), log(texte) → Journal, help(), quit([code]) : ferme DollyDbg (scripts --headless)", "Misc        print(…), log(text) → Log, help(), quit([code]): closes DollyDbg (--headless scripts)"},
 {"taille de surveillance : 1, 2, 4 ou 8 octets", "watch size: 1, 2, 4 or 8 bytes"},
 {"mode de surveillance : \"w\" ou \"rw\"", "watch mode: \"w\" or \"rw\""},
@@ -2031,3 +2031,13 @@
 // ---- assistant : patch
 {"L'assistant veut patcher le programme à 0x%1 (%2) :\nAvant  %3   %4\nAprès  %5   %6\nLe patch ira dans l'onglet Patchs, d'où vous pourrez le désactiver ou le restaurer.", "The assistant wants to patch the program at 0x%1 (%2):\nBefore  %3   %4\nAfter  %5   %6\nThe patch will go to the Patches tab, where you can disable or restore it."},
 {"Les octets ont changé depuis la demande de patch. La demande a été annulée.", "The bytes changed since the patch was requested. The request was cancelled."},
+// ---- moteur et processus
+{"Le processus s'est terminé (code de sortie %d).", "The process exited (exit code %d)."},
+{"Le processus s'est terminé : tué par le signal %s.", "The process exited: killed by signal %s."},
+{"Essayez un point d'arrêt matériel : il n'écrit rien dans le code.", "Try a hardware breakpoint: it writes nothing into the code."},
+{"fichier introuvable (ou interpréteur du script, chargeur ELF absent)", "file not found (or missing script interpreter or ELF loader)"},
+{"droits d'exécution manquants (chmod +x), ou dossier monté sans exécution (noexec)", "missing execute permission (chmod +x), or folder mounted without execution (noexec)"},
+{"format non reconnu : ni programme ELF pour ce système, ni script commençant par #!", "unrecognized format: neither an ELF program for this system nor a script starting with #!"},
+{"fichier en cours d'écriture par un autre programme", "file is being written by another program"},
+{"Impossible de lancer le programme : ", "Cannot launch the program: "},
+{"Impossible de lancer le programme : c'est un dossier (", "Cannot launch the program: it is a folder ("},

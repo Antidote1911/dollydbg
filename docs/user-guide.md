@@ -182,6 +182,11 @@ are configured?”
 If the open program is packed with UPX, the assistant knows it. On Linux, with the program stopped at its
 entry point, it offers to run it until it is unpacked in memory, after confirmation, then reads the strings
 and code of the original program.
+UPX 4 puts the unpacked code in shared memory without write permission (`/memfd:upx`): DollyDbg
+still sets software breakpoints, patches and the temporary stops of step over (F8) and run to return
+(Ctrl+F9) there, by allowing writes while it writes them, with the program stopped. If writing is still
+impossible, the message suggests a hardware breakpoint, and F8 becomes a step into instead of letting
+the program run to the end.
 
 ### Stepping
 
@@ -214,6 +219,13 @@ On Linux, if a paused process is killed externally, DollyDbg closes the session 
 pending confirmations. If the process reloads its ELF or runs another program under the same PID, DollyDbg
 cancels the pending confirmation and discards breakpoints from the previous image. When the
 same ELF reloads, edits saved in its session remain available to reapply manually.
+
+When the program ends, the log gives its exit code, or the signal that killed it. For a Lua script,
+the `exited` event carries this text in `ev.message`, the code in `ev.code` (absent if the program was
+killed) and the signal in `ev.signal`. A refused launch gives its reason: file not found, missing
+execute permission (`chmod +x`), unrecognized format.
+Programs launched from a `--headless` DollyDbg do not get the `QT_QPA_PLATFORM=offscreen` it sets
+for itself (a value already present in the environment is passed on).
 
 A Lua script can launch the next program from `dbg.onStop` when it receives
 `exited`. The new program stops at its own entry point. The assistant can then

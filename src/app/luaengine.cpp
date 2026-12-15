@@ -1150,7 +1150,7 @@ int l_help(lua_State* L)
         "            dbg.logpoint(a, \"opcode {[rsi]:1} rax={rax}\") : journal sans arrêt",
         "            dbg.setRegister(nom, valeur), dbg.onBreak(function(regs) … return true pour continuer end)",
         "            dbg.watch(a[, taille[, \"w\" | \"rw\"]]), dbg.unwatch(a) : point d'arrêt matériel sur des données",
-        "            dbg.onStop(function(ev) … end) ; ev : {reason, address, thread, message, signal, breakpoint}",
+        "            dbg.onStop(function(ev) … end) ; ev : {reason, address, thread, message, signal, breakpoint, code}",
         "            dbg.trace(n[, sansEntrer[, dansLeModule]]) puis dbg.traceLog([premier[, nombre]]) → {{address, text, regs, mem}…}",
         "            dbg.traceSlice(i[, {backward, address, size, addresses, control}]) → indices des instructions qui dépendent de l'entrée i",
         "            dbg.stealth([actif]) → état : cache le débogueur (ptrace(TRACEME), TracerPid)",
@@ -1432,6 +1432,10 @@ LuaEngine::LuaEngine(Workspace& ws, QObject* parent) : QObject(parent), ws_(ws)
         lua_setfield(L_, -2, "signal");
         lua_pushinteger(L_, ev.breakpoint);
         lua_setfield(L_, -2, "breakpoint");
+        if (ev.exitCode) {
+            lua_pushinteger(L_, *ev.exitCode);
+            lua_setfield(L_, -2, "code");
+        }
         protectedCall(L_, *this, 1, 0);
     });
 }
