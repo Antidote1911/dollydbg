@@ -276,8 +276,11 @@ suit. Classé par ordre d'utilité.
       remis à 0, tas ordinaire au lancement, `NtQueryInformationProcess` (port, objet, drapeaux) et
       `NtSetInformationThread(ThreadHideFromDebugger)` détournées dans le ntdll du programme, exception de
       `CloseHandle` absorbée. Essayé sous Wine (`win_stealth_test`, sonde `stealthprobe_win`) ; `BeingDebugged` y reste
-      à 1, Wine en a besoin pour transmettre les points d'arrêt. Vrai Windows : test ajouté à la CI, pas encore passé.
-- [ ] **Mode furtif Windows, suite** : temps caché ; contrôles par `NtQueryInformationThread`, `NtQueryObject` et `int 2D`.
+      à 1, Wine en a besoin pour transmettre les points d'arrêt. Passe aussi sur un vrai Windows (CI, 10.0.26100, 64 bits)
+      depuis deux corrections : `VirtualProtectEx` y est refusé sur la page du PEB (écriture directe), et `NtClose`
+      est détournée, ntdll ne montrant plus l'exception au débogueur quand `BeingDebugged` vaut 0.
+- [ ] **Mode furtif Windows, suite** : 32 bits sur un vrai Windows (essayé sous Wine seulement) ; exceptions lancées par le
+      programme (`throw`), peut-être plus visibles qu'à la seconde chance, à vérifier ; temps caché ; contrôles par `NtQueryInformationThread`, `NtQueryObject` et `int 2D`.
       (`int3` et sommes de contrôle du code : lecture sous un point d'arrêt signalée, « Qu'est-ce qui lit ce code ? ».)
 
 ### 2. Décompression manuelle (dollytest05)
