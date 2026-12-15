@@ -249,7 +249,38 @@ to the debugger. In Lua, use `ai.core(path)`, `ai.tool("gdb_core_summary")` and 
   (`autorun` folder, `--script`). The `ui` table drives the interface: `ui.page("analysis")`, `ui.show("functions")`,
   `ui.code(a)`, `ui.graph(a)`, `ui.resize(w, h)` and `ui.screenshot(file[, panel])`, which saves a capture of the
   window or of a panel (also with `--headless`). The tutorial screenshots are made this way:
-  `scripts/tutorial-captures.sh`.
+  `scripts/tutorial-captures.sh`. `help()` in the console lists the whole API.
+- **Addresses**: an integer or an expression (`chenille-neon+13EE78`, `[pgame]+18C`, `main+10`). The full names of the
+  Functions panel are accepted as they are: `address("<chenille_neon::game::Game>::update")`,
+  `"takeDamage(Player*, int)"+4` (in quotes if the name contains `+` or `-`).
+- **Patches**: `patch(a, "nop; nop")` (instructions), `patch(a, {0x90, 0x90})` or `patch(a, {bytes = "90 90"})`
+  changes the code like <kbd>F2</kbd>: the patch appears in the Patches tab and in the session. `unpatch(a)` disables
+  it (it stays in the list), `repatch(a)` reapplies it, `unpatch(a, true)` forgets it; `patches()` returns the list
+  (`address`, `size`, `original`, `patched`, `active`).
+- **Debugger**: besides stepping and breakpoints, `dbg.restart()` restarts the last launched program (same
+  arguments) and `dbg.terminate()` terminates it, like the Debug menu.
+- **Cheats**: `loadTable(file)` opens a table (`.cmt` or `.ct`), `saveTable(file)` saves it,
+  `addScript(description, script)` adds a script row (inactive; `setActive` enables it). The `scan` table drives the
+  Value search panel: `scan.first({value = 100, type = "int32"})` (or `scan.first(100)`) then
+  `scan.next({compare = "decreased"})` return the number of results, `scan.results([max])` their addresses and
+  values, `scan.reset()` starts over. Types: `byte`, `int16`, `int32`, `int64`, `float`, `double`, `string`,
+  `string16`, `bytes`; comparisons: `exact`, `greater`, `less`, `between` (with `value2`), `unknown`, `increased`,
+  `increasedBy`, `decreased`, `decreasedBy`, `changed`, `unchanged`.
+- **Results and filters**: `ui.references(a)` fills the Results panel with the references to `a` (like <kbd>X</kbd>),
+  `ui.fieldAccesses(offset[, a[, size]])` with the accesses to the same field, `ui.results(title, list)` with your own
+  addresses; `ui.filter("functions", "update")` sets the filter of the Functions, Strings and Results panels.
+- **Assistant**: `ai.ask(question, function(answer, error) … end)` asks the model of the server chosen in the panel.
+  With nobody to confirm, actions that move the program are refused to the model (it says so in its answer);
+  `ai.allowActions(true)` allows them without confirmation. With `ai.ask(question, function, {panel = true})`, the
+  question is asked **in the Assistant panel**: reasoning, tools and approval requests are visible there;
+  `onAction = function(description) return true end` answers the requests (false: refuse, nil: leave the request
+  open, `ai.confirm(true | false)` answers it later; without a window, the request is written to the log).
+  `timeout = seconds` abandons a question that takes too long. `ai.server([address])` and `ai.model([name])` read or
+  choose the server and the model.
+- The `.lua` scripts of the **autorun** folder run at every start (Console › Startup › Open the startup scripts
+  folder): `~/.local/share/DollyDbg/autorun` on Linux, `%LOCALAPPDATA%\DollyDbg\autorun` on Windows. Scripts in the
+  former folder (`~/.local/share/DollyDbg/DollyDbg/autorun`, or `%APPDATA%\DollyDbg\DollyDbg\autorun`) are moved
+  there on the first start.
 - Qt **plugins** that add their own panels. Four are bundled:
   - **UPX Unpack** — choose a UPX-packed executable to write a decompressed copy next to it
     (for example, `game.unpacked.exe`). Requires `upx` on the PATH.
@@ -313,6 +344,13 @@ Lua scripts have `dbg.runToRet()`, `dbg.runToBranch()`, `dbg.runToUser()` and
 
 Command line: `dollydbg --run <program>`, `--attach <pid>`, `--table <file.cmt>`, `--script <file.lua>`,
 `--lang en|fr|auto`, `--no-plugins`, `--hex <file>` (or just the file names).
+
+`--headless` runs the scripts without a window (`print()` and the log go to standard output; the script ends with
+`quit([code])`). It reads the user's settings (assistant server and key…) but what the script changes goes to a
+temporary folder. `--clean-settings` starts from blank settings (no layout, log, assistant server or key, nor the
+user's autorun scripts or plugins), in a temporary folder deleted at the end: useful for reproducible screenshots or
+tests. `--ai-url <address>` and `--ai-model <name>` choose the assistant's server and model (with `--headless` or
+`--clean-settings`, for this run only).
 
 The [tutorials](https://antidote1911.github.io/dollydbg/tutoriels/) (in French), installed with DollyDbg
 (**Help › Tutorials…**), walk step by step, with screenshots, through common tasks: first steps, crackme, patch and

@@ -222,6 +222,7 @@ AnalysisListTool::AnalysisListTool(Workspace& ws, QWidget* parent) : QWidget(par
     auto* analyze = theme::iconButton("analyze", tr("Analyser le module affiché dans le CPU"));
     bar->addWidget(analyze);
     filter_ = new QLineEdit;
+    filter_->setObjectName(QStringLiteral("filter")); // ui.filter
     filter_->setPlaceholderText(tr("Filtrer…"));
     filter_->setClearButtonEnabled(true);
     bar->addWidget(filter_, 1);
@@ -440,6 +441,7 @@ ResultsTool::ResultsTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(
     title_->setObjectName("Dim");
     bar->addWidget(title_, 1);
     filter_ = new QLineEdit;
+    filter_->setObjectName(QStringLiteral("filter")); // ui.filter
     filter_->setPlaceholderText(tr("Filtrer (fonction, instruction…)"));
     filter_->setClearButtonEnabled(true);
     filter_->setMaximumWidth(260);

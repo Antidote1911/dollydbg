@@ -38,8 +38,14 @@ QStringList searchPaths()
     QStringList dirs;
     const QString env = qEnvironmentVariable("DOLLYDBG_PLUGIN_PATH");
     if (!env.isEmpty()) dirs += env.split(QDir::listSeparator(), Qt::SkipEmptyParts);
-    const QString data = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
-    if (!data.isEmpty()) dirs << data + QStringLiteral("/plugins");
+    // Dossier de l'utilisateur (sauf --clean-settings) : ~/.local/share/DollyDbg/plugins, ou l'ancien
+    // emplacement (AppDataLocation, « DollyDbg » deux fois sous Linux).
+    if (!qApp || qApp->property("dollydbg.dataDir").toString().isEmpty()) {
+        const QString data = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
+        if (!data.isEmpty()) dirs << data + QStringLiteral("/DollyDbg/plugins");
+        const QString old = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+        if (!old.isEmpty()) dirs << old + QStringLiteral("/plugins");
+    }
     const QString app = QCoreApplication::applicationDirPath();
     dirs << app + QStringLiteral("/plugins") << QDir::cleanPath(app + QStringLiteral("/../lib/dollydbg/plugins"));
     dirs.removeDuplicates();

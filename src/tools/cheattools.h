@@ -2,6 +2,7 @@
 // triche, speedhack. Chacun est un panneau comme les autres.
 #pragma once
 
+#include "luaengine.h"
 #include "scanner.hpp"
 
 #include <QFutureWatcher>
@@ -41,6 +42,11 @@ private:
     void scanFinished();
     void undoScan();
     void showResults();
+    // Fin d'un scan (panneau ou script) : journal, liste et boutons.
+    void finishScan(bool ok, const QString& error, bool script = false);
+    // scan.first / scan.next de Lua : les champs du panneau reçoivent la demande, puis le scan s'exécute sans rendre
+    // la main (le script lit le résultat juste après).
+    bool scriptScan(const LuaEngine::UiHooks::ScanRequest& request, QString* error);
     cm::Sign scanSign() const;
     cm::ScanParams collectParams() const;
     QList<int> selectedRows() const;

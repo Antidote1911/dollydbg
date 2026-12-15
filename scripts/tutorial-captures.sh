@@ -4,7 +4,7 @@
 #   scripts/tutorial-captures.sh [docs/tutoriels/captures/01-premiers-pas.lua …]
 # Variables passées aux scripts : SRC (dépôt), BUILD (dossier de compilation), SHOTS (dossier des images, PNG),
 # CHENILLE (binaire de Chenille Néon). Les PNG sont ensuite convertis en WebP dans docs/tutoriels/img.
-# Réglages vierges à chaque script (pas ceux de l'utilisateur : disposition, journal, serveur de l'assistant).
+# Réglages vierges à chaque script (--clean-settings : ni disposition, ni journal, ni serveur de l'assistant de l'utilisateur).
 # TUTO_AI_URL et TUTO_AI_MODEL, s'ils sont définis, choisissent le serveur et le modèle de l'assistant.
 set -eu
 SRC=$(cd "$(dirname "$0")/.." && pwd)
@@ -18,19 +18,17 @@ fi
 for script in "$@"; do
     name=$(basename "$script" .lua)
     SHOTS=$(mktemp -d)
-    CONF=$(mktemp -d)
-    mkdir -p "$CONF/DollyDbg"
-    if [ -n "${TUTO_AI_URL:-}" ]; then
-        printf '[assistant]\nurl=%s\nmodel=%s\n' "$TUTO_AI_URL" "${TUTO_AI_MODEL:-}" > "$CONF/DollyDbg/DollyDbg.conf"
-    fi
+    set -- # options de l'assistant (la liste des scripts est déjà lue par for)
+    [ -n "${TUTO_AI_URL:-}" ] && set -- --ai-url "$TUTO_AI_URL"
+    [ -n "${TUTO_AI_MODEL:-}" ] && set -- "$@" --ai-model "$TUTO_AI_MODEL"
     echo "== $name"
-    env -u WAYLAND_DISPLAY XDG_CONFIG_HOME="$CONF" SRC="$SRC" BUILD="$BUILD" SHOTS="$SHOTS" CHENILLE="$CHENILLE" \
+    env -u WAYLAND_DISPLAY SRC="$SRC" BUILD="$BUILD" SHOTS="$SHOTS" CHENILLE="$CHENILLE" \
         xvfb-run -a -s "-screen 0 1600x1000x24" \
-        "$BUILD/dollydbg" --headless --no-plugins --lang fr --script "$script"
+        "$BUILD/dollydbg" --headless --clean-settings --no-plugins --lang fr "$@" --script "$script"
     for png in "$SHOTS"/*.png; do
         [ -e "$png" ] || continue
         magick "$png" -quality 88 "$IMG/$(basename "$png" .png).webp"
         echo "   $(basename "$png" .png).webp"
     done
-    rm -rf "$SHOTS" "$CONF"
+    rm -rf "$SHOTS"
 done

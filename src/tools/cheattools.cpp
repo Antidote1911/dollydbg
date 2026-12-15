@@ -132,9 +132,103 @@ ScannerTool::ScannerTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(
     connect(&ws, &Workspace::aboutToCloseProcess, this, &ScannerTool::stopScan);
     connect(&ws, &Workspace::processChanged, this, &ScannerTool::processChanged);
     processChanged();
+
+    // Lua : scan.first, scan.next, scan.count, scan.results, scan.reset.
+    auto& hooks = LuaEngine::uiHooks();
+    hooks.scan = [this](const LuaEngine::UiHooks::ScanRequest& r, QString* error) { return scriptScan(r, error); };
+    hooks.scanCount = [this]() -> qint64 { return scanner_ && scanner_->hasResults() ? qint64(scanner_->count()) : -1; };
+    hooks.scanResults = [this](int max) {
+        QList<QPair<quint64, QString>> rows;
+        if (!scanner_ || !scanner_->hasResults() || scanning_) return rows;
+        const ValueType type = scanner_->valueType();
+        for (const ScanHit& h : scanner_->results(0, size_t(max))) {
+            // Valeur actuelle (celle du dernier scan si la mémoire n'est plus lisible).
+            std::vector<uint8_t> now(h.value.size());
+            const bool read = ws_.isOpen() && ws_.process().readExact(h.address, now.data(), now.size());
+            const auto& v = read ? now : h.value;
+            rows.append({h.address, QString::fromStdString(formatValue(type, v.data(), v.size(), hex_->isChecked(), scanSign()))});
+        }
+        return rows;
+    };
+    hooks.scanReset = [this] {
+        if (scanning_ || !scanner_) return;
+        scanner_->reset();
+        results_->clear();
+        updateScanTypes();
+        updateScanUi();
+    };
 }
 
-ScannerTool::~ScannerTool() { stopScan(); }
+ScannerTool::~ScannerTool()
+{
+    stopScan();
+    auto& hooks = LuaEngine::uiHooks();
+    hooks.scan = {};
+    hooks.scanCount = {};
+    hooks.scanResults = {};
+    hooks.scanReset = {};
+}
+
+bool ScannerTool::scriptScan(const LuaEngine::UiHooks::ScanRequest& r, QString* error)
+{
+    auto fail = [error](const QString& why) {
+        *error = why;
+        return false;
+    };
+    if (!ws_.isOpen() || !scanner_) return fail(tr("aucun processus ouvert"));
+    if (scanning_) return fail(tr("un scan est déjà en cours"));
+    if (!r.first && !scanner_->hasResults()) return fail(tr("aucune recherche à affiner : commencez par scan.first"));
+    if (r.first && scanner_->hasResults()) { // « Nouveau scan »
+        scanner_->reset();
+        results_->clear();
+    }
+    static const QHash<QString, ValueType> types{{"byte", ValueType::Byte},     {"int16", ValueType::Int16},       {"int32", ValueType::Int32},
+                                                 {"int64", ValueType::Int64},   {"float", ValueType::Float},       {"double", ValueType::Double},
+                                                 {"string", ValueType::String}, {"string16", ValueType::String16}, {"bytes", ValueType::ByteArray}};
+    static const QHash<QString, ScanType> compares{
+        {"exact", ScanType::Exact},         {"greater", ScanType::Greater},         {"less", ScanType::Less},
+        {"between", ScanType::Between},     {"unknown", ScanType::Unknown},         {"increased", ScanType::Increased},
+        {"increasedBy", ScanType::IncreasedBy}, {"decreased", ScanType::Decreased}, {"decreasedBy", ScanType::DecreasedBy},
+        {"changed", ScanType::Changed},     {"unchanged", ScanType::Unchanged}};
+    if (!r.type.isEmpty()) {
+        if (!types.contains(r.type)) return fail(tr("type inconnu « %1 » (byte, int16, int32, int64, float, double, string, string16, bytes)").arg(r.type));
+        if (!r.first && types.value(r.type) != scanner_->valueType()) return fail(tr("le type ne change pas entre deux scans"));
+        valueType_->setCurrentIndex(valueType_->findData(static_cast<int>(types.value(r.type))));
+    }
+    updateScanTypes();
+    const ScanType compare = r.compare.isEmpty() ? (r.value.isEmpty() && !r.first ? ScanType::Changed : ScanType::Exact) : compares.value(r.compare, ScanType(255));
+    const int at = scanType_->findData(static_cast<int>(compare));
+    if (at < 0)
+        return fail(r.compare.isEmpty() || compares.contains(r.compare)
+                        ? tr("comparaison « %1 » impossible pour ce scan").arg(r.compare.isEmpty() ? QStringLiteral("exact") : r.compare)
+                        : tr("comparaison inconnue « %1 » (exact, greater, less, between, unknown, increased, increasedBy, decreased, "
+                             "decreasedBy, changed, unchanged)").arg(r.compare));
+    scanType_->setCurrentIndex(at);
+    value1_->setText(r.value);
+    value2_->setText(r.value2);
+    if (r.hex >= 0) hex_->setChecked(r.hex);
+    updateScanUi();
+    ScanParams p = collectParams();
+    if (scanTypeNeedsValue(p.scan) && r.value.trimmed().isEmpty()) return fail(tr("valeur à rechercher manquante"));
+    // Comme startScan, mais dans ce fil : le script attend le résultat.
+    cm::DebugSession* dbg = ws_.debugger();
+    resumeAfterScan_ = false;
+    if (p.pauseWhileScanning && dbg && dbg->attached()) {
+        p.pauseWhileScanning = false;
+        if (!dbg->stopped()) {
+            ws_.expectSilentPause();
+            dbg->pause();
+            resumeAfterScan_ = true;
+            for (int i = 0; i < 200 && !dbg->stopped(); ++i) QThread::msleep(10);
+        }
+    }
+    ws_.log(r.first ? tr("Premier scan en cours…") : tr("Scan suivant en cours…"));
+    std::string err;
+    const bool ok = r.first ? scanner_->firstScan(p, &err) : scanner_->nextScan(p, &err);
+    finishScan(ok, QString::fromStdString(err), true);
+    if (!ok) *error = QString::fromStdString(err);
+    return ok;
+}
 
 void ScannerTool::stopScan()
 {
@@ -415,20 +509,25 @@ void ScannerTool::startScan(bool first)
 void ScannerTool::scanFinished()
 {
     scanning_ = false;
-    if (resumeAfterScan_) {
-        resumeAfterScan_ = false;
-        if (auto* dbg = ws_.debugger(); dbg && dbg->attached() && dbg->stopped()) dbg->resume();
-    }
     progressTimer_.stop();
     progress_->setValue(1000);
     if (!scanner_) { // processus fermé pendant le scan
         updateScanUi();
         return;
     }
-    auto o = scanWatcher_.result();
-    if (!o.ok) {
-        ws_.log(o.error);
-        if (!o.error.contains(tr("annulé"))) ws_.error(o.error);
+    const auto o = scanWatcher_.result();
+    finishScan(o.ok, o.error);
+}
+
+void ScannerTool::finishScan(bool ok, const QString& error, bool script)
+{
+    if (resumeAfterScan_) {
+        resumeAfterScan_ = false;
+        if (auto* dbg = ws_.debugger(); dbg && dbg->attached() && dbg->stopped()) dbg->resume();
+    }
+    if (!ok) {
+        ws_.log(error);
+        if (!script && !error.contains(tr("annulé"))) ws_.error(error); // un script reçoit l'erreur, sans dialogue
     } else {
         QString msg = tr("Scan terminé : %L1 résultat(s).").arg(scanner_->count());
         if (const quint64 disk = scanner_->snapshotBytesOnDisk()) msg += tr(" Instantané de %L1 Mio conservé sur disque.").arg(disk >> 20);

@@ -263,7 +263,39 @@ avec Python pour lire le signal enregistré, le PID, le TID sélectionné et le 
   scripts de démarrage (dossier `autorun`, `--script`). La table `ui` pilote l'interface : `ui.page("analysis")`,
   `ui.show("functions")`, `ui.code(a)`, `ui.graph(a)`, `ui.resize(l, h)` et `ui.screenshot(fichier[, panneau])`, qui
   enregistre une capture de la fenêtre ou d'un panneau (aussi en `--headless`). Les captures des tutoriels sont
-  produites ainsi : `scripts/tutorial-captures.sh`.
+  produites ainsi : `scripts/tutorial-captures.sh`. `help()` dans la console liste toute l'API.
+- **Adresses** : un entier ou une expression (`chenille-neon+13EE78`, `[pgame]+18C`, `main+10`). Les noms complets
+  du panneau Fonctions sont acceptés tels quels : `address("<chenille_neon::game::Game>::update")`,
+  `"takeDamage(Player*, int)"+4` (entre guillemets si le nom contient `+` ou `-`).
+- **Patchs** : `patch(a, "nop; nop")` (instructions), `patch(a, {0x90, 0x90})` ou `patch(a, {bytes = "90 90"})`
+  modifie le code comme <kbd>F2</kbd> : le patch apparaît dans l'onglet Patchs et dans la session. `unpatch(a)` le
+  désactive (il reste dans la liste), `repatch(a)` le réapplique, `unpatch(a, true)` l'oublie ; `patches()` rend la
+  liste (`address`, `size`, `original`, `patched`, `active`).
+- **Débogueur** : en plus des pas à pas et points d'arrêt, `dbg.restart()` relance le dernier programme lancé (mêmes
+  arguments) et `dbg.terminate()` le termine, comme le menu Débogage.
+- **Triche** : `loadTable(fichier)` ouvre une table (`.cmt` ou `.ct`), `saveTable(fichier)` l'enregistre,
+  `addScript(description, script)` ajoute une ligne de script (inactive, `setActive` l'active). La table `scan`
+  pilote le panneau Recherche de valeurs : `scan.first({value = 100, type = "int32"})` (ou `scan.first(100)`) puis
+  `scan.next({compare = "decreased"})` rendent le nombre de résultats, `scan.results([max])` les adresses et valeurs,
+  `scan.reset()` recommence. Types : `byte`, `int16`, `int32`, `int64`, `float`, `double`, `string`, `string16`,
+  `bytes` ; comparaisons : `exact`, `greater`, `less`, `between` (avec `value2`), `unknown`, `increased`,
+  `increasedBy`, `decreased`, `decreasedBy`, `changed`, `unchanged`.
+- **Résultats et filtres** : `ui.references(a)` remplit le panneau Résultats avec les références à `a` (comme
+  <kbd>X</kbd>), `ui.fieldAccesses(décalage[, a[, taille]])` avec les accès au même champ, `ui.results(titre, liste)`
+  avec vos propres adresses ; `ui.filter("functions", "update")` règle le filtre des panneaux Fonctions, Chaînes et
+  Résultats.
+- **Assistant** : `ai.ask(question, function(réponse, erreur) … end)` interroge le modèle du serveur choisi dans le
+  panneau. Sans personne pour confirmer, les actions qui font avancer le programme sont refusées au modèle (il le
+  dit dans sa réponse) ; `ai.allowActions(true)` les autorise sans confirmation. Avec
+  `ai.ask(question, fonction, {panel = true})`, la question est posée **dans le panneau Assistant** : réflexion,
+  outils et demandes d'accord y sont visibles ; `onAction = function(description) return true end` répond aux
+  demandes (faux : refus, nil : laisse la demande ouverte, `ai.confirm(true | false)` y répond plus tard ; sans
+  fenêtre, la demande est écrite dans le journal). `timeout = secondes` abandonne une question trop longue.
+  `ai.server([adresse])` et `ai.model([nom])` lisent ou choisissent le serveur et le modèle.
+- Les scripts `.lua` du dossier **autorun** s'exécutent à chaque démarrage (Console › Démarrage › Ouvrir le dossier
+  des scripts de démarrage) : `~/.local/share/DollyDbg/autorun` sous Linux, `%LOCALAPPDATA%\DollyDbg\autorun` sous
+  Windows. Les scripts de l'ancien dossier (`~/.local/share/DollyDbg/DollyDbg/autorun`, ou
+  `%APPDATA%\DollyDbg\DollyDbg\autorun`) y sont déplacés au premier lancement.
 - **Greffons** Qt qui ajoutent leurs propres panneaux. Quatre sont fournis :
   - **UPX Unpack** — choisir un exécutable compressé avec UPX pour obtenir une copie décompressée à côté
     de l’original (par exemple `jeu.unpacked.exe`). Nécessite `upx` dans le PATH.
@@ -330,6 +362,13 @@ Les scripts Lua ont `dbg.runToRet()`, `dbg.runToBranch()`, `dbg.runToUser()` et
 
 En ligne de commande : `dollydbg --run <programme>`, `--attach <pid>`, `--table <fichier.cmt>`,
 `--script <fichier.lua>`, `--lang fr|en|auto`, `--no-plugins`, `--hex <fichier>` (ou simplement les noms de fichiers).
+
+`--headless` exécute les scripts sans fenêtre (`print()` et le journal sur la sortie standard, le script finit par
+`quit([code])`). Il lit les réglages de l'utilisateur (serveur et clé de l'assistant…) mais ce que le script change
+part dans un dossier temporaire. `--clean-settings` part de réglages vierges (ni disposition, ni journal, ni serveur
+ou clé de l'assistant, ni scripts autorun ou greffons de l'utilisateur), dans un dossier temporaire supprimé à la fin :
+utile pour des captures ou des tests reproductibles. `--ai-url <adresse>` et `--ai-model <nom>` choisissent le serveur
+et le modèle de l'assistant (avec `--headless` ou `--clean-settings`, pour cette exécution seulement).
 
 Les [tutoriels](https://antidote1911.github.io/dollydbg/tutoriels/), installés avec DollyDbg (**Aide › Tutoriels…**),
 reprennent pas à pas, captures à l'appui, les usages courants : premiers pas, crackme, patch et patcher, table de

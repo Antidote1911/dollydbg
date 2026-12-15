@@ -345,6 +345,42 @@ bool announcesAction(const QString& text)
 }
 QJsonObject param(const char* type, const char* description) { return QJsonObject{{"type", type}, {"description", description}}; }
 
+// Langue de la question, nommée en anglais pour les consignes (« French ») ; vide si rien ne la distingue. Les consignes
+// de relecture sont en anglais et arrivent comme un message de l'utilisateur : sans langue nommée, un petit modèle conclut
+// que l'utilisateur écrit en anglais et change de langue.
+QString questionLanguage(const QString& question)
+{
+    static const QRegularExpression accents(QStringLiteral("[àâçéèêëîïôûùüÿœæ]"), QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression french(
+        QStringLiteral(R"(\b(le|la|les|un|une|des|du|est|que|qui|quoi|quel|quelle|quels|pourquoi|comment|combien|fait|fais|ce|cette|ces|dans|sur|avec|pour|programme|fonction|adresse|valeur|explique|trouve|donne|où)\b)"),
+        QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption);
+    static const QRegularExpression english(
+        QStringLiteral(R"(\b(the|what|why|how|which|where|does|do|is|are|this|that|function|program|address|value|explain|find|give|show)\b)"),
+        QRegularExpression::CaseInsensitiveOption);
+    const auto count = [&question](const QRegularExpression& re) {
+        qsizetype n = 0;
+        for (auto it = re.globalMatch(question); it.hasNext(); it.next()) ++n;
+        return n;
+    };
+    const qsizetype fr = count(french) + 2 * count(accents), en = count(english);
+    if (fr > en) return QStringLiteral("French");
+    if (en > fr) return QStringLiteral("English");
+    return {};
+}
+
+// Consigne de langue des messages de relecture : la langue de la question, nommée si elle est reconnue.
+QString languageRule(const QString& question)
+{
+    // Première ligne d'abord : un résumé technique ajouté dessous (arrêt à expliquer) est en anglais.
+    QString language = questionLanguage(question.section(QLatin1Char('\n'), 0, 0));
+    if (language.isEmpty()) language = questionLanguage(question);
+    return language.isEmpty()
+               ? QStringLiteral("\nWrite the answer in the language of the user's original question (not the language of these instructions, "
+                                "which are only for you).")
+               : QStringLiteral("\nWrite the answer in %1, the language of the user's original question (these instructions are in English "
+                                "only for you; they do not change the user's language).").arg(language);
+}
+
 const char* const kAddressHelp = "Address: hexadecimal (401000 or 0x401000), a function or global variable name (main), or module+offset (testgame+1A40).";
 
 } // namespace
@@ -364,7 +400,8 @@ Assistant::Assistant(Workspace& ws, QObject* parent)
     connect(this, &Assistant::revising, this, [this] { logWrite(None, QStringLiteral("vérification de la réponse"), {}); });
     connect(this, &Assistant::finished, this, [this] { logWrite(None, QStringLiteral("fin"), {}); });
     connect(this, &Assistant::failed, this, [this](const QString& e) { logWrite(None, QStringLiteral("échec"), e); });
-    connect(this, &Assistant::actionRequested, this, [this](const QString& d) { logWrite(None, QStringLiteral("demande d'accord"), d); });
+    // Pas de connexion à actionRequested ici : le nombre de ses receveurs dit si quelqu'un peut confirmer une action
+    // (le panneau) ; un script ou un test sans receveur voit l'action refusée au lieu d'une attente sans fin.
     // Le journal d'observation est celui de la fenêtre : un script sans interface ou un test ne l'écrit pas.
     if (const QString path = qEnvironmentVariable("DOLLYDBG_AI_LOG"); !path.isEmpty()) setLogFile(path);
     else if (observationLog() && QGuiApplication::platformName() != QLatin1String("offscreen")) setLogFile(observationLogPath());
@@ -1408,6 +1445,8 @@ void Assistant::onDone()
                                         "When the user specifies a single word for an empty result, return exactly that word. Otherwise "
                                         "follow the requested language and format. For additional questions use existing observations or read-only tools.")
                              .arg(QString::fromUtf8(QJsonDocument(stepObservation_).toJson(QJsonDocument::Compact)));
+                // Langue nommée avant la demande d'origine, qui termine la consigne.
+                review += languageRule(currentQuestion_);
                 review += QStringLiteral("\nOriginal user request (the step has already run):\n") + currentQuestion_;
             }
             if (stepObservation_.isEmpty() && ws_.stopped()) {
@@ -1418,6 +1457,7 @@ void Assistant::onDone()
                                              "Use 0x%2 for the fault address. Check the registers against the current stop as well.")
                                   .arg(hex(stop->address), hex(stop->faultAddress));
             }
+            if (stepObservation_.isEmpty()) review += languageRule(currentQuestion_);
             messages_.append(QJsonObject{{"role", "user"}, {"content", review}});
             emit revising();
             send();
@@ -1463,8 +1503,8 @@ void Assistant::onDone()
             messages_.append(QJsonObject{{"role", "tool"}, {"tool_name", name}, {"content", QStringLiteral("not run: no tool calls left")}});
         }
         messages_.append(QJsonObject{{"role", "user"},
-                                     {"content", QStringLiteral("You have no tool calls left. Write the final answer now, in the language of my question, "
-                                                                "with what the tools have shown; say briefly what remains uncertain.")}});
+                                     {"content", QStringLiteral("You have no tool calls left. Write the final answer now, with what the tools have shown; "
+                                                                "say briefly what remains uncertain.") + languageRule(currentQuestion_)}});
         finalOnly_ = true;
         verified_ = true;
         send();
@@ -1809,6 +1849,7 @@ void Assistant::startAction()
         return finishAction(QStringLiteral("error: actions on the program are not allowed here; ask the user to do it (Debug menu)"));
     awaiting_ = Awaiting::Confirmation;
     ++confirmation_;
+    logWrite(0, QStringLiteral("demande d'accord"), what);
     emit actionRequested(what);
 }
 

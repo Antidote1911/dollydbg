@@ -86,6 +86,18 @@ static void unitTests()
     CHECK(evaluateAddress(nullptr, "sub_55C4341E47D0+190", &e) == 0x55C4341E4960ull); // étiquette de la marge du CPU
     CHECK(!evaluateAddress(nullptr, "sub_xyz", &e));
     CHECK(!evaluateAddress(nullptr, "", &e) && !evaluateAddress(nullptr, "[[", &e) && !evaluateAddress(nullptr, "1+", &e));
+    // Noms complets démanglés (Rust, C++), comme dans le panneau Fonctions, avec ou sans guillemets.
+    SymbolMap full{{"<chenille_neon::game::game>::update", 0x5000},
+                   {"<alloc::vec::vec<u8> as core::clone::clone>::clone", 0x6000},
+                   {"chenille_neon::main::{closure#0}", 0x7000},
+                   {"std::vector<int, std::allocator<int> >::push_back(int const&)", 0x8000}};
+    CHECK(evaluateAddress(nullptr, "<chenille_neon::game::Game>::update", &e, &full) == 0x5000);
+    CHECK(evaluateAddress(nullptr, "<chenille_neon::game::Game>::update+10", &e, &full) == 0x5010);
+    CHECK(evaluateAddress(nullptr, "\"<chenille_neon::game::Game>::update\"+10", &e, &full) == 0x5010);
+    CHECK(evaluateAddress(nullptr, "<alloc::vec::Vec<u8> as core::clone::Clone>::clone", &e, &full) == 0x6000);
+    CHECK(evaluateAddress(nullptr, "chenille_neon::main::{closure#0}+#2", &e, &full) == 0x7002);
+    CHECK(evaluateAddress(nullptr, "std::vector<int, std::allocator<int> >::push_back(int const&)", &e, &full) == 0x8000);
+    CHECK(!evaluateAddress(nullptr, "<chenille_neon::game::Game::update", &e, &full) && !e.empty());
 
     // Tampon d'instantané : RAM et fichier mappé se comportent pareil, le déplacement transfère la propriété.
     for (bool disk : {false, true}) {

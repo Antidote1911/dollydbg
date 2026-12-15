@@ -2,6 +2,7 @@
 // lecture seule. Entrée envoie, Maj+Entrée ajoute une ligne.
 #pragma once
 
+#include <QPointer>
 #include <QSet>
 #include <QTextBlock>
 #include <QWidget>
@@ -10,6 +11,7 @@ class Assistant;
 class QColor;
 class QComboBox;
 class QLabel;
+class QMessageBox;
 class QPlainTextEdit;
 class QTextBrowser;
 class QTextCursor;
@@ -19,6 +21,7 @@ class Workspace;
 class AssistantTool : public QWidget {
 public:
     explicit AssistantTool(Workspace& ws, QWidget* parent = nullptr);
+    ~AssistantTool() override;
 
 protected:
     bool eventFilter(QObject* obj, QEvent* e) override;
@@ -70,6 +73,7 @@ private:
     QToolButton* whyBtn_;
     QToolButton* sendBtn_;
     QToolButton* stopBtn_;
+    QPointer<QMessageBox> confirmation_; // demande d'accord ouverte (ai.confirm depuis un script)
     bool answering_ = false; // la réponse en cours a déjà son bloc de texte
     int answerStart_ = -1;   // position du début de la réponse en cours dans la conversation (-1 : aucune)
 };

@@ -114,30 +114,52 @@ void migrateOldName()
 int main(int argc, char** argv)
 {
     // Sans interface : la fenêtre est construite hors écran, les scripts pilotent tout et finissent par quit().
-    bool headless = false;
-    for (int i = 1; i < argc; ++i) headless = headless || std::strcmp(argv[i], "--headless") == 0;
+    bool headless = false, clean = false;
+    for (int i = 1; i < argc; ++i) {
+        headless = headless || std::strcmp(argv[i], "--headless") == 0;
+        clean = clean || std::strcmp(argv[i], "--clean-settings") == 0;
+    }
     if (headless) qputenv("QT_QPA_PLATFORM", "offscreen");
     // Sans interface, les réglages de l'utilisateur sont lus (serveur et modèle de l'assistant…) mais ce que le
     // script change (journal, disposition, sessions avec leurs points d'arrêt) part dans un dossier temporaire.
-    static std::unique_ptr<QTemporaryDir> scratch; // statique : supprimé aussi par std::exit (quit() du script)
-    if (headless) {
-        const QByteArray xdg = qgetenv("XDG_CONFIG_HOME");
-        const QString config = xdg.isEmpty() ? QDir::homePath() + QStringLiteral("/.config") : QString::fromLocal8Bit(xdg);
-        scratch = std::make_unique<QTemporaryDir>(QDir::tempPath() + QStringLiteral("/dollydbg-headless-XXXXXX"));
-        if (scratch->isValid()) {
-            QDir().mkpath(scratch->filePath(QStringLiteral("config/DollyDbg")));
-            QFile::copy(config + QStringLiteral("/DollyDbg/DollyDbg.conf"), scratch->filePath(QStringLiteral("config/DollyDbg/DollyDbg.conf")));
+    // --clean-settings : réglages vierges (ni disposition, ni journal, ni serveur ou clé de l'assistant, ni scripts
+    // autorun ou greffons de l'utilisateur), dans un dossier temporaire supprimé à la fin.
+    std::unique_ptr<QTemporaryDir> scratch;
+    if (headless || clean) {
+        scratch = std::make_unique<QTemporaryDir>(QDir::tempPath() + QStringLiteral("/dollydbg-settings-XXXXXX"));
+        if (!scratch->isValid()) scratch.reset();
+    }
+    if (scratch) {
+        const QString config = scratch->filePath(QStringLiteral("config"));
+        QDir().mkpath(config + QStringLiteral("/DollyDbg"));
+#ifndef Q_OS_WIN
+        if (!clean) {
+            const QByteArray xdg = qgetenv("XDG_CONFIG_HOME");
+            const QString user = (xdg.isEmpty() ? QDir::homePath() + QStringLiteral("/.config") : QString::fromLocal8Bit(xdg)) + QStringLiteral("/DollyDbg/");
+            QFile::copy(user + QStringLiteral("DollyDbg.conf"), config + QStringLiteral("/DollyDbg/DollyDbg.conf"));
             // Clés d'API de l'assistant (copie lisible par l'utilisateur seul, comme l'original).
-            QFile::copy(config + QStringLiteral("/DollyDbg/DollyDbg-keys.ini"), scratch->filePath(QStringLiteral("config/DollyDbg/DollyDbg-keys.ini")));
-            qputenv("XDG_CONFIG_HOME", scratch->filePath(QStringLiteral("config")).toLocal8Bit());
+            QFile::copy(user + QStringLiteral("DollyDbg-keys.ini"), config + QStringLiteral("/DollyDbg/DollyDbg-keys.ini"));
         }
+        QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, config);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, config);
+        // Les scripts y trouvent aussi le dossier des sessions (…/config → …/sessions), comme avant.
+        qputenv("XDG_CONFIG_HOME", config.toLocal8Bit());
+#else
+        // Windows : les réglages sont dans le registre ; seuls des réglages vierges peuvent être isolés.
+        if (clean) {
+            QSettings::setDefaultFormat(QSettings::IniFormat);
+            QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, config);
+        }
+#endif
     }
     QApplication app(argc, argv);
-    if (scratch && scratch->isValid()) app.setProperty("dollydbg.sessionsDir", scratch->filePath(QStringLiteral("sessions")));
+    app.setProperty("dollydbg.headless", headless);
+    if (scratch) app.setProperty("dollydbg.sessionsDir", scratch->filePath(QStringLiteral("sessions")));
+    if (clean && scratch) app.setProperty("dollydbg.dataDir", scratch->filePath(QStringLiteral("data")));
     QApplication::setApplicationName(QStringLiteral("DollyDbg"));
     QApplication::setOrganizationName(QStringLiteral("DollyDbg"));
     QApplication::setApplicationVersion(QStringLiteral(DOLLYDBG_VERSION));
-    if (!headless) migrateOldName();
+    if (!scratch) migrateOldName();
     QApplication::setWindowIcon(QIcon(QStringLiteral(":/icons/dollydbg.svg")));
     QGuiApplication::setDesktopFileName(QStringLiteral("io.github.antidote1911.dollydbg")); // icône sous Wayland
 
@@ -184,7 +206,20 @@ int main(int argc, char** argv)
                                    QString::fromUtf8(cm::T("Sans fenêtre : exécute les scripts (--script), écrit print() et le journal sur la sortie "
                                                            "standard ; le script termine par quit().")));
     cli.addOption(headlessOpt);
+    QCommandLineOption cleanOpt(QStringLiteral("clean-settings"),
+                                QString::fromUtf8(cm::T("Réglages vierges (disposition, journal, assistant, scripts autorun, greffons de "
+                                                        "l'utilisateur), dans un dossier temporaire supprimé à la fin.")));
+    cli.addOption(cleanOpt);
+    QCommandLineOption aiUrlOpt(QStringLiteral("ai-url"), QString::fromUtf8(cm::T("Serveur de l'assistant (http://hôte:port, unix:/chemin…).")),
+                                QStringLiteral("url"));
+    cli.addOption(aiUrlOpt);
+    QCommandLineOption aiModelOpt(QStringLiteral("ai-model"), QString::fromUtf8(cm::T("Modèle de l'assistant.")), QStringLiteral("nom"));
+    cli.addOption(aiModelOpt);
     cli.process(app);
+    // Serveur et modèle de l'assistant : enregistrés comme un choix fait dans le panneau (avec --headless ou
+    // --clean-settings, dans les réglages temporaires seulement).
+    if (cli.isSet(aiUrlOpt)) QSettings().setValue(QStringLiteral("assistant/url"), cli.value(aiUrlOpt).trimmed());
+    if (cli.isSet(aiModelOpt)) QSettings().setValue(QStringLiteral("assistant/model"), cli.value(aiModelOpt).trimmed());
 
     plugins::setEnabled(!cli.isSet(noPlugins));
     accessibility::install(app);
@@ -212,5 +247,15 @@ int main(int argc, char** argv)
         for (const QString& f : cli.values(hexOpt) + cli.positionalArguments()) w.openHexFile(f);
         for (const QString& f : cli.values(elfOpt)) w.openHexFile(f, true);
     });
-    return app.exec();
+    const int code = app.exec();
+    if (headless) {
+        // Sans interface, quit() a détaché le débogueur (session enregistrée) avant de rendre la main. Sortie sans
+        // détruire la fenêtre hors écran (conteneurs flottants d'ADS, lent avec beaucoup de changements de page) ni
+        // appeler les destructeurs statiques : std::exit les lançait pendant que des fils tournaient encore (requête
+        // HTTP/2 de l'assistant, analyses), d'où des abandons « corrupted double-linked list » et l'assertion HPack de Qt.
+        scratch.reset(); // réglages et sessions temporaires
+        std::fflush(nullptr);
+        std::_Exit(code);
+    }
+    return code;
 }

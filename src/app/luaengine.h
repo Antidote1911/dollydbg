@@ -3,7 +3,9 @@
 // minuteurs. Toute l'API s'exécute dans le fil de l'interface.
 #pragma once
 
+#include <QList>
 #include <QObject>
+#include <QPair>
 #include <QString>
 
 #include <functional>
@@ -52,11 +54,32 @@ public:
         std::function<bool(const QString& path, const QString& tool, QString* error)> screenshot;
         std::function<bool(const QString& page)> setPage;
         std::function<void(int width, int height)> resize;
+        // Champ de filtre d'un panneau (functions, strings, results).
+        std::function<bool(const QString& tool, const QString& text)> filter;
+        // Panneau Recherche de valeurs (scan.*). type et compare : noms Lua (int32, exact…), vides : ceux du panneau.
+        struct ScanRequest {
+            bool first = true;
+            QString type, compare, value, value2;
+            int hex = -1; // -1 : réglage du panneau
+        };
+        std::function<bool(const ScanRequest& request, QString* error)> scan;
+        std::function<qint64()> scanCount; // -1 : aucune recherche en cours
+        std::function<QList<QPair<quint64, QString>>(int max)> scanResults;
+        std::function<void()> scanReset;
+        // Panneau Assistant (ai.ask(…, {panel = true}), ai.confirm).
+        std::function<Assistant*()> assistantPanel;
+        std::function<bool(const QString& question)> askPanel;
+        std::function<void()> stopPanel;
+        std::function<bool(bool allowed)> confirmPanel; // vrai si une demande d'accord attendait
     };
     static UiHooks& uiHooks();
     int addTimer(int ms, int callbackRef);
     // Assistant (modèle local) des fonctions ai.* ; créé à la demande.
     Assistant& assistant();
+    // Question de ai.ask en cours sur 'a' (celui du moteur ou celui du panneau) : la réponse ou l'erreur est rendue à
+    // la fonction enregistrée ; timeoutMs > 0 : abandon au-delà.
+    void beginAsk(Assistant* a, bool panel, int timeoutMs);
+    bool asking() const { return aiGuard_ != nullptr; }
     bool stopTimer(int id);
 
 private:
@@ -67,5 +90,7 @@ private:
     std::map<int, std::pair<QTimer*, int>> timers_; // id -> (minuteur, référence de la fonction)
     int nextTimer_ = 1;
     Assistant* assistant_ = nullptr;
-    QString aiAnswer_; // réponse en cours de ai.ask
+    QString aiAnswer_;            // réponse en cours de ai.ask
+    QObject* aiGuard_ = nullptr;  // contexte des connexions de la question en cours (détruit à la réponse)
+    void deliverAnswer(const QString& error);
 };
