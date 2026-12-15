@@ -718,6 +718,7 @@
 {"fonctions de ntdll déjà modifiées", "ntdll functions already modified"},
 {"un thread exécute la fonction à détourner", "a thread is running the function to redirect"},
 {"mémoire refusée dans le programme", "memory denied in the program"},
+{"Mode furtif : PEB non modifiable, IsDebuggerPresent voit le débogueur.", "Stealth mode: the PEB cannot be modified, IsDebuggerPresent sees the debugger."},
 {"Mode furtif : PEB corrigé, mais ntdll non détourné : ", "Stealth mode: PEB fixed, but ntdll not redirected: "},
 {"Mode furtif : débogueur masqué, sauf IsDebuggerPresent (Wine en a besoin pour les points d'arrêt).", "Stealth mode: debugger hidden, except from IsDebuggerPresent (Wine needs it for breakpoints)."},
 {"Mode furtif : débogueur masqué (PEB, NtQueryInformationProcess, ThreadHideFromDebugger).", "Stealth mode: debugger hidden (PEB, NtQueryInformationProcess, ThreadHideFromDebugger)."},

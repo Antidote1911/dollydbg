@@ -1238,7 +1238,7 @@ struct DebugSession::Impl {
     bool wowLoaderPending = false;                   // 32 bits lancé : second point d'arrêt du chargeur attendu
     void resetStealth();
     void applyStealth(bool on);
-    void setPebDebugged(bool debugged, bool flags);
+    bool setPebDebugged(bool debugged, bool flags); // faux si BeingDebugged n'a pas pu être écrit
     bool installDetours(std::string* why);
     void removeDetours();
     bool readMem(uint64_t a, void* out, size_t n) const;
@@ -4478,7 +4478,12 @@ bool DebugSession::Impl::readMem(uint64_t a, void* out, size_t n) const
 
 bool DebugSession::Impl::writeMem(uint64_t a, const void* in, size_t n) const
 {
+    // Écriture directe d'abord : Windows 11 refuse VirtualProtectEx sur la page du PEB, pourtant accessible en écriture.
     SIZE_T done = 0;
+    if (WriteProcessMemory(hProcess, reinterpret_cast<LPVOID>(a), in, n, &done) && done == n) {
+        FlushInstructionCache(hProcess, reinterpret_cast<LPCVOID>(a), n);
+        return true;
+    }
     DWORD old = 0, unused = 0;
     if (!VirtualProtectEx(hProcess, reinterpret_cast<LPVOID>(a), n, PAGE_EXECUTE_READWRITE, &old)) return false;
     const bool ok = WriteProcessMemory(hProcess, reinterpret_cast<LPVOID>(a), in, n, &done) && done == n;
@@ -4497,19 +4502,16 @@ void DebugSession::Impl::resetStealth()
 // BeingDebugged du PEB (et des deux PEB d'un programme 32 bits) ; 'flags' : retire aussi de NtGlobalFlag les bits du
 // tas de débogage. Le PEB 32 bits n'est pas touché tant que son chargeur n'a pas atteint son point d'arrêt, qui
 // dépend de BeingDebugged.
-void DebugSession::Impl::setPebDebugged(bool debugged, bool flags)
+bool DebugSession::Impl::setPebDebugged(bool debugged, bool flags)
 {
     using Query = LONG(WINAPI*)(HANDLE, ULONG, PVOID, ULONG, PULONG);
     static const auto query = reinterpret_cast<Query>(
         reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationProcess")));
-    if (!query || !hProcess) return;
+    if (!query || !hProcess) return false;
+    bool ok = false;
     auto set = [&](uint64_t peb, uint64_t globalFlag) {
         const uint8_t value = debugged || underWine();
-        const bool written = writeMem(peb + 2, &value, 1);
-        uint8_t after = 0xFF;
-        const DWORD error = GetLastError();
-        readMem(peb + 2, &after, 1);
-        stealthLog("DIAGNOSTIC BeingDebugged " + std::to_string(value) + " : ok " + std::to_string(written) + ", erreur " + std::to_string(error) + ", relu " + std::to_string(after));
+        ok = writeMem(peb + 2, &value, 1);
         uint32_t f = 0;
         if (flags && readMem(peb + globalFlag, &f, 4) && (f & 0x70)) {
             f &= ~0x70u;
@@ -4521,8 +4523,12 @@ void DebugSession::Impl::setPebDebugged(bool debugged, bool flags)
     } basic{};
     if (query(hProcess, 0, &basic, sizeof basic, nullptr) >= 0 && basic.peb) set(reinterpret_cast<uint64_t>(basic.peb), 0xBC);
     ULONG_PTR peb32 = 0;
-    if (wow && !wowLoaderPending && query(hProcess, 26 /* ProcessWow64Information */, &peb32, sizeof peb32, nullptr) >= 0 && peb32)
+    if (wow && !wowLoaderPending && query(hProcess, 26 /* ProcessWow64Information */, &peb32, sizeof peb32, nullptr) >= 0 && peb32) {
+        const bool first = ok;
         set(peb32, 0x68);
+        ok = ok && first;
+    }
+    return ok;
 }
 
 // Détourne les deux fonctions du ntdll que le programme appelle (celui de 32 bits sous WOW64). Threads figés.
@@ -4637,13 +4643,14 @@ void DebugSession::Impl::applyStealth(bool on)
     std::string why;
     const bool first = on && detours.empty();
     const bool ok = on ? installDetours(&why) : (removeDetours(), true);
-    setPebDebugged(!on, on);
+    const bool pebOk = setPebDebugged(!on, on);
     if (freeze)
         for (auto& [tid, th] : threads) ResumeThread(th);
+    if (on && !pebOk) stealthLog(T("Mode furtif : PEB non modifiable, IsDebuggerPresent voit le débogueur."));
     if (!ok) stealthLog(std::string(T("Mode furtif : PEB corrigé, mais ntdll non détourné : ")) + why + ".");
     else if (first && underWine())
         stealthLog(T("Mode furtif : débogueur masqué, sauf IsDebuggerPresent (Wine en a besoin pour les points d'arrêt)."));
-    else if (first) stealthLog(T("Mode furtif : débogueur masqué (PEB, NtQueryInformationProcess, ThreadHideFromDebugger)."));
+    else if (first && pebOk) stealthLog(T("Mode furtif : débogueur masqué (PEB, NtQueryInformationProcess, ThreadHideFromDebugger)."));
 }
 
 // Base du segment des données du thread. 64 bits : annoncée à la création du thread. 32 bits : descripteur du
