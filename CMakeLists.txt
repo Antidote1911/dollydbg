@@ -158,6 +158,7 @@ qt_add_executable(dollydbg WIN32
     src/tools/consoletool.cpp src/tools/consoletool.h
     src/app/luaengine.cpp src/app/luaengine.h
     src/app/assistant.cpp src/app/assistant.h
+    src/app/localmodels.cpp src/app/localmodels.h
     src/app/packer.cpp src/app/packer.h src/app/upx.cpp src/app/upx.h
     src/app/scriptsandbox.cpp src/app/scriptsandbox.h
     src/app/corereport.cpp src/app/corereport.h
@@ -167,6 +168,7 @@ qt_add_executable(dollydbg WIN32
     src/app/framelookup.cpp src/app/framelookup.h
     src/app/framevariables.cpp src/app/framevariables.h
     src/tools/assistanttool.cpp src/tools/assistanttool.h
+    src/tools/localmodelsdialog.cpp src/tools/localmodelsdialog.h
     src/tools/debugtools.cpp src/tools/debugtools.h
     src/tools/processtools.cpp src/tools/processtools.h
     src/hex/hexeditor.cpp src/hex/hexeditor.h

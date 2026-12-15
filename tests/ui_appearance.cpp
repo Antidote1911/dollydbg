@@ -6,6 +6,8 @@
 #include "mainwindow.h"
 #include "assistant.h"
 #include "assistanttool.h"
+#include "localmodels.h"
+#include "localmodelsdialog.h"
 #include "cheattable.h"
 #include "analysistools.h"
 #include "analysis.hpp"
@@ -888,6 +890,112 @@ static bool testServerDialog()
     button->click();
     if (!ok) qCritical("Server dialog: addresses or key not offered");
     return ok;
+}
+
+// Modèles gratuits : conseils selon la machine, fenêtre, refus clair quand rien n'est installé. Sans réseau.
+// $DOLLYDBG_TEST_LOCAL_MODEL (identifiant du catalogue) : essai réel dans $DOLLYDBG_MODELS_DIR, avec téléchargement
+// interrompu puis repris, question au modèle et suppression du serveur.
+static bool testLocalModels()
+{
+    auto fail = [](const QString& why) {
+        std::fprintf(stderr, "Local models: %s\n", qPrintable(why));
+        return false;
+    };
+    auto* panel = assistantPanel();
+    auto* button = panel ? panel->findChild<QToolButton*>("AssistantLocalModels") : nullptr;
+    auto* assistant = panel ? panel->findChild<Assistant*>() : nullptr;
+    if (!button || !assistant) return fail("no button");
+    using LM = LocalModels;
+    auto best = [](double ram, double gpu, LM::Engine engine = LM::Engine::Vulkan) {
+        const auto* model = LM::recommended({ram, gpu, "test", false}, engine);
+        return model ? model->id : QString();
+    };
+    if (best(64, 17) != "qwen4-35b" || best(32, 8.5) != "qwen4-35b" || best(16, 8.5) != "qwen4-35b-compact" || best(16, 0) != "ornith-1.5-9b" ||
+        best(64, 17, LM::Engine::Cpu) != "minicpm5-15b" || !best(8, 0).isEmpty())
+        return fail(QStringList{best(64, 17), best(32, 8.5), best(16, 8.5), best(16, 0), best(64, 17, LM::Engine::Cpu), best(8, 0)}.join(' '));
+    QStringList ids;
+    for (const auto& model : LM::catalog()) {
+        ids << model.id;
+        for (const auto& file : model.files)
+            if (file.sha256.size() != 64 || file.size <= 0 || !file.url.startsWith("https://") || file.url.contains("/main/")) return fail(file.url);
+    }
+    if (ids.removeDuplicates()) return fail("duplicate id");
+
+    const QString savedUrl = Assistant::serverUrl(), savedModel = Assistant::model();
+    const QByteArray savedDir = qgetenv("DOLLYDBG_MODELS_DIR");
+    const bool hadDir = qEnvironmentVariableIsSet("DOLLYDBG_MODELS_DIR");
+    QTemporaryDir empty;
+    const QString live = qEnvironmentVariable("DOLLYDBG_TEST_LOCAL_MODEL");
+    if (live.isEmpty()) qputenv("DOLLYDBG_MODELS_DIR", empty.path().toLocal8Bit());
+    const auto restore = qScopeGuard([&] {
+        LM::instance().stopServer();
+        Assistant::setServerUrl(savedUrl);
+        Assistant::setModel(savedModel);
+        if (hadDir) qputenv("DOLLYDBG_MODELS_DIR", savedDir);
+        else qunsetenv("DOLLYDBG_MODELS_DIR");
+    });
+    button->click();
+    auto* dialog = panel->findChild<LocalModelsDialog*>();
+    if (!dialog) return fail("no dialog");
+    const auto closeDialog = qScopeGuard([&] { delete dialog; });
+    for (const QString& id : std::as_const(ids))
+        if (!dialog->findChild<QPushButton*>("LocalModel_" + id)) return fail("no button for " + id);
+    if (const QString grab = qEnvironmentVariable("DOLLYDBG_GRAB"); !grab.isEmpty()) dialog->grab().save(grab + "/modeles.png");
+
+    // Question au modèle choisi : la réponse, ou l'erreur précédée de « ! ».
+    auto ask = [&](const QString& question) {
+        QString answer;
+        QEventLoop loop;
+        QObject::connect(assistant, &Assistant::textAdded, &loop, [&](const QString& t) { answer += t; });
+        QObject::connect(assistant, &Assistant::finished, &loop, &QEventLoop::quit);
+        QObject::connect(assistant, &Assistant::failed, &loop, [&](const QString& e) { answer = "!" + e; loop.quit(); });
+        assistant->ask(question);
+        if (assistant->busy()) loop.exec();
+        return answer;
+    };
+    Assistant::setServerUrl(LM::address());
+    Assistant::setModel(live.isEmpty() ? ids.first() : live);
+    const auto savedEngine = LM::engine();
+    if (qEnvironmentVariable("DOLLYDBG_TEST_ENGINE") == "cuda") LM::setEngine(LM::Engine::Cuda);
+    const auto restoreEngine = qScopeGuard([&] { LM::setEngine(savedEngine); });
+    if (Assistant::onlineServer()) return fail("seen as online");
+    if (live.isEmpty()) {
+        const QString answer = ask("test");
+        return answer.startsWith('!') && !assistant->busy() ? true : fail("missing model: " + answer);
+    }
+
+    auto& models = LM::instance();
+    auto* install = dialog->findChild<QPushButton*>("LocalModel_" + live);
+    // Vrai à la fin de l'installation ; l'interrompt après 'stopAfter' octets du modèle.
+    auto run = [&](qint64 stopAfter, qint64* firstSeen) {
+        QEventLoop loop;
+        QString error;
+        bool done = false;
+        QObject::connect(&models, &LM::progressed, &loop, [&](const QString&, qint64 got, qint64 total) {
+            if (total < 1'000'000'000) return;
+            if (firstSeen && *firstSeen < 0) *firstSeen = got;
+            if (stopAfter > 0 && got > std::exchange(stopAfter, got > stopAfter ? 0 : stopAfter)) // une seule fois
+                QMetaObject::invokeMethod(&models, &LM::cancelInstall, Qt::QueuedConnection);
+        });
+        QObject::connect(&models, &LM::installFinished, &loop, [&] { done = true; loop.quit(); });
+        QObject::connect(&models, &LM::installFailed, &loop, [&](const QString& e) { error = e; loop.quit(); });
+        install->click();
+        if (!models.installing().isEmpty()) loop.exec();
+        if (!error.isEmpty()) std::fprintf(stderr, "Local models: %s\n", qPrintable(error));
+        return done;
+    };
+    if (!LM::installed(*LM::find(live))) {
+        if (run(500'000'000, nullptr)) return fail("not interrupted");
+        qint64 resumedAt = -1;
+        if (!run(0, &resumedAt)) return fail("install");
+        if (resumedAt < 500'000'000) return fail(QString("restarted from %1").arg(resumedAt));
+    }
+    if (!LM::selected() || Assistant::model() != live) return fail("not selected after install");
+    const QString answer = ask("Réponds seulement par le résultat : 0x10 + 1 en décimal ?");
+    std::printf("\nLocal model answer: %s\n", qPrintable(answer));
+    if (!answer.contains("17")) return fail(answer);
+    models.stopServer();
+    return ask("Réponds seulement par le résultat : 2 + 2 ?").contains('4') ? true : fail("no restart");
 }
 
 // $DOLLYDBG_GRAB : dossier où enregistrer une image du panneau.
@@ -2997,6 +3105,7 @@ int runUiAppearanceTest(QApplication& app, const QString& elfPath)
             {"testRestartAndClose", [&] { return testRestartAndClose(window); }},
             {"testAssistantMarkdown", [&] { return testAssistantMarkdown(); }},
             {"testDialogNames", [&] { return testDialogNames(window); }},
+            {"testLocalModels", [&] { return testLocalModels(); }},
         };
         bool ok = true;
         if (elfPath.isEmpty()) {

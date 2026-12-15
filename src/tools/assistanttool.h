@@ -18,6 +18,8 @@ class QTextCursor;
 class QToolButton;
 class Workspace;
 
+class LocalModelsDialog;
+
 class AssistantTool : public QWidget {
 public:
     explicit AssistantTool(Workspace& ws, QWidget* parent = nullptr);
@@ -29,6 +31,8 @@ protected:
 private:
     void send(const QString& question, bool explainStop = false);
     void editServer();
+    void showLocalModels(); // fenêtre des modèles gratuits installés par DollyDbg
+    void useLocalModel(const QString& id);
     // Liste des modèles : récents en tête, puis par fournisseur (« anthropic/… ») sous un titre ; recherche par
     // fragment de nom dans le champ.
     void fillModels(const QStringList& names);
@@ -73,6 +77,8 @@ private:
     QToolButton* whyBtn_;
     QToolButton* sendBtn_;
     QToolButton* stopBtn_;
+    QPointer<LocalModelsDialog> localModels_;
+    bool offerShown_ = false; // proposition d'installer un modèle déjà affichée
     QPointer<QMessageBox> confirmation_; // demande d'accord ouverte (ai.confirm depuis un script)
     bool answering_ = false; // la réponse en cours a déjà son bloc de texte
     int answerStart_ = -1;   // position du début de la réponse en cours dans la conversation (-1 : aucune)

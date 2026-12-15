@@ -10,6 +10,8 @@
 | [raw_pdb](https://github.com/MolecularMatters/raw_pdb) | BSD-2-Clause | Lecture des fichiers PDB (`third_party/raw_pdb`, copie non modifiée, voir `VERSION.txt`) |
 | [libxm](https://github.com/Artefact2/libxm) | WTFPL v2 | Musique des trainers (`third_party/libxm`) |
 | [UPX](https://upx.github.io/) 5.3.1 | GPL-2.0 ou ultérieure, avec l'exception UPX | Exécutable séparé, fourni avec les versions officielles (`upx`, `upx.exe`) et téléchargé à la demande : compression des trainers, patchers et loaders, décompression sur disque. Licence dans `licenses/upx` |
+| [llama.cpp](https://github.com/ggml-org/llama.cpp) b13338 | MIT | Programme séparé, non fourni : téléchargé à la demande (release officielle, Vulkan ou CUDA) pour lancer les modèles gratuits de l'assistant |
+| [Qwen4 35B](https://huggingface.co/Qwen/Qwen4-35B-A3B) (conversion [Unsloth](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)), [MiniCPM5 15B](https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B-GGUF), [Ornith 1.5 9B](https://huggingface.co/ornith-ai/Ornith-1.5-9B-GGUF) | Apache-2.0 ; MIT pour Ornith | Modèles de l'assistant, non fournis : téléchargés à la demande |
 | [DejaVu Sans](https://dejavu-fonts.github.io/) | Licence Bitstream Vera / DejaVu (libre) | Police du jeu d'exemple Chenille Néon (`examples/chenille-neon/assets/font.ttf`) |
 | [macroquad](https://github.com/not-fl3/macroquad), [gilrs](https://gitlab.com/gilrs-project/gilrs) | MIT ou Apache-2.0 | Jeu d'exemple Chenille Néon (dépendances Cargo, non incluses dans DollyDbg) |
 | Thème de [Hydra64](https://github.com/Antidote1911/Hydra64) | GPL-3.0 | Palette, feuille de style, icônes (`src/ui/theme.*`, `resources/style`) |

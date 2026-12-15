@@ -47,8 +47,8 @@ deux fichiers côte à côte.
 **Déboguer des programmes Windows sous Linux.** Ouvre directement un `.exe` : DollyDbg le lance avec Wine et
 s'arrête à son point d'entrée. Sous Windows, le débogage est natif.
 
-**Interroger l'assistant.** Relie un modèle qui tourne sur ta machine (Ollama, llama.cpp) pour expliquer une
-instruction, avancer pas à pas, poser des points d'arrêt ou résumer un programme. Toute action qui modifie le
+**Interroger l'assistant.** Installe en un clic un modèle gratuit qui tourne sur ta machine (Qwen4…), ou relie le
+tien (Ollama, llama.cpp), pour expliquer une instruction, avancer pas à pas, poser des points d'arrêt ou résumer un programme. Toute action qui modifie le
 programme est d'abord confirmée.
 
 **Automatiser et étendre.** Une console et des scripts Lua pilotent le débogueur. Des greffons ajoutent leurs

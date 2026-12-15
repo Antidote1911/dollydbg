@@ -39,7 +39,8 @@ sur tout ce qui modifie le programme.</p>
   <li>Le crackme : <code>examples/crackme.cpp</code>, compilé par <code>cmake --build build</code> en
       <code>build/crackme</code>. C'est le programme du <a href="05-crackme.html">tutoriel 05</a> : vous pourrez comparer
       ce que trouve l'assistant à ce que vous avez trouvé vous-même.</li>
-  <li>Un <strong>serveur de modèles</strong>. En local, sur votre machine : <a href="https://ollama.com">Ollama</a> ou
+  <li>Un <strong>modèle</strong>. Le plus simple : le bouton <span class="ui">Modèles gratuits…</span> du panneau en installe
+      un sur votre machine (étape 1). Sinon, un serveur local : <a href="https://ollama.com">Ollama</a> ou
       <code>llama-server</code> de llama.cpp, avec un modèle qui sait appeler des outils. Les captures ont été faites avec
       llama.cpp et le modèle <code>qwen4-35b</code>, sur un socket local. Sinon, un service en ligne avec une clé d'API
       (étape 1).</li>
@@ -54,6 +55,10 @@ la vôtre suivra sans doute un autre chemin, avec d'autres outils, et vos adress
 <p>Le panneau <span class="ui">Assistant</span> est un onglet en bas de la page Débogage (sinon :
 <span class="ui">Affichage › Processus › Assistant</span>). Il est petit : double-cliquez sur son onglet pour en faire une
 fenêtre flottante, que vous pouvez agrandir (c'est ce que montrent les captures).</p>
+<p><strong>Sans serveur :</strong> cliquez sur <span class="ui">Modèles gratuits…</span>, puis sur
+<span class="ui">Installer</span> à côté du modèle « Recommandé ici ». DollyDbg le télécharge, le vérifie et le choisit ; passez
+ensuite à l'étape 2.</p>
+<p><strong>Avec votre propre serveur :</strong></p>
 <ol>
   <li>Cliquez sur <span class="ui">Serveur…</span>, en haut du panneau.</li>
   <li>Dans <span class="ui">Adresse</span>, choisissez ou tapez l'adresse du serveur :
@@ -239,6 +244,7 @@ dans le panneau, réflexion, outils et demandes d'accord compris (<code>onAction
 
 <h2 id="retenir">À retenir</h2>
 <div class="summary">
+  <div><b>Modèles gratuits…</b><span>Installe et lance un modèle sur votre machine, sans autre logiciel.</span></div>
   <div><b>Serveur…</b><span>Ollama, llama.cpp (http ou <code>unix:</code>), ou un service en ligne avec sa clé.</span></div>
   <div><b>En ligne = envoyé</b><span>Code, chaînes et mémoire lus partent chez le service ; coût affiché.</span></div>
   <div><b>Tout est visible</b><span>Chaque appel d'outil et chaque réflexion, dépliables d'un clic.</span></div>

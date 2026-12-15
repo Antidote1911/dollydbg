@@ -40,7 +40,8 @@ modifies the program.</p>
   <li>The crackme: <code>examples/crackme.cpp</code>, built by <code>cmake --build build</code> as
       <code>build/crackme</code>. It is the program from <a href="05-crackme.html">tutorial 05</a>: you will be able to
       compare what the assistant finds with what you found yourself.</li>
-  <li>A <strong>model server</strong>. Local, on your machine: <a href="https://ollama.com">Ollama</a> or
+  <li>A <strong>model</strong>. The simplest: the panel's <span class="ui">Free models…</span> button installs one on your
+      machine (step 1). Otherwise, a local server: <a href="https://ollama.com">Ollama</a> or
       <code>llama-server</code> from llama.cpp, with a model that can call tools. The screenshots were
       taken with llama.cpp and the <code>qwen4-35b</code> model, on a local socket. Otherwise, an online service with an
       API key (step 1).</li>
@@ -55,6 +56,9 @@ follow another path, with other tools, and your addresses will be different (ASL
 <p>The <span class="ui">Assistant</span> panel is a tab at the bottom of the Debug page (otherwise:
 <span class="ui">View › Process › Assistant</span>). It is small: double-click its tab to make it a floating window, which
 you can enlarge (this is what the screenshots show).</p>
+<p><strong>Without a server:</strong> click <span class="ui">Free models…</span>, then <span class="ui">Install</span> next to
+the model marked “Recommended here”. DollyDbg downloads it, checks it and selects it; then go to step 2.</p>
+<p><strong>With your own server:</strong></p>
 <ol>
   <li>Click <span class="ui">Server…</span>, at the top of the panel.</li>
   <li>In <span class="ui">Address</span>, choose or type the address of the server:
@@ -239,6 +243,7 @@ tools and approval requests included (<code>onAction</code> answers them). See <
 
 <h2 id="remember">Key points</h2>
 <div class="summary">
+  <div><b>Free models…</b><span>Installs and runs a model on your machine, with no other software.</span></div>
   <div><b>Server…</b><span>Ollama, llama.cpp (http or <code>unix:</code>), or an online service with its key.</span></div>
   <div><b>Online = sent</b><span>The code, strings and memory it reads go to the service; cost displayed.</span></div>
   <div><b>Everything is visible</b><span>Each tool call and each reasoning phase, expandable with a click.</span></div>

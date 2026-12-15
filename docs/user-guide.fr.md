@@ -124,6 +124,28 @@ les octets actualisés.
 
 Le panneau Assistant relie DollyDbg à un modèle de langage, sur ta machine ou chez un service en ligne. Les actions qui modifient le programme demandent d'abord confirmation.
 
+### Un modèle gratuit, sans rien d'autre à installer
+
+Le bouton **Modèles gratuits…** propose des modèles libres que DollyDbg télécharge, vérifie (empreinte SHA-256) et lance
+lui-même. La fenêtre indique lequel convient à ton ordinateur.
+
+| Modèle | Téléchargement | Pour |
+|---|---|---|
+| Qwen4 35B | 35 Go | une bonne carte graphique et 32 Go de mémoire |
+| Qwen4 35B compact | 27 Go | une mémoire plus petite |
+| MiniCPM5 15B | 9 Go | une carte graphique de 12 Go, ou pas de carte graphique |
+| Ornith 1.5 9B | 6 Go | une carte graphique de 8 Go |
+
+- Un téléchargement interrompu reprend où il en était ; la fenêtre peut être fermée pendant ce temps.
+- Le modèle se charge à la première question. Il s'arrête avec DollyDbg, ou après 15 minutes sans question, pour rendre
+  la mémoire de la carte graphique.
+- Il n'écoute que sur ton ordinateur, et rien n'est envoyé ailleurs.
+- **Calcul** choisit le moteur : Vulkan convient à toutes les cartes ; CUDA est plus rapide sur une carte NVIDIA, mais
+  pèse environ 670 Mo ; le processeur seul est lent.
+- **Dossier…** range les modèles ailleurs, par exemple sur un autre disque. **Supprimer** rend la place.
+
+### Un autre serveur
+
 Le bouton **Serveur…** accepte un serveur Ollama ou compatible OpenAI (`llama-server` de llama.cpp, reconnu
 automatiquement) : `http://hôte:port`, ou `unix:/chemin/du/socket` pour un socket local (Qt 6.8 ou plus).
 

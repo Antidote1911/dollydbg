@@ -118,6 +118,28 @@ Click **Explain instruction** again to use the updated bytes.
 
 The Assistant panel connects DollyDbg to a language model, on your machine or at an online service. Actions that change the program ask for confirmation first.
 
+### A free model, with nothing else to install
+
+The **Free models…** button offers open models that DollyDbg downloads, checks (SHA-256) and runs itself. The window
+tells you which one suits your computer.
+
+| Model | Download | For |
+|---|---|---|
+| Qwen4 35B | 35 GB | a good graphics card and 32 GB of memory |
+| Qwen4 35B compact | 27 GB | less memory |
+| MiniCPM5 15B | 9 GB | a 12 GB graphics card, or no graphics card |
+| Ornith 1.5 9B | 6 GB | an 8 GB graphics card |
+
+- An interrupted download resumes where it left off; the window can be closed meanwhile.
+- The model loads at the first question. It stops with DollyDbg, or after 15 minutes without a question, to free the
+  graphics card's memory.
+- It listens on your computer only, and nothing is sent elsewhere.
+- **Run on** picks the engine: Vulkan suits every card; CUDA is faster on an NVIDIA card but weighs about 670 MB; the
+  processor alone is slow.
+- **Folder…** stores the models elsewhere, for example on another disk. **Delete** frees the space.
+
+### Another server
+
 The **Server…** button accepts an Ollama server or an OpenAI-compatible one (llama.cpp `llama-server`, detected
 automatically): `http://host:port`, or `unix:/path/to/socket` for a local socket (Qt 6.8 or later).
 

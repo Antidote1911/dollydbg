@@ -3,6 +3,8 @@
 #include "assistant.h"
 #include "corereport.h"
 #include "hextools.h"
+#include "localmodels.h"
+#include "localmodelsdialog.h"
 #include "luaengine.h"
 #include <QFileDialog>
 #include <QDir>
@@ -94,7 +96,8 @@ AssistantTool::AssistantTool(Workspace& ws, QWidget* parent) : QWidget(parent), 
     auto* context = new QComboBox;
     context->setAccessibleName(tr("Taille du contexte"));
     context->setToolTip(tr("Taille du contexte du modèle, en jetons : plus grande, l'assistant garde plus de résultats d'outils, "
-                           "mais le modèle demande plus de mémoire à la carte graphique. Avec llama.cpp, ne pas dépasser le contexte du serveur (--ctx-size)"));
+                           "mais le modèle demande plus de mémoire à la carte graphique. Avec llama.cpp, ne pas dépasser le contexte du serveur (--ctx-size). "
+                           "Les modèles installés par DollyDbg ont toujours au moins 32 k"));
     for (int k : {8, 16, 32, 64}) context->addItem(tr("%1 k").arg(k), k * 1024);
     if (context->findData(Assistant::contextTokens()) < 0)
         context->addItem(tr("%1 k").arg(Assistant::contextTokens() / 1024), Assistant::contextTokens());
@@ -105,6 +108,11 @@ AssistantTool::AssistantTool(Workspace& ws, QWidget* parent) : QWidget(parent), 
     serverBtn->setText(tr("Serveur…"));
     serverBtn->setObjectName("AssistantServer");
     serverBtn->setToolTip(tr("Adresse du serveur de modèles (Ollama, llama.cpp ou service en ligne) et sa clé d'API"));
+    auto* localBtn = new QToolButton;
+    localBtn->setText(tr("Modèles gratuits…"));
+    localBtn->setObjectName("AssistantLocalModels");
+    localBtn->setToolTip(tr("Installer sur cet ordinateur un modèle gratuit (Qwen4…), lancé par DollyDbg : rien d'autre à installer"));
+    connect(localBtn, &QToolButton::clicked, this, &AssistantTool::showLocalModels);
     auto* explainBtn = new QToolButton;
     explainBtn->setText(tr("Expliquer la fonction"));
     explainBtn->setToolTip(tr("Demande ce que fait la fonction affichée dans le CPU"));
@@ -121,6 +129,7 @@ AssistantTool::AssistantTool(Workspace& ws, QWidget* parent) : QWidget(parent), 
     bar->addWidget(models_, 1);
     bar->addWidget(refreshBtn);
     bar->addWidget(serverBtn);
+    bar->addWidget(localBtn);
     coreBtn_ = new QToolButton;
     coreBtn_->setText(tr("Ouvrir un core…"));
     coreBtn_->setToolTip(tr("Examiner un fichier core Linux avec GDB"));
@@ -313,7 +322,7 @@ AssistantTool::AssistantTool(Workspace& ws, QWidget* parent) : QWidget(parent), 
     // Où part ce que lit l'assistant : dit au départ, et redit à chaque changement de serveur.
     const QString reads = tr("Il lit le programme (désassemblage, chaînes, mémoire, état du débogueur) sans le modifier ; il ne le fait avancer "
                              "(pas à pas, trace) qu'avec votre accord. Ses réponses peuvent être fausses : vérifiez les adresses qu'il cite.");
-    append((Assistant::onlineServer() ? onlineNotice() : tr("Assistant local : le modèle tourne sur cette machine (serveur Ollama ou llama.cpp), "
+    append((Assistant::onlineServer() ? onlineNotice() : tr("Assistant local : le modèle tourne sur cette machine (serveur Ollama ou llama.cpp, ou modèle gratuit installé par DollyDbg), "
                                                                 "rien n'est envoyé ailleurs.")) + QLatin1Char(' ') + reads,
            theme::surfaces().TextDim);
 
@@ -321,7 +330,8 @@ AssistantTool::AssistantTool(Workspace& ws, QWidget* parent) : QWidget(parent), 
         fillModels(names);
         if (names.isEmpty()) {
             status_->setText(tr("aucun modèle installé"));
-            append(tr("Le serveur répond mais n'a aucun modèle. Installez-en un, par exemple : ollama pull qwen2.5-coder:14b"), theme::Bad);
+            if (!LocalModels::selected()) append(tr("Le serveur répond mais n'a aucun modèle."), theme::Bad);
+            append(tr("Installer un modèle gratuit sur cet ordinateur…"), theme::Accent, true, QStringLiteral("install:models"));
             return;
         }
         // Sans choix enregistré : un modèle spécialisé dans le code s'il y en a un, sinon le premier.
@@ -478,6 +488,28 @@ AssistantTool::AssistantTool(Workspace& ws, QWidget* parent) : QWidget(parent), 
     connect(assistant_, &Assistant::failed, this, [this](const QString& error) {
         append(error, theme::Bad);
         setBusy(false);
+        // Rien ne répond (Ollama absent, modèle supprimé…) : la solution sans rien d'autre à installer, dite une fois.
+        if (!offerShown_ && !Assistant::onlineServer() && LocalModels::installedIds().isEmpty()) {
+            offerShown_ = true;
+            append(tr("Installer un modèle gratuit sur cet ordinateur…"), theme::Accent, true, QStringLiteral("install:models"));
+        }
+    });
+    connect(assistant_, &Assistant::serverStarting, this, [this] { status_->setText(tr("chargement du modèle…")); });
+    auto& local = LocalModels::instance();
+    connect(&local, &LocalModels::serverReady, this, [this] {
+        if (assistant_->busy()) status_->setText(tr("réflexion…"));
+    });
+    // Suivi dans le panneau : la fenêtre peut être fermée pendant le téléchargement.
+    connect(&local, &LocalModels::progressed, this, [this](const QString& what, qint64 done, qint64 total) {
+        if (!assistant_->busy()) status_->setText(total > 0 ? tr("%1 (%2 %)").arg(what).arg(done * 100 / total) : what);
+    });
+    connect(&local, &LocalModels::installFinished, this, &AssistantTool::useLocalModel);
+    connect(&local, &LocalModels::installFailed, this, [this](const QString& error) {
+        if (!assistant_->busy()) status_->setText(QString());
+        if (!error.isEmpty()) append(error, theme::Bad);
+    });
+    connect(&local, &LocalModels::changed, this, [this] {
+        if (LocalModels::selected() && !assistant_->busy()) assistant_->listModels();
     });
     // Lua : ai.ask(question, fonction, {panel = true}) pose la question ici, ai.confirm répond aux demandes d'accord.
     auto& hooks = LuaEngine::uiHooks();
@@ -677,7 +709,7 @@ void AssistantTool::editServer()
     key->setPlaceholderText(tr("Aucune (serveur local)"));
     key->setEnabled(!Assistant::apiKeyFromEnvironment());
     auto* help = new QLabel(tr("Choisir dans la liste ou taper une adresse : serveur local (http://hôte:port, ou chemin de son socket "
-                               "unix:/run/…) ou service en ligne compatible OpenAI, avec sa clé.<br>"
+                               "unix:/run/…), modèles installés par DollyDbg (dollydbg:local) ou service en ligne compatible OpenAI, avec sa clé.<br>"
                                "Avec un service en ligne, le code et la mémoire étudiés lui sont envoyés."));
     help->setWordWrap(true);
     help->setForegroundRole(QPalette::PlaceholderText);
@@ -718,8 +750,36 @@ void AssistantTool::editServer()
     assistant_->listModels();
 }
 
+void AssistantTool::showLocalModels()
+{
+    if (!localModels_) {
+        localModels_ = new LocalModelsDialog(this);
+        connect(localModels_, &LocalModelsDialog::modelChosen, this, &AssistantTool::useLocalModel);
+    }
+    localModels_->show();
+    localModels_->raise();
+    localModels_->activateWindow();
+}
+
+void AssistantTool::useLocalModel(const QString& id)
+{
+    const auto* model = LocalModels::find(id);
+    if (!model) return;
+    if (assistant_->busy()) { // la réponse en cours vient de l'autre serveur
+        append(tr("%1 est installé : choisissez-le dans « Modèles gratuits… » après cette réponse.").arg(model->title), theme::surfaces().TextDim);
+        return;
+    }
+    Assistant::setServerUrl(LocalModels::address());
+    Assistant::rememberServer(LocalModels::address());
+    Assistant::setModel(id);
+    assistant_->listModels();
+    append(tr("%1 est utilisé, sur cet ordinateur : rien n'est envoyé ailleurs. Il se charge à la première question.").arg(model->title),
+           theme::surfaces().TextDim);
+}
+
 void AssistantTool::activateLink(const QUrl& link)
 {
+    if (link.scheme() == QLatin1String("install")) return showLocalModels();
     const QString path = link.path();
     if (link.scheme() == QLatin1String("cpu")) {
         bool ok = false;

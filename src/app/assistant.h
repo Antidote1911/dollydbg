@@ -30,7 +30,8 @@ public:
     ~Assistant() override;
 
     // Réglages (préférences) : adresse du serveur et modèle.
-    // Adresse : http://hôte:port, ou chemin absolu d'un socket local (« unix:/run/… » ou « /run/… »).
+    // Adresse : http://hôte:port, chemin absolu d'un socket local (« unix:/run/… » ou « /run/… »), ou
+    // LocalModels::address() pour les modèles installés par DollyDbg.
     static QString serverUrl();
     static void setServerUrl(const QString& url);
     static QString model();
@@ -78,7 +79,7 @@ public:
     QString stopSummary(const cm::StopEvent& stop) const;
     void stop();
     void clear(); // nouvelle conversation
-    bool busy() const { return reply_ != nullptr || !pendingCalls_.isEmpty() || awaiting_ != Awaiting::None; }
+    bool busy() const { return reply_ != nullptr || startingServer_ || !pendingCalls_.isEmpty() || awaiting_ != Awaiting::None; }
     // Outils qui agissent sur le programme (record_trace, run_to, step : le font avancer) : demandés par actionRequested,
     // exécutés après answerAction(true). Sans personne pour répondre (aucun panneau), refusés, sauf si
     // setActionsAllowed(true) (scripts, banc d'essai). Une restauration demande toujours une confirmation.
@@ -107,6 +108,7 @@ signals:
     void actionRequested(const QString& description);
     void finished();
     void failed(const QString& error);
+    void serverStarting(); // modèle installé par DollyDbg : son serveur démarre, la question part ensuite
 
 private:
     void send();
@@ -155,6 +157,7 @@ private:
     Workspace& ws_;
     QNetworkAccessManager* net_;
     QNetworkReply* reply_ = nullptr;
+    bool startingServer_ = false; // question en attente du serveur de LocalModels
     QJsonArray messages_;   // conversation, sans le message système (refait à chaque envoi)
     qsizetype questionMessage_ = 0;
     QString currentQuestion_; // demande à laquelle se rapporte l'observation du pas

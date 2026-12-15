@@ -15,6 +15,9 @@ défis de rétro-ingénierie, séances de l'assistant, tutoriels).
       antivirus sous Windows), vérification par `upx -t`, version non compressée gardée en cas d'échec.
 - [x] **Télécharger UPX** quand il est introuvable (compilation maison, paquet de distribution) : version fixée,
       empreinte vérifiée, rangé dans le dossier de données de l'utilisateur ; Windows et Linux.
+- [x] **Modèles gratuits de l'assistant** (`LocalModels`) : Qwen4 35B, sa version compacte, MiniCPM5 15B et Ornith 1.5 9B installés
+      et lancés par DollyDbg (llama-server b13338, Vulkan, CUDA ou processeur), reprise, empreintes, conseil selon la machine.
+- [ ] **Modèles gratuits sous Windows** : à essayer sur un vrai Windows (extraction des zip, carte reconnue, arrêt du serveur).
 
 ## Défauts connus
 - [ ] **`dbg.kill()` pris pour un `execve`** (session rechargée), vu une fois pendant la rédaction des tutoriels :

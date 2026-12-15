@@ -44,8 +44,8 @@ file formats with templates, inspects data, searches and replaces, and compares 
 **Debug Windows programs on Linux.** Open a `.exe` directly: DollyDbg runs it through Wine and stops at its entry
 point. On Windows, debugging is native.
 
-**Ask the assistant.** Connect a model running on your machine (Ollama, llama.cpp) to explain an instruction,
-step through code, set breakpoints or summarize a program. Every action that changes the program is confirmed
+**Ask the assistant.** Install a free model that runs on your machine (Qwen4…) in one click, or connect your own
+(Ollama, llama.cpp), to explain an instruction, step through code, set breakpoints or summarize a program. Every action that changes the program is confirmed
 first.
 
 **Automate and extend.** A Lua console and scripts drive the debugger. Plugins add their own panels: a UPX

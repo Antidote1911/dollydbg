@@ -25,6 +25,7 @@
 #include <QJsonDocument>
 #include <QMap>
 #include <QSet>
+#include "localmodels.h"
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
@@ -414,6 +415,15 @@ Assistant::Assistant(Workspace& ws, QObject* parent)
             finishAction(QStringLiteral("unpacked, but the analysis of the image is still running: list_functions and list_strings may be incomplete"));
         }
     });
+    connect(&LocalModels::instance(), &LocalModels::serverReady, this, [this] {
+        if (!std::exchange(startingServer_, false)) return;
+        send();
+    });
+    connect(&LocalModels::instance(), &LocalModels::serverFailed, this, [this](const QString& error) {
+        if (!std::exchange(startingServer_, false)) return;
+        if (!messages_.isEmpty()) messages_.removeLast(); // question sans réponse, comme pour une erreur du serveur
+        emit failed(error);
+    });
     connect(&ws_, &Workspace::processChanged, this, [this] {
         programStudy_ = {};
         if (offline()) return;
@@ -457,7 +467,7 @@ void Assistant::setApiKey(const QString& key, const QString& server)
 QStringList Assistant::knownServers()
 {
     QStringList servers = QSettings().value("assistant/servers").toStringList();
-    for (const char* preset : {"http://localhost:11434", "https://openrouter.ai/api", "https://api.openai.com",
+    for (const char* preset : {"dollydbg:local", "http://localhost:11434", "https://openrouter.ai/api", "https://api.openai.com",
                                "https://api.anthropic.com", "https://api.deepseek.com"})
         if (!servers.contains(QLatin1String(preset))) servers << QLatin1String(preset);
     return servers;
@@ -480,7 +490,7 @@ QSet<QString>& openAiServers()
     static QSet<QString> servers;
     return servers;
 }
-bool usesOpenAi() { return openAiServers().contains(Assistant::serverUrl()); }
+bool usesOpenAi() { return LocalModels::selected() || openAiServers().contains(Assistant::serverUrl()); }
 
 // Contexte réel annoncé par un serveur OpenAI (llama.cpp : data[].meta.n_ctx, fixé à son démarrage), par adresse et
 // modèle ; 0 : le serveur ne l'annonce pas.
@@ -586,6 +596,10 @@ namespace {
 // Clé d'API du serveur (llama-server --api-key, service en ligne), s'il en a une.
 QNetworkRequest withKey(QNetworkRequest request)
 {
+    if (LocalModels::selected()) { // jamais la clé d'un autre service
+        request.setRawHeader("Authorization", "Bearer " + LocalModels::instance().key().toUtf8());
+        return request;
+    }
     if (const QString key = Assistant::apiKey(); !key.isEmpty()) {
         request.setRawHeader("Authorization", "Bearer " + key.toUtf8());
         // Anthropic : sa liste des modèles (/v1/models) demande ses propres en-têtes ; les questions passent par sa
@@ -600,7 +614,7 @@ QNetworkRequest withKey(QNetworkRequest request)
 
 QNetworkRequest serverRequest(const QString& path)
 {
-    QString server = Assistant::serverUrl();
+    QString server = LocalModels::selected() ? LocalModels::instance().url() : Assistant::serverUrl();
     if (server.startsWith(QLatin1String("unix:"))) server = server.mid(5);
 #if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
     if (server.startsWith(QLatin1Char('/'))) {
@@ -676,6 +690,10 @@ QJsonArray openAiMessages(const QJsonArray& messages)
 
 void Assistant::listModels()
 {
+    if (LocalModels::selected()) { // serveur arrêté ou non : ce qui est installé
+        emit modelsListed(LocalModels::installedIds());
+        return;
+    }
     const QString server = serverUrl();
     const bool openAi = usesOpenAi();
     auto* reply = net_->get(serverRequest(openAi ? QStringLiteral("/v1/models") : QStringLiteral("/api/tags")));
@@ -773,6 +791,7 @@ void Assistant::stop()
     awaiting_ = Awaiting::None;
     QObject::disconnect(traceConn_);
     actionTimeout_->stop();
+    startingServer_ = false; // le modèle finit de se charger, pour la question suivante
     if (frameProcess_) {
         frameProcess_->disconnect(this);
         FrameLookup::terminate(*frameProcess_);
@@ -1071,6 +1090,16 @@ QString Assistant::context() const
 
 void Assistant::send()
 {
+    if (LocalModels::selected()) {
+        auto& local = LocalModels::instance();
+        if (!local.ready(model(), contextTokens())) {
+            startingServer_ = true;
+            serverContexts().remove(contextKey(model())); // relu : il change avec le réglage du contexte
+            emit serverStarting();
+            if (startingServer_) local.prepare(model(), contextTokens());
+            return;
+        }
+    }
     if (usesOpenAi() && !serverContexts().contains(contextKey(model()))) {
         // Première question à ce serveur : son contexte décide de ce qui est gardé de la conversation.
         QNetworkRequest request = serverRequest(QStringLiteral("/v1/models"));
@@ -1168,6 +1197,7 @@ void Assistant::send()
     finishReason_.clear();
     foreignError_ = false;
     reply_ = net_->post(request, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    if (LocalModels::selected()) LocalModels::instance().track(reply_);
     connect(reply_, &QNetworkReply::readyRead, this, &Assistant::onData);
     connect(reply_, &QNetworkReply::finished, this, &Assistant::onDone);
 }
