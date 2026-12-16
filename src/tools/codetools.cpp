@@ -338,7 +338,7 @@ CpuTool::CpuTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws)
         if (!mod) return;
         openResults(new SweepResultsDialog(
             ws_.process(), ws_.symbols(), tr("Références à %1").arg(QString::fromStdString(ws_.process().describeAddress(target))),
-            *mod, [target](const Instruction& i) { return i.target == target || i.ripTarget() == target; }, this));
+            *mod, [target, is64 = ws_.process().codeIs64(target)](const Instruction& i) { return i.target == target || i.fixedAddress(is64) == target; }, this));
     });
     connect(view_, &DisasmView::searchInstructions, this, [this, moduleOf, openResults](uint64_t near, const QString& text) {
         auto mod = moduleOf(near);

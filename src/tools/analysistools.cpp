@@ -18,6 +18,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
+#include <QSettings>
 #include <QToolButton>
 #include <QTreeWidget>
 #include <QVBoxLayout>
@@ -119,6 +120,7 @@ struct AnalysisRow {
     uint8_t keyed = 0;     // bit c : la colonne c se trie sur key[c]
     int8_t dimColumn = -1; // colonne grisée (fonction sans nom, chaîne sans référence)
     QString search;        // texte cherché en plus de celui affiché (nom complet)
+    bool library = false;  // fonction de bibliothèque reconnue
 };
 
 class AnalysisRowsModel : public QAbstractTableModel {
@@ -160,7 +162,9 @@ public:
         case Qt::ToolTipRole:
             if (c == 0) return text(index.row(), c);
             return r.tip[static_cast<size_t>(c)].isEmpty() ? QVariant() : QVariant(r.tip[static_cast<size_t>(c)]);
-        case Qt::ForegroundRole: return c == r.dimColumn ? QVariant(QColor(Colors::Dim)) : QVariant();
+        case Qt::ForegroundRole:
+            if (c == 1 && r.library && r.dimColumn != 1) return QColor(Colors::Call);
+            return c == r.dimColumn ? QVariant(QColor(Colors::Dim)) : QVariant();
         case AddressRole: return QVariant::fromValue<qulonglong>(r.address);
         case SortRole: return (r.keyed >> c) & 1 ? QVariant::fromValue<qulonglong>(r.key[static_cast<size_t>(c)]) : QVariant();
         case SearchRole: return r.search;
@@ -183,6 +187,12 @@ public:
         needle_ = n;
         endFilterChange(QSortFilterProxyModel::Direction::Rows);
     }
+    void setLibraryShown(bool shown)
+    {
+        beginFilterChange();
+        library_ = shown;
+        endFilterChange(QSortFilterProxyModel::Direction::Rows);
+    }
 
 protected:
     bool lessThan(const QModelIndex& a, const QModelIndex& b) const override
@@ -196,8 +206,9 @@ protected:
     }
     bool filterAcceptsRow(int row, const QModelIndex&) const override
     {
-        if (needle_.isEmpty()) return true;
         const auto* m = static_cast<const AnalysisRowsModel*>(sourceModel());
+        if (!library_ && m->row(row).library) return false;
+        if (needle_.isEmpty()) return true;
         if (m->row(row).search.contains(needle_, Qt::CaseInsensitive)) return true;
         for (int c = 0; c < m->columnCount(); ++c)
             if (m->text(row, c).contains(needle_, Qt::CaseInsensitive)) return true;
@@ -206,6 +217,7 @@ protected:
 
 private:
     QString needle_;
+    bool library_ = true;
 };
 
 // ====================================================================== base
@@ -215,20 +227,19 @@ AnalysisListTool::AnalysisListTool(Workspace& ws, QWidget* parent) : QWidget(par
     auto* lay = new QVBoxLayout(this);
     lay->setContentsMargins(0, 0, 0, 0);
     lay->setSpacing(0);
-    QHBoxLayout* bar = nullptr;
-    lay->addWidget(stripWidget(bar));
+    lay->addWidget(stripWidget(bar_));
     module_ = new QComboBox;
     module_->setMinimumContentsLength(14);
     module_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     module_->setToolTip(tr("Module analysé"));
-    bar->addWidget(module_);
+    bar_->addWidget(module_);
     auto* analyze = theme::iconButton("analyze", tr("Analyser le module affiché dans le CPU"));
-    bar->addWidget(analyze);
+    bar_->addWidget(analyze);
     filter_ = new QLineEdit;
     filter_->setObjectName(QStringLiteral("filter")); // ui.filter
     filter_->setPlaceholderText(tr("Filtrer…"));
     filter_->setClearButtonEnabled(true);
-    bar->addWidget(filter_, 1);
+    bar_->addWidget(filter_, 1);
     // Analyse en cours (elle tourne en arrière-plan) : barre animée, la liste se remplit à la fin.
     busy_ = new QProgressBar;
     busy_->setObjectName("AnalysisBusy");
@@ -237,10 +248,10 @@ AnalysisListTool::AnalysisListTool(Workspace& ws, QWidget* parent) : QWidget(par
     busy_->setFixedSize(60, 8);
     busy_->setToolTip(tr("Analyse en cours : la liste se remplira à la fin."));
     busy_->hide();
-    bar->addWidget(busy_);
+    bar_->addWidget(busy_);
     count_ = new QLabel;
     count_->setObjectName("Dim");
-    bar->addWidget(count_);
+    bar_->addWidget(count_);
 
     connect(analyze, &QToolButton::clicked, this, [this] { ws_.analyze(ws_.codeCursor() ? ws_.codeCursor() : ws_.defaultCodeAddress()); });
     connect(filter_, &QLineEdit::textChanged, this, [this] { applyFilter(); });
@@ -352,12 +363,22 @@ FunctionsTool::FunctionsTool(Workspace& ws, QWidget* parent) : AnalysisListTool(
 {
     // Nom ajusté à son contenu (48 caractères au plus) : un panneau étroit défile au lieu de couper les noms,
     // la dernière colonne prend la place restante.
+    library_ = theme::iconButton("library", tr("Afficher les fonctions de bibliothèque reconnues"));
+    library_->setObjectName(QStringLiteral("libraryFunctions"));
+    library_->setCheckable(true);
+    library_->setChecked(QSettings().value(QStringLiteral("functions/library"), true).toBool());
+    library_->hide();
+    bar_->insertWidget(bar_->indexOf(filter_), library_);
+    connect(library_, &QToolButton::toggled, this, [this](bool shown) {
+        QSettings().setValue(QStringLiteral("functions/library"), shown);
+        showLibrary();
+    });
     setupList({tr("Adresse"), tr("Fonction"), tr("Taille"), tr("Appels")}, 0);
     // Le nom prend la place que laissent les autres colonnes : toutes se voient sans défiler.
     list_->header()->setStretchLastSection(false);
     list_->header()->setSectionResizeMode(1, QHeaderView::Stretch);
     new EmptyHint(list_, [this] {
-        if (!filter_->text().isEmpty() && model_->rowCount()) return tr("Aucune fonction ne correspond au filtre.");
+        if (model_->rowCount()) return tr("Aucune fonction ne correspond au filtre.");
         return ws_.isOpen() ? tr("Module pas encore analysé : bouton loupe ci-dessus.") : QString();
     });
     connect(list_, &QTreeView::activated, this, [this](const QModelIndex& i) {
@@ -368,7 +389,7 @@ FunctionsTool::FunctionsTool(Workspace& ws, QWidget* parent) : AnalysisListTool(
         if (!i.isValid()) return;
         const uint64_t a = addressAt(i);
         const QModelIndex nameIndex = i.siblingAtColumn(1);
-        const QString full = nameIndex.data(Qt::ToolTipRole).toString();
+        const QString full = nameIndex.data(Qt::ToolTipRole).toString().section(QLatin1Char('\n'), 0, 0);
         const QString name = full.isEmpty() ? nameIndex.data().toString() : full;
         QMenu m(this);
         m.addAction(tr("Afficher dans le CPU"), this, [this, a] { emit ws_.codeRequested(a); });
@@ -379,8 +400,16 @@ FunctionsTool::FunctionsTool(Workspace& ws, QWidget* parent) : AnalysisListTool(
     });
 }
 
+void FunctionsTool::showLibrary()
+{
+    proxy_->setLibraryShown(library_->isChecked());
+    applyFilter();
+}
+
 void FunctionsTool::fill(const ModuleAnalysis& a)
 {
+    int recognized = 0;
+    QHash<QString, int> origins;
     std::vector<AnalysisRow> rows;
     rows.reserve(a.functions.size());
     for (auto& f : a.functions) {
@@ -395,10 +424,27 @@ void FunctionsTool::fill(const ModuleAnalysis& a)
         } else {
             r.dimColumn = 1;
         }
+        if (!f.library.empty()) {
+            r.library = true;
+            ++recognized;
+            ++origins[QString::fromStdString(f.library)];
+            r.tip[1] = (f.named() ? r.tip[1] : r.text[1]) + QLatin1Char('\n') +
+                       (f.named() ? tr("Bibliothèque : %1") : tr("Bibliothèque : %1 (elle seule s'en sert)")).arg(QString::fromStdString(f.library));
+            r.search += QLatin1Char(' ') + QString::fromStdString(f.library);
+        }
+        if (!f.source.empty()) {
+            const QString source = QString::fromStdString(f.source);
+            r.tip[1] += QLatin1Char('\n') + tr("Source : %1").arg(source);
+            r.search += QLatin1Char(' ') + source;
+        }
         r.text[2] = hex(f.size);
         r.text[3] = QString::number(f.callers);
         rows.push_back(std::move(r));
     }
+    library_->setVisible(recognized);
+    const auto origin = std::max_element(origins.cbegin(), origins.cend());
+    if (recognized) library_->setToolTip(tr("Afficher les fonctions de bibliothèque reconnues : %1 (%2)").arg(recognized).arg(origin.key()));
+    proxy_->setLibraryShown(library_->isChecked());
     model_->setRows(std::move(rows));
 }
 

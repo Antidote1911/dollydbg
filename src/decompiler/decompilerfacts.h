@@ -30,11 +30,11 @@ public:
 private:
     QJsonObject bytes(uint64_t at, uint64_t size) const;
     QJsonObject symbol(uint64_t at);
-    QJsonObject function(uint64_t at, const QString& name, const QString& raw, bool imported);
+    QJsonObject function(uint64_t at, const QString& name, const QString& raw, bool imported, bool library = false);
     QJsonObject data(uint64_t at, bool guess = false); // guess : sans les types de l'utilisateur
     std::optional<QString> constantText(uint64_t at) const;
     QJsonObject type(const QString& name);
-    QJsonObject prototype(uint64_t at, const QString& name, const QString& raw, bool imported);
+    QJsonObject prototype(uint64_t at, const QString& name, const QString& raw, bool known);
     std::optional<QString> importStub(uint64_t at) const; // « jmp [case d'importation] »
     const cm::MemoryRegion* regionAt(uint64_t at) const;
 

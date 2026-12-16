@@ -1,6 +1,8 @@
 #include "analysis.hpp"
 
 #include "i18n.hpp"
+#include "functionstarts.hpp"
+#include "noreturn.hpp"
 #include "symbols.hpp"
 #include "types.hpp"
 
@@ -45,6 +47,14 @@ std::vector<std::pair<uint64_t, uint64_t>> ModuleAnalysis::functionRanges() cons
     out.reserve(functions.size());
     for (const AnalyzedFunction& f : functions)
         if (f.size) out.emplace_back(f.start, f.start + f.size);
+    return out;
+}
+
+std::vector<FunctionSymbol> ModuleAnalysis::deducedFunctions() const
+{
+    std::vector<FunctionSymbol> out;
+    for (const AnalyzedFunction& f : functions)
+        if (f.deduced) out.push_back({f.start, f.size, f.name, f.shortName});
     return out;
 }
 
@@ -614,6 +624,32 @@ std::string dataTableTemplate(const DataTable& t, const std::string& name)
     return std::string(type) + " " + id + "[" + std::to_string(t.count) + "] @ 0;\n";
 }
 
+// Adresse de la GOT d'un programme ELF 32 bits (DT_PLTGOT), 0 sinon : son code indépendant de la position compte depuis elle.
+static uint64_t elfGlobalOffsetTable(const Process& proc, uint64_t base)
+{
+    uint8_t eh[52] = {}, ph[32];
+    uint32_t phoff = 0;
+    uint16_t phnum = 0;
+    if (!proc.readExact(base, eh, sizeof eh) || std::memcmp(eh, "\x7f" "ELF\1", 5) != 0) return 0;
+    std::memcpy(&phoff, eh + 28, 4);
+    std::memcpy(&phnum, eh + 44, 2);
+    const uint64_t bias = eh[16] == 3 ? base : 0; // ET_DYN
+    for (uint64_t i = 0; i < std::min<uint16_t>(phnum, 64); ++i) {
+        uint32_t type = 0, address = 0, size = 0;
+        if (!proc.readExact(base + phoff + i * sizeof ph, ph, sizeof ph)) break;
+        std::memcpy(&type, ph, 4);
+        std::memcpy(&address, ph + 8, 4);
+        std::memcpy(&size, ph + 20, 4);
+        if (type != 2) continue; // PT_DYNAMIC
+        for (uint64_t at = bias + address, end = at + std::min(size, 4096u); at < end; at += 8) {
+            uint32_t entry[2] = {};
+            if (!proc.readExact(at, entry, sizeof entry) || !entry[0]) break;
+            if (entry[0] == 3) return entry[1] >= base ? entry[1] : bias + entry[1]; // déjà corrigée par le chargeur, ou non
+        }
+    }
+    return 0;
+}
+
 std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* symbols, const ModuleInfo& module,
                                               const SweepOptions& options)
 {
@@ -687,7 +723,17 @@ std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* 
     // Débuts de fonction probables : adresse alignée sur 16 octets, après un ret ou un saut inconditionnel
     // suivi de remplissage (nop, int3). Servent à découper les fonctions dont la taille n'est pas connue.
     std::vector<uint64_t> alignedStarts;
-    bool afterEnd = false, padded = false;
+    bool afterEnd = false, padded = false, afterCall = false;
+    // Instructions où rien ne mène depuis la précédente, qui finit un chemin : une autre fonction, ou la suite de la
+    // même après un saut. Parmi elles, celles qui ont les octets d'un début de fonction.
+    std::vector<uint64_t> orphans;
+    std::set<uint64_t> prologues;
+    std::map<uint64_t, std::string> wholeFunctions; // reconnues en entier : leur nom
+    std::set<uint64_t> openings;                    // commencent par réserver de la pile ou sauver un registre
+    std::set<uint64_t> pointers;                    // adresses de code rangées dans les données, ou constantes du code 32 bits
+    std::vector<uint64_t> unknownJumps;             // sauts indirects : peut-être un switch
+    std::vector<std::pair<uint64_t, uint64_t>> fillers; // suites de remplissage
+    const uint64_t globalTable = is64 ? 0 : elfGlobalOffsetTable(proc, module.base);
     // Fins des instructions qui terminent un chemin (ret, jmp direct, appel terminal par la GOT, ud2, hlt) : la
     // fin réelle d'une fonction de taille inconnue est la première que n'enjambe aucun de ses sauts.
     std::vector<uint64_t> pathEnds;
@@ -711,8 +757,42 @@ std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* 
         uint64_t& end = codeData[c.table];
         end = std::max(end, c.indexTable ? c.indexTable + static_cast<uint64_t>(std::max(c.bound, 0)) : at);
     };
+    // Instruction où rien ne mène depuis la précédente.
+    auto afterPathEnd = [&](const Instruction& i, bool filled) {
+        uint8_t bytes[kFunctionStartBytes];
+        const FunctionStart start = functionStart(bytes, proc.read(i.address, bytes, sizeof bytes), is64);
+        orphans.push_back(i.address);
+        if (start.known) prologues.insert(i.address);
+        if (!start.name.empty()) wholeFunctions[i.address] = start.name;
+        const bool stack = registerFamily(splitOperands(i.operands).first) == 7; // rsp
+        if ((i.mnemonic == "push" && !i.imm && !i.mem.present) || (stack && i.mnemonic == "sub" && i.imm) ||
+            (stack && i.mnemonic == "lea" && i.mem.base == 7 && i.mem.disp < 0))
+            openings.insert(i.address);
+        if (start.known || (filled && (i.address & 0xF) == 0) || i.mnemonic == "endbr64" || i.mnemonic == "endbr32") alignedStarts.push_back(i.address);
+    };
     SweepOptions sweep = options;
     sweep.data = &codeData;
+    const std::vector<FunctionSymbol> named = symbols ? symbols->moduleFunctions(module.base) : std::vector<FunctionSymbol>{};
+    // Case désignée par un appel ou un saut indirect : « call [rip + X] », « jmp [0x40F0C8] ».
+    auto importSlot = [&](const Instruction& i) -> std::optional<uint64_t> {
+        return i.target ? std::nullopt : i.fixedAddress(is64);
+    };
+    // Appel d'une fonction qui ne revient pas (exit, __stack_chk_fail) : par son symbole, son relais de PLT ou sa case.
+    std::unordered_map<uint64_t, bool> forGood; // fonction ou case → ne revient pas
+    for (const FunctionSymbol& f : named)
+        if (neverReturns(f.name) || neverReturns(f.shortName)) forGood[f.start] = true;
+    std::vector<uint64_t> lostCalls; // ces appels
+    auto leavesForGood = [&](const Instruction& i) {
+        std::optional<uint64_t> slot = importSlot(i);
+        // « call [ebx - 0x2c] », ebx désignant la GOT (en dessous d'elle : pas une méthode virtuelle).
+        if (globalTable && !slot && !i.target && i.mem.present && i.mem.base != kNoReg && i.mem.index == kNoReg && i.mem.disp < 0)
+            slot = globalTable + static_cast<uint64_t>(i.mem.disp);
+        if (!symbols || (!i.target && !slot)) return false;
+        const auto [it, added] = forGood.try_emplace(i.target ? *i.target : *slot, false);
+        if (added && slot)
+            if (const auto import = symbols->importAt(*slot)) it->second = neverReturns(*import);
+        return it->second;
+    };
 
     sweepCode(proc, module.name, sweep, [&](const Instruction& i) {
         if (options.cancel && *options.cancel) {
@@ -737,24 +817,36 @@ std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* 
             pendingHints.erase(pendingHints.begin());
         }
         {
-            const bool padding = i.mnemonic == "nop" || i.mnemonic == "int3" || (i.mnemonic == "xchg" && i.operands == "ax, ax");
-            if (padding) padded = afterEnd;
-            else {
+            auto idle = [&] { // « lea esi, [esi] », « mov esi, esi » : remplissage de GCC en 32 bits
+                if (is64) return false;
+                if (i.mnemonic == "mov") return i.bytes.size() == 2 && i.bytes[0] == 0x89 && i.bytes[1] == 0xF6;
+                return i.mnemonic == "lea" && i.mem.present && !i.mem.disp && i.mem.index == kNoReg && registerFamily(splitOperands(i.operands).first) == i.mem.base;
+            };
+            const bool padding = i.mnemonic == "nop" || i.mnemonic == "int3" || (i.mnemonic == "xchg" && i.operands == "ax, ax") || idle();
+            if (padding && !fillers.empty() && fillers.back().second == i.address) fillers.back().second = i.end();
+            else if (padding) fillers.emplace_back(i.address, i.end());
+            const bool lost = i.isCall && leavesForGood(i);
+            if (lost) lostCalls.push_back(i.address);
+            if (padding) {
+                // Un appel suivi de remplissage ne revient pas ; GCC met aussi un nop seul après un appel, sans optimisation.
+                padded = afterEnd || (afterCall && (i.mnemonic == "int3" || fillers.back().second - fillers.back().first > 1));
+            } else {
                 // endbr64 juste après la fin d'une fonction : début de la suivante, même sans alignement (_fini).
                 // Des zéros (fin de la zone exécutable) n'en commencent pas une.
                 const bool blank = i.bytes.size() == 2 && !i.bytes[0] && !i.bytes[1];
-                if (afterEnd && !blank && ((padded && (i.address & 0xF) == 0) || i.mnemonic == "endbr64" || i.mnemonic == "endbr32"))
-                    alignedStarts.push_back(i.address);
-                afterEnd = i.isRet || (i.isJump && !i.isCall && !i.conditional) || i.mnemonic == "ud2" || i.mnemonic == "hlt";
+                if ((afterEnd || padded) && !blank) afterPathEnd(i, padded);
+                afterEnd = i.isRet || (i.isJump && !i.isCall && !i.conditional) || i.mnemonic == "ud2" || i.mnemonic == "hlt" || lost;
                 padded = false;
             }
+            afterCall = i.isCall || (padding && afterCall);
             // Début d'une suite de zéros (fin de la zone exécutable) : le code s'est arrêté avant.
             const bool zeros = i.bytes.size() == 2 && !i.bytes[0] && !i.bytes[1];
             if (zeros && !inZeros) pathEnds.push_back(i.address);
             inZeros = zeros;
             // Saut indirect par registre ou table (switch) : la fonction continue après lui.
-            if (i.isRet || i.mnemonic == "ud2" || i.mnemonic == "hlt" ||
-                (i.isJump && !i.isCall && !i.conditional && (i.target || i.ripTarget())))
+            if (i.isJump && !i.isCall && !i.target && !importSlot(i)) unknownJumps.push_back(i.address);
+            if (i.isRet || lost || i.mnemonic == "ud2" || i.mnemonic == "hlt" ||
+                (i.isJump && !i.isCall && !i.conditional && (i.target || importSlot(i))))
                 pathEnds.push_back(i.end());
         }
         if (i.imm && !i.target)
@@ -763,7 +855,19 @@ std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* 
         if (i.target) {
             RefKind k = i.isCall ? RefKind::Call : i.conditional ? RefKind::Branch : RefKind::Jump;
             a->refs.push_back({i.address, *i.target, k});
-            if (i.isCall && inCode(*i.target)) callTargets.insert(*i.target);
+            // « call » de l'instruction suivante : lecture de l'adresse courante (code 32 bits), pas une fonction.
+            if (i.isCall && inCode(*i.target) && *i.target != i.end()) callTargets.insert(*i.target);
+        }
+        if (!is64) {
+            // Adresse donnée en entier (« push offset texte »), ou comptée depuis la GOT par le code indépendant de sa
+            // position : « lea eax, [ebx - X] », ebx la désignant (ce qui la suit ressemble trop à un champ de structure).
+            std::optional<uint64_t> taken;
+            if (i.imm && !i.target && i.immSize == 4) taken = static_cast<uint32_t>(*i.imm);
+            else if (globalTable && i.mnemonic == "lea" && i.mem.base != kNoReg && i.mem.index == kNoReg && i.mem.disp < 0)
+                taken = static_cast<uint32_t>(globalTable + static_cast<uint64_t>(i.mem.disp));
+            if (taken && inCode(*taken)) pointers.insert(*taken);
+            if (taken && (inCode(*taken) || inData(*taken))) a->refs.push_back({i.address, *taken, RefKind::Address});
+            if (taken && inFileData(*taken)) hints.push_back({*taken, i.address, 0, 0, 0});
         }
         if (auto t = i.ripTarget()) {
             const RefKind k = i.mnemonic == "lea" ? RefKind::Address : i.mem.write ? RefKind::Write : RefKind::Read;
@@ -779,9 +883,8 @@ std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* 
                 auto [dst, src] = splitOperands(i.operands);
                 pendingHints.push_back({*t, i.address, 0, 3, static_cast<uint8_t>(std::max(0, registerFamily(dst)))});
             }
-        } else if (!is64 && i.mem.present && i.mem.base == kNoReg && i.mem.index == kNoReg && inData(static_cast<uint64_t>(i.mem.disp))) {
-            // 32 bits : adresses absolues.
-            a->refs.push_back({i.address, static_cast<uint64_t>(i.mem.disp), i.mem.write ? RefKind::Write : RefKind::Read});
+        } else if (const auto fixed = i.fixedAddress(is64); fixed && inData(*fixed)) {
+            a->refs.push_back({i.address, *fixed, i.mem.write ? RefKind::Write : RefKind::Read});
         }
         if (i.mem.present && !i.mem.segment && i.mem.base != kNoReg && i.mem.base != kRegRip && i.mem.base != 7 /* rsp */ &&
             i.mem.disp != 0 && i.mem.disp > -0x10000 && i.mem.disp < 0x100000 && i.mnemonic != "nop") {
@@ -851,14 +954,11 @@ std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* 
     for (auto& h : pendingHints) hints.push_back(h);
 
     // Fonctions : symboles du module, puis destinations d'appels qui n'en ont pas.
-    if (symbols)
-        for (auto& s : symbols->moduleFunctions(module.base)) {
-            if (s.start < module.base || s.start >= module.end() || !inCode(s.start)) continue;
-            a->functions.push_back({s.start, s.size, s.name, s.shortName, 0});
-        }
+    for (auto& s : named)
+        if (s.start >= module.base && s.start < module.end() && inCode(s.start)) a->functions.push_back({s.start, s.size, s.name, s.shortName, 0});
     std::sort(a->functions.begin(), a->functions.end(), [](auto& x, auto& y) { return x.start < y.start; });
-    // PE 64 bits : .pdata donne le début et la fin de chaque fonction qui n'est pas une feuille, même si aucun appel
-    // direct n'y mène (point d'entrée, méthodes virtuelles, appels terminaux).
+    // .pdata (PE 64 bits) et .eh_frame (ELF) donnent le début et la fin de chaque fonction, même si aucun appel direct
+    // n'y mène (point d'entrée, méthodes virtuelles, appels terminaux). .pdata ignore les feuilles.
     if (symbols) {
         std::vector<AnalyzedFunction> unwound;
         for (const auto& [start, end] : symbols->unwindFunctions(module.base)) {
@@ -873,52 +973,101 @@ std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* 
         a->functions.insert(a->functions.end(), unwound.begin(), unwound.end());
         std::sort(a->functions.begin(), a->functions.end(), [](auto& x, auto& y) { return x.start < y.start; });
     }
+    // Bloc « __finally » de Visual C++ en 32 bits : il se sert du cadre de sa fonction (ebp) sans l'avoir préparé.
+    auto borrowsFrame = [&](uint64_t x) {
+        if (is64 || !image) return false;
+        for (int n = 0; n < 4; ++n) {
+            const auto i = disassembleOne(proc, x);
+            if (!i || i->isRet || i->isJump) return false;
+            if (i->mem.present && i->mem.base == 6) return true;
+            if (i->mnemonic == "push" ? i->operands == "ebp" : registerFamily(splitOperands(i->operands).first) == 6) return false;
+            x = i->end();
+        }
+        return false;
+    };
+    std::unordered_map<uint64_t, size_t> calls; // fonction → nombre d'appels
+    for (const CodeRef& r : a->refs)
+        if (r.kind == RefKind::Call) ++calls[r.to];
+    // Fonctions du programme qui ne font qu'en appeler une qui ne revient pas (__stack_chk_fail_local, un « die ») :
+    // elles ne reviennent pas non plus.
+    std::set<uint64_t> lasting;
+    for (const CodeRef& r : a->refs)
+        if (const auto f = r.kind == RefKind::Jump ? forGood.find(r.to) : forGood.end(); f != forGood.end() && f->second) lostCalls.push_back(r.from);
+    while (!lostCalls.empty()) {
+        std::set<uint64_t> fresh;
+        for (const uint64_t from : lostCalls)
+            for (auto t = callTargets.lower_bound(from - std::min<uint64_t>(from, 48)); t != callTargets.end() && *t <= from; ++t) {
+                if (lasting.count(*t)) continue;
+                uint64_t at = *t;
+                for (int n = 0; n < 12 && at <= from; ++n) { // d'un trait jusqu'à cet appel
+                    if (at == from) fresh.insert(*t);
+                    const auto i = disassembleOne(proc, at);
+                    if (!i || i->isRet || i->isJump || (i->isCall && i->target != i->end() && calls[i->target.value_or(0)] < 2)) break;
+                    at = i->end();
+                }
+            }
+        lasting.insert(fresh.begin(), fresh.end());
+        lostCalls.clear();
+        for (const CodeRef& r : a->refs) {
+            if ((r.kind == RefKind::Call || r.kind == RefKind::Jump) && fresh.count(r.to)) lostCalls.push_back(r.from);
+            if (r.kind != RefKind::Call || !fresh.count(r.to)) continue;
+            uint64_t next = r.from + 5; // call direct
+            pathEnds.push_back(next);
+            const auto filler = std::lower_bound(fillers.begin(), fillers.end(), std::make_pair(next, uint64_t(0)));
+            const bool filled = filler != fillers.end() && filler->first == next;
+            if (filled) next = filler->second;
+            if (const auto i = disassembleOne(proc, next); i && !filled) afterPathEnd(*i, false);
+        }
+    }
+    std::sort(orphans.begin(), orphans.end());
+    std::vector<uint64_t> finallyBlocks;
     {
         std::vector<AnalyzedFunction> extra;
         for (uint64_t t : callTargets) {
+            if (calls[t] <= 2 && !wholeFunctions.count(t) && borrowsFrame(t)) {
+                finallyBlocks.push_back(t);
+                continue;
+            }
             auto f = a->functionAt(t);
             if (f && (f->start == t || f->size)) continue; // déjà connue, ou à l'intérieur d'une fonction de taille connue
-            // Souche PLT (« jmp [rip+X] », parfois après endbr64) vers une case de la GOT nommée : fonction@plt.
-            std::string import;
-            uint64_t at = t;
-            for (int i = 0; symbols && i < 2; ++i) {
-                auto stub = disassembleOne(proc, at);
-                if (!stub) break;
-                if (stub->isJump) {
-                    if (auto slot = stub->ripTarget())
-                        if (auto name = symbols->importAt(*slot)) import = *name + "@plt";
-                    break;
-                }
-                if (stub->mnemonic != "endbr64" && stub->mnemonic != "bnd") break;
-                at = stub->end();
-            }
-            extra.push_back({t, 0, import, import, 0});
+            extra.push_back({t, 0, {}, {}, 0});
         }
-        // Fonctions désignées par leur adresse : cibles de « lea » et pointeurs rangés dans les données (tables
-        // virtuelles, .init_array), si elles ressemblent à un début de fonction (alignées sur 16 octets, ou
-        // précédées d'un ret, d'un int3 ou d'un nop).
-        if (is64)
-            for (auto& [from, to] : data)
-                for (uint64_t at = (from + 7) & ~7ull; at + 8 <= to; at += 0x1000) {
-                    uint64_t page[512];
-                    const size_t got = proc.read(at, page, std::min<uint64_t>(sizeof page, to - at)) / 8;
-                    for (size_t k = 0; k < got; ++k)
-                        if (inCode(page[k])) codePointers.insert(page[k]);
-                }
+        // Fonctions désignées par leur adresse (« lea »), si elles ressemblent à un début de fonction (alignées sur 16
+        // octets, ou précédées d'un ret, d'un int3 ou d'un nop).
         for (uint64_t t : codePointers) {
             if (callTargets.count(t)) continue;
             auto f = a->functionAt(t);
             if (f && (f->start == t || f->size)) continue;
             uint8_t before = 0, first[2] = {};
-            const bool boundary = (t & 0xF) == 0 || (proc.read(t - 1, &before, 1) == 1 && (before == 0xC3 || before == 0xCC || before == 0x90));
+            const bool boundary = (t & 0xF) == 0 || std::binary_search(orphans.begin(), orphans.end(), t) || (proc.read(t - 1, &before, 1) == 1 && (before == 0xC3 || before == 0xCC || before == 0x90));
             // Des zéros (fin de la zone exécutable, après le dernier ret) ne commencent pas une fonction.
             const bool zeros = proc.read(t, first, 2) == 2 && !first[0] && !first[1];
             if ((boundary && !zeros) || t == mainAddress) extra.push_back({t, 0, {}, {}, 0});
         }
+        // Relais (« jmp fonction » : édition de liens incrémentale, appel terminal seul) : leur cible est une fonction.
+        std::vector<uint64_t> relays;
+        for (const auto& f : a->functions) relays.push_back(f.start);
+        for (const auto& f : extra) relays.push_back(f.start);
+        std::set<uint64_t> reached(relays.begin(), relays.end());
+        for (size_t k = 0; k < relays.size(); ++k) {
+            uint8_t b[5] = {};
+            if (!proc.readExact(relays[k], b, sizeof b) || b[0] != 0xE9) continue;
+            int32_t d = 0;
+            std::memcpy(&d, b + 1, 4);
+            uint64_t to = relays[k] + 5 + static_cast<uint64_t>(static_cast<int64_t>(d));
+            if (!is64) to &= 0xFFFFFFFF;
+            if (!inCode(to) || !reached.insert(to).second) continue;
+            if (auto f = a->functionAt(to); f && f->size) continue;
+            extra.push_back({to, 0, {}, {}, 0});
+            relays.push_back(to);
+        }
         if (mainAddress)
             for (auto* list : {&a->functions, &extra})
                 for (auto& f : *list)
-                    if (f.start == mainAddress && !f.named()) f.name = f.shortName = "main";
+                    if (f.start == mainAddress && !f.named()) {
+                        f.name = f.shortName = "main";
+                        f.deduced = true;
+                    }
         // Point d'entrée, souvent sans symbole (programme sans table des symboles, image décompressée en mémoire) :
         // « _start » pour un ELF (e_entry, relatif à la base pour une image déplaçable), « EntryPoint » pour un PE.
         uint64_t entry = 0;
@@ -944,9 +1093,11 @@ std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* 
                 for (auto& f : *list)
                     if (f.start == entry) {
                         known = true;
-                        if (!f.named()) f.name = f.shortName = entryName;
+                        if (f.named()) continue;
+                        f.name = f.shortName = entryName;
+                        f.deduced = true;
                     }
-            if (!known) extra.push_back({entry, 0, entryName, entryName, 0});
+            if (!known) extra.push_back({entry, 0, entryName, entryName, 0, true, {}});
         }
         a->functions.insert(a->functions.end(), extra.begin(), extra.end());
         std::sort(a->functions.begin(), a->functions.end(), [](auto& x, auto& y) { return x.start < y.start; });
@@ -1030,36 +1181,116 @@ std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* 
     // Fonctions jamais appelées directement (rappels, lambdas, code de démarrage d'un programme sans symboles) :
     // une fonction de taille déduite est coupée à chaque début probable qu'aucun de ses sauts n'enjambe.
     {
-        std::vector<AnalyzedFunction> split;
-        for (auto& f : a->functions) {
-            if (!guessed.count(f.start)) continue;
-            const uint64_t end = f.start + f.size;
-            auto first = std::upper_bound(alignedStarts.begin(), alignedStarts.end(), f.start);
-            if (first == alignedStarts.end() || *first >= end) continue;
-            std::vector<std::pair<uint64_t, uint64_t>> jumps; // sauts internes (origine, destination)
-            for (const CodeRef& r : a->refs)
-                if ((r.kind == RefKind::Jump || r.kind == RefKind::Branch || r.kind == RefKind::Case) && r.from >= f.start && r.from < end &&
-                    r.to >= f.start && r.to < end)
-                    jumps.emplace_back(r.from, r.to);
-            uint64_t start = f.start;
-            for (auto it = first; it != alignedStarts.end() && *it < end; ++it) {
-                const uint64_t x = *it;
-                // Un saut vers le début du morceau courant est un appel terminal (« jmp fonction »), pas une boucle.
-                const bool crossed = std::any_of(jumps.begin(), jumps.end(), [&](auto& j) {
-                    return (j.first >= start && j.first < x && j.second >= x) || (j.first >= x && j.second > start && j.second < x);
-                });
-                if (crossed) continue;
-                if (start == f.start) f.size = x - f.start;
-                else split.back().size = x - start;
-                split.push_back({x, end - x, {}, {}, 0});
-                start = x;
-            }
+        std::set<uint64_t> cases;
+        std::vector<std::pair<uint64_t, uint64_t>> tails; // sauts sans condition (origine, destination)
+        std::set<uint64_t> branched;                      // destinations de sauts conditionnels
+        for (const CodeRef& r : a->refs) {
+            if (r.kind == RefKind::Case) cases.insert(r.to);
+            if (r.kind == RefKind::Branch) branched.insert(r.to);
+            if (r.kind == RefKind::Jump) tails.emplace_back(r.from, r.to);
         }
-        if (!split.empty()) {
+        // Adresses de code rangées dans les données (tables virtuelles, rappels) ou chargées par le code 32 bits :
+        // seulement après la fin d'un chemin, et pas les cas d'un switch.
+        for (auto& [from, to] : data)
+            for (uint64_t at = (from + 7) & ~7ull; at < to; at += 0x1000) {
+                uint8_t page[0x1000];
+                const size_t size = proc.read(at, page, std::min<uint64_t>(sizeof page, to - at)), word = is64 ? 8 : 4;
+                for (size_t k = 0; k + word <= size; k += word) {
+                    uint64_t value = 0;
+                    std::memcpy(&value, page + k, word);
+                    if (inCode(value)) pointers.insert(value);
+                }
+            }
+        auto orphan = [&](uint64_t x) { return std::binary_search(orphans.begin(), orphans.end(), x) && !branched.count(x) && !cases.count(x); };
+        std::set<uint64_t> likely; // débuts probables
+        for (const uint64_t x : alignedStarts)
+            if (!branched.count(x) && !cases.count(x)) likely.insert(x);
+        std::set<uint64_t> sure; // ceux que leurs octets ou une adresse confirment : y sauter est un appel terminal
+        for (const uint64_t x : prologues)
+            if (likely.count(x)) sure.insert(x);
+        for (const uint64_t x : pointers)
+            if (orphan(x) && !borrowsFrame(x)) sure.insert(x);
+        likely.insert(sure.begin(), sure.end());
+        // Hors de toute fonction connue : elle s'étend au plus jusqu'à la suivante.
+        std::vector<AnalyzedFunction> outside;
+        for (const uint64_t x : sure) {
+            if (a->functionAt(x)) continue;
+            const auto next = std::upper_bound(a->functions.begin(), a->functions.end(), x, [](uint64_t v, auto& f) { return v < f.start; });
+            uint64_t end = next != a->functions.end() ? next->start : module.end();
+            for (auto& s : code)
+                if (x >= s.first && x < s.second) end = std::min(end, s.second);
+            if (!outside.empty() && outside.back().start + outside.back().size > x) outside.back().size = x - outside.back().start;
+            outside.push_back({x, end - x, {}, {}, 0});
+            guessed.insert(x);
+        }
+        a->functions.insert(a->functions.end(), outside.begin(), outside.end());
+        std::sort(a->functions.begin(), a->functions.end(), [](auto& x, auto& y) { return x.start < y.start; });
+        // Rien n'y mène, même un saut, et elle prépare sa pile : une fonction, sauf si un switch n'a pas été compris.
+        std::sort(unknownJumps.begin(), unknownJumps.end());
+        std::erase_if(unknownJumps, [&](uint64_t j) { return a->jumpTableAt(j) != nullptr; });
+        for (const uint64_t x : openings) {
+            const AnalyzedFunction* f = a->functionAt(x);
+            if (!f || !orphan(x) || std::any_of(tails.begin(), tails.end(), [x](auto& t) { return t.second == x; })) continue;
+            const auto unknown = std::lower_bound(unknownJumps.begin(), unknownJumps.end(), f->start);
+            if (unknown == unknownJumps.end() || *unknown >= x) sure.insert(x), likely.insert(x);
+        }
+        for (int pass = 0; pass < 4; ++pass) {
+            // Saut d'une fonction vers l'intérieur d'une autre, là où rien d'autre ne mène : encore un début.
+            for (const auto& [from, to] : tails) {
+                if (!orphan(to)) continue;
+                const AnalyzedFunction *here = a->functionAt(from), *there = a->functionAt(to);
+                if (there && there != here && there->start != to && !borrowsFrame(to)) sure.insert(to), likely.insert(to);
+            }
+            std::set<uint64_t> found;
+            std::vector<std::pair<uint64_t, uint64_t>> byOrigin, byTarget; // sauts internes : (origine, destination), (destination, origine)
+            for (const CodeRef& r : a->refs) {
+                if (r.kind != RefKind::Jump && r.kind != RefKind::Branch && r.kind != RefKind::Case) continue;
+                if (r.kind == RefKind::Jump && orphan(r.to)) { // par-dessus un début certain : un appel terminal
+                    const auto between = sure.upper_bound(std::min(r.from, r.to));
+                    if (between != sure.end() && *between <= std::max(r.from, r.to)) {
+                        if (openings.count(r.to)) found.insert(r.to);
+                        continue;
+                    }
+                }
+                byOrigin.emplace_back(r.from, r.to);
+                byTarget.emplace_back(r.to, r.from);
+            }
+            sure.insert(found.begin(), found.end());
+            likely.insert(found.begin(), found.end());
+            std::sort(byOrigin.begin(), byOrigin.end());
+            std::sort(byTarget.begin(), byTarget.end());
+            std::vector<AnalyzedFunction> split;
+            for (auto& f : a->functions) {
+                if (!guessed.count(f.start)) continue;
+                const uint64_t end = f.start + f.size;
+                auto out = std::lower_bound(byOrigin.begin(), byOrigin.end(), std::make_pair(f.start, uint64_t(0)));
+                auto in = std::upper_bound(byTarget.begin(), byTarget.end(), std::make_pair(f.start, UINT64_MAX));
+                uint64_t start = f.start, reach = 0, behind = 0; // plus loin où mène un saut du morceau ; d'où l'on y revient
+                for (auto it = likely.upper_bound(f.start); it != likely.end() && *it < end; ++it) {
+                    const uint64_t x = *it;
+                    for (; out != byOrigin.end() && out->first < x; ++out)
+                        if (out->second < end) reach = std::max(reach, out->second);
+                    // Un saut vers le début du morceau courant est un appel terminal (« jmp fonction »), pas une boucle.
+                    for (; in != byTarget.end() && in->first < x; ++in)
+                        if (in->first > start && in->second < end) behind = std::max(behind, in->second);
+                    if (reach >= x || behind >= x) continue;
+                    if (start == f.start) f.size = x - f.start;
+                    else split.back().size = x - start;
+                    split.push_back({x, end - x, {}, {}, 0});
+                    start = x;
+                    reach = behind = 0;
+                }
+            }
+            if (split.empty()) break;
             a->functions.insert(a->functions.end(), split.begin(), split.end());
             std::sort(a->functions.begin(), a->functions.end(), [](auto& x, auto& y) { return x.start < y.start; });
             for (auto& f : split) guessed.insert(f.start);
         }
+        for (auto& f : a->functions)
+            if (const auto w = wholeFunctions.find(f.start); w != wholeFunctions.end() && !f.named()) {
+                f.name = f.shortName = w->second;
+                f.deduced = true;
+            }
     }
 
     // Taille déduite : la fonction s'arrête au premier ret (ou saut sans retour) qu'aucun de ses sauts vers l'avant
@@ -1084,7 +1315,30 @@ std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* 
                     break;
                 }
             }
+            // Finie par un appel qui ne revient pas : le remplissage qui la sépare de la suivante n'est pas à elle.
+            const auto filler = std::lower_bound(fillers.begin(), fillers.end(), std::make_pair(f.start + f.size, uint64_t(0)));
+            if (filler != fillers.begin() && std::prev(filler)->second == f.start + f.size && std::prev(filler)->first > f.start) f.size = std::prev(filler)->first - f.start;
         }
+    }
+
+    // Souche PLT (« jmp [rip+X] », parfois après endbr64) vers une case de la GOT ou de l'IAT nommée : fonction@plt.
+    if (symbols)
+        for (auto& f : a->functions) {
+            if (f.named() || !f.size || f.size > 16) continue;
+            auto stub = disassembleOne(proc, f.start);
+            if (stub && (stub->mnemonic == "endbr64" || stub->mnemonic == "bnd")) stub = disassembleOne(proc, stub->end());
+            if (!stub || !stub->isJump) continue;
+            if (const auto slot = importSlot(*stub))
+                if (const auto name = symbols->importAt(*slot)) f.name = f.shortName = *name + "@plt";
+        }
+
+    // Blocs « __finally » rangés après leur fonction, qui les appelle.
+    {
+        std::vector<AnalyzedFunction> blocks;
+        for (const uint64_t t : finallyBlocks)
+            if (const auto e = std::upper_bound(pathEnds.begin(), pathEnds.end(), t); !a->functionAt(t) && e != pathEnds.end()) blocks.push_back({t, *e - t, {}, {}, 0});
+        a->functions.insert(a->functions.end(), blocks.begin(), blocks.end());
+        std::sort(a->functions.begin(), a->functions.end(), [](auto& x, auto& y) { return x.start < y.start; });
     }
 
     std::sort(a->refs.begin(), a->refs.end(), [](const CodeRef& x, const CodeRef& y) {
@@ -1138,7 +1392,10 @@ std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* 
     // Adresse rangée dans les données (pointeur relogé : table virtuelle, .got, .data.rel.ro) : ses octets ne
     // forment pas une chaîne, même s'ils en ont l'air (« жەU »), et ils changent d'un lancement à l'autre.
     std::vector<std::pair<uint64_t, uint64_t>> mapped;
-    for (const auto& r : proc.regions()) mapped.emplace_back(r.base, r.end());
+    if (!is64) mapped.emplace_back(module.base, module.end()); // en 32 bits, quatre lettres font presque toujours une adresse
+    else
+        for (const auto& r : proc.regions())
+            if (r.readable) mapped.emplace_back(r.base, r.end());
     std::sort(mapped.begin(), mapped.end());
     const unsigned word = is64 ? 8 : 4;
     auto holdsPointer = [&](const uint8_t* buf, size_t size, uint64_t lo, size_t from, size_t to) {

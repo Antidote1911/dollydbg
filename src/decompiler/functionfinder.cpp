@@ -1,0 +1,251 @@
+#include "functionfinder.h"
+
+#include "decompilerclient.h"
+#include "process.hpp"
+#include "symbols.hpp"
+
+#include <QJsonArray>
+#include <QMap>
+#include <QStringList>
+
+#include <algorithm>
+#include <cstring>
+#include <map>
+#include <string_view>
+#include <vector>
+
+using namespace cm;
+
+namespace {
+constexpr uint64_t kPage = 4096;
+
+struct PeHeader {
+    bool valid = false, graphical = false;
+};
+
+PeHeader peHeader(const Process& p, uint64_t base)
+{
+    uint8_t mz[0x40] = {}, nt[0x60] = {};
+    uint32_t at = 0;
+    if (!p.readExact(base, mz, sizeof mz) || mz[0] != 'M' || mz[1] != 'Z') return {};
+    std::memcpy(&at, mz + 0x3C, 4);
+    if (!p.readExact(base + at, nt, sizeof nt) || std::memcmp(nt, "PE\0\0", 4) != 0) return {};
+    return {true, nt[24 + 68] == 2}; // Subsystem
+}
+
+// « Visual Studio 2010 Release », « Visual Studio 2012 Debug »… : les années, triées.
+QStringList years(const QString& libraries)
+{
+    QStringList out;
+    for (const QString& l : libraries.split(QLatin1Char('\n'), Qt::SkipEmptyParts))
+        if (const QString year = l.section(QLatin1Char(' '), 2, 2); !out.contains(year)) out << year;
+    out.sort();
+    return out;
+}
+
+// Trop d'années possibles n'apprennent rien.
+QString runtimeName(const QStringList& years)
+{
+    return years.isEmpty() || years.size() > 3 ? QStringLiteral("Visual C++") : QStringLiteral("Visual C++ ") + years.join(QStringLiteral(", "));
+}
+
+// Nom lisible d'un symbole de la bibliothèque. En 32 bits, un nom C y porte un « _ » de plus que dans le source.
+std::string readable(const std::string& raw, bool is64)
+{
+    std::string name = demangle(raw);
+    if (!is64 && name == raw && name.size() > 1 && name.front() == '_') name.erase(0, 1);
+    return name;
+}
+
+// Fonction principale : la première sans nom que le code de démarrage de Visual C++ appelle après avoir initialisé le
+// programme et préparé ses arguments. Ce code est reconnu, ou c'est ce que lance le point d'entrée (bibliothèque
+// partagée, version plus récente que les empreintes) ; il reçoit alors son nom.
+AnalyzedFunction* mainFunction(ModuleAnalysis& a, const PeHeader& pe)
+{
+    auto prepares = [](const std::string& name) {
+        static constexpr std::string_view steps[] = {"_cinit", "_initterm", "__p___argc", "__p___argv", "__p___wargv", "_get_initial_", "_get_narrow_winmain", "_get_wide_winmain",
+                                                     "_wincmdln", "_wwincmdln", "__scrt_get_show_window_mode"};
+        return std::any_of(std::begin(steps), std::end(steps), [&](std::string_view s) { return name.starts_with(s); });
+    };
+    auto callsOf = [&](const AnalyzedFunction& caller) {
+        std::map<uint64_t, AnalyzedFunction*> calls; // dans l'ordre du code
+        for (const CodeRef& r : a.refs) {
+            if ((r.kind != RefKind::Call && r.kind != RefKind::Jump) || !caller.contains(r.from) || caller.contains(r.to)) continue;
+            const auto to = std::lower_bound(a.functions.begin(), a.functions.end(), r.to, [](const AnalyzedFunction& f, uint64_t at) { return f.start < at; });
+            if (to != a.functions.end() && to->start == r.to) calls[r.from] = &*to;
+        }
+        return calls;
+    };
+    std::map<uint64_t, AnalyzedFunction*> calls;
+    const auto startup = std::find_if(a.functions.begin(), a.functions.end(), [](const AnalyzedFunction& f) {
+        return !f.library.empty() && (f.name.starts_with("__scrt_common_main") || f.name.ends_with("tmainCRTStartup"));
+    });
+    if (startup != a.functions.end()) {
+        calls = callsOf(*startup);
+    } else {
+        const auto entry = std::find_if(a.functions.begin(), a.functions.end(), [](const AnalyzedFunction& f) { return f.name == "EntryPoint"; });
+        if (entry == a.functions.end()) return nullptr;
+        for (const auto& [from, to] : callsOf(*entry)) {
+            if (to->named()) continue;
+            auto next = callsOf(*to);
+            if (std::none_of(next.begin(), next.end(), [](const auto& c) { return c.second->name.starts_with("_initterm"); })) continue;
+            to->name = to->shortName = "__scrt_common_main_seh";
+            to->library = runtimeName({}).toStdString();
+            to->deduced = true;
+            calls = std::move(next);
+            break;
+        }
+    }
+    AnalyzedFunction* found = nullptr;
+    bool ready = false, wide = false;
+    for (const auto& [from, to] : calls) {
+        wide |= to->name.find("wide") != std::string::npos || to->name.find("wargv") != std::string::npos || to->name.find("wsetargv") != std::string::npos ||
+                to->name.find("wwincmdln") != std::string::npos;
+        if (prepares(to->name)) {
+            ready = true;
+            found = nullptr;
+        } else if (ready && !found && !to->named()) {
+            found = to;
+        }
+    }
+    if (!found) return nullptr;
+    found->name = found->shortName = std::string(wide ? "w" : "") + (pe.graphical ? "WinMain" : "main");
+    found->deduced = true;
+    return found;
+}
+
+// Fonctions de la bibliothèque que les empreintes n'ont pas reconnues : sans nom, et dont seule la bibliothèque se
+// sert (elle n'appelle pas le code du programme, main excepté). Une fonction sans référence connue en fait partie
+// entre deux autres, ou si elle appelle le démarrage interne de la bibliothèque (__scrt_…).
+int attachToLibrary(ModuleAnalysis& a, const std::string& runtime, uint64_t main)
+{
+    auto& functions = a.functions;
+    const size_t count = functions.size();
+    auto holder = [&](uint64_t at) { // fonction qui contient l'adresse, sinon 'count'
+        const auto next = std::upper_bound(functions.begin(), functions.end(), at, [](uint64_t x, const AnalyzedFunction& f) { return x < f.start; });
+        return next != functions.begin() && std::prev(next)->contains(at) ? static_cast<size_t>(std::prev(next) - functions.begin()) : count;
+    };
+    std::vector<std::vector<size_t>> users(count);
+    std::vector<char> reached(count); // référence venue d'ailleurs que d'une fonction
+    for (const CodeRef& r : a.refs) {
+        const size_t to = holder(r.to), from = holder(r.from);
+        if (to == count || functions[to].start != r.to || from == to) continue;
+        if (from == count) reached[to] = 1;
+        else users[to].push_back(from);
+    }
+    // Le point d'entrée n'appelle que le démarrage de la bibliothèque ; il garde son nom.
+    auto library = [&](size_t i) { return !functions[i].library.empty() || (main && functions[i].name == "EntryPoint"); };
+    int added = 0;
+    for (size_t i = 0; i < count; ++i)
+        if (functions[i].name.starts_with("__scrt_"))
+            for (const size_t user : users[i])
+                if (!functions[user].named() && functions[user].library.empty()) {
+                    functions[user].library = runtime;
+                    ++added;
+                }
+    for (AnalyzedFunction& f : functions) // nommées par leur début (functionstarts.hpp) : __alloca_probe, __SEH_epilog4
+        if (f.deduced && f.library.empty() && f.start != main && f.name != "EntryPoint") {
+            f.library = runtime;
+            ++added;
+        }
+    for (bool again = true; again;) {
+        again = false;
+        for (size_t i = 0; i < count; ++i) {
+            AnalyzedFunction& f = functions[i];
+            if (f.named() || library(i) || reached[i] || !std::all_of(users[i].begin(), users[i].end(), library)) continue;
+            if (users[i].empty() && !(i && i + 1 < count && library(i - 1) && library(i + 1))) continue;
+            f.library = runtime;
+            ++added;
+            again = true;
+        }
+    }
+    return added;
+}
+} // namespace
+
+LibraryFunctions nameLibraryFunctions(const Process& process, ModuleAnalysis& analysis, const std::atomic<bool>& cancel)
+{
+    LibraryFunctions out;
+    const uint64_t base = analysis.module.base, end = analysis.module.end();
+    const PeHeader pe = peHeader(process, base);
+    if (!pe.valid) return out;
+    const bool is64 = process.codeIs64(base);
+    QJsonArray functions, tables;
+    bool unnamed = false;
+    for (const AnalyzedFunction& f : analysis.functions) {
+        if (f.name.ends_with("@plt")) continue;
+        functions.append(QJsonArray{static_cast<qint64>(f.start), f.named() ? 0 : 1});
+        unnamed |= !f.named();
+    }
+    if (!unnamed) return out;
+    for (const JumpTable& t : analysis.jumpTables) {
+        QJsonArray targets;
+        for (const uint64_t to : t.targets) targets.append(static_cast<qint64>(to));
+        tables.append(QJsonArray{static_cast<qint64>(t.jump), targets});
+    }
+
+    DecompilerClient engine([&](const QJsonObject& question) -> QJsonObject {
+        QJsonArray pages;
+        const auto at = static_cast<uint64_t>(question.value("at").toInteger()), size = static_cast<uint64_t>(question.value("size").toInteger());
+        if (cancel || size > (1u << 20)) return {};
+        for (uint64_t p = at; p < at + size; p += kPage) {
+            QByteArray bytes(static_cast<qsizetype>(kPage), '\0');
+            const bool there = p >= base && p < end && process.read(p, bytes.data(), kPage) == kPage;
+            pages.append(there ? QString::fromLatin1(bytes.toBase64()) : QString());
+        }
+        return {{"pages", pages}};
+    });
+    const QJsonObject answer = engine.ask({{"functions", functions}, {"bits", is64 ? 64 : 32}, {"tables", tables},
+                                           {"image", QJsonArray{static_cast<qint64>(base), static_cast<qint64>(end)}}});
+    out.error = answer.value("error").toString();
+
+    QMap<QString, int> votes; // année → fonctions
+    std::vector<std::pair<AnalyzedFunction*, QStringList>> recognized;
+    for (const QJsonValue& v : answer.value("names").toArray()) {
+        const QJsonArray n = v.toArray();
+        const auto start = static_cast<uint64_t>(n.at(0).toInteger());
+        const auto f = std::lower_bound(analysis.functions.begin(), analysis.functions.end(), start, [](const AnalyzedFunction& x, uint64_t at) { return x.start < at; });
+        if (f == analysis.functions.end() || f->start != start || f->named()) continue;
+        for (const QString& raw : n.at(1).toString().split(QLatin1Char('\n'), Qt::SkipEmptyParts)) { // plusieurs : code identique
+            const std::string name = readable(raw.toStdString(), is64), brief = shortSymbolName(name);
+            f->name += (f->name.empty() ? "" : " / ") + name;
+            f->shortName += (f->shortName.empty() ? "" : "/") + brief;
+        }
+        const QStringList found = years(n.at(2).toString());
+        f->library = runtimeName(found).toStdString();
+        f->deduced = true;
+        recognized.emplace_back(&*f, found);
+    }
+    // Quelques noms isolés dans un gros module : la bibliothèque n'y est pas, sinon elle serait reconnue en nombre. Un nom
+    // n'y est sûr que si la fonction n'appelle rien d'inconnu.
+    if (recognized.size() * 100 < analysis.functions.size()) {
+        std::vector<std::pair<uint64_t, uint64_t>> calls; // par origine
+        for (const CodeRef& r : analysis.refs)
+            if (r.kind == RefKind::Call) calls.emplace_back(r.from, r.to);
+        std::sort(calls.begin(), calls.end());
+        std::erase_if(recognized, [&](const auto& match) {
+            AnalyzedFunction& f = *match.first;
+            for (auto c = std::lower_bound(calls.begin(), calls.end(), std::make_pair(f.start, uint64_t(0))); c != calls.end() && f.contains(c->first); ++c)
+                if (const AnalyzedFunction* to = analysis.functionAt(c->second); !to || !to->named()) {
+                    f.name.clear();
+                    f.shortName.clear();
+                    f.library.clear();
+                    f.deduced = false;
+                    return true;
+                }
+            return false;
+        });
+    }
+    for (const auto& [f, found] : recognized)
+        for (const QString& year : found) ++votes[year];
+    if (const AnalyzedFunction* f = mainFunction(analysis, pe)) out.mainStart = f->start;
+    if (!recognized.empty() || out.mainStart) {
+        const QStringList common = recognized.empty() ? QStringList() : votes.keys(*std::max_element(votes.cbegin(), votes.cend()));
+        out.runtime = runtimeName(common);
+        for (auto& [f, found] : recognized) // même version pour toutes, si elle est possible
+            if (std::any_of(common.begin(), common.end(), [&](const QString& year) { return found.contains(year); })) f->library = out.runtime.toStdString();
+        out.count = static_cast<int>(std::count_if(analysis.functions.begin(), analysis.functions.end(), [](const AnalyzedFunction& f) { return !f.library.empty(); }));
+        out.count += attachToLibrary(analysis, out.runtime.toStdString(), out.mainStart);
+    }
+    return out;
+}

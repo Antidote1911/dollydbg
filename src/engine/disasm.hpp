@@ -50,6 +50,12 @@ struct Instruction {
         if (!mem.present || mem.base != kRegRip || mem.index != kNoReg) return std::nullopt;
         return end() + static_cast<uint64_t>(mem.disp);
     }
+    // Donnée dont l'adresse ne dépend d'aucun registre général : [rip ± X], ou [X] dans du code 32 bits.
+    std::optional<uint64_t> fixedAddress(bool is64) const
+    {
+        if (is64 || !mem.present || mem.segment || mem.base != kNoReg || mem.index != kNoReg) return ripTarget();
+        return static_cast<uint32_t>(mem.disp);
+    }
 };
 
 struct CpuRegisters;

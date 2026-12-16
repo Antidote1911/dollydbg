@@ -48,8 +48,28 @@ Every feature of DollyDbg in detail. To build it from source, see [building.md](
 - ELF and COFF (MinGW `.exe`) symbols, DWARF lines, **PDB** symbols, lines, local variables and types; readable Rust and C++ names.
 - **Delphi and C++Builder** programs without symbols: classes and methods recovered from RTTI (TClass.Method),
   class of an object, Delphi exceptions passed on without stopping.
+- Programs without symbols, including **Visual C++ and Rust**: see [just below](#programs-without-symbols).
 
 ![Analysis page: function list and a function graph](screenshot-analysis.webp)
+
+### Programs without symbols
+
+DollyDbg finds the functions of a program shipped without symbols from its calls, its unwind tables and the function
+starts known for each compiler. Library code is then set aside, so that the function list shows the program's own code
+first.
+
+- **Visual C++**: the runtime library functions linked into the executable (`memcpy`, `_malloc_base`, `std::string`…)
+  get their names back, from Visual Studio 1998 to 2019 (2005 to 2019 for 64-bit). `main` or `WinMain` is found from the
+  startup code.
+- **Rust**: for its error messages, a Rust program keeps the file and line of many instructions. A function without a
+  name is then called after them: `app.rs:212` for the program, `egui/context.rs:2023` for a library. The real start of
+  `main` is called `rust_main`. A function that cannot fail anywhere leaves no such trace and stays unnamed.
+- In the **Functions** panel, the button with the books hides or shows the library functions; they are in blue, and the
+  tooltip gives the library and the source lines. The filter also searches both: `egui`, `board.rs`.
+- These names work wherever an address is expected: `app.rs:212` in “Go to”, or `address("app.rs:212")` in Lua. For your
+  own program, keep its symbols instead: on Windows, Visual C++ and Rust write them to a `.pdb` file next to the
+  executable (`target\release` for Rust). Leave it next to the `.exe`, or add its folder in
+  **Analysis › PDB symbol folders…**: every name comes back.
 
 ### Decompiler
 
@@ -286,6 +306,10 @@ in its head: it writes a short Lua script that reads the program's memory and do
 Two tools help it read an interpreter or a `switch`: `jump_table` gives every case of a jump table, with the address
 and code of its handler; `memory_uses` tells which instructions of a function write, read or follow a buffer (stack
 slot or global address), to know which loop really uses which data.
+
+The assistant also reads the decompiler's C (`decompile`), with the address of each line: clicking an address goes to it
+in the CPU view. In the function list, it sees the program's own functions first, and how many come from a recognized
+library.
 
 If the program tries to detect a debugger (`ptrace`, `TracerPid`, `IsDebuggerPresent`…), the assistant is told so:
 under DollyDbg, a correct answer may be refused on purpose. Turn on **Debug › Hide the debugger** to hide `ptrace`

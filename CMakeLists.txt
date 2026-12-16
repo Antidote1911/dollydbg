@@ -191,6 +191,10 @@ qt_add_executable(dollydbg WIN32
     src/decompiler/decompilerclient.cpp src/decompiler/decompilerclient.h
     src/decompiler/decompilerfacts.cpp src/decompiler/decompilerfacts.h
     src/decompiler/quickdecompiler.cpp src/decompiler/quickdecompiler.h
+    src/decompiler/sleightable.cpp src/decompiler/sleightable.h src/decompiler/engineio.h
+    src/decompiler/fingerprint.cpp src/decompiler/fingerprint.h
+    src/decompiler/functionid.cpp src/decompiler/functionid.h
+    src/decompiler/functionfinder.cpp src/decompiler/functionfinder.h
     src/tools/decompilertool.cpp src/tools/decompilertool.h
     src/tools/assistanttool.cpp src/tools/assistanttool.h
     src/tools/localmodelsdialog.cpp src/tools/localmodelsdialog.h
@@ -212,6 +216,9 @@ qt_add_resources(dollydbg decompiler_specs PREFIX /decompiler BASE third_party/g
     third_party/ghidra/languages/x86-64-gcc.cspec third_party/ghidra/languages/x86-64-win.cspec)
 qt_add_resources(dollydbg decompiler_prototypes PREFIX /decompiler BASE resources/decompiler FILES
     resources/decompiler/linux64.txt resources/decompiler/linux32.txt resources/decompiler/windows64.txt resources/decompiler/windows32.txt)
+# Fonctions des bibliothèques de Visual Studio (bases « Function ID » de Ghidra, scripts/functionid).
+qt_add_resources(dollydbg function_libraries PREFIX /decompiler BASE resources/functionid FILES
+    resources/functionid/visualstudio-x64.fid resources/functionid/visualstudio-x86.fid)
 # Icône de l'application.
 qt_add_resources(dollydbg appicon PREFIX /icons BASE resources/icons FILES resources/icons/dollydbg.svg)
 if(WIN32)
@@ -495,6 +502,38 @@ if(DOLLYDBG_BUILD_TESTS)
                      COMMAND ${CMAKE_COMMAND} -E env QT_QPA_PLATFORM=offscreen TARGET=$<TARGET_FILE:crackme>
                              $<TARGET_FILE:dollydbg> --headless --no-plugins --script ${CMAKE_SOURCE_DIR}/tests/assistant/symbol_names.lua)
             set_tests_properties(symbol_names PROPERTIES TIMEOUT 30)
+            # Programme Rust sans symboles : fonctions situées d'après les messages de panic.
+            find_program(DD_RUSTC rustc)
+            if(DD_RUSTC)
+                add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/rustsample
+                    COMMAND ${DD_RUSTC} --edition 2021 -C opt-level=2 -C strip=symbols src/main.rs -o ${CMAKE_BINARY_DIR}/rustsample
+                    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/tests/rust
+                    DEPENDS tests/rust/src/main.rs tests/rust/src/board.rs VERBATIM)
+                add_custom_target(rust_sample ALL DEPENDS ${CMAKE_BINARY_DIR}/rustsample)
+                add_test(NAME rust_functions
+                         COMMAND ${CMAKE_COMMAND} -E env QT_QPA_PLATFORM=offscreen TARGET=${CMAKE_BINARY_DIR}/rustsample
+                                 $<TARGET_FILE:dollydbg> --headless --clean-settings --no-plugins --script ${CMAKE_SOURCE_DIR}/tests/rust_functions.lua)
+                set_tests_properties(rust_functions PROPERTIES TIMEOUT 60)
+            endif()
+            # Programmes de Visual C++ déjà présents avec Python (lanceurs de pip et de setuptools), s'il y en a.
+            find_program(DD_WINE wine)
+            file(GLOB DD_MSVC_EXES /usr/lib/python3*/site-packages/pip/_vendor/distlib/[tw]??.exe
+                                   /usr/lib/python3*/site-packages/setuptools/cli-??.exe
+                                   $ENV{HOME}/.local/share/uv/python/*/lib/python3*/site-packages/pip/_vendor/distlib/t??.exe
+                                   $ENV{HOME}/.local/share/uv/python/*/lib/python3*/site-packages/setuptools/cli-??.exe)
+            if(DD_WINE)
+                set(tested)
+                foreach(exe IN LISTS DD_MSVC_EXES)
+                    get_filename_component(name ${exe} NAME_WE)
+                    if(NOT name IN_LIST tested)
+                        list(APPEND tested ${name})
+                        add_test(NAME library_functions_${name}
+                                 COMMAND ${CMAKE_COMMAND} -E env QT_QPA_PLATFORM=offscreen TARGET=${exe} WINEDEBUG=-all
+                                         $<TARGET_FILE:dollydbg> --headless --clean-settings --no-plugins --script ${CMAKE_SOURCE_DIR}/tests/library_functions.lua)
+                        set_tests_properties(library_functions_${name} PROPERTIES TIMEOUT 60)
+                    endif()
+                endforeach()
+            endif()
         endif()
         if(TESTGAME_UPX AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
             add_test(NAME assistant_packed

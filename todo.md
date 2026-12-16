@@ -51,8 +51,7 @@ Fait : `valuepreview`, `callarguments` ; test `testReadingAids`.
 - [x] **Décompilateur** (F6) : moteur C++ de Ghidra 12.2 intégré (`third_party/ghidra`, `src/decompiler`), dans un
       processus à part, sous Linux et Windows ; types des informations de débogage et de la libc / de Windows ; types,
       prototypes et structures de l'utilisateur ; `decompile()` en Lua. Ghidra complet facultatif. Test : `testDecompiler`.
-- [ ] Décompilateur, suites possibles : valeur des variables au survol, accès pour l'assistant. Le reste est dans
-      « Emprunts à Ghidra » ci-dessous.
+- [ ] Décompilateur, suite possible : valeur des variables au survol. Le reste est dans « Emprunts à Ghidra » ci-dessous.
 
 **Ensuite**
 - [ ] **L'assistant en sait plus que l'interface** : montrer aussi le contrôle du tas (`heapCheck`), les classes Delphi
@@ -67,18 +66,23 @@ Fait : `valuepreview`, `callarguments` ; test `testReadingAids`.
 
 ## Emprunts à Ghidra (inventaire du 16 décembre 2026)
 Ghidra 12.2 est sous licence Apache-2.0 : son code et ses données peuvent être repris, avec mention dans `THIRD-PARTY.md`.
-Ordre conseillé ; les deux premiers vont ensemble (plus on trouve de fonctions, plus on peut en nommer).
+Ordre conseillé ; les deux premiers sont faits.
 
-- [ ] **1. Function ID** (effort moyen) : redonner leur nom aux fonctions de Visual Studio liées dans un `.exe` sans
-      symboles (`memcpy`, `std::string`…).
-  - Bases : `Features/FunctionID/data/*.fidbf`, Visual Studio d'avant 2012 à 2019, 32 et 64 bits, environ 890 000
-    fonctions. 200 Mo à l'origine ; 7 Mo compactées (mesuré), plus les liens entre fonctions (estimés à 10 Mo).
-  - Empreinte : `MessageDigestFidHasher.java`. Masques d'instructions et d'opérandes à tirer des tables SLEIGH déjà
-    fournies. Choix entre plusieurs noms : `FidProgramSeeker.java` (fonctions appelées et appelantes, seuils 14,6 et 30).
-  - Contrôle : mêmes empreintes et mêmes noms que le Ghidra installé, sur de vrais programmes.
-- [ ] **2. Débuts de fonctions** (effort faible) : `Processors/x86/data/patterns/*.xml`, 37 Ko de motifs, pour trouver les
-      fonctions que rien n'appelle directement. Listes des fonctions sans retour (`*FunctionsThatDoNotReturn`) à comparer
-      aux nôtres.
+- [x] **1. Function ID** : les fonctions de Visual C++ liées dans un `.exe` sans symboles reprennent leur nom
+      (Visual Studio 1998 à 2019, depuis 2005 en 64 bits), `main` / `WinMain` compris.
+  - Bases compactées par `scripts/functionid/BuildFunctionId.java` (11 Mo, `resources/functionid`) ; empreintes d'après les
+    tables SLEIGH (`src/decompiler/sleightable`, `fingerprint`), choix des noms (`functionid`), application au module
+    (`functionfinder`).
+  - Liste des fonctions : bouton qui cache la bibliothèque ; en Lua, champ `library` de `functions()`.
+  - Tests : `library_functions_*` (lanceurs MSVC de pip et setuptools, si Wine et les fichiers sont là).
+- [x] **2. Débuts de fonctions et fonctions sans retour** : motifs de Ghidra (`src/engine/functionstarts`), listes réunies
+      aux nôtres (`src/engine/noreturn`). Test : `core_test`.
+- [x] **Rust sans symboles** (pas un emprunt, même besoin) : fonctions nommées d'après le fichier et la ligne que gardent
+      les messages d'erreur (`app.rs:212`), bibliothèques mises à part, `rust_main` (`src/engine/rustsources`).
+      Test : `rust_functions`.
+- [x] **Décompilateur pour l'assistant** : outil `decompile`, avec l'adresse de chaque ligne.
+- [ ] Bibliothèques de l'utilisateur : apprendre les fonctions d'un programme qui a ses symboles, pour les reconnaître
+      ailleurs.
 - [ ] **3. BSim** (effort moyen) : reconnaître les fonctions qui se ressemblent, pour reporter noms, types et notes sur la
       nouvelle version d'un programme. Le calcul des signatures (`signature.cc`) est déjà dans notre copie.
 - [ ] **4. Émulateur** (effort moyen) : exécuter une fonction sans lancer le programme, par exemple pour déchiffrer des
@@ -88,7 +92,7 @@ Ordre conseillé ; les deux premiers vont ensemble (plus on trouve de fonctions,
 - [ ] **6. Autres processeurs** (effort élevé) : ARM, MIPS… en lecture seule, sans débogage.
 
 Défauts vus au passage :
-- [ ] Analyse de `/usr/bin/gdb` : 27 s pour 30 000 fonctions (1 s pour les 22 000 de DollyDbg).
+- [x] Analyse de `/usr/bin/gdb` : 27 s pour 30 000 fonctions, ramenées à 2,5 s.
 - [ ] C peu lisible pour certaines comparaisons signées : `a == b || SBORROW4(a,b) != a - b < 0` au lieu de `a <= b`.
 - [ ] Tutoriels et captures du site à refaire avec le décompilateur ; essai sur un vrai Windows.
 

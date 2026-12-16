@@ -175,9 +175,9 @@ QString describeCall(const CallContext& c, const Instruction& ins)
         uint64_t slot = target, to = 0;
         if (stub->mnemonic.starts_with("endbr")) {
             const auto next = disassembleOne(c.proc, stub->end());
-            if (!next || !next->isJump || !next->ripTarget()) break;
-            slot = *next->ripTarget();
-        } else if (stub->isJump && stub->ripTarget()) slot = *stub->ripTarget();
+            if (!next || !next->isJump || !next->fixedAddress(is64)) break;
+            slot = *next->fixedAddress(is64);
+        } else if (stub->isJump && stub->fixedAddress(is64)) slot = *stub->fixedAddress(is64);
         else break;
         const auto import = c.symbols ? c.symbols->importAt(slot) : std::nullopt;
         // Liaison paresseuse : la case ne mène pas encore à la fonction, mais son nom est connu.

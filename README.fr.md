@@ -34,7 +34,8 @@ les yeux. Tes commentaires, étiquettes et patchs sont enregistrés avec le prog
 
 **Comprendre du code sans ses sources.** DollyDbg trouve les fonctions, les chaînes et les références croisées en
 une fraction de seconde, et dessine le graphe de chaque fonction. Il lit les symboles de débogage (DWARF, PDB)
-quand ils existent, et retrouve les classes des programmes Delphi et C++Builder.
+quand ils existent, retrouve les classes des programmes Delphi et C++Builder, et reconnaît les fonctions de
+bibliothèque des programmes Visual C++ et Rust livrés sans symboles.
 
 **Trouver et modifier des valeurs en mémoire.** Retrouve une valeur comme un score ou un nombre de vies,
 gèle-la dans une table de triche, suis les pointeurs, puis fais de tes modifications un trainer ou un patcher

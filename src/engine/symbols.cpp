@@ -1059,6 +1059,110 @@ void loadElfMemory(const Process& proc, SymbolTable::Module& m)
     }
 }
 
+// Fonctions décrites par .eh_frame (programme ELF, même sans symboles), lu en mémoire par la table triée de
+// .eh_frame_hdr : début et fin exactes de chacune. Les relais de la PLT et les morceaux « froids » que GCC sépare de
+// leur fonction n'en sont pas.
+void loadEhFrame(const Process& proc, SymbolTable::Module& m)
+{
+    uint8_t eh[64] = {};
+    if (!proc.readExact(m.base, eh, sizeof eh) || (eh[4] != 1 && eh[4] != 2) || eh[5] != 1) return;
+    const bool b64 = eh[4] == 2;
+    const uint64_t phoff = le(eh + (b64 ? 32 : 28), b64 ? 8 : 4), phent = le(eh + (b64 ? 54 : 42), 2), phnum = le(eh + (b64 ? 56 : 44), 2);
+    if (phent < (b64 ? 56u : 32u) || phent > 256 || phnum > 256) return;
+    std::vector<uint8_t> ph(static_cast<size_t>(phent * phnum));
+    if (ph.empty() || !proc.readExact(m.base + phoff, ph.data(), ph.size())) return;
+    uint64_t lowest = UINT64_MAX, header = 0;
+    for (size_t at = 0; at < ph.size(); at += phent) {
+        const uint64_t type = le(&ph[at], 4), address = le(&ph[at] + (b64 ? 16 : 8), b64 ? 8 : 4);
+        if (type == 1) lowest = std::min<uint64_t>(lowest, address & ~0xFFFull);
+        if (type == 0x6474e550) header = address; // PT_GNU_EH_FRAME
+    }
+    if (!header || lowest == UINT64_MAX) return;
+    header += m.base - lowest;
+    uint8_t prefix[12];
+    // Codage usuel : adresse de .eh_frame relative, nombre d'entrées, puis couples (fonction, description) relatifs à l'en-tête.
+    if (!proc.readExact(header, prefix, sizeof prefix) || prefix[0] != 1 || prefix[1] != 0x1b || prefix[2] != 3 || prefix[3] != 0x3b) return;
+    const uint64_t count = le(prefix + 8, 4);
+    if (!count || count > 4000000) return;
+    std::vector<uint8_t> table(static_cast<size_t>(count) * 8);
+    if (!proc.readExact(header + sizeof prefix, table.data(), table.size())) return;
+    auto relative = [](const uint8_t* p) { return static_cast<uint64_t>(static_cast<int64_t>(static_cast<int32_t>(le(p, 4)))); };
+    const uint64_t frames = header + 4 + relative(prefix + 4);
+    uint64_t last = frames;
+    for (size_t i = 0; i < count; ++i) last = std::max(last, header + relative(&table[i * 8 + 4]));
+    if (last - frames > (512ull << 20)) return;
+    std::vector<uint8_t> d(static_cast<size_t>(last - frames) + 4096);
+    d.resize(proc.read(frames, d.data(), d.size()));
+
+    struct Cie {
+        uint8_t encoding = 0xFF; // pointeurs des FDE
+        bool sized = false;      // « z » : longueur des données supplémentaires
+    };
+    std::map<size_t, Cie> cies;
+    auto number = [&](size_t& at) { // ULEB128
+        uint64_t v = 0;
+        for (int shift = 0; at < d.size() && shift < 64; shift += 7) {
+            const uint8_t b = d[at++];
+            v |= uint64_t(b & 0x7F) << shift;
+            if (!(b & 0x80)) break;
+        }
+        return v;
+    };
+    auto cieAt = [&](size_t start) -> const Cie& {
+        const auto [it, added] = cies.try_emplace(start);
+        Cie& c = it->second;
+        if (!added || start + 12 > d.size()) return c;
+        size_t at = start + 8;
+        const uint8_t version = d[at++];
+        std::string letters;
+        while (at < d.size() && d[at]) letters += static_cast<char>(d[at++]);
+        ++at;
+        c.encoding = 0;
+        if (version == 4) at += 2;
+        number(at), number(at); // alignements
+        if (version == 1) ++at;
+        else number(at);
+        if (letters.empty() || letters[0] != 'z') return c;
+        c.sized = true;
+        number(at);
+        for (const char l : letters.substr(1)) {
+            if (at >= d.size()) break;
+            if (l == 'R') c.encoding = d[at++];
+            else if (l == 'L') ++at;
+            else if (l == 'P') {
+                const uint8_t e = d[at++] & 0x0F;
+                at += e == 0 ? (b64 ? 8 : 4) : e == 2 || e == 10 ? 2 : e == 3 || e == 11 ? 4 : 8;
+            }
+        }
+        return c;
+    };
+    for (size_t i = 0; i < count; ++i) {
+        const uint64_t start = header + relative(&table[i * 8]), where = header + relative(&table[i * 8 + 4]) - frames;
+        if (where + 24 > d.size()) continue;
+        const uint64_t length = le(&d[where], 4), back = le(&d[where + 4], 4);
+        if (length == 0xFFFFFFFF || back > where + 4) continue;
+        const Cie& cie = cieAt(static_cast<size_t>(where + 4 - back));
+        const int format = cie.encoding & 0x0F;
+        const int size = format == 0 ? (b64 ? 8 : 4) : format == 3 || format == 11 ? 4 : format == 4 || format == 12 ? 8 : 0;
+        if (!size || where + 8 + 2 * static_cast<size_t>(size) > d.size()) continue;
+        const uint64_t bytes = le(&d[where + 8 + static_cast<size_t>(size)], size);
+        size_t at = where + 8 + 2 * static_cast<size_t>(size);
+        if (cie.sized) at += number(at);
+        while (at < d.size() && at < where + 4 + length && d[at] == 0) ++at; // DW_CFA_nop
+        // Pile déjà entamée à la première instruction : morceau froid (def_cfa, def_cfa_register, def_cfa_offset).
+        if (at < d.size() && at < where + 4 + length && d[at] >= 0x0C && d[at] <= 0x0E) continue;
+        uint8_t first[8] = {};
+        if (!bytes || start < m.base || start + bytes > m.end || !proc.readExact(start, first, sizeof first)) continue;
+        const uint8_t* b = first;
+        if (b[0] == 0xF3 && b[1] == 0x0F && b[2] == 0x1E) b += 4; // endbr
+        if (*b == 0xF2) ++b;                                      // bnd
+        if (b[0] == 0xFF && (b[1] == 0x25 || b[1] == 0x35 || b[1] == 0xA3 || b[1] == 0xB3)) continue; // PLT
+        m.unwindRoots.emplace_back(start, start + bytes);
+    }
+    std::sort(m.unwindRoots.begin(), m.unwindRoots.end());
+    m.unwindRoots.erase(std::unique(m.unwindRoots.begin(), m.unwindRoots.end(), [](const auto& x, const auto& y) { return x.first == y.first; }), m.unwindRoots.end());
+}
+
 } // namespace
 
 void SymbolTable::clear()
@@ -1066,12 +1170,19 @@ void SymbolTable::clear()
     std::lock_guard lock(mtx_);
     modules_.clear();
     functionRanges_.clear();
+    deduced_.clear();
 }
 
 void SymbolTable::setFunctionRanges(uint64_t base, std::vector<std::pair<uint64_t, uint64_t>> ranges)
 {
     std::lock_guard lock(mtx_);
     functionRanges_[base] = std::move(ranges);
+}
+
+void SymbolTable::setDeducedFunctions(uint64_t base, std::vector<FunctionSymbol> functions)
+{
+    std::lock_guard lock(mtx_);
+    deduced_[base] = std::move(functions);
 }
 
 SymbolTable::Module* SymbolTable::moduleFor(uint64_t address)
@@ -1116,6 +1227,7 @@ SymbolTable::Module* SymbolTable::moduleFor(uint64_t address)
             loadElf([&](uint64_t off, void* dst, size_t n) { return reader.read(off, dst, n); }, reader.size(), m.get(), nullptr);
         // Rien dans le fichier (pas de table des sections, ou pas de fichier) : symboles dynamiques en mémoire.
         if (m->syms.empty() && m->imports.empty()) loadElfMemory(proc_, *m);
+        loadEhFrame(proc_, *m);
     }
     // À la même adresse : le symbole qui a une taille, puis le nom public (fflush avant _o_fflush, printf avant
     // _IO_printf).
@@ -1196,6 +1308,13 @@ std::optional<SymbolHit> SymbolTable::lookup(uint64_t address)
                 }
                 hit = SymbolHit{s.name, s.shortName, s.start, off, s.size};
             }
+        }
+    }
+    if (const auto d = m ? deduced_.find(m->base) : deduced_.end(); !hit && d != deduced_.end()) {
+        auto f = std::upper_bound(d->second.begin(), d->second.end(), address, [](uint64_t a, const FunctionSymbol& s) { return a < s.start; });
+        if (f != d->second.begin() && address - std::prev(f)->start < std::max<uint64_t>(std::prev(f)->size, 1)) {
+            --f;
+            hit = SymbolHit{f->name, f->shortName, f->start, address - f->start, f->size};
         }
     }
     // Étiquette de l'utilisateur plus proche que le symbole. Elle nomme le code qui la suit sans dépasser la
@@ -1297,6 +1416,11 @@ std::optional<uint64_t> SymbolTable::addressOf(std::string_view name)
             }
             if (s.name == name || s.shortName == name) return s.start;
         }
+        if (const auto d = deduced_.find(m->base); d != deduced_.end())
+            for (const FunctionSymbol& f : d->second) {
+                if (f.name == name || f.shortName == name) return f.start;
+                if (!loose && lower(f.shortName) == low) loose = f.start;
+            }
         // Une correspondance approchée dans le programme principal (ou dans un module Windows) passe avant les
         // bibliothèques.
         if (loose) return loose;

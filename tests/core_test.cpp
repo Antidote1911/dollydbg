@@ -7,8 +7,11 @@
 #include "speedhack.hpp"
 #include "disasm.hpp"
 #include "expression.hpp"
+#include "functionstarts.hpp"
+#include "noreturn.hpp"
 #include "pointerscan.hpp"
 #include "process.hpp"
+#include "rustsources.hpp"
 #include "scanner.hpp"
 #include "script.hpp"
 #include "symbols.hpp"
@@ -1156,6 +1159,47 @@ int main(int argc, char** argv)
             CHECK(stub && stub->shortName == pltName && stub->offset == 2 && stub->size == 16);
             CHECK(plt && symbolicName(&syms, an.get(), *plt + 2) == pltName + "+2");
             CHECK(gWorld && symbolicName(&syms, an.get(), *gWorld + 4) == "g_world+4");
+            // Les mêmes fonctions retrouvées sans symboles (.eh_frame n'est lu qu'avec la table : code seul).
+            const auto bare = analyzeModule(proc, nullptr, *mod);
+            size_t real = 0, missing = 0;
+            for (const FunctionSymbol& f : syms.moduleFunctions(mod->base)) {
+                // _init et _fini ne sont appelées que par la libc, d'après l'en-tête du fichier.
+                if (f.size < 16 || f.name.ends_with("@plt") || f.name == "_init" || f.name == "_fini") continue;
+                ++real;
+                const AnalyzedFunction* g = bare ? bare->functionAt(f.start) : nullptr;
+                missing += !g || g->start != f.start;
+            }
+            CHECK(real >= 4 && missing == 0);
+            std::cout << "     sans symboles : " << real - missing << " fonctions sur " << real << "\n";
+            // Bornes lues dans .eh_frame : celles des symboles.
+            const auto unwound = syms.unwindFunctions(mod->base);
+            CHECK(tally && std::find(unwound.begin(), unwound.end(), std::make_pair(tally->start, tally->start + tally->size)) != unwound.end());
+        }
+        // Débuts de fonctions de Ghidra ; fonctions sans retour ; chemins écrits par rustc.
+        {
+            const uint8_t prologue[] = {0x55, 0x48, 0x89, 0xE5, 0x48, 0x83, 0xEC, 0x20}, probe[] = {0x3B, 0x0D, 1, 2, 3, 4, 0x75, 0x01, 0xC3, 0xE9, 0, 0, 0, 0},
+                          inside[] = {0x89, 0x45, 0xFC, 0x8B, 0x45, 0xF8, 0x01, 0xD0};
+            CHECK(functionStart(prologue, sizeof prologue, true).known && !functionStart(inside, sizeof inside, true).known);
+            CHECK(functionStart(probe, sizeof probe, false).name == "__security_check_cookie");
+            for (const char* name : {"exit", "abort@plt", "__stack_chk_fail", "std::terminate", "core::panicking::panic_fmt", "ExitProcess"}) CHECK(neverReturns(name));
+            for (const char* name : {"printf", "exit_code", "main", ""}) CHECK(!neverReturns(name));
+            auto same = [](std::string_view path, RustSource::Kind kind, std::string_view library, std::string_view file) {
+                const RustSource s = rustSource(path);
+                return s.kind == kind && s.library == library && s.file == file;
+            };
+            CHECK(same("src/app.rs", RustSource::Program, "", "app.rs"));
+            CHECK(same("src\\ui\\mod.rs", RustSource::Program, "", "ui/mod.rs"));
+            CHECK(same("crates/moteur/src/lib.rs", RustSource::Program, "", "crates/moteur/lib.rs"));
+            CHECK(same("/home/moi/moteur/src/lib.rs", RustSource::Program, "", "moteur/lib.rs"));
+            CHECK(same("/home/moi/.cargo/registry/src/index.crates.io-6f17d22bba15001f/md-5-0.10.6/src/lib.rs", RustSource::Library, "md-5 0.10.6", "md-5/lib.rs"));
+            CHECK(same("C:\\Users\\moi\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\egui-0.31.1\\src\\data\\input.rs", RustSource::Library, "egui 0.31.1",
+                       "egui/data/input.rs"));
+            CHECK(same("/cargo/registry/25cdd57fae9f0462\\hashbrown-0.17.1\\src\\raw.rs", RustSource::Library, "hashbrown 0.17.1", "hashbrown/raw.rs"));
+            CHECK(same("/rust/deps/gimli-0.34.0/src/read/line.rs", RustSource::Library, "gimli 0.34.0", "gimli/read/line.rs"));
+            CHECK(same("/rustc/58cf8f9c3/library/core/src/str/mod.rs", RustSource::Library, "Rust std", "core/str/mod.rs"));
+            CHECK(same("library/std/src/io/mod.rs", RustSource::Library, "Rust std", "std/io/mod.rs"));
+            CHECK(same("/home/moi/.cargo/git/checkouts/winit-a1b2c3d4/0f1e2d3/src/window.rs", RustSource::Library, "winit", "winit/window.rs"));
+            CHECK(same("/x/target/release/build/glutin_glx_sys-d0b58af0d1281cd6/out/glx_bindings.rs", RustSource::Unknown, "", ""));
         }
         // « module!symbole » : ce module seulement, nom avec ou sans extension.
         {

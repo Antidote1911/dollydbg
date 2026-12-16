@@ -24,6 +24,7 @@
 namespace cm {
 
 class SymbolTable;
+struct FunctionSymbol;
 
 enum class RefKind : uint8_t {
     Call,    // call direct
@@ -45,6 +46,9 @@ struct AnalyzedFunction {
     uint64_t start = 0, size = 0; // taille 0 : inconnue
     std::string name, shortName;  // vides pour une fonction trouvée par ses appels
     uint32_t callers = 0;         // nombre d'appels directs
+    bool deduced = false;         // nom déduit du code, pas d'un symbole : bibliothèque reconnue, main, point d'entrée
+    std::string library;          // d'où vient une fonction de bibliothèque reconnue (« Visual C++ 2010 », « egui 0.31.1 »)
+    std::string source;           // fichier source et lignes, d'après un programme Rust : « app.rs:212-340 »
     bool named() const { return !name.empty(); }
     std::string displayName() const; // nom court, ou sub_<adresse>
     bool contains(uint64_t a) const { return a >= start && a < start + (size ? size : 1); }
@@ -117,6 +121,8 @@ public:
     const AnalyzedFunction* functionAt(uint64_t address) const;
     // Plages [début, fin) des fonctions de taille connue, pour SymbolTable::setFunctionRanges.
     std::vector<std::pair<uint64_t, uint64_t>> functionRanges() const;
+    // Fonctions dont le nom a été déduit, pour SymbolTable::setDeducedFunctions.
+    std::vector<FunctionSymbol> deducedFunctions() const;
     std::vector<CodeRef> refsTo(uint64_t address) const;
     size_t refCount(uint64_t address) const;
     std::vector<FieldUse> fieldUses(int64_t disp) const;

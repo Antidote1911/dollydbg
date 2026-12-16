@@ -843,7 +843,8 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event)
         }
         static const QSet<QString> documented = {QStringLiteral("cpu"), QStringLiteral("breakpoints"), QStringLiteral("hexsearch"),
                                                  QStringLiteral("hexcompare"), QStringLiteral("templates"), QStringLiteral("graph"),
-                                                 QStringLiteral("log"), QStringLiteral("calltrace"), QStringLiteral("decompiler")};
+                                                 QStringLiteral("log"), QStringLiteral("calltrace"), QStringLiteral("decompiler"),
+                                                 QStringLiteral("functions")};
         openGuide(documented.contains(id) ? QStringLiteral("outil-%1").arg(id) : QStringLiteral("outils"));
         return true;
     }

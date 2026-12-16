@@ -21,6 +21,7 @@
 #include "workspace.h"
 #include "assembler.hpp"
 #include "patchdialog.h"
+#include "quickdecompiler.h"
 
 #include <QHash>
 #include <QJsonDocument>
@@ -406,6 +407,24 @@ QString languageRule(const QString& question)
 
 const char* const kAddressHelp = "Address: hexadecimal (401000 or 0x401000), a function or global variable name (main), or module+offset (testgame+1A40).";
 
+// Argument « address » d'un outil : expression, ou nom donné par l'analyse (sub_401000) ; sinon vide et 'error'.
+std::optional<uint64_t> toolAddress(Workspace& ws, const QJsonValue& value, QString& error)
+{
+    if (value.isDouble()) return static_cast<uint64_t>(value.toDouble());
+    const QString text = value.toString().trimmed();
+    if (text.isEmpty()) {
+        error = QStringLiteral("error: missing address");
+        return std::nullopt;
+    }
+    std::string why;
+    if (const auto a = evaluateAddress(&ws.process(), text.toStdString(), &why)) return a;
+    for (const auto& an : ws.analyses())
+        for (const AnalyzedFunction& f : an->functions)
+            if (QString::fromStdString(f.displayName()).compare(text, Qt::CaseInsensitive) == 0) return f.start;
+    error = QStringLiteral("error: cannot resolve address '%1' (%2). %3").arg(text, QString::fromStdString(why), QLatin1String(kAddressHelp));
+    return std::nullopt;
+}
+
 } // namespace
 
 Assistant::Assistant(Workspace& ws, QObject* parent)
@@ -542,6 +561,37 @@ int usableContext()
 }
 // Caractères rendus par un outil : davantage quand le contexte le permet.
 int maxToolText() { return std::clamp(usableContext() / 4, kMaxToolText, 24000); }
+
+// Réponse de l'outil « decompile » : le C, chaque ligne précédée de l'adresse de sa première instruction.
+QString decompiledText(Workspace& ws, const DecompiledFunction& f)
+{
+    if (!f.error.isEmpty()) return QStringLiteral("error: %1; use disassemble").arg(f.error);
+    QStringList out;
+    const auto analysis = ws.analysis(f.start);
+    const AnalyzedFunction* known = analysis ? analysis->functionAt(f.start) : nullptr;
+    QString head = QStringLiteral("function %1 at %2").arg(f.name, hex(f.start));
+    if (known && known->start == f.start) {
+        head += QStringLiteral(", %1 bytes, %2 caller(s)").arg(known->size).arg(known->callers);
+        if (!known->library.empty()) head += QStringLiteral(", library function (%1)").arg(QString::fromStdString(known->library));
+        if (!known->source.empty()) head += QStringLiteral(", source %1").arg(QString::fromStdString(known->source));
+    }
+    out << head;
+    const int width = int(hex(f.start).size());
+    for (const DecompiledLine& line : f.lines) {
+        QString code;
+        std::optional<uint64_t> first;
+        for (const DecompiledToken& t : line.tokens) {
+            code += t.text;
+            if (t.address && (!first || *t.address < *first)) first = t.address;
+        }
+        if (!code.trimmed().isEmpty())
+            out << (first ? hex(*first) : QString()).leftJustified(width) + QLatin1String("  ") + QString(line.indent, QLatin1Char(' ')) + code;
+    }
+    QString text = out.join(QLatin1Char('\n'));
+    if (const int limit = maxToolText(); text.size() > limit)
+        text = text.left(text.lastIndexOf(QLatin1Char('\n'), limit)) + QStringLiteral("\n(truncated: read the rest with disassemble)");
+    return text;
+}
 
 } // namespace
 
@@ -821,6 +871,7 @@ void Assistant::stop()
     QObject::disconnect(traceConn_);
     actionTimeout_->stop();
     cancelExperiment();
+    if (decompiler_) decompiler_->stop();
     startingServer_ = false; // le modèle finit de se charger, pour la question suivante
     if (frameProcess_) {
         frameProcess_->disconnect(this);
@@ -1051,7 +1102,7 @@ QString Assistant::context() const
     QString s = QStringLiteral(
         "You are the assistant built into DollyDbg, an x86/x64 debugger and reverse-engineering tool. You help the user "
         "understand and debug the program that is open. Use the tools to look at the program instead of guessing: "
-        "disassemble before explaining code, read memory before stating a value. Addresses are hexadecimal. "
+        "decompile or disassemble before explaining code, read memory before stating a value. Addresses are hexadecimal. "
         "To find where the program checks or uses something, look for the texts it shows (list_strings; they may be in another language than the question, so list them all when a filter finds nothing), then xrefs on a string to reach the code that uses it. In a program with a window, the interesting code is usually in a callback function, not in main or _start: keep following calls and references until you have read the code that does the work. "
         "When the expected value is not stored in clear but built from constants (XOR/add loop over immediate bytes), do not try to compute it in your head: pass the stored bytes to decode_bytes and read the result. Give the immediates in memory order with size tags (q:/d:/w:/b:). "
         "When code walks a table with a pointer and compares each byte read with small constants (1, 2, 3…) to choose an operation, it is a bytecode interpreter: "
@@ -1698,6 +1749,21 @@ void Assistant::runPendingCalls()
             toolDone(name, args, error);
             continue;
         }
+        if (name == QLatin1String("decompile") && ws_.isOpen()) {
+            QString error;
+            if (const auto a = toolAddress(ws_, args.value("address"), error)) {
+                decompiler().request(*a, [this, name, args](const DecompiledFunction& f) {
+                    const QString result = ws_.isOpen() ? decompiledText(ws_, f) : QStringLiteral("error: the program was closed");
+                    pendingCalls_.removeFirst();
+                    toolDone(name, args, result);
+                    runPendingCalls();
+                });
+                return;
+            }
+            pendingCalls_.removeFirst();
+            toolDone(name, args, error);
+            continue;
+        }
         if (name == QLatin1String("open_folder") || WorkFolder::isWrite(name)) {
             startFileRequest(name, args);
             return;
@@ -1725,6 +1791,12 @@ void Assistant::runPendingCalls()
         return;
     }
     send();
+}
+
+QuickDecompiler& Assistant::decompiler() const
+{
+    if (!decompiler_) decompiler_ = std::make_unique<QuickDecompiler>(ws_);
+    return *decompiler_;
 }
 
 template<class Lookup>
@@ -1906,14 +1978,9 @@ void Assistant::startAction()
         what = tr("L'assistant veut relancer le programme jusqu'au prochain arrêt (10 s au plus, puis pause).");
     } else if (actionName_ == QLatin1String("run_to") || actionName_ == QLatin1String("set_breakpoint")) {
         // Même résolution que les autres outils (expression, nom de l'analyse), puis code exécutable seulement.
-        const QString text = actionArgs_.value("address").toString().trimmed();
-        std::string err;
-        std::optional<uint64_t> a = evaluateAddress(&ws_.process(), text.toStdString(), &err);
-        if (!a)
-            for (const auto& an : ws_.analyses())
-                for (const AnalyzedFunction& f : an->functions)
-                    if (!a && QString::fromStdString(f.displayName()).compare(text, Qt::CaseInsensitive) == 0) a = f.start;
-        if (!a) return finishAction(QStringLiteral("error: cannot resolve address '%1' (%2). %3").arg(text, QString::fromStdString(err), QLatin1String(kAddressHelp)));
+        QString error;
+        const auto a = toolAddress(ws_, actionArgs_.value("address"), error);
+        if (!a) return finishAction(error);
         bool code = false;
         for (const MemoryRegion& r : ws_.process().regions())
             if (*a >= r.base && *a < r.end()) code = r.executable;
@@ -2358,7 +2425,15 @@ QJsonArray Assistant::toolSchemas()
         tool("disassemble",
              "Disassemble code. Without 'count', and when the address is inside a known function, returns that whole function from its start. Each line: address, instruction, then a comment (call target, referenced string or known constant).",
              {{"address", address}, {"count", param("integer", "Optional: number of instructions from 'address' (max 400).")}}, {"address"}),
-        tool("list_functions", "Functions of the analyzed modules: address, size in bytes, number of callers, name. At most 200; use 'filter' to narrow.",
+        tool("decompile",
+             "C code of the whole function that contains the address, rebuilt by a decompiler: the fastest way to understand what a function does. "
+             "Each line starts with the address of its first instruction. Names such as local_10 or param_1 are generated. "
+             "Use disassemble for the exact instructions, flags, registers and bytes.",
+             {{"address", address}}, {"address"}),
+        tool("list_functions",
+             "Functions of the analyzed modules: address, size in bytes, number of callers, name. At most 200; use 'filter' to narrow. Functions "
+             "recognized as library code are only counted; the filter 'library' lists them. In a Rust program without symbols, names such as "
+             "app.rs:212 give the source file and line found in the panic messages of the function.",
              {{"filter", filter}}),
         tool("list_strings", "Text strings found in the program, with their address. At most 200; use 'filter' to narrow.", {{"filter", filter}}),
         tool("delphi_classes",
@@ -2833,6 +2908,8 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
             if (a >= r.base && a < r.end()) code = r.executable;
         if (!code) {
             if (symbols)
+                if (auto import = symbols->importAt(a)) return QString::fromStdString(*import) + QStringLiteral(" (import)");
+            if (symbols)
                 if (auto v = symbols->variableAt(a)) return QString::fromStdString(v->shortName) + (v->offset ? QStringLiteral("+%1").arg(hex(v->offset)) : QString());
             return QString::fromStdString(proc.describeAddress(a));
         }
@@ -2857,21 +2934,11 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
     };
     QString error;
     auto address = [&](const char* key) -> std::optional<uint64_t> {
-        const QJsonValue v = args.value(QLatin1String(key));
-        if (v.isDouble()) return static_cast<uint64_t>(v.toDouble());
-        const QString text = v.toString().trimmed();
-        if (text.isEmpty()) {
+        if (!args.contains(QLatin1String(key))) {
             error = QStringLiteral("error: missing '%1'").arg(QLatin1String(key));
             return std::nullopt;
         }
-        std::string err;
-        if (auto a = evaluateAddress(&proc, text.toStdString(), &err)) return a;
-        // Nom donné par l'analyse (sub_401000) ou nom court d'une fonction.
-        for (const auto& an : analyses)
-            for (const AnalyzedFunction& f : an->functions)
-                if (QString::fromStdString(f.displayName()).compare(text, Qt::CaseInsensitive) == 0) return f.start;
-        error = QStringLiteral("error: cannot resolve address '%1' (%2). %3").arg(text, QString::fromStdString(err), QLatin1String(kAddressHelp));
-        return std::nullopt;
+        return toolAddress(ws_, args.value(QLatin1String(key)), error);
     };
     if (name == QLatin1String("list_breakpoints")) {
         if (!ws_.attached()) return QStringLiteral("error: an attached debugger is required");
@@ -3021,6 +3088,11 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
         return finish();
     }
 
+    if (name == QLatin1String("decompile")) { // ai.tool : sur place
+        const auto a = address("address");
+        return a ? decompiledText(ws_, decompiler().at(*a)) : error;
+    }
+
     if (name == QLatin1String("disassemble")) {
         auto a = address("address");
         if (!a) return error;
@@ -3034,10 +3106,12 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
                     at = f->start;
                     stop = f->start + f->size;
                     count = 250;
-                    out << QStringLiteral("function %1, %2 bytes, %3 caller(s)").arg(QString::fromStdString(f->displayName())).arg(f->size).arg(f->callers);
+                    out << QStringLiteral("function %1, %2 bytes, %3 caller(s)").arg(QString::fromStdString(f->displayName())).arg(f->size).arg(f->callers) +
+                               (f->library.empty() ? QString() : QStringLiteral(", library function (%1)").arg(QString::fromStdString(f->library)));
                 }
         }
         count = std::min(count, 400);
+        const bool is64 = proc.codeIs64(at);
         QHash<QString, QString> loaded;                           // registre -> texte ASCII qu'il contient
         // Octets constants écrits dans la pile (ou à des décalages d'un même registre), pour un secret construit
         // à partir d'immédiats puis décodé par une boucle (XOR glissant de dollytest02).
@@ -3070,7 +3144,7 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
             }
             QString comment;
             if (ins->target) comment = where(*ins->target);
-            else if (auto rip = ins->ripTarget()) {
+            else if (auto rip = ins->fixedAddress(is64)) {
                 const FoundString* str = an ? an->stringAt(*rip) : nullptr;
                 comment = str ? QStringLiteral("\"%1\"").arg(QString::fromStdString(str->text).left(80)) : QStringLiteral("[%1] %2").arg(hex(*rip), where(*rip));
             } else if (ins->imm && an) {
@@ -3289,7 +3363,7 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
     if (name == QLatin1String("list_functions") || name == QLatin1String("list_strings") || name == QLatin1String("known_constants")) {
         if (analyses.isEmpty()) return QStringLiteral("error: no module has been analyzed yet (the analysis may still be running; try again)");
         if (!packedNote.isEmpty()) out << packedNote;
-        int kept = 0, more = 0;
+        int kept = 0, more = 0, library = 0;
         auto add = [&](const QString& line) {
             if (!filter.isEmpty() && !line.contains(filter, Qt::CaseInsensitive)) return;
             if (kept < 200) out << line, ++kept;
@@ -3297,16 +3371,27 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
         };
         for (const auto& an : analyses) {
             if (name == QLatin1String("list_functions"))
-                for (const AnalyzedFunction& f : an->functions)
-                    add(QStringLiteral("%1  size=%2  callers=%3  %4").arg(hex(f.start)).arg(f.size).arg(f.callers).arg(QString::fromStdString(f.displayName())));
+                // Sans filtre, la liste est coupée : les fonctions qui ont un nom d'abord, la bibliothèque comptée seulement.
+                for (const bool named : {true, false})
+                    for (const AnalyzedFunction& f : an->functions) {
+                        if (f.named() != named) continue;
+                        if (!f.library.empty() && filter.isEmpty()) {
+                            ++library;
+                            continue;
+                        }
+                        add(QStringLiteral("%1  size=%2  callers=%3  %4").arg(hex(f.start)).arg(f.size).arg(f.callers).arg(QString::fromStdString(f.displayName())) +
+                            (f.library.empty() ? QString() : QStringLiteral("  library=%1").arg(QString::fromStdString(f.library))) +
+                            (f.source.empty() ? QString() : QStringLiteral("  source=%1").arg(QString::fromStdString(f.source))));
+                    }
             else if (name == QLatin1String("list_strings"))
                 for (const FoundString& s : an->strings) add(QStringLiteral("%1  \"%2\"").arg(hex(s.address), QString::fromStdString(s.text).left(120)));
             else
                 for (const KnownConstant& k : an->constants)
                     add(QStringLiteral("%1  %2  %3 (%4)").arg(hex(k.address), k.data ? "data" : "code", QString::fromStdString(k.name), where(k.address)));
         }
-        if (!kept) return (packedNote.isEmpty() ? QString() : packedNote + QLatin1Char('\n')) + QStringLiteral("nothing found");
+        if (!kept && !library) return (packedNote.isEmpty() ? QString() : packedNote + QLatin1Char('\n')) + QStringLiteral("nothing found");
         if (more) out << QStringLiteral("… %1 more not shown; use 'filter'").arg(more);
+        if (library) out.insert(packedNote.isEmpty() ? 0 : 1, QStringLiteral("%1 recognized library functions not listed (filter 'library')").arg(library));
         if (name == QLatin1String("list_strings"))
             if (const QString note = antiDebugNote(); !note.isEmpty()) out << note;
         return finish();
@@ -3565,7 +3650,7 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
                         if (m == "cmp" || m == "test" || m == "sub" || m == "and" || m == "or" || m == "add" || m == "dec" || m == "inc" ||
                             m == "cmpsb" || m == "cmpsd" || m == "comisd" || m == "comiss" || m == "ucomisd" || m == "ucomiss") {
                             QString note;
-                            if (auto rip = it->ripTarget()) {
+                            if (auto rip = it->fixedAddress(proc.codeIs64(it->address))) {
                                 if (const FoundString* s = an->stringAt(*rip)) note = QStringLiteral("  -> \"%1\"").arg(QString::fromStdString(s->text).left(40));
                                 else note = QStringLiteral("  -> %1").arg(where(*rip));
                             } else if (it->imm) {

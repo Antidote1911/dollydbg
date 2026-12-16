@@ -32,8 +32,9 @@ code and stop on breakpoints. Registers, stack, memory and threads stay in view.
 are saved with the program.
 
 **Understand code without its source.** DollyDbg finds functions, strings and cross-references in a fraction of a
-second, and draws the graph of each function. It reads debug symbols (DWARF, PDB) when they exist, and recovers
-classes from Delphi and C++Builder programs.
+second, and draws the graph of each function. It reads debug symbols (DWARF, PDB) when they exist, recovers
+classes from Delphi and C++Builder programs, and recognizes the library functions of Visual C++ and Rust programs
+shipped without symbols.
 
 **Find and change values in memory.** Track down a value such as a score or a number of lives, freeze it in a
 cheat table, follow pointers, then turn your changes into a standalone trainer or patcher for Linux or Windows.

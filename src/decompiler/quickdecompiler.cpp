@@ -4,9 +4,14 @@
 
 #include <QCoreApplication>
 
+#include <utility>
+
 QuickDecompiler::QuickDecompiler(Workspace& ws)
     : facts_(ws), engine_([this, &ws](const QJsonObject& q) { return ws.isOpen() ? facts_.answer(q) : QJsonObject(); })
 {
+    QObject::connect(&engine_, &DecompilerClient::answered, &engine_, [this](uint64_t, const DecompiledFunction& f) {
+        if (const auto done = std::exchange(done_, nullptr)) done(f);
+    });
 }
 
 QJsonObject QuickDecompiler::ask(uint64_t start, const QJsonObject& more)
@@ -20,6 +25,20 @@ QJsonObject QuickDecompiler::ask(uint64_t start, const QJsonObject& more)
 DecompiledFunction QuickDecompiler::at(uint64_t address)
 {
     return decompiledFunction(ask(facts_.functionStart(address).value_or(address), {}));
+}
+
+void QuickDecompiler::request(uint64_t address, std::function<void(const DecompiledFunction&)> done)
+{
+    done_ = std::move(done);
+    facts_.clear();
+    const uint64_t start = facts_.functionStart(address).value_or(address);
+    engine_.request(start, 0, facts_.query(start));
+}
+
+void QuickDecompiler::stop()
+{
+    done_ = nullptr;
+    engine_.stop();
 }
 
 QJsonObject QuickDecompiler::check(uint64_t near, const QJsonObject& what)

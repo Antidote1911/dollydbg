@@ -6,7 +6,9 @@
 #include "analysis.hpp"
 #include "disasm.hpp"
 #include "cheattable.h"
+#include "functionfinder.h"
 #include "process.hpp"
+#include "rustsources.hpp"
 #include "symbols.hpp"
 #include "syscalls.hpp"
 #include "types.hpp"
@@ -760,13 +762,15 @@ void Workspace::analyze(uint64_t address, bool force)
         SweepOptions opt;
         opt.cancel = cancel.get();
         auto result = analyzeModule(*proc, syms, info, opt);
+        const LibraryFunctions library = result ? nameLibraryFunctions(*proc, *result, *cancel) : LibraryFunctions{};
+        const RustFunctions rust = result ? locateRustFunctions(*proc, *result) : RustFunctions{};
         const qint64 ms = t.elapsed();
         QMetaObject::invokeMethod(qApp, [=] {
             if (!self || *cancel) return;
             self->analysisJobs_.remove(info.base);
             if (result) {
                 self->analyses_[info.base] = result;
-                self->symbols_->setFunctionRanges(info.base, result->functionRanges());
+                self->publishFunctions(*result);
                 size_t named = 0;
                 for (auto& f : result->functions) named += f.named();
                 self->log(tr("Analyse de %1 : %2 fonctions (%3 nommées), %4 références, %5 switchs, %6 chaînes en %7 ms")
@@ -777,10 +781,23 @@ void Workspace::analyze(uint64_t address, bool force)
                               .arg(result->jumpTables.size())
                               .arg(result->strings.size())
                               .arg(ms));
+                if (library.count)
+                    self->log(tr("Bibliothèque reconnue dans %1 : %2 fonctions (%3)").arg(name).arg(library.count).arg(library.runtime));
+                if (library.mainStart)
+                    self->log(tr("Fonction principale de %1 : %2").arg(name, QString::fromStdString(proc->describeAddress(library.mainStart))));
+                if (rust.located || rust.library)
+                    self->log(tr("Programme Rust %1 : %2 fonctions situées dans leur fichier source, %3 de bibliothèque").arg(name).arg(rust.located).arg(rust.library));
+                if (!library.error.isEmpty()) self->log(tr("Fonctions de bibliothèque non recherchées : %1").arg(library.error));
             }
             emit self->analysisFinished(info.base);
         }, Qt::QueuedConnection);
     });
+}
+
+void Workspace::publishFunctions(const ModuleAnalysis& a)
+{
+    symbols_->setFunctionRanges(a.module.base, a.functionRanges());
+    symbols_->setDeducedFunctions(a.module.base, a.deducedFunctions());
 }
 
 void Workspace::cancelAnalyses()
@@ -801,7 +818,7 @@ void Workspace::showResults(const QString& title, const QList<ResultRow>& rows)
 void Workspace::reloadSymbols()
 {
     symbols_->clear();
-    for (auto& [base, a] : analyses_) symbols_->setFunctionRanges(base, a->functionRanges()); // analyses gardées
+    for (auto& [base, a] : analyses_) publishFunctions(*a); // analyses gardées
     sources_->clear();
     emit labelsChanged();
 }

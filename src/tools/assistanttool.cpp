@@ -46,7 +46,7 @@
 namespace {
 // Propriété de bloc d'une réflexion dépliée dans la conversation (valeur : rang + 1).
 constexpr int kThoughtProperty = QTextFormat::UserProperty + 7;
-const QRegularExpression instructionLine(QStringLiteral("^([0-9A-F]{1,16})  (?=[a-z])"), QRegularExpression::MultilineOption);
+const QRegularExpression instructionLine(QStringLiteral("^([0-9A-F]{1,16})  (?=\\s*\\S)"), QRegularExpression::MultilineOption);
 
 QTextCharFormat linkFormat(const QString& target)
 {
@@ -453,7 +453,7 @@ AssistantTool::AssistantTool(Workspace& ws, QWidget* parent) : QWidget(parent), 
     connect(assistant_, &Assistant::toolCalled, this, [this](const QString& name, const QString& args, const QString& result) {
         endThinking();
         answering_ = false;
-        const bool disassembly = name == QLatin1String("disassemble");
+        const bool disassembly = name == QLatin1String("disassemble") || name == QLatin1String("decompile");
         if (disassembly) {
             auto it = instructionLine.globalMatch(result);
             while (it.hasNext()) instructions_.insert(it.next().captured(1).toULongLong(nullptr, 16));

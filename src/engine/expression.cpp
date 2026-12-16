@@ -299,6 +299,9 @@ private:
                 ++pos;
             else if (ch == ':' && pos + 2 < src.size() && src[pos + 1] == ':' && pos > start)
                 pos += 2; // chemin de fonction : Game::update
+            else if (pos > start && pos + 1 < src.size() && std::isalnum(static_cast<unsigned char>(src[pos + 1])) &&
+                     (ch == '/' || (ch == ':' && src.substr(start, pos - start).ends_with(".rs"))))
+                ++pos; // fonction située dans son fichier source (rustsources.hpp) : egui/context.rs:2023
             else if (ch == '<' || ch == '{' || (ch == '(' && pos > start && src[pos - 1] != ':')) {
                 // Nom complet démanglé, tel que l'affiche le panneau Fonctions : <chenille_neon::game::Game>::update,
                 // <T as Trait>::f, Vec<u8>::push, f::{closure#0}, ns::f(int, char const*). Le groupe entre chevrons,
@@ -322,7 +325,7 @@ private:
         // module ou un symbole l'emporte sur la soustraction.
         if (tok[0] != '#' && pos < src.size() && src[pos] == '-') {
             size_t end = pos, best = 0;
-            auto isName = [](char ch) { return std::isalnum(static_cast<unsigned char>(ch)) || ch == '_' || ch == '.'; };
+            auto isName = [](char ch) { return std::isalnum(static_cast<unsigned char>(ch)) || ch == '_' || ch == '.' || ch == '/' || ch == ':'; };
             while (end + 1 < src.size() && src[end] == '-' && isName(src[end + 1])) {
                 ++end;
                 while (end < src.size() && isName(src[end])) ++end;

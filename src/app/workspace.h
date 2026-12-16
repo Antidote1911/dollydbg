@@ -311,6 +311,7 @@ private:
     QList<SavedBreakpoint> breakpoints_; // points d'arrêt de la session (dernier relevé)
     QList<SavedBreakpoint> pendingBreakpoints_; // à poser quand le débogueur est attaché / le module chargé
     QStringList eventHistory_;
+    void publishFunctions(const cm::ModuleAnalysis& a); // limites et noms trouvés par l'analyse, pour les symboles
     void cancelAnalyses();
     std::map<uint64_t, std::shared_ptr<const cm::ModuleAnalysis>> analyses_; // base du module -> analyse
     QMap<uint64_t, QFuture<void>> analysisJobs_;

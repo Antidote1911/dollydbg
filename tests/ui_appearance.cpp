@@ -2842,6 +2842,32 @@ static bool testFunctionsList(Workspace& ws, uint64_t address)
         std::fprintf(stderr, "\n%s\n", "Functions list: empty address text");
         return false;
     }
+    // Fonctions de bibliothèque : bouton visible seulement s'il y en a, qui les masque ; provenance en infobulle.
+    auto* library = tool.findChild<QToolButton*>(QStringLiteral("libraryFunctions"));
+    if (!library || !library->isHidden()) {
+        std::fprintf(stderr, "\n%s\n", "Functions list: library button shown without library functions");
+        return false;
+    }
+    struct Open : FunctionsTool {
+        using FunctionsTool::fill;
+    };
+    cm::ModuleAnalysis marked = *analysis;
+    const int total = static_cast<int>(marked.functions.size());
+    marked.functions[0].library = "Visual C++ 2010";
+    marked.functions[1].library = "egui 0.31.1";
+    marked.functions[1].source = "egui/context.rs:12-40";
+    view->sortByColumn(0, Qt::AscendingOrder);
+    (tool.*&Open::fill)(marked);
+    const QString tip = m->index(1, 1).data(Qt::ToolTipRole).toString();
+    const bool shown = !library->isHidden() && library->isChecked() && m->rowCount() == total;
+    library->setChecked(false);
+    const bool hidden = m->rowCount() == total - 2;
+    library->setChecked(true);
+    QSettings().remove(QStringLiteral("functions/library"));
+    if (!shown || !hidden || m->rowCount() != total || !tip.contains(QLatin1String("egui 0.31.1")) || !tip.contains(QLatin1String("egui/context.rs:12-40"))) {
+        std::fprintf(stderr, "\nFunctions list: library functions, shown %d, hidden %d, tip %s\n", shown, hidden, qPrintable(tip));
+        return false;
+    }
     return true;
 }
 

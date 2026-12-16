@@ -69,8 +69,8 @@ public:
     std::optional<SymbolHit> lookup(uint64_t address);
     // Toutes les fonctions nommées du module qui contient 'address', triées par adresse.
     std::vector<FunctionSymbol> moduleFunctions(uint64_t address);
-    // Fonctions décrites par .pdata (PE 64 bits) dans le module qui contient 'address' : [début, fin), triées. Un
-    // morceau chaîné à une fonction (UNW_FLAG_CHAININFO) la prolonge s'il la suit, sinon il est ignoré.
+    // Fonctions décrites par .pdata (PE 64 bits) ou .eh_frame (ELF) dans le module qui contient 'address' : [début, fin),
+    // triées. Un morceau chaîné à une fonction (UNW_FLAG_CHAININFO) la prolonge s'il la suit, sinon il est ignoré.
     std::vector<std::pair<uint64_t, uint64_t>> unwindFunctions(uint64_t address);
     // Fonction importée dont l'adresse est rangée à 'slot' (entrée GOT ou IAT).
     std::optional<std::string> importAt(uint64_t slot);
@@ -90,6 +90,9 @@ public:
     // Fonctions trouvées par l'analyse du module chargé à 'base' : [début, fin), triées par début. Elles bornent
     // les étiquettes et les symboles sans taille ; oubliées par clear().
     void setFunctionRanges(uint64_t base, std::vector<std::pair<uint64_t, uint64_t>> ranges);
+    // Fonctions du module chargé à 'base' dont l'analyse a déduit le nom (bibliothèque reconnue, main, point d'entrée), triées par
+    // début : elles nomment le code que ni un symbole ni une étiquette ne nomme. Oubliées par clear().
+    void setDeducedFunctions(uint64_t base, std::vector<FunctionSymbol> functions);
     // Étiquettes de l'utilisateur (adresse -> nom) : prioritaires sur les symboles du module, elles
     // nomment le code qui les suit jusqu'à la fin de leur fonction, au prochain symbole ou à la prochaine étiquette.
     void setUserLabels(std::map<uint64_t, std::string> labels);
@@ -104,6 +107,7 @@ private:
     std::map<std::string, std::unique_ptr<Module>> modules_; // clé : chemin + base
     std::map<uint64_t, std::string> labels_;
     std::map<uint64_t, std::vector<std::pair<uint64_t, uint64_t>>> functionRanges_; // base du module → fonctions
+    std::map<uint64_t, std::vector<FunctionSymbol>> deduced_;                       // base du module → fonctions
 };
 
 // Nom lisible d'un symbole décoré (Rust v0 « _R… », Rust ancien « _ZN…17h…E », C++ Itanium, C++ MSVC « ?… »,

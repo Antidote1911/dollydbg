@@ -919,6 +919,14 @@ int l_functions(lua_State* L)
         lua_setfield(L, -2, "name");
         lua_pushinteger(L, f.callers);
         lua_setfield(L, -2, "callers");
+        if (!f.library.empty()) {
+            lua_pushstring(L, f.library.c_str());
+            lua_setfield(L, -2, "library");
+        }
+        if (!f.source.empty()) {
+            lua_pushstring(L, f.source.c_str());
+            lua_setfield(L, -2, "source");
+        }
         lua_rawseti(L, -2, i++);
     }
     return 1;

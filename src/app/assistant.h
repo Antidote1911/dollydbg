@@ -9,6 +9,7 @@
 #include "workfolder.h"
 #include <atomic>
 #include <functional>
+#include <memory>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QLocale>
@@ -25,6 +26,7 @@ class Workspace;
 namespace cm { struct StopEvent; }
 
 class LabExperiment;
+class QuickDecompiler;
 template <class T> class QFutureWatcher;
 
 class Assistant : public QObject {
@@ -147,6 +149,8 @@ private:
     // Expérience du Labo en cours (outils lab_*), menée hors du fil de l'interface.
     void startExperiment(const QString& name, const QJsonObject& args, const LabExperiment& experiment);
     void cancelExperiment(); // attend la fin du dernier essai
+    QuickDecompiler& decompiler() const; // moteur lancé à la première demande
+    mutable std::unique_ptr<QuickDecompiler> decompiler_;
     QFutureWatcher<std::function<QString()>>* experiment_ = nullptr;
     std::atomic<bool> experimentCancel_{false};
     void toolDone(const QString& name, const QJsonObject& args, const QString& result);

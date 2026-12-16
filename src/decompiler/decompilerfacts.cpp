@@ -1,5 +1,7 @@
 #include "decompilerfacts.h"
 
+#include "noreturn.hpp"
+
 #include "analysis.hpp"
 #include "sourcelines.hpp"
 #include "symbols.hpp"
@@ -16,19 +18,6 @@ using namespace cm;
 
 namespace {
 qint64 number(uint64_t v) { return static_cast<qint64>(v); }
-
-bool neverReturns(const QString& name)
-{
-    static const QSet<QString> known{
-        "exit", "_exit", "_Exit", "abort", "quick_exit", "__assert_fail", "__assert", "__stack_chk_fail", "__stack_chk_fail_local", "__fortify_fail", "__chk_fail", "__cxa_throw",
-        "__cxa_rethrow", "__cxa_bad_cast", "__cxa_bad_typeid", "__cxa_pure_virtual", "__cxa_throw_bad_array_new_length", "_Unwind_Resume", "longjmp",
-        "_longjmp", "siglongjmp", "__longjmp_chk", "pthread_exit", "thrd_exit", "err", "errx", "verr", "verrx", "__libc_start_main", "ExitProcess", "ExitThread",
-        "FatalExit", "FatalAppExitA", "FatalAppExitW", "RtlExitUserProcess", "RtlExitUserThread", "RaiseFailFastException", "_CxxThrowException",
-        "_invoke_watson", "_invalid_parameter_noinfo_noreturn", "terminate", "std::terminate", "_endthread", "_endthreadex", "_purecall", "__report_gsfailure",
-        "__fastfail", "_amsg_exit", "_cexit_abort"};
-    static const QRegularExpression thrower(QStringLiteral("^(std::)?__throw_\\w+$|^(core|std)::panicking::|::(unwrap|expect)_failed$"));
-    return known.contains(name) || thrower.match(name).hasMatch();
-}
 
 // Variante choisie au chargement par la glibc : __strcmp_avx2 → strcmp.
 QString publicName(const QString& name)
@@ -195,28 +184,33 @@ QJsonObject DecompilerFacts::symbol(uint64_t at)
     const AnalyzedFunction* known = analysis ? analysis->functionAt(at) : nullptr;
     const QString label = ws_.labelAt(at);
     if ((hit && hit->offset == 0) || at == start_ || !label.isEmpty()) {
-        const QString raw = hit && hit->offset == 0 ? QString::fromStdString(hit->name) : QString();
+        QString raw = hit && hit->offset == 0 ? QString::fromStdString(hit->name) : QString();
         QString name = label;
+        const bool library = known && known->start == at && !known->library.empty();
+        if (library && raw.contains(QLatin1String(" / "))) { // plusieurs noms pour le même code
+            if (name.isEmpty()) name = QString::fromStdString(known->shortName).replace(QLatin1Char('/'), QLatin1String("_or_"));
+            raw.clear();
+        }
         if (name.isEmpty() && !raw.isEmpty()) name = withoutArguments(publicName(QString::fromStdString(hit->shortName)));
         if (name.isEmpty() && known && known->start == at) name = QString::fromStdString(known->displayName());
-        return function(at, name, raw, false);
+        return function(at, name, raw, false, library);
     }
     if (known && known->start == at) return function(at, QString::fromStdString(known->displayName()), {}, false);
     return {};
 }
 
-QJsonObject DecompilerFacts::function(uint64_t at, const QString& name, const QString& raw, bool imported)
+QJsonObject DecompilerFacts::function(uint64_t at, const QString& name, const QString& raw, bool imported, bool library)
 {
     const QString plain = publicName(withoutArguments(raw.isEmpty() ? name : raw));
     QJsonObject o{{"kind", "function"}, {"name", imported ? plain : name}, {"raw", plain}};
     if (raw.contains(QLatin1String(".cold"))) o.insert("part", true);
-    QJsonObject proto = prototype(at, plain, raw, imported);
-    if (neverReturns(plain)) proto.insert("noreturn", true);
+    QJsonObject proto = prototype(at, plain, raw, imported || library);
+    if (neverReturns(plain.toStdString())) proto.insert("noreturn", true);
     if (!proto.isEmpty()) o.insert("proto", proto);
     return o;
 }
 
-QJsonObject DecompilerFacts::prototype(uint64_t at, const QString& name, const QString& raw, bool imported)
+QJsonObject DecompilerFacts::prototype(uint64_t at, const QString& name, const QString& raw, bool known)
 {
     if (const QString own = ws_.typeAt(at); !own.isEmpty()) return {{"c", own}};
     // Copie spécialisée par GCC (arguments retirés) : sa signature n'est plus celle du source.
@@ -235,7 +229,7 @@ QJsonObject DecompilerFacts::prototype(uint64_t at, const QString& name, const Q
     // Une fonction du programme peut porter le nom d'une fonction connue (« send », « search ») : la table ne vaut que
     // pour un autre module, une libc incorporée ou un nom réservé.
     const auto here = ws_.process().moduleAt(start_), there = ws_.process().moduleAt(at);
-    bool trusted = imported || name.startsWith(QLatin1String("__")) || !here || !there || here->base != there->base;
+    bool trusted = known || name.startsWith(QLatin1String("__")) || !here || !there || here->base != there->base;
     if (!trusted)
         if (const auto libc = ws_.symbols()->addressOf("__libc_start_main")) trusted = *libc >= there->base && *libc < there->end();
     if (trusted) {

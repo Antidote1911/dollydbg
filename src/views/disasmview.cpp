@@ -289,7 +289,7 @@ QString DisasmView::targetName(uint64_t target) const
         auto stub = disassembleOne(proc_, at);
         if (!stub) break;
         if (stub->isJump) {
-            if (auto slot = stub->ripTarget())
+            if (auto slot = stub->fixedAddress(proc_.codeIs64(target)))
                 if (auto name = symbols_->importAt(*slot)) return QString::fromStdString(*name) + QStringLiteral("@plt");
             break;
         }
@@ -333,7 +333,7 @@ QString DisasmView::autoComment(const Instruction& ins) const
         operandText(ins, &named);
         if (!named && !name.isEmpty() && (ins.isCall || !sameFunction)) parts << QStringLiteral("→ ") + name;
     }
-    if (auto t = ins.ripTarget()) {
+    if (auto t = ins.fixedAddress(proc_.codeIs64(ins.address))) {
         if (auto imp = symbols_->importAt(*t); imp && (ins.isCall || ins.isJump)) {
             parts << QStringLiteral("→ ") + QString::fromStdString(*imp);
         } else {
@@ -398,7 +398,7 @@ QString DisasmView::targetPreview(const Instruction& ins) const
     const bool is64 = proc_.codeIs64(ins.address);
     std::optional<uint64_t> at;
     if (ins.target && (ins.isCall || ins.isJump)) at = ins.target;
-    else if (ins.ripTarget()) at = ins.ripTarget();
+    else if (ins.fixedAddress(is64)) at = ins.fixedAddress(is64);
     else if (ins.mem.present) {
         std::optional<CpuRegisters> regs;
         if (debugger_ && debugger_->stopped())

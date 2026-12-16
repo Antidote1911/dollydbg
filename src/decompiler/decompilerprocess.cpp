@@ -7,23 +7,22 @@
 #include "grammar.hh"
 #include "inject_sleigh.hh"
 #include "printc.hh"
-#include "slaformat.hh"
 #include "sleigh_arch.hh"
+#include "sleightable.h"
+
+#include "engineio.h"
+#include "functionid.h"
 
 #include <QByteArray>
-#include <QFile>
 #include <QHash>
 #include <QJsonArray>
-#include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
 #include <QSet>
 #include <QXmlStreamReader>
 
 #include <algorithm>
-#include <cstdio>
 #include <cstring>
-#include <iostream>
 #include <memory>
 
 #undef emit // mot-clé de Qt, nom courant chez Ghidra
@@ -36,33 +35,9 @@ namespace {
 constexpr uint64_t kPage = 4096;
 constexpr int kTypeDepth = 4; // structures désignées par des pointeurs : au-delà, le type reste un nom
 
-struct Closed {}; // le débogueur est parti
 struct Invalid { // déclaration C refusée
     QString error;
 };
-
-QJsonObject readLine()
-{
-    string line;
-    if (!std::getline(std::cin, line)) throw Closed{};
-    return QJsonDocument::fromJson(QByteArray::fromRawData(line.data(), static_cast<qsizetype>(line.size()))).object();
-}
-
-void writeLine(const QJsonObject& o)
-{
-    const QByteArray line = QJsonDocument(o).toJson(QJsonDocument::Compact) + '\n';
-    std::fwrite(line.constData(), 1, static_cast<size_t>(line.size()), stdout);
-    std::fflush(stdout);
-}
-
-QJsonObject ask(QJsonObject question)
-{
-    writeLine(question);
-    return readLine();
-}
-
-qint64 number(uint64_t v) { return static_cast<qint64>(v); } // les entiers JSON de Qt gardent 64 bits
-uint64_t unsignedOf(const QJsonValue& v) { return static_cast<uint64_t>(v.toInteger()); }
 
 // ------------------------------------------------------------------ mémoire du programme
 class LiveImage : public LoadImage {
@@ -89,7 +64,7 @@ private:
     {
         auto it = pages_.find(index);
         if (it == pages_.end()) {
-            const QJsonObject a = ask({{"need", "bytes"}, {"at", number(index * kPage)}, {"size", number(kPage)}});
+            const QJsonObject a = askDebugger({{"need", "bytes"}, {"at", jsonNumber(index * kPage)}, {"size", jsonNumber(kPage)}});
             QByteArray bytes = QByteArray::fromBase64(a.value("bytes").toString().toLatin1());
             if (bytes.size() != static_cast<qsizetype>(kPage)) bytes.clear();
             it = pages_.insert(index, bytes);
@@ -102,21 +77,9 @@ private:
 // ------------------------------------------------------------------ jeu d'instructions
 // Saut vers une autre fonction (appel terminal) : « call ; ret », sans quoi le corps de la cible serait recopié dans
 // la fonction. Les cibles ne sont connues qu'en suivant le code, d'où cette traduction au vol.
-class LiveSleigh : public Sleigh {
+class LiveSleigh : public TableSleigh {
 public:
-    explicit LiveSleigh(const QByteArray& table) : Sleigh(nullptr, nullptr), table_(table) {}
-
-    void initialize(DocumentStorage& store) override
-    {
-        if (!isInitialized()) { // depuis la mémoire : pas de fichier à trouver ni à ouvrir
-            std::istringstream in(table_.toStdString(), std::ios::binary);
-            sla::FormatDecode decoder(this);
-            decoder.ingestStream(in);
-            decode(decoder);
-            table_.clear();
-        }
-        Sleigh::initialize(store);
-    }
+    using TableSleigh::TableSleigh;
 
     int4 oneInstruction(PcodeEmit& emit, const Address& at) const override
     {
@@ -186,7 +149,6 @@ private:
         VarnodeData zero{getConstantSpace(), 0, 4};
         emit.dump(at, CPUI_RETURN, nullptr, &zero, 1);
     }
-    QByteArray table_;
 };
 
 // ------------------------------------------------------------------ symboles
@@ -275,7 +237,8 @@ public:
     }
     void applyFixup(Funcdata* fd, const QString& name)
     {
-        const auto it = fixups_.constFind(name);
+        auto it = fixups_.constFind(name);
+        if (it == fixups_.cend() && bits_ == 32) it = fixups_.constFind(QLatin1Char('_') + name); // nom du source, sans son « _ » de plus
         if (it == fixups_.cend()) return;
         const int4 id = pcodeinjectlib->getPayloadId(InjectPayload::CALLFIXUP_TYPE, it->toStdString());
         if (id >= 0) fd->getFuncProto().setInjectId(id);
@@ -304,7 +267,7 @@ protected:
         // Les tables (une dizaine de milliers de motifs) ne se lisent qu'une fois par processus.
         static std::unique_ptr<LiveSleigh> kept[2];
         auto& sleigh = kept[bits_ == 64];
-        if (!sleigh) sleigh = std::make_unique<LiveSleigh>(resource(bits_ == 64 ? "x86-64.sla" : "x86.sla"));
+        if (!sleigh) sleigh = std::make_unique<LiveSleigh>(bits_);
         sleigh->reset(loader, context);
         sleigh->otherFunction = nullptr;
         sleigh_ = sleigh.get();
@@ -347,15 +310,9 @@ protected:
     }
 
 private:
-    static QByteArray resource(const char* name)
-    {
-        QFile f(QStringLiteral(":/decompiler/") + QLatin1String(name));
-        if (!f.open(QIODevice::ReadOnly)) throw LowlevelError(string("missing resource ") + name);
-        return f.readAll();
-    }
     static QByteArray add(DocumentStorage& store, const char* name)
     {
-        QByteArray text = resource(name);
+        QByteArray text = engineResource(name);
         // Windows 32 bits : un double s'aligne sur 8 dans une structure (dont les décalages sont donnés ici un à un),
         // mais sur 4 parmi les arguments ; Ghidra n'a qu'un réglage pour les deux.
         if (qstrcmp(name, "x86win.cspec") == 0) text.replace("<entry size=\"8\" alignment=\"8\" />", "<entry size=\"8\" alignment=\"4\" />");
@@ -505,7 +462,7 @@ Datatype* LiveArchitecture::named(const QString& name, int depth)
 {
     if (const auto it = named_.constFind(name); it != named_.cend()) return *it;
     const bool known = answers_.contains(name);
-    const QJsonObject a = known ? answers_.value(name) : ask({{"need", "type"}, {"name", name}});
+    const QJsonObject a = known ? answers_.value(name) : askDebugger({{"need", "type"}, {"name", name}});
     if (!known) answers_.insert(name, a);
     const QString kind = a.value("kind").toString();
     const string id = name.toStdString();
@@ -1085,20 +1042,20 @@ bool LiveScope::query(const Address& a) const
     const uint64_t at = a.getOffset();
     if (at < kPage || asked_.contains(at)) return false;
     asked_.insert(at);
-    QJsonObject o = ask({{"need", "symbol"}, {"at", number(at)}});
+    QJsonObject o = askDebugger({{"need", "symbol"}, {"at", jsonNumber(at)}});
     if (o.value("own").toBool()) { // type choisi pour une donnée qui commence plus tôt : va-t-il jusqu'ici ?
         Datatype* type = nullptr;
         try {
             type = arch_.readType(o.value("type").toString());
         } catch (const Invalid&) {} // supprimé depuis
-        if (type && at < unsignedOf(o.value("start")) + static_cast<uint64_t>(type->getSize())) o.insert("size", type->getSize());
-        else o = ask({{"need", "symbol"}, {"at", number(at)}, {"beyond", true}});
+        if (type && at < jsonUnsigned(o.value("start")) + static_cast<uint64_t>(type->getSize())) o.insert("size", type->getSize());
+        else o = askDebugger({{"need", "symbol"}, {"at", jsonNumber(at)}, {"beyond", true}});
     }
     const QString kind = o.value("kind").toString();
     if (kind.isEmpty()) return false;
     auto* self = const_cast<LiveScope*>(this);
     const QString name = o.value("name").toString();
-    const Address start(a.getSpace(), o.contains(QLatin1String("start")) ? unsignedOf(o.value("start")) : at);
+    const Address start(a.getSpace(), o.contains(QLatin1String("start")) ? jsonUnsigned(o.value("start")) : at);
     if (start.getOffset() != at) {
         if (asked_.contains(start.getOffset())) return false;
         asked_.insert(start.getOffset());
@@ -1119,7 +1076,7 @@ bool LiveScope::query(const Address& a) const
         return true;
     }
     if (kind == QLatin1String("import")) { // case de table d'importation : l'appel porte le nom de la fonction
-        self->addExternalRef(start, Address(a.getSpace(), unsignedOf(o.value("to"))), name.toStdString());
+        self->addExternalRef(start, Address(a.getSpace(), jsonUnsigned(o.value("to"))), name.toStdString());
         return true;
     }
     if (kind == QLatin1String("data")) {
@@ -1341,8 +1298,8 @@ private:
         const QString text = QString::fromStdString(d.readString(ATTRIB_CONTENT));
         if (text.isEmpty()) return;
         QJsonObject t{{"s", text}, {"k", kind}};
-        if (op) t.insert("a", number(op->getAddr().getOffset()));
-        if (element == ELEM_COMMENT || element == ELEM_LABEL) t.insert("a", number(offset));
+        if (op) t.insert("a", jsonNumber(op->getAddr().getOffset()));
+        if (element == ELEM_COMMENT || element == ELEM_LABEL) t.insert("a", jsonNumber(offset));
         if (element == ELEM_FUNCNAME) {
             t.insert("f", true);
             std::optional<uint64_t> to;
@@ -1351,7 +1308,7 @@ private:
             } else if (const auto it = arch_.scope()->functions.constFind(text); it != arch_.scope()->functions.cend()) {
                 to = *it;
             }
-            if (to) t.insert("to", number(*to));
+            if (to) t.insert("to", jsonNumber(*to));
         } else if (vn) {
             variable(t, vn, op, kind);
         }
@@ -1363,15 +1320,15 @@ private:
         if (vn->isConstant()) { // adresse d'une donnée : &compteur, "texte"
             const bool address = kind == Emit::global_color || (vn->getType() && vn->getType()->getMetatype() == TYPE_PTR) ||
                                  (op && (op->code() == CPUI_PTRSUB || op->code() == CPUI_PTRADD) && kind == Emit::const_color && t.value("s").toString().startsWith(QLatin1Char('"')));
-            if (address && vn->getOffset() >= kPage) t.insert("to", number(vn->getOffset()));
+            if (address && vn->getOffset() >= kPage) t.insert("to", jsonNumber(vn->getOffset()));
             return;
         }
         const HighVariable* high = vn->isAnnotation() ? nullptr : vn->getHigh();
         const Symbol* symbol = high ? high->getSymbol() : nullptr;
         if (kind == Emit::global_color) {
             const SymbolEntry* e = symbol ? symbol->getFirstWholeMap() : nullptr;
-            if (e && !e->isDynamic()) t.insert("to", number(static_cast<const MapEntry*>(e)->getAddr().getOffset()));
-            else if (vn->getSpace() == arch_.getDefaultDataSpace()) t.insert("to", number(vn->getOffset()));
+            if (e && !e->isDynamic()) t.insert("to", jsonNumber(static_cast<const MapEntry*>(e)->getAddr().getOffset()));
+            else if (vn->getSpace() == arch_.getDefaultDataSpace()) t.insert("to", jsonNumber(vn->getOffset()));
         } else if (kind == Emit::var_color || kind == Emit::param_color) {
             t.insert("v", true);
             if (symbol && symbol->getScope() == fd_->getScopeLocal()) {
@@ -1417,7 +1374,7 @@ QJsonArray rangesOf(const Funcdata& fd, const Translate& code)
     QJsonArray out;
     std::optional<std::pair<uint64_t, uint64_t>> current;
     auto keep = [&] {
-        if (current) out.append(QJsonArray{number(current->first), number(current->second)});
+        if (current) out.append(QJsonArray{jsonNumber(current->first), jsonNumber(current->second)});
     };
     for (const auto& [first, last] : covered) {
         if (current && first <= current->second + 16) { // bourrage d'alignement et blocs supprimés : même fonction
@@ -1445,7 +1402,7 @@ QJsonObject checked(const QJsonObject& q, LiveArchitecture& arch, const std::opt
         answer.insert("size", size);
         if (wanted > 0 && size != wanted) throw Invalid{QStringLiteral("size|%1|%2").arg(size).arg(wanted)};
     } else if (q.contains(QLatin1String("of"))) { // prototype connu d'une fonction
-        const Funcdata* fd = arch.scope()->findFunction(Address(arch.getDefaultCodeSpace(), unsignedOf(q.value("of"))));
+        const Funcdata* fd = arch.scope()->findFunction(Address(arch.getDefaultCodeSpace(), jsonUnsigned(q.value("of"))));
         if (fd) answer.insert("prototype", arch.prototypeText(fd));
     } else if (mistake) {
         answer.insert("error", mistake->error);
@@ -1456,14 +1413,14 @@ QJsonObject checked(const QJsonObject& q, LiveArchitecture& arch, const std::opt
 
 QJsonObject decompile(const QJsonObject& q)
 {
-    const uint64_t start = unsignedOf(q.value("at"));
-    QJsonObject answer{{"start", number(start)}};
+    const uint64_t start = jsonUnsigned(q.value("at"));
+    QJsonObject answer{{"start", jsonNumber(start)}};
     try {
         LiveArchitecture arch(q.value("bits").toInt(64), q.value("windows").toBool());
         AddrSpace* ram = arch.getDefaultCodeSpace();
         const QJsonArray constant = q.value("readonly").toArray();
         for (const QJsonValue& r : constant)
-            arch.symboltab->setPropertyRange(Varnode::readonly, Range(ram, unsignedOf(r.toArray().at(0)), unsignedOf(r.toArray().at(1)) - 1));
+            arch.symboltab->setPropertyRange(Varnode::readonly, Range(ram, jsonUnsigned(r.toArray().at(0)), jsonUnsigned(r.toArray().at(1)) - 1));
         const auto mistake = arch.declare(q.value("types").toString());
         if (q.value("check").toBool()) return checked(q, arch, mistake);
         const Address entry(ram, start);
@@ -1483,7 +1440,7 @@ QJsonObject decompile(const QJsonObject& q)
             const QJsonObject o = v.toObject();
             Datatype* type = arch.typeOf(o.value("type").toString());
             if (!type || type->getMetatype() == TYPE_VOID || type->isIncomplete()) continue;
-            const Address at(arch.getStackSpace(), arch.getStackSpace()->wrapOffset(unsignedOf(o.value("stack"))));
+            const Address at(arch.getStackSpace(), arch.getStackSpace()->wrapOffset(jsonUnsigned(o.value("stack"))));
             try {
                 if (local->findOverlap(at, type->getSize())) continue;
                 if (MapEntry* e = local->addSymbol(o.value("name").toString().toStdString(), type, at, Address()))
@@ -1555,8 +1512,11 @@ int runDecompilerProcess()
         ElementId::initialize();
         CapabilityPoint::initializeAll();
         ArchitectureCapability::sortCapabilities();
-        for (;;) writeLine(decompile(readLine()));
-    } catch (const Closed&) {
+        for (;;) {
+            const QJsonObject q = readEngineLine();
+            writeEngineLine(q.contains(QLatin1String("functions")) ? identifyFunctions(q) : decompile(q));
+        }
+    } catch (const EngineClosed&) {
         return 0;
     }
 }

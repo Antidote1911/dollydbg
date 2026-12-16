@@ -258,6 +258,7 @@ const QHash<QString, QString>& iconPaths()
         {"layout", R"(<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M14 4.5v15M14 12h6.5"/>)"},
         {"analysis", R"(<circle cx="6" cy="6" r="2"/><circle cx="18" cy="6" r="2"/><circle cx="12" cy="18" r="2"/><path d="M7.5 7.5l3.5 8.5M16.5 7.5L13 16M8 6h8"/>)"},
         {"function", R"(<path d="M15.5 4.5c-2.5 0-3.5 1.5-4 4l-2 8c-.5 2.5-1.5 3.5-4 3.5M7.5 10h8"/>)"},
+        {"library", R"(<path d="M4.5 4.5H8v15H4.500zM8 7h4v12.500H8zM12.500 7.200l3.500-1 3.700 12.800-3.500 1zM8 10h4"/>)"},
         {"string", R"(<path d="M5 9.5c0-2 1-3.5 3-4M5 9.5h3v4H5zM13 9.5c0-2 1-3.5 3-4M13 9.5h3v4h-3z"/><path d="M4 18.5h16"/>)"},
         {"results", R"(<path d="M8 6.5h12M8 12h12M8 17.5h12"/><circle cx="4.5" cy="6.5" r="1"/><circle cx="4.5" cy="12" r="1"/><circle cx="4.5" cy="17.5" r="1"/>)"},
         {"analyze", R"(<circle cx="10.5" cy="10.5" r="6"/><path d="M20 20l-5-5M8 10.5h5M10.5 8v5"/>)"},

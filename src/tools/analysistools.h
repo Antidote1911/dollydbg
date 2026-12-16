@@ -8,10 +8,12 @@
 #include <QWidget>
 
 class QComboBox;
+class QHBoxLayout;
 class QLabel;
 class QLineEdit;
 class QTreeWidget;
 class QTreeWidgetItem;
+class QToolButton;
 
 // Nom « fonction+décalage » d'une adresse : symbole, étiquette ou fonction trouvée par l'analyse.
 QString codeLocation(Workspace& ws, uint64_t address);
@@ -36,6 +38,7 @@ protected:
     void applyFilter();
     uint64_t addressAt(const QModelIndex& index) const;
     Workspace& ws_;
+    QHBoxLayout* bar_ = nullptr;
     QComboBox* module_;
     QLineEdit* filter_;
     QLabel* count_;
@@ -58,6 +61,10 @@ public:
 
 protected:
     void fill(const cm::ModuleAnalysis& a) override;
+
+private:
+    void showLibrary(); // ou non, selon le bouton
+    QToolButton* library_; // visible quand le module contient des fonctions de bibliothèque reconnues
 };
 
 class StringsTool : public AnalysisListTool {

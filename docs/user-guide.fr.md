@@ -48,8 +48,30 @@ Toutes les fonctions de DollyDbg en détail. Pour le compiler, voir [building.fr
 - Symboles ELF et COFF (`.exe` MinGW), lignes DWARF, symboles, lignes, variables locales et types **PDB** ; noms Rust et C++ lisibles.
 - Programmes **Delphi et C++Builder** sans symboles : classes et méthodes retrouvées dans la RTTI (TClasse.Methode),
   classe d'un objet, exceptions Delphi transmises sans arrêt.
+- Programmes sans symboles, **Visual C++ et Rust** compris : voir [juste après](#programmes-sans-symboles).
 
 ![Page Analyse : liste des fonctions et graphe d'une fonction](screenshot-analysis-fr.webp)
+
+### Programmes sans symboles
+
+DollyDbg retrouve les fonctions d'un programme livré sans symboles par les appels, les tables de déroulement et les
+débuts de fonctions connus des compilateurs. Le code des bibliothèques est ensuite mis à part, pour que la liste des
+fonctions montre d'abord celui du programme.
+
+- **Visual C++** : les fonctions de la bibliothèque d'exécution liées dans l'exécutable (`memcpy`, `_malloc_base`,
+  `std::string`…) reprennent leur nom, de Visual Studio 1998 à 2019 (2005 à 2019 en 64 bits). `main` ou `WinMain` est
+  trouvé d'après le code de démarrage.
+- **Rust** : un programme Rust garde, pour ses messages d'erreur, le fichier et la ligne de beaucoup d'instructions.
+  Une fonction sans nom s'appelle alors d'après eux : `app.rs:212` pour le programme, `egui/context.rs:2023` pour une
+  bibliothèque. Le vrai début de `main` s'appelle `rust_main`. Une fonction qui ne peut échouer nulle part ne laisse
+  pas cette trace et reste sans nom.
+- Dans le panneau **Fonctions**, le bouton en forme de livres cache ou montre les fonctions de bibliothèque ; elles
+  sont en bleu, et l'infobulle donne la bibliothèque et les lignes du source. Le filtre cherche aussi dans ces deux
+  informations : `egui`, `board.rs`.
+- Ces noms s'utilisent partout où une adresse est attendue : `app.rs:212` dans « Aller à » ou `address("app.rs:212")`
+  en Lua. Pour votre propre programme, gardez plutôt ses symboles : sous Windows, Visual C++ et Rust les écrivent dans un
+  fichier `.pdb` à côté de l'exécutable (`target\release` pour Rust). Laissez-le à côté du `.exe`, ou ajoutez son dossier
+  dans **Analyse › Dossiers de symboles PDB…** : tous les noms reviennent.
 
 ### Décompilateur
 
@@ -294,6 +316,10 @@ ne peut que lire la mémoire et calculer : ni fichiers, ni système, ni débogue
 Deux outils l'aident à lire un interpréteur ou un `switch` : `jump_table` donne chaque cas d'une table de sauts, avec
 l'adresse et le code de son gestionnaire ; `memory_uses` dit quelles instructions d'une fonction écrivent, lisent ou
 suivent un tampon (case de pile ou adresse globale), pour savoir quelle boucle utilise vraiment quelles données.
+
+L'assistant lit aussi le C du décompilateur (`decompile`), avec l'adresse de chaque ligne : un clic sur une adresse y
+mène dans le CPU. Dans la liste des fonctions, il voit d'abord celles du programme, et le nombre de celles qui viennent
+d'une bibliothèque reconnue.
 
 Si le programme cherche à détecter un débogueur (`ptrace`, `TracerPid`, `IsDebuggerPresent`…), l'assistant en est
 averti : sous DollyDbg, une bonne réponse peut être refusée exprès. Active **Débogage › Cacher le débogueur** pour
