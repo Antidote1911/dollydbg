@@ -1111,22 +1111,87 @@ std::optional<SourceLine> SourceLines::lineAt(uint64_t address)
     return s;
 }
 
+const std::vector<std::string>& SourceLines::readSource(const std::string& file)
+{
+    auto it = files_.find(file);
+    if (it != files_.end()) return it->second;
+    std::vector<std::string> lines;
+    std::ifstream f(file);
+    if (!f) f.open(hostPath(proc_, file)); // chemin Windows d'un PDB, programme sous Wine
+    for (const auto& [from, to] : folders_) {
+        if (f) break;
+        if (!file.starts_with(from)) continue;
+        std::string moved = to + file.substr(from.size());
+        std::replace(moved.begin(), moved.end(), '\\', '/');
+        f.clear();
+        f.open(moved);
+    }
+    for (std::string s; f && std::getline(f, s);) {
+        if (!s.empty() && s.back() == '\r') s.pop_back();
+        lines.push_back(std::move(s));
+    }
+    return files_.emplace(file, std::move(lines)).first->second;
+}
+
 std::optional<std::string> SourceLines::sourceText(const SourceLine& line)
 {
     std::lock_guard lock(mtx_);
-    auto it = files_.find(line.file);
-    if (it == files_.end()) {
-        std::vector<std::string> lines;
-        std::ifstream f(line.file);
-        if (!f) f.open(hostPath(proc_, line.file)); // chemin Windows d'un PDB, programme sous Wine
-        for (std::string s; f && std::getline(f, s);) {
-            if (!s.empty() && s.back() == '\r') s.pop_back();
-            lines.push_back(std::move(s));
-        }
-        it = files_.emplace(line.file, std::move(lines)).first;
+    const auto& lines = readSource(line.file);
+    if (line.line == 0 || line.line > lines.size()) return std::nullopt;
+    return lines[line.line - 1];
+}
+
+std::vector<std::string> SourceLines::fileText(const std::string& file)
+{
+    std::lock_guard lock(mtx_);
+    return readSource(file);
+}
+
+void SourceLines::setSourceFolders(std::vector<std::pair<std::string, std::string>> folders)
+{
+    std::lock_guard lock(mtx_);
+    folders_ = std::move(folders);
+    files_.clear();
+}
+
+std::vector<std::string> SourceLines::sourceFiles(uint64_t address)
+{
+    std::lock_guard lock(mtx_);
+    const ModuleLines* m = moduleFor(address);
+    if (!m) return {};
+    std::vector<bool> used(m->files.size());
+    for (const auto& r : m->rows)
+        if (r.line && r.file < used.size()) used[r.file] = true;
+    std::vector<std::string> out;
+    for (size_t i = 0; i < used.size(); ++i)
+        if (used[i]) out.push_back(m->files[i]);
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
+    return out;
+}
+
+std::map<uint32_t, std::vector<uint64_t>> SourceLines::lineAddresses(uint64_t address, const std::string& file)
+{
+    std::lock_guard lock(mtx_);
+    std::map<uint32_t, std::vector<uint64_t>> out;
+    const ModuleLines* m = moduleFor(address);
+    if (!m) return out;
+    const ModuleLines::Row* last = nullptr; // dernière ligne retenue
+    size_t first = 0;                       // première entrée de la même adresse
+    for (size_t i = 0; i < m->rows.size(); ++i) {
+        const auto& r = m->rows[i];
+        if (m->rows[first].offset != r.offset) first = i;
+        // Plusieurs lignes à la même adresse : la dernière l'emporte, comme dans lineAt().
+        if (i + 1 < m->rows.size() && m->rows[i + 1].offset == r.offset) continue;
+        const bool continues = last && last->line == r.line && last->file == r.file;
+        const bool starts = std::any_of(m->rows.begin() + static_cast<ptrdiff_t>(first), m->rows.begin() + static_cast<ptrdiff_t>(i) + 1,
+                                        [&](const auto& e) { return e.stmt && e.line == r.line && e.file == r.file; });
+        if (r.line && !starts) continue; // milieu d'une instruction du source
+        last = &r;
+        if (!r.line || continues || r.file >= m->files.size() || m->files[r.file] != file) continue;
+        out[r.line].push_back(m->base + r.offset);
     }
-    if (line.line == 0 || line.line > it->second.size()) return std::nullopt;
-    return it->second[line.line - 1];
+    return out;
 }
 
 } // namespace cm

@@ -160,6 +160,20 @@ public:
     QMap<QString, QString> localTypes(uint64_t function) const;
     void setLocalType(uint64_t function, const QString& place, const QString& type);
 
+    // Expressions surveillées (watchexpression.h), réévaluées à chaque arrêt. type : cm::ValueType, -1 = automatique.
+    struct Watch {
+        QString expression;
+        int type = -1;
+        bool operator==(const Watch&) const = default;
+    };
+    const QList<Watch>& watches() const { return watches_; }
+    void setWatches(const QList<Watch>& watches);
+    void addWatch(const QString& expression, int type = -1); // sans effet si elle y est déjà
+
+    // Sources déplacées depuis la compilation : 'recorded' (chemin des informations de débogage) se trouve en 'actual'. Les
+    // dossiers qui diffèrent sont retenus dans les préférences, pour tous les fichiers. Faux si les deux noms diffèrent.
+    bool relocateSource(const QString& recorded, const QString& actual);
+
     // Blocs du graphe de fonction déplacés à la main : décalage par rapport à la place calculée, par fonction
     // (adresse d'entrée) et par bloc (adresse de début). Enregistrés dans la session.
     QPointF graphBlockOffset(uint64_t entry, uint64_t block) const;
@@ -279,6 +293,8 @@ signals:
     void historyRequested(const QString& description, const QString& address, int type, int sign);
     void patchesChanged();
     void labelsChanged();
+    void watchesChanged();
+    void sourcesMoved();
     void analysisStarted(const QString& module);
     void analysisFinished(uint64_t moduleBase); // prête (ou abandonnée) : les vues se redessinent
     void resultsReady(const QString& title, const QList<Workspace::ResultRow>& rows);
@@ -325,6 +341,8 @@ private:
     QMap<QString, QMap<qulonglong, QPointF>> graphLayouts_; // fonction (expression) -> décalage dans la fonction -> déplacement
     QMap<QString, QMap<QString, QString>> localNames_, localTypes_;
     QString programTypes_;
+    QList<Watch> watches_;
+    void applySourceFolders();
     QMap<QString, QString> addressTypes_; // expression -> prototype ou type
     QList<SavedBreakpoint> breakpoints_; // points d'arrêt de la session (dernier relevé)
     QList<SavedBreakpoint> pendingBreakpoints_; // à poser quand le débogueur est attaché / le module chargé

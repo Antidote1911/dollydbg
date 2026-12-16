@@ -29,6 +29,7 @@
 #include <QToolTip>
 #include <QPolygon>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QScrollBar>
 #include <QTimer>
 
@@ -1157,6 +1158,27 @@ void DisasmView::contextMenuEvent(QContextMenuEvent* e)
     if (cur && cur->mem.present && !cur->ripTarget()) {
         const Instruction ins = *cur;
         m.addAction(tr("Quelles adresses cette instruction accède-t-elle ?"), this, [this, ins] { emit accessList(ins); });
+    }
+    if (cur && cur->mem.present && !cur->mem.segment) {
+        // « dword ptr [rbx + 0x10] » : [rbx+0x10], lu comme l'instruction le lit. [rip ± X] : l'adresse ne change pas.
+        QString expression;
+        if (const auto fixed = cur->fixedAddress(proc_.codeIs64(a))) {
+            const auto module = proc_.moduleAt(*fixed);
+            expression = module ? QStringLiteral("[\"%1\"+%2]").arg(QString::fromStdString(module->name), QString::number(*fixed - module->base, 16).toUpper())
+                                : QStringLiteral("[%1]").arg(QString::fromStdString(hexAddress(*fixed)));
+        } else {
+            static const QRegularExpression brackets(QStringLiteral("\\[[^\\]]+\\]"));
+            expression = brackets.match(QString::fromStdString(cur->operands)).captured().remove(QLatin1Char(' '));
+        }
+        const QString mnemonic = QString::fromStdString(cur->mnemonic);
+        int type = -1;
+        if (cur->mnemonic != "lea") {
+            if (cur->mem.size == 4) type = static_cast<int>(mnemonic.endsWith(QLatin1String("ss")) ? ValueType::Float : ValueType::Int32);
+            else if (cur->mem.size == 8 && mnemonic.endsWith(QLatin1String("sd"))) type = static_cast<int>(ValueType::Double);
+            else if (cur->mem.size == 2) type = static_cast<int>(ValueType::Int16);
+            else if (cur->mem.size == 1) type = static_cast<int>(ValueType::Byte);
+        }
+        if (!expression.isEmpty()) m.addAction(tr("Surveiller %1").arg(expression), this, [this, expression, type] { emit watchExpression(expression, type); });
     }
     auto* refs = m.addAction(tr("Références à cette adresse…"), this, [this, a] { emit findReferences(a); });
     refs->setShortcut(Qt::Key_X);

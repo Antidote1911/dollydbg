@@ -25,6 +25,9 @@ Toutes les fonctions de DollyDbg en détail. Pour le compiler, voir [building.fr
 - L'essentiel se lit sans cliquer : **arguments de l'appel** qui va se faire (`strcmp ▶ ("abc", "Labo!7")`), pointeurs
   suivis sur plusieurs niveaux dans les registres et la pile (`→ "Heros"`), valeurs changées depuis l'arrêt précédent
   en rouge (registres, pile, hexa), et **aperçu au survol** d'un appel, d'une adresse ou d'un pointeur.
+- **Expressions surveillées** (panneau Expressions) : registres, mémoire (`[rbx+10]`) ou variables du programme par leur
+  nom, relus à chaque arrêt. Voir [plus bas](#expressions-imports-et-code-source).
+- **Code source** (Analyse › Code source) à côté du CPU, quand le programme a des informations de débogage.
 - Registres, pile, pile d'appels reconstruite sans informations de débogage, threads, modules, carte mémoire.
 - Session par programme : commentaires, étiquettes, marque-pages, points d'arrêt et patchs enregistrés,
   valables malgré l'ASLR. Elle est enregistrée au fil des modifications : un plantage ne fait rien perdre.
@@ -175,6 +178,28 @@ arguments sont passés par la pile, sauf si la fonction lit `ecx`, `edx` ou `eax
 `fastcall`) : les premiers y sont alors mis, l'objet (`this`) d'abord. C'est une déduction d'après le code ; si elle
 se trompe, cocher « Passer tous les arguments par la pile » sur la page, ou donner l'option `stack = true` en Lua. Un entier de 64 bits compte pour deux arguments, moitié basse
 d'abord.
+
+### Expressions, imports et code source
+
+**Expressions** (page Débogage, à côté des variables locales). Écrire une expression et valider :
+
+- `rax`, `rbx+10` : le nombre, et ce qu'il désigne. Les nombres sont en hexadécimal, `#16` pour le décimal.
+- `[rbx+10]` : le contenu de la mémoire. Clic droit sur une instruction du CPU › « Surveiller [rbx+0x10] » l'écrit pour vous.
+- `joueur`, `g_world` : une variable du programme, avec son type, s'il a des informations de débogage. Les registres
+  passent avant les variables du même nom.
+
+La liste à droite du champ impose une lecture : `[rbx+10]` en Float, `rdi` en Texte (la chaîne à cette adresse). Une valeur
+changée depuis l'arrêt précédent est en rouge. Pendant l'exécution, ce qui ne dépend pas des registres est relu deux fois
+par seconde. Les expressions sont enregistrées avec la session.
+
+**Imports et exports** (page Analyse). Un clic dans le rond de gauche pose ou retire un point d'arrêt sur la fonction. Clic
+droit sur un import › « Appels dans ce module ». Sous Linux, un import « pas encore lié » le sera à son premier appel :
+d'ici là, le point d'arrêt est posé sur la souche du module. En Lua : `imports([a])`, `exports([a])`.
+
+**Code source**. Le panneau suit l'instruction courante ; dans une bibliothèque, il montre l'appel qui y a mené. Un clic sur
+une ligne montre son code dans le CPU, un clic dans la marge pose un point d'arrêt, dans chaque copie de la fonction si le
+compilateur en a fait plusieurs. Les lignes au numéro gris n'ont pas de code. Si les sources ont changé de dossier depuis la
+compilation, « Indiquer où est ce fichier… » suffit une fois pour tous les fichiers du même dossier.
 
 ### Classes C++
 

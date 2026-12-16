@@ -245,6 +245,15 @@ int main(int argc, char** argv)
             auto cv = readCodeView(proc, mod->base);
             CHECK(cv && cv->path.ends_with("testgame.pdb"));
             SymbolTable st(proc);
+            // Variable globale par son nom, avec son type ; lignes du source et leur code.
+            SourceLines sl(proc);
+            const auto world = st.addressOf("g_world");
+            CHECK(world && sl.globalInfo(*world) && sl.globalInfo(*world)->type.find("World") != std::string::npos);
+            if (const auto f = st.addressOf("tally")) {
+                const auto line = sl.lineAt(*f);
+                CHECK(line && sl.lineAddresses(*f, line->file)[line->line].size() >= 1);
+                CHECK(line && !sl.fileText(line->file).empty());
+            }
             auto a = st.addressOf("tally");
             CHECK(a.has_value());
             // Nom sans module : les modules Windows passent avant la libc Linux du chargeur ; « module!symbole ».

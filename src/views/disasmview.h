@@ -98,6 +98,7 @@ signals:
     void labRequested(uint64_t address);
     void hiddenTextsRequested(uint64_t address);   // étudier la fonction qui contient cette adresse
     void decompileRequested();
+    void watchExpression(const QString& expression, int type); // mémoire lue ou écrite par une instruction (cm::ValueType, -1 = automatique)
     void graphRequested(uint64_t address); // graphe de la fonction qui contient cette adresse
 
 protected:

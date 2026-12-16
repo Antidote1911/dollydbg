@@ -244,6 +244,10 @@ CpuTool::CpuTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws)
         view_->setFocus();
     });
     connect(&ws, &Workspace::codeRevealRequested, view_, &DisasmView::reveal);
+    connect(view_, &DisasmView::watchExpression, this, [this](const QString& expression, int type) {
+        ws_.addWatch(expression, type);
+        emit ws_.toolRequested(QStringLiteral("watches"));
+    });
     connect(view_, &DisasmView::decompileRequested, this, [this] { emit ws_.toolRequested(QStringLiteral("decompiler")); });
     connect(&ws, &Workspace::processChanged, this, [this] {
         updateWelcome();

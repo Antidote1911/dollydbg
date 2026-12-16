@@ -169,6 +169,10 @@ qt_add_executable(dollydbg WIN32
     src/tools/codetools.cpp src/tools/codetools.h
     src/tools/analysistools.cpp src/tools/analysistools.h
     src/tools/classestool.cpp src/tools/classestool.h
+    src/tools/importstool.cpp src/tools/importstool.h
+    src/tools/sourcetool.cpp src/tools/sourcetool.h
+    src/tools/watchestool.cpp src/tools/watchestool.h
+    src/app/watchexpression.cpp src/app/watchexpression.h
     src/tools/historytool.cpp src/tools/historytool.h
     src/tools/graphtool.cpp src/tools/graphtool.h
     src/tools/labtool.cpp src/tools/labtool.h
@@ -571,6 +575,11 @@ if(DOLLYDBG_BUILD_TESTS)
                              COMMAND ${CMAKE_COMMAND} -E env QT_QPA_PLATFORM=offscreen TARGET=$<TARGET_FILE:${name}>
                                      $<TARGET_FILE:dollydbg> --headless --clean-settings --no-plugins --script ${CMAKE_SOURCE_DIR}/tests/classes.lua)
                     set_tests_properties(${name} PROPERTIES TIMEOUT 60)
+                    string(REPLACE classes_ imports_ imports ${name})
+                    add_test(NAME ${imports}
+                             COMMAND ${CMAKE_COMMAND} -E env QT_QPA_PLATFORM=offscreen TARGET=$<TARGET_FILE:${name}>
+                                     $<TARGET_FILE:dollydbg> --headless --clean-settings --no-plugins --script ${CMAKE_SOURCE_DIR}/tests/imports.lua)
+                    set_tests_properties(${imports} PROPERTIES TIMEOUT 60)
                 endforeach()
                 if(DD_CXX32)
                     target_compile_options(classes_32 PRIVATE -m32)
@@ -585,7 +594,10 @@ if(DOLLYDBG_BUILD_TESTS)
                     add_test(NAME classes_windows
                              COMMAND ${CMAKE_COMMAND} -E env QT_QPA_PLATFORM=offscreen WINEDEBUG=-all TARGET=${CMAKE_BINARY_DIR}/classes_w64.exe
                                      $<TARGET_FILE:dollydbg> --headless --clean-settings --no-plugins --script ${CMAKE_SOURCE_DIR}/tests/classes.lua)
-                    set_tests_properties(classes_windows PROPERTIES TIMEOUT 60)
+                    add_test(NAME imports_windows
+                             COMMAND ${CMAKE_COMMAND} -E env QT_QPA_PLATFORM=offscreen WINEDEBUG=-all TARGET=${CMAKE_BINARY_DIR}/classes_w64.exe
+                                     $<TARGET_FILE:dollydbg> --headless --clean-settings --no-plugins --script ${CMAKE_SOURCE_DIR}/tests/imports.lua)
+                    set_tests_properties(classes_windows imports_windows PROPERTIES TIMEOUT 60)
                 endif()
                 # Format de Visual C++ : clang et lld le produisent sans Windows.
                 find_program(DD_CLANGXX clang++)

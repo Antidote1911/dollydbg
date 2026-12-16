@@ -84,6 +84,15 @@ public:
     std::optional<SourceLine> lineAt(uint64_t address);
     // Texte de la ligne dans le fichier source, s'il est lisible sur cette machine.
     std::optional<std::string> sourceText(const SourceLine& line);
+    // Fichiers source cités par les lignes du module qui contient 'address', triés.
+    std::vector<std::string> sourceFiles(uint64_t address);
+    // Contenu d'un fichier source, vide s'il n'est pas lisible sur cette machine.
+    std::vector<std::string> fileText(const std::string& file);
+    // Code de chaque ligne de 'file' dans le module de 'address' : adresses où la ligne commence, croissantes. Une ligne a
+    // plusieurs endroits quand le compilateur l'a découpée (boucle) ou recopiée (fonction intégrée à ses appelants).
+    std::map<uint32_t, std::vector<uint64_t>> lineAddresses(uint64_t address, const std::string& file);
+    // Sources déplacées depuis la compilation : un chemin qui commence par 'first' est lu sous 'second'.
+    void setSourceFolders(std::vector<std::pair<std::string, std::string>> folders);
     // Arguments et variables locales visibles à 'address' (DWARF d'un ELF, PDB d'un PE).
     std::optional<FrameVariables> variablesAt(uint64_t address);
     // Disposition d'une structure, classe ou union nommée 'name' dans le DWARF ou le PDB du module qui contient 'address' :
@@ -109,10 +118,12 @@ public:
 
 private:
     ModuleLines* moduleFor(uint64_t address);
+    const std::vector<std::string>& readSource(const std::string& file);
     const Process& proc_;
     std::mutex mtx_;
     std::map<std::string, std::unique_ptr<ModuleLines>> modules_; // clé : chemin + base
     std::map<std::string, std::vector<std::string>> files_;      // fichiers source lus
+    std::vector<std::pair<std::string, std::string>> folders_;
 };
 
 } // namespace cm

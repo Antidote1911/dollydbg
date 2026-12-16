@@ -474,6 +474,9 @@ struct SymbolTable::Module {
     std::vector<Sym> vars;                     // variables (symboles de données) : résolues par leur nom seulement
     std::vector<Sym> aliases;                  // autres noms d'une adresse déjà nommée : résolus par leur nom seulement
     std::map<uint64_t, std::string> imports;   // emplacement GOT / IAT → fonction
+    std::map<uint64_t, std::string> libraries; // emplacement IAT → DLL
+    std::map<uint64_t, std::string> numbered;  // emplacement IAT → « #12 » (import par numéro, sans nom)
+    std::vector<ExportedSymbol> exports;       // noms bruts
     std::vector<DelphiClass> delphiClasses;    // RTTI Delphi / C++Builder, triées par VMT
     std::vector<std::pair<uint64_t, uint64_t>> unwind; // PE 64 bits : fonctions de .pdata [début, fin), triées
     std::vector<std::pair<uint64_t, uint64_t>> unwindRoots; // les mêmes, morceaux chaînés rattachés ou écartés
@@ -583,6 +586,15 @@ void addElfCodeStarts(ElfCodeIndex& index, const ReadFileBytes& read, uint64_t f
         }
         first += n;
     }
+}
+
+// Symbole dynamique défini par le module : visible des autres s'il est global ou faible, et ni caché ni interne.
+void addElfExport(SymbolTable::Module& m, uint64_t address, const std::string& name, uint8_t info, uint8_t other)
+{
+    const int type = info & 0xF, binding = info >> 4, visibility = other & 3;
+    const bool function = type == 2 || type == 10;
+    if ((!function && type != 1) || (binding != 1 && binding != 2 && binding != 10) || visibility == 1 || visibility == 2) return;
+    m.exports.push_back({address, name, {}, 0, !function, type == 10});
 }
 
 void loadElf(const ReadFileBytes& read, uint64_t fileSize, SymbolTable::Module* module, std::vector<FileSymbol>* fileSymbols,
@@ -718,6 +730,7 @@ void loadElf(const ReadFileBytes& read, uint64_t fileSize, SymbolTable::Module* 
                     limit = toAddr(secs[shndx].addr + secs[shndx].size);
                 module->syms.push_back({toAddr(value), size, name, {}, {}, limit});
             }
+            if (module && s.type == 11 && shndx && value && !name.empty()) addElfExport(*module, toAddr(value), name, info, b64 ? e[5] : e[13]);
             if (module && keepFuncs && type == 1 /* STT_OBJECT */ && shndx != 0 && value && !name.empty())
                 module->vars.push_back({toAddr(value), size, name, {}, {}});
             if (fileSymbols && shndx && shndx < secs.size() && size && !name.empty() &&
@@ -822,12 +835,24 @@ void loadPe(const Process& proc, SymbolTable::Module& m)
             const uint64_t ed = b + expRva;
             const uint64_t nNames = std::min<uint64_t>(u(ed + 24, 4), 200000);
             const uint64_t funcs = b + u(ed + 28, 4), names = b + u(ed + 32, 4), ords = b + u(ed + 36, 4);
+            const uint64_t firstOrdinal = u(ed + 16, 4), nFuncs = std::min<uint64_t>(u(ed + 20, 4), 200000);
+            std::vector<bool> named(static_cast<size_t>(nFuncs));
+            auto addExport = [&](uint64_t ord, uint64_t rva, std::string name) {
+                const bool forwarded = rva >= expRva && rva < expRva + expSize;
+                m.exports.push_back({forwarded ? 0 : b + rva, std::move(name), forwarded ? str(b + rva) : std::string(), static_cast<uint32_t>(firstOrdinal + ord), false});
+            };
             for (uint64_t i = 0; i < nNames; ++i) {
                 const uint64_t ord = u(ords + i * 2, 2);
                 const uint64_t rva = u(funcs + ord * 4, 4);
+                std::string name = str(b + u(names + i * 4, 4));
+                if (ord < nFuncs) named[static_cast<size_t>(ord)] = true;
+                addExport(ord, rva, name);
                 if (rva >= expRva && rva < expRva + expSize) continue; // export redirigé
-                m.syms.push_back({b + rva, 0, str(b + u(names + i * 4, 4)), {}, {}});
+                m.syms.push_back({b + rva, 0, std::move(name), {}, {}});
             }
+            for (uint64_t ord = 0; ord < nFuncs; ++ord)
+                if (!named[static_cast<size_t>(ord)])
+                    if (const uint64_t rva = u(funcs + ord * 4, 4)) addExport(ord, rva, "#" + std::to_string(firstOrdinal + ord));
         }
         // Sections exécutables : un export sans taille ne nomme rien au-delà de la sienne.
         {
@@ -837,6 +862,8 @@ void loadPe(const Process& proc, SymbolTable::Module& m)
                 const uint64_t vsize = u(sec + 8, 4), va = u(sec + 12, 4), flags = u(sec + 36, 4);
                 if ((flags & 0x20000000) || (flags & 0x20)) m.code.emplace_back(b + va, b + va + std::max<uint64_t>(vsize, 1));
             }
+            for (ExportedSymbol& e : m.exports)
+                e.data = e.address && std::none_of(m.code.begin(), m.code.end(), [&](const auto& c) { return e.address >= c.first && e.address < c.second; });
         }
         // Fonctions de .pdata (PE 64 bits) : début et fin de chaque fonction qui n'est pas une feuille.
         if (pe64) {
@@ -876,11 +903,17 @@ void loadPe(const Process& proc, SymbolTable::Module& m)
                 const uint64_t names = u(d, 4), iat = u(d + 16, 4);
                 if (!names && !iat) break;
                 if (!names) continue;
+                const std::string library = str(b + u(d + 12, 4));
                 for (uint64_t k = 0; k < 100000; ++k) {
                     const uint64_t t = u(b + names + k * static_cast<uint64_t>(ptr), ptr);
                     if (!t) break;
-                    if (t >> (ptr * 8 - 1)) continue; // import par numéro
-                    m.imports[b + iat + k * static_cast<uint64_t>(ptr)] = str(b + (t & 0x7FFFFFFF) + 2);
+                    const uint64_t slot = b + iat + k * static_cast<uint64_t>(ptr);
+                    m.libraries[slot] = library;
+                    if (t >> (ptr * 8 - 1)) { // import par numéro
+                        m.numbered[slot] = "#" + std::to_string(t & 0xFFFF);
+                        continue;
+                    }
+                    m.imports[slot] = str(b + (t & 0x7FFFFFFF) + 2);
                 }
             }
     } catch (const std::runtime_error&) {
@@ -1054,7 +1087,9 @@ void loadElfMemory(const Process& proc, SymbolTable::Module& m)
         const uint8_t info = b64 ? e[4] : e[12];
         const uint64_t shndx = le(e + (b64 ? 6 : 14), 2), value = le(e + (b64 ? 8 : 4), word), size = le(e + (b64 ? 16 : 8), word);
         const int type = info & 0xF;
-        if ((type != 2 && type != 10) || !shndx || !value || bias + value >= m.end) continue;
+        if (!shndx || !value || bias + value >= m.end) continue;
+        if (const std::string name = cstr(strs, le(e, 4)); !name.empty()) addElfExport(m, bias + value, name, info, e[b64 ? 5 : 13]);
+        if (type != 2 && type != 10) continue;
         if (std::string name = cstr(strs, le(e, 4)); !name.empty()) m.syms.push_back({bias + value, size, name, {}, {}});
     }
 }
@@ -1212,6 +1247,11 @@ SymbolTable::Module* SymbolTable::moduleFor(uint64_t address)
         if (auto pdb = pdbForModule(proc_, mod->base, mod->path)) {
             havePdb = !pdb->functions.empty();
             for (const auto& f : pdb->functions) m->syms.push_back({mod->base + f.rva, f.size, f.name, {}, {}});
+            for (const auto& v : pdb->variables) {
+                const uint64_t at = mod->base + v.rva;
+                const bool code = std::any_of(m->code.begin(), m->code.end(), [&](const auto& c) { return at >= c.first && at < c.second; });
+                if (!code) m->vars.push_back({at, 0, v.name, {}, {}}); // sinon une étiquette d'assembleur
+            }
         }
         if (!havePdb) {
             ModuleFile file(proc_, mod->path);
@@ -1524,6 +1564,39 @@ std::optional<std::string> SymbolTable::importAt(uint64_t slot)
     auto it = m->imports.find(slot);
     if (it == m->imports.end()) return std::nullopt;
     return shortSymbolName(demangle(it->second));
+}
+
+std::vector<ImportedSymbol> SymbolTable::moduleImports(uint64_t address)
+{
+    std::lock_guard lock(mtx_);
+    std::vector<ImportedSymbol> out;
+    const Module* m = moduleFor(address);
+    if (!m) return out;
+    std::map<std::string, uint64_t> stubs; // « strlen@plt »
+    for (const auto& s : m->syms)
+        if (s.raw.ends_with("@plt")) stubs.emplace(s.raw.substr(0, s.raw.size() - 4), s.start);
+    for (const auto* list : {&m->imports, &m->numbered})
+        for (const auto& [slot, raw] : *list) {
+            const auto stub = stubs.find(raw);
+            const auto library = m->libraries.find(slot);
+            out.push_back({slot, stub == stubs.end() ? 0 : stub->second, demangle(raw), library == m->libraries.end() ? std::string() : library->second});
+        }
+    std::sort(out.begin(), out.end(), [](const auto& a, const auto& b) { return std::tie(a.library, a.name, a.slot) < std::tie(b.library, b.name, b.slot); });
+    return out;
+}
+
+std::vector<ExportedSymbol> SymbolTable::moduleExports(uint64_t address)
+{
+    std::lock_guard lock(mtx_);
+    const Module* m = moduleFor(address);
+    if (!m) return {};
+    std::vector<ExportedSymbol> out = m->exports;
+    for (ExportedSymbol& e : out) e.name = demangle(e.name);
+    // Versions d'un même symbole (memcpy@GLIBC_2.2.5 et @@GLIBC_2.14) : une ligne par adresse.
+    auto key = [](const ExportedSymbol& e) { return std::tie(e.name, e.address, e.ordinal); };
+    std::sort(out.begin(), out.end(), [&](const auto& a, const auto& b) { return key(a) < key(b); });
+    out.erase(std::unique(out.begin(), out.end(), [&](const auto& a, const auto& b) { return key(a) == key(b); }), out.end());
+    return out;
 }
 
 uint64_t dumpElfImage(const Process& proc, const ModuleInfo& module, const std::string& path, std::string* error)

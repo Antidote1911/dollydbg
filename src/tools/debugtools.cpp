@@ -430,6 +430,18 @@ QWidget* createLocalsTool(Workspace& ws)
         if (it->data(0, Qt::UserRole + 1).toBool()) emit ws.dataRequested(a);
         else emit ws.codeRequested(a);
     });
+    tree->setContextMenuPolicy(Qt::CustomContextMenu);
+    QObject::connect(tree, &QWidget::customContextMenuRequested, w, [tree, &ws](const QPoint& pos) {
+        const auto* it = tree->itemAt(pos);
+        if (!it || !it->parent()) return;
+        const QString name = it->text(0);
+        QMenu m(tree);
+        m.addAction(QObject::tr("Surveiller %1").arg(name), tree, [name, &ws] {
+            ws.addWatch(name);
+            emit ws.toolRequested(QStringLiteral("watches"));
+        });
+        m.exec(tree->viewport()->mapToGlobal(pos));
+    });
     return w;
 }
 

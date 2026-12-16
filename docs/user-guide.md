@@ -25,6 +25,9 @@ Every feature of DollyDbg in detail. To build it from source, see [building.md](
 - The essentials show without a click: **arguments of the call** about to run (`strcmp ▶ ("abc", "Labo!7")`), pointers
   followed over several levels in registers and stack (`→ "Heros"`), values changed since the previous stop in red
   (registers, stack, hex), and a **hover preview** of a call, an address or a pointer.
+- **Watched expressions** (Expressions panel): registers, memory (`[rbx+10]`) or program variables by name, read again at
+  every stop. See [below](#expressions-imports-and-source-code).
+- **Source code** (Analysis › Source code) next to the CPU view, when the program has debug information.
 - Registers, stack, call stack rebuilt without debug information, threads, modules, memory map.
 - Per-program session: comments, labels, bookmarks, breakpoints and patches are saved and survive ASLR. It is
   saved as you make changes, so a crash loses nothing.
@@ -171,6 +174,28 @@ reads `ecx`, `edx` or `eax` before writing them (`thiscall`, `fastcall`): the fi
 object (`this`). This is deduced from the code; if it is wrong, tick "Pass every argument on the stack" on the page, or give
 the option `stack = true` in Lua.
 A 64-bit integer counts as two arguments, low half first.
+
+### Expressions, imports and source code
+
+**Expressions** (Debugging page, next to the local variables). Type an expression and press Enter:
+
+- `rax`, `rbx+10`: the number, and what it points to. Numbers are hexadecimal, `#16` for decimal.
+- `[rbx+10]`: the contents of memory. Right-click an instruction in the CPU view › “Watch [rbx+0x10]” writes it for you.
+- `player`, `g_world`: a variable of the program, with its type, if it has debug information. Registers come before
+  variables of the same name.
+
+The list to the right of the field forces a reading: `[rbx+10]` as Float, `rdi` as Text (the string at that address). A value
+changed since the previous stop is red. While the program runs, whatever does not depend on registers is read again twice a
+second. Expressions are saved with the session.
+
+**Imports and exports** (Analysis page). Click the circle on the left to set or remove a breakpoint on the function.
+Right-click an import › “Calls in this module”. On Linux, an import “not bound yet” will be on its first call: until then,
+the breakpoint is set on the module's stub. In Lua: `imports([a])`, `exports([a])`.
+
+**Source code**. The panel follows the current instruction; inside a library, it shows the call that led there. Click a line
+to see its code in the CPU view, click the margin to set a breakpoint, in every copy of the function if the compiler made
+several. Lines with a gray number have no code. If the sources have moved since compilation, “Show where this file is…” is
+enough once for all the files of the same folder.
 
 ### C++ classes
 

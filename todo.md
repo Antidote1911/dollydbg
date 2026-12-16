@@ -43,9 +43,14 @@ Comparaison avec x64dbg, Cheat Engine, IDA, Ghidra, Binary Ninja, ImHex et pwndb
 Fait : `valuepreview`, `callarguments` ; test `testReadingAids`.
 
 **Lot 2 : panneaux à ajouter**
-- [ ] **Expressions surveillées** (`[rbx+10]`, `g_world`), réévaluées à chaque arrêt.
-- [ ] **Imports et exports** du module, point d'arrêt en un clic.
-- [ ] **Vue du code source** (une seule ligne en commentaire aujourd'hui).
+- [x] **Expressions surveillées** (`[rbx+10]`, `g_world`), réévaluées à chaque arrêt : registres, mémoire, variables locales et
+      globales avec leur type ; ajout depuis le CPU, le source et les variables locales ; enregistrées dans la session
+      (`watchexpression`, `watchestool`, `evaluate()` en Lua).
+- [x] **Imports et exports** du module, point d'arrêt en un clic (`importstool`, `imports()` et `exports()` en Lua) : renvois et
+      numéros des DLL, imports pas encore liés, fonctions choisies au chargement (IFUNC). Tests : `imports_*`.
+- [x] **Vue du code source** (`sourcetool`) : suit l'instruction courante, points d'arrêt dans la marge (dans chaque copie de la
+      fonction : `.constprop`, fonctions intégrées), sources déplacées. Test : `testProgramPanels`.
+- [ ] Suite possible : pas à pas par ligne de source, `joueur->vie` dans les expressions, imports différés des DLL.
 
 **Lot 3**
 - [x] **Décompilateur** (F6) : moteur C++ de Ghidra 12.2 intégré (`third_party/ghidra`, `src/decompiler`), dans un

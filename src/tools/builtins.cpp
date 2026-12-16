@@ -11,7 +11,10 @@
 #include "hextools.h"
 #include "historytool.h"
 #include "labtool.h"
+#include "importstool.h"
 #include "processtools.h"
+#include "sourcetool.h"
+#include "watchestool.h"
 #include "toolregistry.h"
 
 #include <QCoreApplication>
@@ -28,10 +31,13 @@ void registerBuiltins()
     add({"breakpoints", tr("Points d'arrêt"), "breakpoints", debug, createBreakpointsTool});
     add({"callstack", tr("Pile d'appels"), "callstack", debug, createCallStackTool});
     add({"locals", tr("Variables locales"), "locals", debug, createLocalsTool});
+    add({"watches", tr("Expressions"), "inspect", debug, [](Workspace& ws) { return new WatchesTool(ws); }});
+    add({"source", tr("Code source"), "file", debug, [](Workspace& ws) { return new SourceTool(ws); }});
     add({"threads", tr("Threads"), "threads", debug, createThreadsTool});
     add({"functions", tr("Fonctions"), "function", analysis, [](Workspace& ws) { return new FunctionsTool(ws); }});
     add({"strings", tr("Chaînes"), "string", analysis, [](Workspace& ws) { return new StringsTool(ws); }});
     add({"classes", tr("Classes"), "struct", analysis, [](Workspace& ws) { return new ClassesTool(ws); }});
+    add({"imports", tr("Imports et exports"), "library", analysis, [](Workspace& ws) { return new ImportsTool(ws); }});
     add({"results", tr("Résultats"), "results", analysis, [](Workspace& ws) { return new ResultsTool(ws); }});
     add({"graph", tr("Graphe"), "graph", analysis, createGraphTool});
     add({"decompiler", tr("Décompilateur"), "decompiler", analysis, createDecompilerTool});

@@ -64,6 +64,7 @@ Workspace::Workspace(QObject* parent)
         for (const QString& d : QSettings().value(QStringLiteral("symbols/pdbPath")).toStringList()) dirs.push_back(d.toStdString());
         setPdbSearchPath(std::move(dirs));
     }
+    applySourceFolders();
     // « Aller à », points d'arrêt, Lua… : une fonction se désigne aussi par son nom lisible (tally, Game::update).
     // Processus arrêté : les registres du thread courant aussi (rdi, [rsp+8], rax+10…).
     setNameResolver([this](const std::string& name) -> std::optional<uint64_t> {
@@ -132,6 +133,7 @@ Workspace::Workspace(QObject* parent)
     connect(this, &Workspace::patchesChanged, this, later);
     connect(this, &Workspace::breakpointsChanged, this, later);
     connect(this, &Workspace::labelsChanged, this, later);
+    connect(this, &Workspace::watchesChanged, this, later);
     connect(table_, &CheatTableModel::notesChanged, this, later);
     // Une étiquette renomme du code affiché partout (pile, registres, threads) : l'état est relu.
     connect(this, &Workspace::labelsChanged, this, [this] {

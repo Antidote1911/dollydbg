@@ -1,0 +1,38 @@
+// Valeur d'une expression surveillée, telle que l'affiche le panneau « Expressions » :
+//   rax, rbx+10      registre ou calcul : le nombre, et ce qu'il désigne
+//   [rbx+10]         contenu de la mémoire
+//   joueur, g_world  variable locale ou globale des informations de débogage, avec son type
+// Un type choisi relit la valeur comme lui : [rbx+10] en float, rdi en texte (la chaîne à cette adresse).
+#pragma once
+
+#include "framevariables.h"
+
+#include <QString>
+
+#include <optional>
+#include <vector>
+
+class Workspace;
+
+struct WatchValue {
+    bool ok = false;
+    QString text; // la valeur, ou la raison de l'échec
+    QString type; // type déclaré dans le programme, vide s'il est inconnu
+    std::optional<uint64_t> address; // où la valeur est rangée, ou ce qu'elle désigne
+};
+
+// Évalue plusieurs expressions dans le même état du programme : les variables locales ne sont lues qu'une fois.
+class WatchEvaluator {
+public:
+    explicit WatchEvaluator(Workspace& ws) : ws_(ws) {}
+    WatchValue evaluate(const QString& expression, int type = -1); // type : cm::ValueType, -1 = automatique
+
+private:
+    const VariableValue* local(const QString& name);
+    QString typedText(uint64_t address, QString type, uint32_t size, int depth);
+    QString charText(uint64_t address);
+    Workspace& ws_;
+    uint64_t types_ = 0; // adresse du module dont les informations de débogage décrivent les types
+    uint64_t localTypes_ = 0;
+    std::optional<std::vector<FrameVariableValues>> locals_;
+};

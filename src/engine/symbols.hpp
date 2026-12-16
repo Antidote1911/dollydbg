@@ -35,6 +35,24 @@ struct FunctionSymbol {
     std::string name, shortName;
 };
 
+// Fonction ou variable qu'un module prend ailleurs : 'slot' est la case (GOT, IAT) où le chargeur range son adresse.
+struct ImportedSymbol {
+    uint64_t slot = 0;
+    uint64_t stub = 0;    // souche « fonction@plt » du module, 0 s'il n'y en a pas
+    std::string name;     // nom complet décodé ; « #12 » pour un import par numéro
+    std::string library;  // DLL nommée par le fichier (PE) ; vide pour un ELF, qui ne le dit pas
+};
+
+// Ce qu'un module met à la disposition des autres.
+struct ExportedSymbol {
+    uint64_t address = 0; // 0 : renvoi vers un autre module
+    std::string name;     // « #12 » pour un export sans nom
+    std::string forward;  // PE : « NTDLL.RtlAllocateHeap »
+    uint32_t ordinal = 0; // PE
+    bool data = false;    // variable
+    bool resolver = false; // ELF : choisit au chargement la fonction qui servira (IFUNC) ; l'adresse n'est pas celle-ci
+};
+
 // Symboles ELF dont toute la plage est présente dans le fichier (hors .bss notamment).
 struct FileSymbol {
     std::string name;
@@ -74,6 +92,9 @@ public:
     std::vector<std::pair<uint64_t, uint64_t>> unwindFunctions(uint64_t address);
     // Fonction importée dont l'adresse est rangée à 'slot' (entrée GOT ou IAT).
     std::optional<std::string> importAt(uint64_t slot);
+    // Imports (par bibliothèque puis par nom) et exports (par nom) du module qui contient 'address'.
+    std::vector<ImportedSymbol> moduleImports(uint64_t address);
+    std::vector<ExportedSymbol> moduleExports(uint64_t address);
     // Adresse d'une fonction par son nom : étiquette, nom brut (_ZN…), nom décodé complet ou nom court
     // (Game::update, tally), puis sans tenir compte de la casse. Le programme principal est cherché
     // en premier, puis les bibliothèques.

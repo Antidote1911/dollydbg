@@ -40,6 +40,7 @@ struct PdbData {
     };
     std::string path; // fichier lu
     std::vector<Function> functions; // triées par adresse
+    std::vector<Function> variables; // symboles publics qui ne sont pas des fonctions, taille inconnue
     std::vector<Line> lines;         // triées par adresse
     std::vector<std::string> files;
 };

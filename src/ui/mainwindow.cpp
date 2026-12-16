@@ -586,6 +586,9 @@ void MainWindow::createActions()
     decompile->setToolTip(decompile->statusTip());
     anMenu->addAction(theme::icon("string"), tr("Chaînes"), this, [this] { showDock("strings"); });
     anMenu->addAction(theme::icon("struct"), tr("Classes (C++, Delphi)"), this, [this] { showDock("classes"); });
+    anMenu->addAction(theme::icon("library"), tr("Imports et exports"), this, [this] { showDock("imports"); });
+    anMenu->addAction(theme::icon("file"), tr("Code source"), this, [this] { showDock("source"); })
+        ->setStatusTip(tr("Les fichiers source du programme, s'il a des informations de débogage ; suit l'instruction courante"));
     anMenu->addAction(theme::icon("string"), tr("Textes cachés (chiffrés dans le programme)"), this, [this] {
         if (!requireProcess()) return;
         const uint64_t a = ws_->codeCursor() ? ws_->codeCursor() : ws_->defaultCodeAddress();
@@ -855,7 +858,8 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event)
         static const QSet<QString> documented = {QStringLiteral("cpu"), QStringLiteral("breakpoints"), QStringLiteral("hexsearch"),
                                                  QStringLiteral("hexcompare"), QStringLiteral("templates"), QStringLiteral("graph"),
                                                  QStringLiteral("log"), QStringLiteral("calltrace"), QStringLiteral("decompiler"),
-                                                 QStringLiteral("functions")};
+                                                 QStringLiteral("functions"), QStringLiteral("watches"),
+                                                 QStringLiteral("imports"), QStringLiteral("source")};
         openGuide(documented.contains(id) ? QStringLiteral("outil-%1").arg(id) : QStringLiteral("outils"));
         return true;
     }
@@ -1136,12 +1140,12 @@ void MainWindow::applyDefaultLayout(Page page)
         // en bas à droite points d'arrêt, threads et journal.
         ads::CDockAreaWidget* regs = add(ads::RightDockWidgetArea, "registers");
         ads::CDockAreaWidget* stack = add(ads::BottomDockWidgetArea, "stack", regs);
-        tabs(stack, {"callstack", "locals", "notes"});
+        tabs(stack, {"callstack", "locals", "watches", "notes"});
         ads::CDockAreaWidget* hex = add(ads::BottomDockWidgetArea, "hex", center);
         ads::CDockAreaWidget* bps = add(ads::RightDockWidgetArea, "breakpoints", hex);
         tabs(bps, {"threads", "log", "console", "assistant", "output"});
         tabs(hex, {"memorymap", "modules", "patches"});
-        visible = {"registers", "stack", "callstack", "locals", "hex", "breakpoints", "threads", "notes", "patches", "log", "console", "assistant", "output"};
+        visible = {"registers", "stack", "callstack", "locals", "watches", "hex", "breakpoints", "threads", "notes", "patches", "log", "console", "assistant", "output"};
         break;
     }
     case PageMemory: {
@@ -1181,11 +1185,11 @@ void MainWindow::applyDefaultLayout(Page page)
         // À gauche les fonctions (et les chaînes) ; au centre le graphe au-dessus des résultats, de l'hexa et du
         // journal ; à droite le CPU sur toute la hauteur.
         ads::CDockAreaWidget* fns = add(ads::LeftDockWidgetArea, "functions");
-        tabs(fns, {"strings", "classes"});
-        tabs(add(ads::RightDockWidgetArea, "cpu"), {"decompiler"});
+        tabs(fns, {"strings", "classes", "imports"});
+        tabs(add(ads::RightDockWidgetArea, "cpu"), {"decompiler", "source"});
         ads::CDockAreaWidget* res = add(ads::BottomDockWidgetArea, "results", center);
         tabs(res, {"hex", "log", "console", "assistant", "notes"});
-        visible = {"functions", "strings", "classes", "cpu", "decompiler", "results", "hex", "log", "console", "assistant", "notes"};
+        visible = {"functions", "strings", "classes", "imports", "cpu", "decompiler", "source", "results", "hex", "log", "console", "assistant", "notes"};
         break;
     }
     case PageLab: {
@@ -1293,7 +1297,7 @@ void MainWindow::showDock(const QString& id)
     if (!d) return;
     // Panneau absent de la page courante mais qui a sa page : y aller plutôt que de l'ajouter ici.
     static const QHash<QString, Page> home{{"scanner", PageCheat},   {"cheattable", PageCheat}, {"history", PageCheat},
-                                           {"speedhack", PageCheat}, {"functions", PageAnalysis}, {"strings", PageAnalysis}, {"classes", PageAnalysis},
+                                           {"speedhack", PageCheat}, {"functions", PageAnalysis}, {"strings", PageAnalysis}, {"classes", PageAnalysis}, {"imports", PageAnalysis},
                                            {"results", PageAnalysis}, {"graph", PageAnalysis}, {"lab", PageLab}, {"hexfiles", PageHex},
                                            {"inspector", PageHex},  {"templates", PageHex},   {"bookmarks", PageHex},
                                            {"hexsearch", PageHex},  {"hexinfo", PageHex},     {"hexcompare", PageHex}};
@@ -1305,20 +1309,21 @@ void MainWindow::showDock(const QString& id)
         }
     if (id == centerTool_) return;
     if (d->isClosed()) {
-        // Décompilateur : à côté du CPU, qu'il traduit.
+        // Décompilateur et code source : à côté du CPU, qu'ils traduisent.
         ads::CDockAreaWidget* center = center_->dockAreaWidget();
         ads::CDockAreaWidget* area = d->dockAreaWidget();
         const bool beside = area && area->dockWidgetsCount() == 1 && area->parentWidget() == center->parentWidget()
                             && qobject_cast<QSplitter*>(area->parentWidget()) && qobject_cast<QSplitter*>(area->parentWidget())->orientation() == Qt::Horizontal;
-        if (id == QLatin1String("decompiler") && page_ == PageDebug && !beside) {
+        if ((id == QLatin1String("decompiler") || id == QLatin1String("source")) && page_ == PageDebug && !beside) {
             const int width = center->width();
             d->toggleView(true); // déplacé fermé, il laisserait un onglet caché
             dm_->addDockWidget(ads::RightDockWidgetArea, d, center);
             setSplitSizes(center, Qt::Horizontal, {width * 11 / 20, width - width * 11 / 20});
         } else {
             // Panneau plus récent que la disposition enregistrée : avec les fonctions, pas dans une fenêtre à part.
-            if (id == QLatin1String("classes") && !area)
-                if (ads::CDockAreaWidget* functions = dock("functions")->dockAreaWidget()) dm_->addDockWidgetTabToArea(d, functions);
+            static const QHash<QString, QString> neighbour{{"classes", "functions"}, {"imports", "functions"}, {"watches", "locals"}, {"source", "cpu"}};
+            if (const QString near = neighbour.value(id); !near.isEmpty() && !area)
+                if (ads::CDockAreaWidget* home = dock(near)->dockAreaWidget()) dm_->addDockWidgetTabToArea(d, home);
             d->toggleView(true);
         }
     }

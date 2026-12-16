@@ -234,14 +234,20 @@ std::shared_ptr<const PdbData> loadPdb(const std::string& path, const CodeViewIn
         for (const PDB::HashRecord& h : publics.GetRecords()) {
             const PDB::CodeView::DBI::Record* r = publics.GetRecord(records, h);
             if (!r || r->header.kind != Kind::S_PUB32) continue;
-            if ((PDB_AS_UNDERLYING(r->data.S_PUB32.flags) & PDB_AS_UNDERLYING(PDB::CodeView::DBI::PublicSymbolFlags::Function)) == 0u)
-                continue;
+            const bool function = (PDB_AS_UNDERLYING(r->data.S_PUB32.flags) & PDB_AS_UNDERLYING(PDB::CodeView::DBI::PublicSymbolFlags::Function)) != 0u;
             const uint32_t rva = sections.ConvertSectionOffsetToRVA(r->data.S_PUB32.section, r->data.S_PUB32.offset);
-            if (!rva || !seen.insert(rva).second) continue;
+            if (!rva || (function && !seen.insert(rva).second)) continue;
             // En 32 bits, le compilateur ajoute un « _ » devant chaque nom C ; « _f@8 » est décodé avec les autres.
             std::string_view name = r->data.S_PUB32.name;
             if (i386 && name.size() > 1 && name[0] == '_' && name.find('@') == name.npos) name.remove_prefix(1);
-            out->functions.push_back({rva, 0, std::string(name), UINT32_MAX});
+            if (function) {
+                out->functions.push_back({rva, 0, std::string(name), UINT32_MAX});
+                continue;
+            }
+            // Données du compilateur : tables des classes, textes, constantes, cases d'import.
+            const bool internal = name.starts_with("??_") || name.starts_with("__real@") || name.starts_with("__xmm@") || name.starts_with("__ymm@") ||
+                                  name.starts_with("__imp_") || name.starts_with("_imp_");
+            if (!internal) out->variables.push_back({rva, 0, std::string(name), UINT32_MAX});
         }
     }
     std::sort(out->functions.begin(), out->functions.end(),

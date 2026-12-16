@@ -19,6 +19,7 @@
 #include <QJsonParseError>
 #include <QSaveFile>
 #include <QSet>
+#include <QSettings>
 #include <QSignalBlocker>
 #include <QCoreApplication>
 #include <QStandardPaths>
@@ -93,6 +94,56 @@ void Workspace::applyLabels()
         if (auto a = resolve(it.key())) resolved[*a] = it.value().toStdString();
     symbols_->setUserLabels(std::move(resolved));
     emit labelsChanged();
+}
+
+// ---------------------------------------------------------------- expressions surveillées
+
+void Workspace::setWatches(const QList<Watch>& watches)
+{
+    if (watches == watches_) return;
+    watches_ = watches;
+    emit watchesChanged();
+}
+
+void Workspace::addWatch(const QString& expression, int type)
+{
+    const Watch w{expression.trimmed(), type};
+    if (w.expression.isEmpty() || watches_.contains(w)) return;
+    setWatches(watches_ + QList<Watch>{w});
+}
+
+// ---------------------------------------------------------------- sources déplacées
+
+void Workspace::applySourceFolders()
+{
+    std::vector<std::pair<std::string, std::string>> folders;
+    for (const QString& f : QSettings().value(QStringLiteral("sources/folders")).toStringList())
+        folders.emplace_back(f.section(QLatin1Char('\t'), 0, 0).toStdString(), f.section(QLatin1Char('\t'), 1).toStdString());
+    sources_->setSourceFolders(std::move(folders));
+}
+
+bool Workspace::relocateSource(const QString& recorded, const QString& actual)
+{
+    // Fin commune des deux chemins, par noms entiers ; ce qui précède est ce qui a changé.
+    auto slashes = [](QString s) { return s.replace(QLatin1Char('\\'), QLatin1Char('/')); };
+    QStringList from = slashes(recorded).split(QLatin1Char('/')), to = slashes(actual).split(QLatin1Char('/'));
+    int common = 0;
+    qsizetype tail = 0; // longueur de cette fin, barres comprises
+    while (!from.isEmpty() && !to.isEmpty() && from.last() == to.last() && !from.last().isEmpty()) {
+        tail += from.last().size() + 1;
+        from.removeLast();
+        to.removeLast();
+        ++common;
+    }
+    if (!common) return false;
+    const QString line = recorded.left(std::max<qsizetype>(0, recorded.size() - tail)) + QLatin1Char('\t') + actual.left(std::max<qsizetype>(0, actual.size() - tail));
+    QStringList folders = QSettings().value(QStringLiteral("sources/folders")).toStringList();
+    folders.removeAll(line);
+    folders.prepend(line); // le dernier choix passe en premier
+    QSettings().setValue(QStringLiteral("sources/folders"), folders);
+    applySourceFolders();
+    emit sourcesMoved();
+    return true;
 }
 
 // ---------------------------------------------------------------- disposition des graphes
@@ -575,6 +626,7 @@ void Workspace::loadSession()
     localTypes_.clear();
     programTypes_.clear();
     addressTypes_.clear();
+    watches_.clear();
     breakpoints_.clear();
     pendingBreakpoints_.clear();
     snapshotModules();
@@ -593,6 +645,7 @@ void Workspace::loadSession()
 
     QFile f(sessionPath_);
     if (!f.open(QIODevice::ReadOnly)) {
+        emit watchesChanged();
         applyLabels();
         emit patchesChanged();
         return;
@@ -600,6 +653,7 @@ void Workspace::loadSession()
     const QJsonObject root = QJsonDocument::fromJson(f.readAll()).object();
     if (root.value("format").toString() != QLatin1String("dollydbg-session")) {
         log(tr("Session illisible : %1").arg(sessionPath_));
+        emit watchesChanged();
         applyLabels();
         emit patchesChanged();
         return;
@@ -662,6 +716,12 @@ void Workspace::loadSession()
     const QJsonObject types = root.value("types").toObject(), typed = types.value("addresses").toObject();
     programTypes_ = types.value("declarations").toString();
     for (auto it = typed.begin(); it != typed.end(); ++it) addressTypes_[it.key()] = it.value().toString();
+    for (const QJsonValue& v : root.value("watches").toArray()) {
+        const QJsonObject o = v.toObject();
+        const auto type = valueTypeFromId(o.value("type").toString().toStdString());
+        if (const QString text = o.value("expression").toString(); !text.isEmpty()) watches_ << Watch{text, type ? static_cast<int>(*type) : -1};
+    }
+    emit watchesChanged();
     for (const QJsonValue& v : root.value("patches").toArray()) {
         const QJsonObject o = v.toObject();
         SavedPatch p{o.value("address").toString(), fromHex(o.value("original").toString()), fromHex(o.value("patched").toString())};
@@ -744,7 +804,7 @@ bool Workspace::saveSession(QString* error)
     const bool noTypes = programTypes_.isEmpty() && typed.isEmpty();
 
     const bool empty = comments.isEmpty() && bookmarks.isEmpty() && labels.isEmpty() && bps.isEmpty() && patches.isEmpty() &&
-                       layouts.isEmpty() && locals.isEmpty() && noTypes;
+                       layouts.isEmpty() && locals.isEmpty() && noTypes && watches_.isEmpty();
     if (empty && !QFile::exists(sessionPath_)) return true; // rien à retenir
     root["comments"] = comments;
     root["bookmarks"] = bookmarks;
@@ -753,6 +813,13 @@ bool Workspace::saveSession(QString* error)
     root["patches"] = patches;
     root["graphLayouts"] = layouts;
     root["localNames"] = locals;
+    QJsonArray watches;
+    for (const Watch& w : std::as_const(watches_)) {
+        QJsonObject o{{"expression", w.expression}};
+        if (w.type >= 0) o["type"] = QString::fromLatin1(valueTypeId(static_cast<ValueType>(w.type)));
+        watches.append(o);
+    }
+    if (!watches.isEmpty()) root["watches"] = watches;
     if (!noTypes) root["types"] = QJsonObject{{"declarations", programTypes_}, {"addresses", object(typed)}};
 
     // Enregistrée au fil des modifications : le fichier n'est réécrit que si son contenu change.

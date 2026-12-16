@@ -17,6 +17,7 @@
 #include "symbols.hpp"
 #include "syscalls.hpp"
 #include "types.hpp"
+#include "watchexpression.h"
 #include "workspace.h"
 
 #include <QApplication>
@@ -989,6 +990,52 @@ int l_classes(lua_State* L)
     return 1;
 }
 
+// imports([a]) → {{name, library, slot, address}…} : ce que le module de 'a' prend aux autres ; address est lue dans la case.
+int l_imports(lua_State* L)
+{
+    openProcess(L);
+    const auto list = ws(L).symbols()->moduleImports(lua_isnoneornil(L, 1) ? ws(L).defaultCodeAddress() : checkAddress(L, 1));
+    lua_createtable(L, int(list.size()), 0);
+    for (size_t i = 0; i < list.size(); ++i) {
+        lua_createtable(L, 0, 4);
+        lua_pushstring(L, list[i].name.c_str()), lua_setfield(L, -2, "name");
+        if (!list[i].library.empty()) lua_pushstring(L, list[i].library.c_str()), lua_setfield(L, -2, "library");
+        lua_pushinteger(L, lua_Integer(list[i].slot)), lua_setfield(L, -2, "slot");
+        lua_pushinteger(L, lua_Integer(ws(L).process().readPointer(list[i].slot).value_or(0))), lua_setfield(L, -2, "address");
+        lua_rawseti(L, -2, lua_Integer(i + 1));
+    }
+    return 1;
+}
+
+// exports([a]) → {{name, address, data, forward, ordinal}…} : ce que le module de 'a' offre aux autres.
+int l_exports(lua_State* L)
+{
+    openProcess(L);
+    const auto list = ws(L).symbols()->moduleExports(lua_isnoneornil(L, 1) ? ws(L).defaultCodeAddress() : checkAddress(L, 1));
+    lua_createtable(L, int(list.size()), 0);
+    for (size_t i = 0; i < list.size(); ++i) {
+        lua_createtable(L, 0, 4);
+        lua_pushstring(L, list[i].name.c_str()), lua_setfield(L, -2, "name");
+        lua_pushinteger(L, lua_Integer(list[i].address)), lua_setfield(L, -2, "address");
+        lua_pushboolean(L, list[i].data), lua_setfield(L, -2, "data");
+        if (!list[i].forward.empty()) lua_pushstring(L, list[i].forward.c_str()), lua_setfield(L, -2, "forward");
+        if (list[i].ordinal) lua_pushinteger(L, list[i].ordinal), lua_setfield(L, -2, "ordinal");
+        lua_rawseti(L, -2, lua_Integer(i + 1));
+    }
+    return 1;
+}
+
+// evaluate(expression) → texte affiché par le panneau Expressions, vrai si l'expression a une valeur (sinon : la raison).
+int l_evaluate(lua_State* L)
+{
+    const QString expression = QString::fromUtf8(luaL_checkstring(L, 1));
+    openProcess(L);
+    const WatchValue v = WatchEvaluator(ws(L)).evaluate(expression);
+    lua_pushstring(L, v.text.toUtf8().constData());
+    lua_pushboolean(L, v.ok);
+    return 2;
+}
+
 // classOf(objet) → classe C++ de l'objet, d'après son premier pointeur ; nil s'il n'en a pas. En second : place dans l'objet complet.
 int l_classOf(lua_State* L)
 {
@@ -1674,6 +1721,7 @@ int l_help(lua_State* L)
         "            dbg.catchSyscall(nom | numéro | \"*\"[, arrêter]), dbg.uncatchSyscall([nom]), dbg.syscallCatches()",
         "            dbg.onSyscall(function(appel, regs) … return true pour continuer end) ; appel : {name, nr, exit, text, thread}",
         "            dbg.signal(nom | code[, {stop, pass}]) → {name, code, stop, pass} ; dbg.signal() → tous les signaux",
+        "Module      imports([a]), exports([a]) → fonctions et variables prises et offertes ; evaluate(expression) → texte, valide",
         "Classes     classes([a]) → classes C++ du module, classOf(objet) → classe de l'objet : {name, size, bases, tables…},",
         "            objects(classe) → {{address, class}…} : ses objets en mémoire",
         "Analyse     functions([a]), xrefs(a), fieldUses(décalage[, a]), constants([a]) → {{address, name, data}…}",
@@ -2052,6 +2100,9 @@ void LuaEngine::open()
         {"functions", l_functions},
         {"classes", l_classes},
         {"classOf", l_classOf},
+        {"imports", l_imports},
+        {"exports", l_exports},
+        {"evaluate", l_evaluate},
         {"objects", l_objects},
         {"learnFunctions", l_learnFunctions},
         {"xrefs", l_xrefs},

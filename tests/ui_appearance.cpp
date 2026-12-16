@@ -60,6 +60,8 @@
 #include <QTextDocument>
 #include <QAction>
 #include <QKeyEvent>
+#include <QMouseEvent>
+#include <QTabBar>
 #include <QLineEdit>
 #include <QLabel>
 #include <vector>
@@ -1618,6 +1620,188 @@ static bool testReadingAids(MainWindow& window)
 #ifdef Q_OS_LINUX
 // Tient lieu de Ghidra : même ligne de commande, même dialogue, réponses connues. Comme lui, il refuse un projet
 // rangé dans un dossier caché.
+static void pressKey(QWidget* w, Qt::Key key)
+{
+    QKeyEvent press(QEvent::KeyPress, key, Qt::NoModifier), release(QEvent::KeyRelease, key, Qt::NoModifier);
+    QApplication::sendEvent(w, &press);
+    QApplication::sendEvent(w, &release);
+}
+
+static void clickAt(QWidget* w, const QPoint& pos)
+{
+    const QPointF global = w->mapToGlobal(pos);
+    QMouseEvent press(QEvent::MouseButtonPress, pos, global, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QMouseEvent release(QEvent::MouseButtonRelease, pos, global, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(w, &press);
+    QApplication::sendEvent(w, &release);
+}
+
+// Panneaux Expressions, Imports et exports, Code source.
+static bool testProgramPanels(MainWindow& window)
+{
+    auto* ws = window.findChild<Workspace*>();
+    const QString game = qEnvironmentVariable("TESTGAME");
+    if (!ws || game.isEmpty()) return true;
+    auto fail = [](const QString& what) {
+        std::fprintf(stderr, "\nPanneaux du programme : %s\n", qPrintable(what));
+        return false;
+    };
+    auto waitFor = [](const std::function<bool()>& ok) {
+        QElapsedTimer t;
+        t.start();
+        bool done = false;
+        while (!(done = ok()) && t.elapsed() < 6000) QApplication::processEvents(QEventLoop::AllEvents, 20);
+        return done;
+    };
+    window.findChild<QButtonGroup*>()->button(MainWindow::PageDebug)->click();
+    window.resize(1500, 900);
+    QString err;
+    if (!ws->launch(game, &err) || !waitFor([&] { return ws->stopped(); })) return fail("lancement : " + err);
+    const auto closeGame = qScopeGuard([ws] { ws->closeProcess(); });
+    auto* dbg = ws->debugger();
+    auto regs = [&] { return dbg->registers(dbg->currentThread()).value_or(cm::CpuRegisters{}); };
+    if (!waitFor([&] { return ws->resolve(QStringLiteral("takeDamage")).has_value(); })) return fail("takeDamage introuvable");
+    // Le compilateur peut avoir fait de takeDamage une variante, et n'appeler qu'elle : sa première ligne, partout.
+    auto opening = ws->sources()->lineAt(*ws->resolve(QStringLiteral("takeDamage")));
+    if (!opening) return fail("takeDamage sans ligne de source");
+    const auto lines = ws->sources()->lineAddresses(opening->address, opening->file);
+    if (!lines.contains(opening->line)) return fail("première ligne de takeDamage sans code");
+    const std::vector<uint64_t> entries = lines.at(opening->line);
+    auto reach = [&] {
+        for (const uint64_t a : entries) ws->addBreakpoint(a, cm::WatchKind::Execute, 1, false);
+        auto inside = [&] { return ws->stopped() && std::find(entries.begin(), entries.end(), regs().rip) != entries.end(); };
+        dbg->resume();
+        const bool ok = waitFor([&] {
+            if (ws->stopped() && !inside()) dbg->resume();
+            return inside();
+        });
+        for (const uint64_t a : entries) ws->toggleBreakpoint(a);
+        return ok;
+    };
+    if (!reach()) return fail("pas d'arrêt dans takeDamage");
+
+    // Expressions : registre, mémoire, variable globale avec son type, type choisi, erreur.
+    emit ws->toolRequested(QStringLiteral("watches"));
+    auto* watches = window.toolWidget("watches")->findChild<QTableWidget*>("watches");
+    auto* input = window.toolWidget("watches")->findChild<QLineEdit*>("watchInput");
+    if (!watches || !input || !watches->isVisible()) return fail("panneau Expressions absent");
+    input->setText("g_world");
+    pressKey(input, Qt::Key_Return);
+    ws->addWatch("rdi", int(cm::ValueType::String));
+    ws->addWatch("[rdi+10]", int(cm::ValueType::Int32));
+    ws->addWatch("rip");
+    ws->addWatch("g_stats");
+    ws->addWatch("rien_de_tel");
+    ws->addWatch("[rdi+10]", int(cm::ValueType::Int32)); // doublon
+    auto value = [&](int row) { return watches->rowCount() > row ? watches->item(row, 1)->text() : QString(); };
+    if (watches->rowCount() != 6) return fail(QString("%1 expressions au lieu de 6").arg(watches->rowCount()));
+    if (!value(0).contains("level = 1") || !watches->item(0, 2)->text().contains("World")) return fail("g_world : " + value(0) + " / " + watches->item(0, 2)->text());
+    if (value(1) != "\"Heros\"") return fail("rdi en texte : " + value(1));
+    if (value(2) != "100") return fail("vie : " + value(2));
+    if (!value(3).contains("takeDamage")) return fail("rip : " + value(3));
+    if (!value(4).startsWith("{0, ")) return fail("g_stats : " + value(4));
+    if (value(5).isEmpty() || watches->item(5, 1)->foreground().color() == theme::code::Changed) return fail("symbole inconnu : " + value(5));
+    // Passage suivant dans takeDamage : la vie a changé, pas le nom.
+    const uint64_t here = regs().rip;
+    dbg->stepOver();
+    if (!waitFor([&] { return ws->stopped() && regs().rip != here; }) || !reach()) return fail("pas de second passage dans takeDamage");
+    if (!waitFor([&] { return value(2) == "93"; })) return fail("vie au second passage : " + value(2));
+    if (watches->item(1, 1)->foreground().color() == theme::code::Changed) return fail("nom signalé à tort");
+    // Enregistrées avec la session.
+    if (!ws->saveSession(&err)) return fail("session : " + err);
+    QFile session(ws->sessionPath());
+    if (!session.open(QIODevice::ReadOnly)) return fail("session absente");
+    const QJsonArray saved = QJsonDocument::fromJson(session.readAll()).object().value("watches").toArray();
+    if (saved.size() != 6 || saved[2].toObject().value("expression").toString() != "[rdi+10]" || saved[2].toObject().value("type").toString() != "int32")
+        return fail("expressions de la session");
+    watches->selectRow(5);
+    pressKey(watches, Qt::Key_Delete);
+    if (watches->rowCount() != 5 || ws->watches().size() != 5) return fail("expression non retirée");
+
+    // Code source : la ligne de l'instruction courante, un point d'arrêt par la marge, le CPU qui suit un clic.
+    emit ws->toolRequested(QStringLiteral("source"));
+    QWidget* source = window.toolWidget("source");
+    auto* code = source->findChild<QPlainTextEdit*>("sourceText");
+    auto* margin = source->findChild<QWidget*>("sourceMargin");
+    if (!code || !margin || !waitFor([&] { return code->isVisible(); })) return fail("code source absent : " + source->findChild<QLabel*>("sourceMessage")->text());
+    auto lineText = [&] { return code->textCursor().block().text(); };
+    if (!lineText().contains("p->health -= amount")) return fail("ligne courante : " + lineText());
+    const int target = code->document()->find("p->health = 100;").blockNumber();
+    if (target < 0) return fail("ligne du test absente");
+    auto click = [&](QWidget* w, int line) {
+        code->setTextCursor(QTextCursor(code->document()->findBlockByNumber(line)));
+        code->ensureCursorVisible();
+        QApplication::processEvents();
+        clickAt(w, QPoint(6, code->cursorRect().center().y()));
+    };
+    auto breaks = [&] {
+        QList<uint64_t> list;
+        for (const cm::Breakpoint& b : dbg->breakpoints())
+            if (b.kind == cm::WatchKind::Execute) list << b.address;
+        return list;
+    };
+    // Laissés dans la session du programme par les tests précédents.
+    for (const uint64_t a : breaks()) ws->toggleBreakpoint(a);
+    click(margin, target);
+    if (breaks().isEmpty()) return fail("pas de point d'arrêt posé par la marge");
+    for (const uint64_t a : breaks())
+        if (const auto at = ws->sources()->lineAt(a); !at || int(at->line) != target + 1) return fail(QString("point d'arrêt à la ligne %1 au lieu de %2").arg(at ? int(at->line) : 0).arg(target + 1));
+    auto* cpu = window.toolWidget("cpu")->findChild<DisasmView*>();
+    if (!breaks().contains(cpu->selection())) return fail("le CPU ne montre pas la ligne choisie");
+    if (const QString dir = qEnvironmentVariable("DOLLYDBG_GRAB"); !dir.isEmpty()) {
+        waitFor([t = QElapsedTimer(), started = false]() mutable {
+            if (!started) t.start(), started = true;
+            return t.elapsed() > 400;
+        });
+        window.grab().save(dir + "/source.png");
+    }
+    click(margin, target);
+    if (!breaks().isEmpty()) return fail("point d'arrêt non retiré par la marge");
+    // Sources déplacées : même fin de chemin, autre dossier.
+    QTemporaryDir moved;
+    QDir(moved.path()).mkpath("projet/examples");
+    QFile copy(moved.path() + "/projet/examples/perdu.cpp");
+    if (!copy.open(QIODevice::WriteOnly) || copy.write("un\ndeux\n") < 0) return fail("copie");
+    copy.close();
+    if (!ws->sources()->fileText("/ancien/projet/examples/perdu.cpp").empty()) return fail("fichier absent lu");
+    if (ws->relocateSource("/ancien/projet/examples/perdu.cpp", "/tmp/autre.cpp")) return fail("autre fichier accepté");
+    if (!ws->relocateSource("/ancien/projet/examples/perdu.cpp", copy.fileName())) return fail("dossier refusé");
+    if (ws->sources()->fileText("/ancien/projet/examples/perdu.cpp").size() != 2 || !code->isVisible()) return fail("source déplacé non relu");
+    if (QSettings().value("sources/folders").toStringList() != QStringList{"/ancien\t" + moved.path()}) return fail("dossier : " + QSettings().value("sources/folders").toStringList().join('|'));
+
+    // Imports : un clic pose un point d'arrêt à la vraie adresse, dans la bibliothèque.
+    emit ws->toolRequested(QStringLiteral("imports"));
+    QWidget* panel = window.toolWidget("imports");
+    auto* imports = panel->findChild<QTableView*>("imports");
+    auto* filter = panel->findChild<QLineEdit*>("filter");
+    if (!imports || !waitFor([&] { return imports->isVisible() && imports->model()->rowCount() > 5; })) return fail("imports absents");
+    filter->setText("getpid");
+    if (imports->model()->rowCount() != 1) return fail(QString("%1 import(s) getpid").arg(imports->model()->rowCount()));
+    const QModelIndex dot = imports->model()->index(0, 0);
+    const uint64_t getpid = dot.siblingAtColumn(3).data(Qt::UserRole).toULongLong();
+    const auto library = ws->process().moduleAt(getpid);
+    if (!library || !QString::fromStdString(library->name).startsWith("libc")) return fail("adresse de getpid : " + dot.siblingAtColumn(3).data().toString());
+    clickAt(imports->viewport(), imports->visualRect(dot).center());
+    if (breaks() != QList<uint64_t>{getpid} || dot.data().toString() != QStringLiteral("●")) return fail("point d'arrêt sur getpid");
+    if (const QString dir = qEnvironmentVariable("DOLLYDBG_GRAB"); !dir.isEmpty()) {
+        filter->clear();
+        QApplication::processEvents();
+        window.grab().save(dir + "/imports.png");
+        filter->setText("getpid");
+    }
+    clickAt(imports->viewport(), imports->visualRect(dot).center());
+    if (!breaks().isEmpty()) return fail("point d'arrêt de getpid non retiré");
+    auto* modules = panel->findChild<QComboBox*>("importsModule");
+    modules->setCurrentIndex(modules->findText(QString::fromStdString(library->name)));
+    panel->findChild<QTabBar*>("importsKind")->setCurrentIndex(1);
+    filter->setText("getpid");
+    bool exported = false;
+    for (int row = 0; row < imports->model()->rowCount(); ++row) exported |= imports->model()->index(row, 3).data(Qt::UserRole).toULongLong() == getpid;
+    if (!exported) return fail("getpid absent des exports de la libc");
+    filter->clear();
+    return true;
+}
+
 static const char* kFakeGhidra = R"PY(#!/usr/bin/env python3
 import json, os, socket, sys
 project, args = sys.argv[1], sys.argv[3:]
@@ -4003,6 +4187,7 @@ int runUiAppearanceTest(QApplication& app, const QString& elfPath)
             {"testDebugPage", [&] { return testDebugPage(window); }},
             {"testOtherPages", [&] { return testOtherPages(window); }},
             {"testReadingAids", [&] { return testReadingAids(window); }},
+            {"testProgramPanels", [&] { return testProgramPanels(window); }},
             {"testDecompiler", [&] { return testDecompiler(window); }},
             {"testRestartAndClose", [&] { return testRestartAndClose(window); }},
             {"testLab", [&] { return testLab(window); }},
