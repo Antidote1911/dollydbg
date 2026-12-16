@@ -14,6 +14,7 @@
 #include <QPointer>
 #include <QString>
 
+#include <functional>
 #include <map>
 #include <memory>
 #include <vector>
@@ -124,6 +125,14 @@ public:
     void setReadOnly(bool on);
     // Comparaison : octets différents de ceux de 'other' (au même décalage relatif au début) surlignés.
     void setCompareWith(HexEditor* other);
+    // Mémoire : le programme vient de s'arrêter. Les octets montrés à un arrêt précédent et changés depuis restent
+    // colorés jusqu'à ce qu'il reparte ('running').
+    void programStopped();
+    void programRunning();
+    void forgetStops(); // autre processus
+    bool changedSinceStop(uint64_t offset) const { return stopChanged_.contains(offset); }
+    // Infobulle propre à la source (ce que vise un pointeur en mémoire), texte riche.
+    void setPreviewProvider(std::function<QString(uint64_t)> provider) { preview_ = std::move(provider); }
 
     // Actions (menus, raccourcis).
     void undo();
@@ -213,4 +222,8 @@ private:
     bool scrollVirtual_ = false; // mémoire : barre centrée (espace d'adressage trop grand)
     std::map<uint64_t, uint8_t> last_;
     std::map<uint64_t, qint64> changedAt_;
+    std::map<uint64_t, uint8_t> stopBytes_;   // octets montrés pendant les arrêts
+    std::map<uint64_t, uint8_t> stopChanged_; // changés depuis l'arrêt précédent : leur ancienne valeur
+    bool stopped_ = false;
+    std::function<QString(uint64_t)> preview_;
 };

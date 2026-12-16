@@ -22,6 +22,9 @@ Toutes les fonctions de DollyDbg en détail. Pour le compiler, voir [building.fr
 - Bandeau d'erreur quand le programme plante : cause, adresse fautive, bouton vers l'appel fautif dans votre code.
 - Points d'arrêt logiciels, matériels, conditionnels, sur les données, « modifier les registres ici », trace.
 - Signaux et exceptions (SIGSEGV, violation d'accès…) avec l'adresse fautive, réglables un par un.
+- L'essentiel se lit sans cliquer : **arguments de l'appel** qui va se faire (`strcmp ▶ ("abc", "Labo!7")`), pointeurs
+  suivis sur plusieurs niveaux dans les registres et la pile (`→ "Heros"`), valeurs changées depuis l'arrêt précédent
+  en rouge (registres, pile, hexa), et **aperçu au survol** d'un appel, d'une adresse ou d'un pointeur.
 - Registres, pile, pile d'appels reconstruite sans informations de débogage, threads, modules, carte mémoire.
 - Session par programme : commentaires, étiquettes, marque-pages, points d'arrêt et patchs enregistrés,
   valables malgré l'ASLR. Elle est enregistrée au fil des modifications : un plantage ne fait rien perdre.
@@ -39,11 +42,31 @@ Toutes les fonctions de DollyDbg en détail. Pour le compiler, voir [building.fr
   lignes de code source.
 - « Accès au même champ (+0x190) » : toutes les lectures et écritures d'un champ de structure.
 - Graphe de fonction : blocs de base, branches prises ou non, boucles.
+- Dans le CPU, les flèches ← → (Alt+Gauche, Alt+Droite, boutons latéraux de la souris) reviennent et avancent ; la
+  liste à côté donne les endroits visités.
+- **Décompilateur** (F6) : la fonction montrée par le CPU, traduite en C. Voir [plus bas](#décompilateur).
 - Symboles ELF et COFF (`.exe` MinGW), lignes DWARF, symboles, lignes, variables locales et types **PDB** ; noms Rust et C++ lisibles.
 - Programmes **Delphi et C++Builder** sans symboles : classes et méthodes retrouvées dans la RTTI (TClasse.Methode),
   classe d'un objet, exceptions Delphi transmises sans arrêt.
 
 ![Page Analyse : liste des fonctions et graphe d'une fonction](screenshot-analysis-fr.webp)
+
+### Décompilateur
+
+**Analyse › Décompiler la fonction** (F6) ouvre, à côté du CPU, la fonction en C reconstruit par
+[Ghidra](https://ghidra-sre.org), à installer à part (Linux seulement ; programmes Linux et Windows sous Wine). DollyDbg le
+cherche dans `GHIDRA_INSTALL_DIR`, le `PATH` et `/opt/ghidra` ; sinon le panneau demande son dossier.
+
+- La première fois, Ghidra analyse le fichier : quelques secondes pour un petit programme, des minutes pour un gros. Le
+  résultat est gardé (`~/.cache`), les fonctions s'affichent ensuite aussitôt. Pour un gros fichier ou une bibliothèque,
+  l'analyse n'est lancée qu'à la demande.
+- Les deux vues se suivent : un clic dans le C sélectionne l'instruction, et l'inverse. La ligne de l'instruction courante
+  est surlignée, celles des points d'arrêt sont en rouge ; F5 et « Exécuter jusqu'ici » s'utilisent depuis le C.
+- **N** renomme une fonction, une variable globale (c'est une étiquette, visible partout) ou locale ; les noms sont
+  enregistrés dans la session. Double-clic : aller à la fonction, ou à la variable dans l'hexa.
+- Ce C est une reconstruction : noms et types sont devinés quand le programme n'a pas d'informations de débogage, et le
+  compilateur a pu réarranger le code. Ghidra lit le fichier du disque : vos patchs en mémoire n'y figurent pas, et un
+  programme compressé montre son décompresseur.
 
 ## Triche
 
@@ -490,6 +513,8 @@ ligne. En Lua, `dbg.output()` renvoie ce texte.
 | Exécuter jusqu'au ret / au prochain saut / au code du programme | Ctrl+F9 / Ctrl+F8 / Alt+F9 |
 | Exécuter jusqu'à une condition… | Maj+F4 |
 | Références croisées / graphe / commentaire / étiquette (dans le CPU) | X / G / ; / N |
+| Décompiler la fonction | F6 |
+| Revenir / avancer dans le CPU | Retour arrière ou Alt+Gauche / Alt+Droite |
 | Références à la ligne choisie (panneaux Fonctions et Chaînes) | X |
 | Analyser le module du CPU (Analyse) | Ctrl+Maj+A |
 | Ouvrir un fichier dans l'éditeur hexa / exécuter un modèle | Ctrl+Maj+H / F5 |

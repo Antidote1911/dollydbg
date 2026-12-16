@@ -51,8 +51,23 @@ public:
     void setSourceProvider(SourceProvider provider) { source_ = std::move(provider); }
     // Montre 'address' (instruction courante) : sélection, défilement seulement si elle est hors de vue.
     void reveal(uint64_t address);
-    // Retour à l'adresse précédente (après « suivre »).
+    // Va à 'address' en retenant l'endroit quitté : retour et avance comme dans un navigateur.
+    void navigateTo(uint64_t address);
     void back();
+    void forward();
+    // Endroits visités, du plus ancien au plus récent, et celui qui est montré (-1 : aucun).
+    struct Place {
+        uint64_t top = 0, address = 0;
+    };
+    const std::vector<Place>& places() const { return places_; }
+    int place() const { return place_; }
+    void showPlace(int index);
+    void forgetPlaces(); // autre processus
+    // Appel sur le point d'être fait, avec ses arguments (« strcmp("abc", "Labo!7") »), vide sinon.
+    using CallProvider = std::function<QString(const cm::Instruction&)>;
+    void setCallProvider(CallProvider provider) { call_ = std::move(provider); }
+    // Aperçu (texte riche) de ce que vise la ligne : destination d'un appel ou d'un saut, mémoire lue ou écrite.
+    QString targetPreview(const cm::Instruction& ins) const;
     // Nom complet de la fonction qui contient 'address' (vide si inconnue).
     QString functionName(uint64_t address) const;
 
@@ -61,6 +76,7 @@ signals:
     void watch(uint64_t address, int size, cm::WatchKind kind);
     void followInHex(uint64_t address);
     void selectionChanged(uint64_t address);
+    void placesChanged();
     void findReferences(uint64_t address);
     void searchInstructions(uint64_t address, const QString& text);
     void accessList(const cm::Instruction& ins);
@@ -80,11 +96,12 @@ signals:
     void analyzeRequested(uint64_t address);
     void clearLabMarksRequested();
     void labRequested(uint64_t address);   // étudier la fonction qui contient cette adresse
+    void decompileRequested();
     void graphRequested(uint64_t address); // graphe de la fonction qui contient cette adresse
 
 protected:
     void paintEvent(QPaintEvent*) override;
-    bool viewportEvent(QEvent* event) override; // infobulle des lignes coupées
+    bool viewportEvent(QEvent* event) override; // infobulle : aperçu de la destination, lignes coupées
     void keyPressEvent(QKeyEvent*) override;
     void mousePressEvent(QMouseEvent*) override;
     void mouseDoubleClickEvent(QMouseEvent*) override;
@@ -137,12 +154,15 @@ private:
     cm::DebugSession* debugger_ = nullptr;
     AnalysisProvider analysis_;
     SourceProvider source_;
+    CallProvider call_;
     std::shared_ptr<const cm::ModuleAnalysis> analysisAt(uint64_t address) const;
     CheatTableModel* table_ = nullptr;
     uint64_t top_ = 0, sel_ = 0;
     std::vector<cm::Instruction> lines_;
     std::vector<QString> clipped_; // texte entier des lignes coupées par le bord droit (vide sinon)
-    std::vector<uint64_t> history_;
+    std::vector<Place> places_;
+    int place_ = -1;
+    void keepPlace(); // retient l'endroit montré avant de le quitter
     PatchMap ownPatches_;
     PatchMap* patched_ = &ownPatches_; // octets d'origine des zones modifiées à la main
     const LabMarks* labMarks_ = nullptr;

@@ -166,7 +166,8 @@ QWidget* createStackTool(Workspace& ws)
     auto show = [p, &ws] {
         if (ws.stopped())
             if (auto r = ws.debugger()->registers(ws.debugger()->currentThread())) {
-                p->showStack(r->rsp, registersAre64(ws.process(), *r));
+                const auto stop = ws.debugger()->lastStop();
+                p->showStack(r->rsp, registersAre64(ws.process(), *r), stop ? stop->sequence : 0);
                 return;
             }
         p->clear();

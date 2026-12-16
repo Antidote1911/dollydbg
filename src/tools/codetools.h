@@ -7,8 +7,13 @@
 
 #include <cstdint>
 #include <optional>
+#include <utility>
 
+namespace cm {
+struct Instruction;
+}
 class DisasmView;
+class QMenu;
 class QFrame;
 class QLabel;
 class QPushButton;
@@ -23,6 +28,8 @@ public:
 
 private:
     void gotoExpression();
+    void fillPlaces(QMenu* menu);
+    QString currentCall(const cm::Instruction& ins);
     void onDebugEvent(bool followIp = true);
     void needAnalysis(uint64_t address);
     // Bandeau d'erreur au-dessus du code (signal reçu) : cause, adresse fautive, fonction du programme en cause.
@@ -37,5 +44,6 @@ private:
     QLabel* faultText_;
     QPushButton* faultGoto_;
     uint64_t faultOrigin_ = 0;
+    std::optional<std::pair<uint64_t, QString>> call_; // appel décrit à cet arrêt : adresse, texte
     std::optional<cm::StopEvent> stop_; // dernier arrêt
 };

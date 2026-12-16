@@ -13,6 +13,7 @@
 #include "scripteditor.h"
 #include "style.h"
 #include "symbols.hpp"
+#include "valuepreview.h"
 
 #include <QApplication>
 #include <QClipboard>
@@ -107,12 +108,63 @@ DisasmView::DisasmView(Process& proc, SymbolTable* symbols, QWidget* parent)
 
 DisasmView::~DisasmView() = default;
 
+void DisasmView::keepPlace()
+{
+    if (!sel_ && !top_) return;
+    const Place now{top_, sel_};
+    const bool same = place_ >= 0 && (places_[static_cast<size_t>(place_)].address == sel_
+                                      || std::any_of(lines_.begin(), lines_.end(), [&](const Instruction& i) {
+                                             return i.address == places_[static_cast<size_t>(place_)].address;
+                                         }));
+    if (same) {
+        places_[static_cast<size_t>(place_)] = now;
+        return;
+    }
+    // Arrivé ici sans navigation (arrêt du programme, défilement) : c'est un endroit de plus.
+    places_.insert(places_.begin() + ++place_, now);
+}
+
+void DisasmView::navigateTo(uint64_t address)
+{
+    constexpr size_t kMaxPlaces = 30;
+    keepPlace();
+    const bool here = place_ >= 0 && places_[static_cast<size_t>(place_)].address == address;
+    setAddress(address);
+    if (!here) {
+        places_.resize(static_cast<size_t>(place_ + 1));
+        places_.push_back({top_, sel_});
+        if (places_.size() > kMaxPlaces) places_.erase(places_.begin());
+        place_ = static_cast<int>(places_.size()) - 1;
+    }
+    emit placesChanged();
+}
+
+void DisasmView::showPlace(int index)
+{
+    if (index < 0 || index >= static_cast<int>(places_.size())) return;
+    place_ = index;
+    top_ = places_[static_cast<size_t>(index)].top;
+    select(places_[static_cast<size_t>(index)].address);
+    emit placesChanged();
+}
+
 void DisasmView::back()
 {
-    if (history_.empty()) return;
-    top_ = history_.back();
-    history_.pop_back();
-    viewport()->update();
+    keepPlace();
+    showPlace(place_ - 1);
+}
+
+void DisasmView::forward()
+{
+    keepPlace();
+    showPlace(place_ + 1);
+}
+
+void DisasmView::forgetPlaces()
+{
+    places_.clear();
+    place_ = -1;
+    emit placesChanged();
 }
 
 void DisasmView::setTable(CheatTableModel* table)
@@ -158,11 +210,7 @@ void DisasmView::reveal(uint64_t address)
     setAddress(address);
 }
 
-void DisasmView::follow(uint64_t target)
-{
-    history_.push_back(top_);
-    setAddress(target);
-}
+void DisasmView::follow(uint64_t target) { navigateTo(target); }
 
 void DisasmView::scrollLines(int n)
 {
@@ -345,14 +393,34 @@ int DisasmView::operandX(const Instruction& ins) const
     return std::max(opX_, mnemX_ + (static_cast<int>(ins.mnemonic.size()) + 1) * charW_);
 }
 
+QString DisasmView::targetPreview(const Instruction& ins) const
+{
+    const bool is64 = proc_.codeIs64(ins.address);
+    std::optional<uint64_t> at;
+    if (ins.target && (ins.isCall || ins.isJump)) at = ins.target;
+    else if (ins.ripTarget()) at = ins.ripTarget();
+    else if (ins.mem.present) {
+        std::optional<CpuRegisters> regs;
+        if (debugger_ && debugger_->stopped())
+            if (const auto now = debugger_->registers(debugger_->currentThread()); now && now->rip == ins.address) regs = now;
+        if (const auto seen = lastRegs_.find(ins.address); !regs && seen != lastRegs_.end()) regs = seen->second;
+        if (regs) at = effectiveAddress(ins, *regs, is64);
+    } else if (ins.imm && proc_.moduleAt(static_cast<uint64_t>(*ins.imm))) at = static_cast<uint64_t>(*ins.imm);
+    return at ? previewAddress(proc_, symbols_, analysis_, *at, is64) : QString();
+}
+
 bool DisasmView::viewportEvent(QEvent* event)
 {
     if (event->type() == QEvent::ToolTip) {
         const auto* help = static_cast<QHelpEvent*>(event);
         const int row = help->pos().y() / std::max(1, lineH_);
         const QString text = row >= 0 && row < static_cast<int>(clipped_.size()) ? clipped_[static_cast<size_t>(row)] : QString();
-        if (text.isEmpty()) QToolTip::hideText();
-        else QToolTip::showText(help->globalPos(), text.toHtmlEscaped().replace(QLatin1Char('\n'), QLatin1String("<br>")), viewport());
+        QString shown = text.toHtmlEscaped().replace(QLatin1Char('\n'), QLatin1String("<br>"));
+        if (row >= 0 && row < static_cast<int>(lines_.size()) && help->pos().x() >= mnemX_)
+            if (const QString preview = targetPreview(lines_[static_cast<size_t>(row)]); !preview.isEmpty())
+                shown += (shown.isEmpty() ? QString() : QStringLiteral("<hr>")) + preview;
+        if (shown.isEmpty()) QToolTip::hideText();
+        else QToolTip::showText(help->globalPos(), shown, viewport());
         return true;
     }
     return QAbstractScrollArea::viewportEvent(event);
@@ -657,6 +725,13 @@ void DisasmView::paintEvent(QPaintEvent*)
             const QString tag = ipBranch_->second ? tr("▶ saut pris  ") : tr("✕ saut non pris  ");
             drawTag(tag, ipBranch_->second ? theme::Good : theme::Bad);
         }
+        if (ip && ins.address == *ip && call_)
+            if (QString call = call_(ins); !call.isEmpty()) {
+                // Appel : juste après l'instruction, sans répéter le nom qu'elle donne déjà ; les arguments ont plus de place.
+                if (ins.isCall) noteX = opX + (static_cast<int>(operands.size()) + 2) * charW_;
+                if (const qsizetype name = call.indexOf(QLatin1Char('(')); ins.isCall && operands.startsWith(call.left(name))) call.remove(0, name);
+                drawTag(QStringLiteral("▶ ") + call + QStringLiteral("  "), Colors::Accent);
+            }
         if (labBytes) {
             const QString tag = (labBytes->size() > 1 ? tr("◆ octets %1  ") : tr("◆ octet %1  ")).arg(ranges(*labBytes));
             drawTag(tag, Colors::Call);
@@ -693,6 +768,8 @@ void DisasmView::keyPressEvent(QKeyEvent* e)
         return -1;
     };
     int idx = selIndex();
+    if (e->matches(QKeySequence::Back)) return back();
+    if (e->matches(QKeySequence::Forward)) return forward();
     if (e->matches(QKeySequence::Find)) return searchDialog();
     if (e->key() == Qt::Key_B && (e->modifiers() & Qt::ControlModifier)) return addBookmark();
     if (e->key() == Qt::Key_N && !(e->modifiers() & Qt::ControlModifier)) return emit labelRequested(sel_);
@@ -733,6 +810,8 @@ void DisasmView::keyPressEvent(QKeyEvent* e)
 
 void DisasmView::mousePressEvent(QMouseEvent* e)
 {
+    if (e->button() == Qt::BackButton) return back();
+    if (e->button() == Qt::ForwardButton) return forward();
     int row = static_cast<int>(e->position().y()) / std::max(1, lineH_);
     if (row < 0 || row >= static_cast<int>(lines_.size())) return;
     const auto& ins = lines_[static_cast<size_t>(row)];
@@ -757,6 +836,7 @@ void DisasmView::mousePressEvent(QMouseEvent* e)
 void DisasmView::mouseDoubleClickEvent(QMouseEvent* e)
 {
     mousePressEvent(e);
+    if (e->button() != Qt::LeftButton) return;
     for (auto& i : lines_)
         if (i.address == sel_)
             if (auto t = branchTarget(i)) follow(*t);
@@ -1099,6 +1179,7 @@ void DisasmView::contextMenuEvent(QContextMenuEvent* e)
         });
     auto* graph = m.addAction(icon("graph"), tr("Graphe de la fonction"), this, [this, a] { emit graphRequested(a); });
     graph->setShortcut(Qt::Key_G);
+    m.addAction(icon("decompiler"), tr("Décompiler (pseudo-C)"), this, [this] { emit decompileRequested(); });
     m.addAction(icon("lab"), tr("Étudier cette fonction dans le Labo"), this, [this, a] { emit labRequested(a); });
     if (labMarks_ && !labMarks_->empty()) m.addAction(tr("Effacer les marques du Labo"), this, &DisasmView::clearLabMarksRequested);
     if (!analysisAt(a) && proc_.moduleAt(a))

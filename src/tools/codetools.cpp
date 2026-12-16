@@ -2,6 +2,7 @@
 
 #include "analysis.hpp"
 #include "analysistools.h"
+#include "callarguments.h"
 #include "callstack.hpp"
 
 #include "debugger.hpp"
@@ -10,6 +11,7 @@
 #include "disasmview.h"
 #include "expression.hpp"
 #include "process.hpp"
+#include "sourcelines.hpp"
 #include "symbols.hpp"
 #include "theme.h"
 #include "types.hpp"
@@ -21,6 +23,7 @@
 #include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMenu>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QStackedWidget>
@@ -70,10 +73,27 @@ CpuTool::CpuTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws)
     lay->addWidget(strip(goto_, tr("Aller à : adresse, +décalage, module+décalage, symbole, [[base]+10]…"), &bar));
     auto* backBtn = new QToolButton;
     backBtn->setText(QStringLiteral("←"));
-    backBtn->setToolTip(tr("Revenir (Retour arrière)"));
-    backBtn->setAccessibleName(backBtn->toolTip());
-    backBtn->setFocusPolicy(Qt::StrongFocus);
+    backBtn->setObjectName(QStringLiteral("cpuBack"));
+    backBtn->setToolTip(tr("Revenir (Retour arrière, Alt+Gauche)"));
+    auto* forwardBtn = new QToolButton;
+    forwardBtn->setText(QStringLiteral("→"));
+    forwardBtn->setObjectName(QStringLiteral("cpuForward"));
+    forwardBtn->setToolTip(tr("Avancer (Alt+Droite)"));
+    auto* placesBtn = new QToolButton;
+    placesBtn->setArrowType(Qt::DownArrow);
+    placesBtn->setToolTip(tr("Endroits visités"));
+    placesBtn->setObjectName(QStringLiteral("cpuPlaces"));
+    placesBtn->setPopupMode(QToolButton::InstantPopup);
+    auto* places = new QMenu(placesBtn);
+    placesBtn->setMenu(places);
+    connect(places, &QMenu::aboutToShow, this, [this, places] { fillPlaces(places); });
+    for (QToolButton* b : {backBtn, forwardBtn, placesBtn}) {
+        b->setAccessibleName(b->toolTip());
+        b->setFocusPolicy(Qt::StrongFocus);
+    }
     bar->insertWidget(0, backBtn);
+    bar->insertWidget(1, forwardBtn);
+    bar->insertWidget(2, placesBtn);
     auto* ipBtn = theme::iconButton("setIp", tr("Aller à l'instruction courante (rip)"));
     bar->addWidget(ipBtn);
 
@@ -83,6 +103,15 @@ CpuTool::CpuTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws)
     view_->setDebugger(ws.debugger());
     view_->setPatchMap(ws.patches());
     view_->setAnalysisProvider([&ws](uint64_t a) { return ws.analysis(a); });
+    view_->setCallProvider([this](const Instruction& ins) { return currentCall(ins); });
+    auto updatePlaces = [this, backBtn, forwardBtn, placesBtn] {
+        backBtn->setEnabled(view_->place() > 0);
+        forwardBtn->setEnabled(view_->place() >= 0 && view_->place() + 1 < static_cast<int>(view_->places().size()));
+        placesBtn->setEnabled(!view_->places().empty());
+    };
+    connect(view_, &DisasmView::placesChanged, this, updatePlaces);
+    updatePlaces();
+    connect(forwardBtn, &QToolButton::clicked, view_, &DisasmView::forward);
     view_->setSourceProvider([&ws](uint64_t a) -> QString {
         auto* src = ws.isOpen() ? ws.sources() : nullptr;
         auto line = src ? src->lineAt(a) : std::nullopt;
@@ -159,7 +188,13 @@ CpuTool::CpuTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws)
     pages_->addWidget(welcome);
     lay->addWidget(pages_, 1);
     updateWelcome();
-    connect(&ws, &Workspace::analysisFinished, view_->viewport(), qOverload<>(&QWidget::update));
+    // Noms et arguments de l'appel courant : à recalculer.
+    auto forgetCall = [this] {
+        call_.reset();
+        view_->viewport()->update();
+    };
+    connect(&ws, &Workspace::stopStateChanged, this, forgetCall);
+    connect(&ws, &Workspace::analysisFinished, this, forgetCall);
     connect(view_, &DisasmView::analyzeRequested, &ws, [&ws](uint64_t a) { ws.analyze(a); });
     connect(view_, &DisasmView::graphRequested, &ws, &Workspace::graphRequested);
     connect(view_, &DisasmView::labRequested, &ws, &Workspace::labRequested);
@@ -176,7 +211,7 @@ CpuTool::CpuTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws)
     connect(goto_, &QLineEdit::returnPressed, this, [this] { gotoExpression(); });
     connect(backBtn, &QToolButton::clicked, view_, &DisasmView::back);
     connect(ipBtn, &QToolButton::clicked, this, [this] {
-        if (uint64_t a = ws_.defaultCodeAddress()) view_->setAddress(a);
+        if (uint64_t a = ws_.defaultCodeAddress()) view_->navigateTo(a);
     });
     connect(view_, &DisasmView::selectionChanged, this, [this](uint64_t a) { ws_.setCodeCursor(a); });
     connect(view_, &DisasmView::followInHex, &ws, &Workspace::dataRequested);
@@ -188,7 +223,7 @@ CpuTool::CpuTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws)
         if (!ws_.restorePatch(a, &error) && !error.isEmpty()) QMessageBox::warning(this, tr("Restaurer le code d'origine"), error);
     });
     connect(&ws, &Workspace::patchesChanged, view_->viewport(), qOverload<>(&QWidget::update));
-    connect(&ws, &Workspace::labelsChanged, view_->viewport(), qOverload<>(&QWidget::update));
+    connect(&ws, &Workspace::labelsChanged, this, forgetCall);
     connect(view_, &DisasmView::labelRequested, this, [this](uint64_t a) {
         if (!ws_.isOpen()) return;
         bool ok = false;
@@ -199,12 +234,15 @@ CpuTool::CpuTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws)
         if (ok) ws_.setLabel(a, name);
     });
     connect(&ws, &Workspace::codeRequested, this, [this](uint64_t a) {
-        view_->setAddress(a);
+        view_->navigateTo(a);
         view_->setFocus();
     });
+    connect(&ws, &Workspace::codeRevealRequested, view_, &DisasmView::reveal);
+    connect(view_, &DisasmView::decompileRequested, this, [this] { emit ws_.toolRequested(QStringLiteral("decompiler")); });
     connect(&ws, &Workspace::processChanged, this, [this] {
         updateWelcome();
         updateFault();
+        view_->forgetPlaces();
         if (ws_.isOpen()) view_->setAddress(ws_.defaultCodeAddress());
         else view_->viewport()->update();
     });
@@ -340,7 +378,36 @@ void CpuTool::needAnalysis(uint64_t address)
 
 void CpuTool::gotoExpression()
 {
-    if (auto a = evaluate(this, ws_, goto_->text(), view_->selection())) view_->setAddress(*a);
+    if (auto a = evaluate(this, ws_, goto_->text(), view_->selection())) view_->navigateTo(*a);
+}
+
+void CpuTool::fillPlaces(QMenu* menu)
+{
+    menu->clear();
+    const auto& places = view_->places();
+    for (int i = static_cast<int>(places.size()) - 1; i >= 0; --i) {
+        const uint64_t a = places[static_cast<size_t>(i)].address;
+        const std::string name = symbolicName(ws_.symbols(), ws_.analysis(a).get(), a);
+        QAction* action = menu->addAction(QStringLiteral("%1    %2").arg(
+            QString::fromStdString(hexAddress(a)), QString::fromStdString(name.empty() ? ws_.process().describeAddress(a) : name)));
+        action->setCheckable(true);
+        action->setChecked(i == view_->place());
+        connect(action, &QAction::triggered, view_, [this, i] { view_->showPlace(i); });
+    }
+}
+
+QString CpuTool::currentCall(const Instruction& ins)
+{
+    if (call_ && call_->first == ins.address) return call_->second;
+    QString text;
+    auto* dbg = ws_.debugger();
+    if (const auto regs = dbg->registers(dbg->currentThread())) {
+        const XmmRegisters xmm = dbg->xmm(dbg->currentThread());
+        const auto analysis = ws_.analysis(ins.address);
+        text = describeCall({ws_.process(), ws_.symbols(), analysis.get(), ws_.sources(), *regs, &xmm}, ins);
+    }
+    call_ = {ins.address, text};
+    return text;
 }
 
 void CpuTool::updateWelcome() { pages_->setCurrentIndex(ws_.isOpen() ? 0 : 1); }

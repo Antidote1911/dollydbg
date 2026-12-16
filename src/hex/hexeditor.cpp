@@ -633,7 +633,8 @@ void HexEditor::paintEvent(QPaintEvent*)
                 if (it != last_.end() && it->second != b) changedAt_[a] = now;
                 seen[a] = b;
                 auto ch = changedAt_.find(a);
-                changed = changed || (ch != changedAt_.end() && now - ch->second < 1500);
+                changed = changed || (ch != changedAt_.end() && now - ch->second < 1500) || stopChanged_.contains(a);
+                if (stopped_) stopBytes_.try_emplace(a, b);
             }
             p.setPen(changed ? theme::code::Changed : byteColor(b));
             p.drawText(x, base, QString::fromLatin1(hex2(b).c_str()));
@@ -749,7 +750,10 @@ bool HexEditor::event(QEvent* e)
     if (e->type() == QEvent::ToolTip) {
         auto* he = static_cast<QHelpEvent*>(e);
         const Hit h = hitTest(viewport()->mapFromGlobal(he->globalPos()));
-        const QString t = h.valid ? tooltipAt(h.offset) : QString();
+        QString t = h.valid ? tooltipAt(h.offset) : QString();
+        if (h.valid && preview_)
+            if (const QString preview = preview_(h.offset); !preview.isEmpty())
+                t = (t.isEmpty() ? QString() : t.toHtmlEscaped().replace(QLatin1Char('\n'), QLatin1String("<br>")) + QStringLiteral("<hr>")) + preview;
         if (t.isEmpty()) QToolTip::hideText();
         else QToolTip::showText(he->globalPos(), t, this);
         return true;
@@ -757,9 +761,46 @@ bool HexEditor::event(QEvent* e)
     return QAbstractScrollArea::event(e);
 }
 
+void HexEditor::programStopped()
+{
+    constexpr size_t kMaxBytes = 1 << 16;
+    stopChanged_.clear();
+    if (stopBytes_.size() > kMaxBytes) stopBytes_.clear();
+    for (auto it = stopBytes_.begin(); it != stopBytes_.end();) {
+        // Suite d'octets voisins, lue d'un coup.
+        auto end = it;
+        uint64_t next = it->first;
+        while (end != stopBytes_.end() && end->first == next) ++end, ++next;
+        std::vector<uint8_t> now(static_cast<size_t>(next - it->first));
+        const size_t got = doc_->source().read(it->first, now.data(), now.size());
+        for (size_t i = 0; it != end; ++it, ++i)
+            if (i < got && now[i] != it->second) {
+                stopChanged_[it->first] = it->second;
+                it->second = now[i];
+            }
+    }
+    stopped_ = true;
+    viewport()->update();
+}
+
+void HexEditor::programRunning()
+{
+    stopped_ = false;
+    stopChanged_.clear();
+    viewport()->update();
+}
+
+void HexEditor::forgetStops()
+{
+    stopBytes_.clear();
+    programRunning();
+}
+
 QString HexEditor::tooltipAt(uint64_t offset) const
 {
     QStringList parts;
+    if (const auto it = stopChanged_.find(offset); it != stopChanged_.end())
+        parts << tr("Avant : %1").arg(QString::fromLatin1(hex2(it->second).c_str()));
     if (const auto* bm = doc_->bookmarkAt(offset))
         parts << tr("Signet : %1").arg(bm->name) + (bm->comment.isEmpty() ? QString() : QStringLiteral("\n") + bm->comment);
     if (const auto* sp = doc_->spanAt(offset)) {

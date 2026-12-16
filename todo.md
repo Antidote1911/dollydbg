@@ -28,6 +28,42 @@ défis de rétro-ingénierie, séances de l'assistant, tutoriels).
       à leur icône plutôt que coupés, colonnes du CPU et octets par ligne de l'hexa adaptés à la largeur, accueil sans
       programme, registres colorés seulement quand c'est instructif. Test : `testDebugPage`.
 
+## Cohérence et outils manquants (revue du 16 décembre 2026)
+Comparaison avec x64dbg, Cheat Engine, IDA, Ghidra, Binary Ninja, ImHex et pwndbg. Absences vérifiées dans le code.
+
+**Lot 1 : voir plus vite, dans les vues existantes**
+- [x] **Pointeurs suivis** dans les registres et la pile, sur plusieurs niveaux (`rbx → joueur → "Heros"`) ;
+      `describeValue` s'arrête au premier.
+- [x] **Arguments de l'appel** sur le point d'être exécuté : `strcmp("abc", "Labo!7")`.
+- [x] **Aperçu au survol** d'une adresse : début de la fonction ou contenu de la mémoire, sans s'y déplacer.
+- [x] **Octets changés depuis l'arrêt précédent**, colorés dans l'hexa et la pile.
+- [x] **« Avancer » dans le CPU** (seul « retour » existe) et liste des endroits visités.
+- [x] **Menu Mémoire** : régions, dissection de structures et scan de pointeurs sont rangés dans Triche.
+
+Fait : `valuepreview`, `callarguments` ; test `testReadingAids`.
+
+**Lot 2 : panneaux à ajouter**
+- [ ] **Expressions surveillées** (`[rbx+10]`, `g_world`), réévaluées à chaque arrêt.
+- [ ] **Imports et exports** du module, point d'arrêt en un clic.
+- [ ] **Vue du code source** (une seule ligne en commentaire aujourd'hui).
+
+**Lot 3**
+- [x] **Décompilateur** (F6) : pseudo-C à côté du CPU, par le décompilateur de Ghidra (facultatif). Analyse en arrière-plan,
+      résultat gardé ; ligne courante et sélection liées au CPU ; renommages. Test : `testDecompiler` (faux Ghidra, et le
+      vrai s'il est installé).
+- [ ] Décompilateur, suites possibles : valeur des variables au survol, accès pour l'assistant et Lua, Windows.
+
+**Ensuite**
+- [ ] **L'assistant en sait plus que l'interface** : montrer aussi le contrôle du tas (`heapCheck`), les classes Delphi
+      (`delphi_classes`) et l'étude Ghidra (`ghidra_program`) dans des panneaux.
+- [ ] **Vue du tas** : blocs alloués et libres.
+- [ ] **Bande de navigation** : tout le module en une barre, position et points d'arrêt.
+- [ ] **Code déjà exécuté** coloré dans le CPU et le graphe.
+- [ ] **Arbre des appels** sur plusieurs niveaux.
+- [ ] **Comparaison de deux états de la mémoire**, avant et après une action.
+- [ ] **Greffons courants plus visibles** : traceur d'appels, protections du programme, gadgets ROP.
+- [ ] **Retour en arrière dans l'exécution** : gros chantier, en dernier.
+
 ## Labo : expérimenter sur le programme
 
 Nouvelle page (Maj+6). À l'arrêt, le processus est cloné ; chaque clone reçoit une modification, tourne isolé et son

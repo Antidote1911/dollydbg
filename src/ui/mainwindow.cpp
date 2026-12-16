@@ -580,6 +580,9 @@ void MainWindow::createActions()
         if (ws_->isOpen() && ws_->codeCursor()) emit ws_->graphRequested(ws_->codeCursor());
         else showDock("graph");
     });
+    auto* decompile = anMenu->addAction(theme::icon("decompiler"), tr("Décompiler la fonction"), QKeySequence(Qt::Key_F6), this, [this] { showDock("decompiler"); });
+    decompile->setStatusTip(tr("La fonction montrée par le CPU, traduite en C par Ghidra ; les deux vues se suivent."));
+    decompile->setToolTip(decompile->statusTip());
     anMenu->addAction(theme::icon("string"), tr("Chaînes"), this, [this] { showDock("strings"); });
     anMenu->addAction(theme::icon("results"), tr("Résultats"), this, [this] { showDock("results"); });
     auto* constants = anMenu->addAction(theme::icon("search"), tr("Constantes connues"), this, [this] {
@@ -674,6 +677,17 @@ void MainWindow::createActions()
         ws_->reportDebugInfo();
     });
 
+    auto* memoryMenu = menuBar()->addMenu(tr("&Mémoire"));
+    memoryMenu->setObjectName(QStringLiteral("memoryMenu"));
+    for (const char* id : {"hex", "memorymap", "modules"})
+        for (const ToolInfo& t : tools::all())
+            if (t.id == QLatin1String(id)) memoryMenu->addAction(theme::icon(t.icon), t.title, this, [this, id = t.id] { showDock(id); });
+    memoryMenu->addSeparator();
+    memoryMenu->addAction(theme::icon("memory"), tr("Régions mémoire…"), this, &MainWindow::openRegions);
+    memoryMenu->addAction(theme::icon("struct"), tr("Dissection de structures…"), QKeySequence(tr("Ctrl+Shift+D")), this,
+                          [this] { openStructure(QString()); });
+    memoryMenu->addAction(theme::icon("pointer"), tr("Scan de pointeurs…"), this, [this] { openPointerScan(0); });
+
     auto* cheatMenu = menuBar()->addMenu(tr("&Triche"));
     auto* tableMenu = cheatMenu->addMenu(tr("Tables"));
     tableMenu->addAction(theme::icon("new"), tr("Nouvelle table"), this, &MainWindow::newTable);
@@ -688,15 +702,11 @@ void MainWindow::createActions()
     addAction(saveHexAct_);
     connect(qApp, &QApplication::focusChanged, this, [this](QWidget*, QWidget* now) { updateSaveShortcut(now); });
     tableMenu->addAction(tr("Enregistrer la table sous…"), QKeySequence::SaveAs, this, [this] { saveTable(true); });
-    auto* scanMenu = cheatMenu->addMenu(tr("Recherche et mémoire"));
+    auto* scanMenu = cheatMenu->addMenu(tr("Adresses et scripts"));
     scanMenu->addAction(theme::icon("add"), tr("Ajouter une adresse…"), this, [this] {
         if (requireProcess()) CheatTableTool::addAddressDialog(*ws_, this);
     });
     scanMenu->addAction(theme::icon("script"), tr("Nouveau script…"), this, [this] { CheatTableTool::newScriptDialog(*ws_, this); });
-    scanMenu->addAction(theme::icon("pointer"), tr("Scan de pointeurs…"), this, [this] { openPointerScan(0); });
-    scanMenu->addAction(theme::icon("struct"), tr("Dissection de structures…"), QKeySequence(tr("Ctrl+Shift+D")), this,
-                         [this] { openStructure(QString()); });
-    scanMenu->addAction(theme::icon("memory"), tr("Régions mémoire…"), this, &MainWindow::openRegions);
     auto* trainerMenu = cheatMenu->addMenu(tr("Trainer"));
     trainerMenu->addAction(theme::icon("trainer"), tr("Générer un trainer autonome…"), QKeySequence(tr("Ctrl+T")), this,
                          &MainWindow::generateTrainer);
@@ -1160,10 +1170,10 @@ void MainWindow::applyDefaultLayout(Page page)
         // journal ; à droite le CPU sur toute la hauteur.
         ads::CDockAreaWidget* fns = add(ads::LeftDockWidgetArea, "functions");
         tabs(fns, {"strings"});
-        add(ads::RightDockWidgetArea, "cpu");
+        tabs(add(ads::RightDockWidgetArea, "cpu"), {"decompiler"});
         ads::CDockAreaWidget* res = add(ads::BottomDockWidgetArea, "results", center);
         tabs(res, {"hex", "log", "console", "assistant", "notes"});
-        visible = {"functions", "strings", "cpu", "results", "hex", "log", "console", "assistant", "notes"};
+        visible = {"functions", "strings", "cpu", "decompiler", "results", "hex", "log", "console", "assistant", "notes"};
         break;
     }
     case PageLab: {
@@ -1282,7 +1292,19 @@ void MainWindow::showDock(const QString& id)
             d = dock(id);
         }
     if (id == centerTool_) return;
-    if (d->isClosed()) d->toggleView(true);
+    if (d->isClosed()) {
+        // Décompilateur : à côté du CPU, qu'il traduit.
+        ads::CDockAreaWidget* center = center_->dockAreaWidget();
+        ads::CDockAreaWidget* area = d->dockAreaWidget();
+        const bool beside = area && area->dockWidgetsCount() == 1 && area->parentWidget() == center->parentWidget()
+                            && qobject_cast<QSplitter*>(area->parentWidget()) && qobject_cast<QSplitter*>(area->parentWidget())->orientation() == Qt::Horizontal;
+        if (id == QLatin1String("decompiler") && page_ == PageDebug && !beside) {
+            const int width = center->width();
+            d->toggleView(true); // déplacé fermé, il laisserait un onglet caché
+            dm_->addDockWidget(ads::RightDockWidgetArea, d, center);
+            setSplitSizes(center, Qt::Horizontal, {width * 11 / 20, width - width * 11 / 20});
+        } else d->toggleView(true);
+    }
     d->setAsCurrentTab();
     d->raise();
 }

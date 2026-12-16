@@ -22,6 +22,9 @@ Every feature of DollyDbg in detail. To build it from source, see [building.md](
 - Crash banner: cause, faulting address, button to the faulting call in your own code.
 - Software, hardware, conditional and data breakpoints, "set registers here" breakpoints, tracing.
 - Signals and exceptions (SIGSEGV, access violation…) with the faulting address, configurable one by one.
+- The essentials show without a click: **arguments of the call** about to run (`strcmp ▶ ("abc", "Labo!7")`), pointers
+  followed over several levels in registers and stack (`→ "Heros"`), values changed since the previous stop in red
+  (registers, stack, hex), and a **hover preview** of a call, an address or a pointer.
 - Registers, stack, call stack rebuilt without debug information, threads, modules, memory map.
 - Per-program session: comments, labels, bookmarks, breakpoints and patches are saved and survive ASLR. It is
   saved as you make changes, so a crash loses nothing.
@@ -39,11 +42,30 @@ Every feature of DollyDbg in detail. To build it from source, see [building.md](
   source lines.
 - "Accesses to the same field (+0x190)": every read and write of a structure field.
 - Function graph: basic blocks, taken and not-taken branches, loops.
+- In the CPU view, the ← → arrows (Alt+Left, Alt+Right, side mouse buttons) go back and forward; the list next to them
+  shows the visited places.
+- **Decompiler** (F6): the function shown by the CPU, translated to C. See [below](#decompiler).
 - ELF and COFF (MinGW `.exe`) symbols, DWARF lines, **PDB** symbols, lines, local variables and types; readable Rust and C++ names.
 - **Delphi and C++Builder** programs without symbols: classes and methods recovered from RTTI (TClass.Method),
   class of an object, Delphi exceptions passed on without stopping.
 
 ![Analysis page: function list and a function graph](screenshot-analysis.webp)
+
+### Decompiler
+
+**Analysis › Decompile the function** (F6) opens the function next to the CPU, as C rebuilt by
+[Ghidra](https://ghidra-sre.org), installed separately (Linux only; Linux programs and Windows ones under Wine). DollyDbg
+looks in `GHIDRA_INSTALL_DIR`, `PATH` and `/opt/ghidra`; otherwise the panel asks for its folder.
+
+- The first time, Ghidra analyzes the file: a few seconds for a small program, minutes for a large one. The result is kept
+  (`~/.cache`), and functions then appear at once. For a large file or a library, the analysis only starts on request.
+- Both views follow each other: a click in the C selects the instruction, and the other way round. The line of the
+  current instruction is highlighted, those with breakpoints are red; F5 and "Run to here" work from the C.
+- **N** renames a function, a global (as a label, visible everywhere) or a local variable; names are saved in the session.
+  Double-click: go to the function, or to the variable in the hex view.
+- This C is a reconstruction: names and types are guesses when the program has no debug information, and the compiler may
+  have rearranged the code. Ghidra reads the file on disk: your patches in memory are not in it, and a packed program
+  shows its unpacker.
 
 ## Cheating
 
@@ -470,6 +492,8 @@ program writes to a pseudo-terminal: it sees a terminal, and its output arrives 
 | Run to ret / to the next jump / to user code | Ctrl+F9 / Ctrl+F8 / Alt+F9 |
 | Run until a condition… | Shift+F4 |
 | Cross-references / graph / comment / label (in the CPU view) | X / G / ; / N |
+| Decompile the function | F6 |
+| Back / forward in the CPU view | Backspace or Alt+Left / Alt+Right |
 | References to the selected row (Functions and Strings panels) | X |
 | Analyze the CPU's module (Analysis) | Ctrl+Shift+A |
 | Open a file in the hex editor / run a template | Ctrl+Shift+H / F5 |

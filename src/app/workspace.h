@@ -145,6 +145,9 @@ public:
     void removeLabel(const QString& expression); // par son expression : même si le module est absent
     QString labelAt(uint64_t address) const;
     const QMap<QString, QString>& labels() const { return labels_; }
+    // Variables locales renommées dans le décompilateur : nom donné par Ghidra -> nom choisi, par fonction.
+    QString localName(uint64_t function, const QString& original) const;
+    void setLocalName(uint64_t function, const QString& original, const QString& name); // vide : reprend l'original
 
     // Blocs du graphe de fonction déplacés à la main : décalage par rapport à la place calculée, par fonction
     // (adresse d'entrée) et par bloc (adresse de début). Enregistrés dans la session.
@@ -194,7 +197,12 @@ public:
 
     // Instruction sélectionnée dans le désassembleur (« Exécuter jusqu'au curseur », « Placer rip ici »).
     uint64_t codeCursor() const { return codeCursor_; }
-    void setCodeCursor(uint64_t address) { codeCursor_ = address; }
+    void setCodeCursor(uint64_t address)
+    {
+        if (codeCursor_ == address) return;
+        codeCursor_ = address;
+        emit codeCursorChanged(address);
+    }
 
     // Instructions touchées par les octets étudiés dans le Labo (adresse -> numéros d'octets), marquées dans le CPU.
     // Oubliées à la fermeture du programme.
@@ -209,6 +217,8 @@ public:
 
 signals:
     void labMarksChanged();
+    void codeCursorChanged(uint64_t address);
+    void codeRevealRequested(uint64_t address); // sélectionner cette adresse dans le CPU sans lui donner le focus
     void processChanged();       // ouvert, fermé ou terminé
     void debugStateChanged();    // attaché, détaché, en cours, arrêté
     void debugEvent(const cm::StopEvent& e);
@@ -285,6 +295,7 @@ private:
     QList<SavedPatch> savedPatches_;
     QMap<QString, QString> labels_; // expression -> nom
     QMap<QString, QMap<qulonglong, QPointF>> graphLayouts_; // fonction (expression) -> décalage dans la fonction -> déplacement
+    QMap<QString, QMap<QString, QString>> localNames_;
     QList<SavedBreakpoint> breakpoints_; // points d'arrêt de la session (dernier relevé)
     QList<SavedBreakpoint> pendingBreakpoints_; // à poser quand le débogueur est attaché / le module chargé
     QStringList eventHistory_;

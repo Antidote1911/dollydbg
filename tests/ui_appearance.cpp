@@ -19,7 +19,11 @@
 #include "disasm.hpp"
 #include "patchdialog.h"
 #include "hextools.h"
+#include "callarguments.h"
 #include "codetools.h"
+#include "decompilertool.h"
+#include "hexeditor.h"
+#include "valuepreview.h"
 #include "stubform.h"
 #include "../src/trainer/png.hpp"
 #include "luaengine.h"
@@ -1397,8 +1401,9 @@ static bool testLab(MainWindow& window)
     auto waitFor = [](const std::function<bool()>& ok) {
         QElapsedTimer t;
         t.start();
-        while (!ok() && t.elapsed() < 15000) QApplication::processEvents(QEventLoop::AllEvents, 20);
-        return ok();
+        bool done = false; // une seule lecture : l\'état peut changer juste après
+        while (!(done = ok()) && t.elapsed() < 15000) QApplication::processEvents(QEventLoop::AllEvents, 20);
+        return done;
     };
     auto* run = lab->findChild<QPushButton*>("Primary");
     auto* table = lab->findChild<QTableWidget*>("LabResults");
@@ -1489,6 +1494,270 @@ static bool testLab(MainWindow& window)
 // Page Débogage : accueil sans programme, onglets lisibles, indicateurs, points d'arrêt nommés, bandeau d'erreur.
 // Pages Mémoire, Triche, Analyse, Hexa et Labo : listes tenues à jour, graphe et fonction proposés à l'arrivée,
 // panneaux vides qui disent comment les remplir.
+// Ce qui se lit sans cliquer : arguments de l'appel courant, pointeurs suivis, valeurs changées depuis l'arrêt
+// précédent, aperçus au survol, endroits visités.
+static bool testReadingAids(MainWindow& window)
+{
+    auto* ws = window.findChild<Workspace*>();
+    const QString game = qEnvironmentVariable("TESTGAME");
+    if (!ws || game.isEmpty()) return true;
+    auto fail = [](const QString& what) {
+        std::fprintf(stderr, "\nAides à la lecture : %s\n", qPrintable(what));
+        return false;
+    };
+    auto waitFor = [](const std::function<bool()>& ok) {
+        QElapsedTimer t;
+        t.start();
+        bool done = false; // une seule lecture : l\'état peut changer juste après
+        while (!(done = ok()) && t.elapsed() < 6000) QApplication::processEvents(QEventLoop::AllEvents, 20);
+        return done;
+    };
+    auto* memory = window.menuBar()->findChild<QMenu*>("memoryMenu");
+    if (!memory || memory->actions().size() < 6) return fail("menu Mémoire incomplet");
+
+    window.findChild<QButtonGroup*>()->button(MainWindow::PageDebug)->click();
+    window.resize(1500, 900);
+    QString err;
+    if (!ws->launch(game, &err) || !waitFor([&] { return ws->stopped(); })) return fail("lancement : " + err);
+    const auto closeGame = qScopeGuard([ws] { ws->closeProcess(); });
+    if (!waitFor([&] { return ws->resolve(QStringLiteral("tally")).has_value(); })) return fail("tally introuvable");
+    const uint64_t tally = *ws->resolve(QStringLiteral("tally"));
+    auto* dbg = ws->debugger();
+    auto regs = [&] { return dbg->registers(dbg->currentThread()).value_or(cm::CpuRegisters{}); };
+    auto at = [&](uint64_t address) { return waitFor([&] { return ws->stopped() && regs().rip == address; }); };
+    dbg->runTo(tally);
+    if (!waitFor([&] {
+            if (ws->stopped() && regs().rip != tally) dbg->runTo(tally);
+            return ws->stopped() && regs().rip == tally;
+        }))
+        return fail("pas d'arrêt dans tally");
+
+    auto call = [&] {
+        const auto r = regs();
+        const auto xmm = dbg->xmm(dbg->currentThread());
+        const auto ins = cm::disassembleOne(ws->process(), r.rip);
+        const auto analysis = ws->analysis(r.rip);
+        return ins ? describeCall({ws->process(), ws->symbols(), analysis.get(), ws->sources(), r, &xmm}, *ins) : QString();
+    };
+    if (!call().startsWith(QLatin1String("tally("))) return fail("entrée de tally : " + call());
+
+    // Le printf qui suit l'appel de tally, dans main.
+    uint64_t back = 0, printf = 0;
+    ws->process().readExact(regs().rsp, &back, 8);
+    auto* view = window.toolWidget("cpu")->findChild<DisasmView*>();
+    for (const cm::Instruction& ins : cm::disassemble(ws->process(), back, 40))
+        if (ins.isCall) {
+            printf = ins.address;
+            break;
+        }
+    dbg->runTo(printf);
+    if (!printf || !at(printf)) return fail("pas d'arrêt sur printf");
+    const QString text = call();
+    for (const char* part : {"printf", "\"[%s] Vie: %d", "\"Heros\", 93, 51.5, 12.25, 1025)"})
+        if (!text.contains(QLatin1String(part))) return fail("arguments de printf : " + text);
+    if (!view->targetPreview(*cm::disassembleOne(ws->process(), printf)).contains("jmp")) return fail("pas d'aperçu de la destination de l'appel");
+
+    // Pointeurs : une case qui mène à l'objet joueur, à travers une variable globale.
+    const auto world = ws->resolve(QStringLiteral("g_world"));
+    uint64_t object = 0, player = 0;
+    if (!world || !ws->process().readExact(*world, &object, 8) || !ws->process().readExact(object + 40, &player, 8)) return fail("g_world illisible");
+    const QString chain = describeChain(ws->process(), ws->symbols(), {}, object + 40, true);
+    if (chain != QStringLiteral("→ \"Heros\"")) return fail("chaîne de pointeurs : " + chain);
+    const QString preview = previewAddress(ws->process(), ws->symbols(), {}, player, true);
+    if (!preview.contains("48 65 72 6F 73") || !preview.contains("Heros")) return fail("aperçu de la mémoire : " + preview);
+
+    if (const QString dir = qEnvironmentVariable("DOLLYDBG_GRAB"); !dir.isEmpty()) {
+        QApplication::processEvents();
+        window.grab().save(dir + "/appel.png");
+        QLabel data(preview), code(view->targetPreview(*cm::disassembleOne(ws->process(), back - 5)));
+        data.grab().save(dir + "/apercu-donnees.png");
+        code.grab().save(dir + "/apercu-code.png");
+    }
+
+    // Valeurs changées : l'adresse de retour qu'écrit l'appel (celle de tally y était), puis l'expérience du joueur.
+    auto* stack = window.toolWidget("stack")->findChild<QTableWidget*>();
+    auto* hexa = window.toolWidget("hex")->findChild<HexEditor*>();
+    hexa->gotoOffset(player);
+    window.toolWidget("hex")->show();
+    hexa->viewport()->repaint();
+    if (hexa->changedSinceStop(player + 30)) return fail("octet coloré sans avoir changé");
+    dbg->stepInto();
+    if (!waitFor([&] { return ws->stopped() && regs().rip != printf && stack->rowCount() > 0 && stack->item(0, 1)->foreground().color() == theme::code::Changed; }))
+        return fail("adresse de retour non signalée dans la pile");
+    if (!stack->item(0, 1)->toolTip().contains(QString::number(back, 16).toUpper())) return fail("valeur précédente absente : " + stack->item(0, 1)->toolTip());
+    dbg->runTo(tally);
+    if (!at(tally)) return fail("pas de second passage dans tally");
+    if (!waitFor([&] { return hexa->changedSinceStop(player + 30) || hexa->changedSinceStop(player + 29); })) return fail("expérience changée non signalée dans l'hexa");
+    if (hexa->changedSinceStop(player)) return fail("nom du joueur signalé à tort");
+
+    // Endroits visités.
+    auto* backButton = window.toolWidget("cpu")->findChild<QToolButton*>("cpuBack");
+    auto* forwardButton = window.toolWidget("cpu")->findChild<QToolButton*>("cpuForward");
+    const auto damage = ws->resolve(QStringLiteral("takeDamage"));
+    const uint64_t other = damage ? *damage : back;
+    emit ws->codeRequested(other);
+    emit ws->codeRequested(printf);
+    if (forwardButton->isEnabled() || !backButton->isEnabled()) return fail("boutons retour et avance");
+    backButton->click();
+    if (view->selection() != other) return fail("retour");
+    backButton->click();
+    if (view->selection() != tally) return fail("retour à l'instruction courante");
+    forwardButton->click();
+    forwardButton->click();
+    if (view->selection() != printf || forwardButton->isEnabled()) return fail("avance");
+    return true;
+}
+
+#ifdef Q_OS_LINUX
+// Tient lieu de Ghidra : même ligne de commande, même dialogue, réponses connues. Comme lui, il refuse un projet
+// rangé dans un dossier caché.
+static const char* kFakeGhidra = R"PY(#!/usr/bin/env python3
+import json, os, socket, sys
+project, args = sys.argv[1], sys.argv[3:]
+with open(os.environ["FAKE_LOG"], "a") as log: print(args[0], file=log)
+if "/." in project or os.environ.get("FAKE_FAILS"):
+    print("ERROR Path element starting with '.' is not permitted")
+    sys.exit(1)
+if args[0] == "-import": sys.exit(0)
+s = socket.socket(socket.AF_UNIX)
+s.connect(args[-1])
+f = s.makefile("rw")
+def say(o): print(json.dumps(o), file=f, flush=True)
+say({"ready": True})
+tally, stats = int(os.environ["FAKE_TALLY"], 16), int(os.environ["FAKE_STATS"], 16)
+for line in f:
+    at = int(line, 16)
+    if not tally <= at < tally + 0xA0:
+        say({"request": line.strip(), "error": "no function"})
+        continue
+    word = lambda text, kind=8, **more: dict(s=text, k=kind, **more)
+    say({"start": tally, "name": "FUN_%08x" % tally, "ranges": [[tally, tally + 0x9F]], "lines": [
+        {"indent": 0, "tokens": []},
+        {"indent": 0, "tokens": [word("void", 2), word(" "), word("FUN_%08x" % tally, 3, f=True), word("("), word("uint", 2), word(" "),
+                                 word("param_1", 6, v=True, t="uint"), word(")")]},
+        {"indent": 2, "tokens": [word("switch", 0, a=tally + 5), word("("), word("param_1", 6, a=tally + 5, v=True, t="uint"), word(")")]},
+        {"indent": 4, "tokens": [word("DAT_%08x" % stats, 7, a=tally + 0x50, to=stats), word(" = "), word("1", 5, a=tally + 0x50)]},
+        {"indent": 2, "tokens": [word("return", 0, a=tally + 0x30), word(";")]}]})
+)PY";
+
+static bool testDecompiler(MainWindow& window)
+{
+    auto* ws = window.findChild<Workspace*>();
+    const QString game = qEnvironmentVariable("TESTGAME");
+    if (!ws || game.isEmpty()) return true;
+    auto fail = [](const QString& what) {
+        std::fprintf(stderr, "\nDécompilateur : %s\n", qPrintable(what));
+        return false;
+    };
+    auto waitFor = [](const std::function<bool()>& ok, int limit = 8000) {
+        QElapsedTimer t;
+        t.start();
+        bool done = false; // une seule lecture : l\'état peut changer juste après
+        while (!(done = ok()) && t.elapsed() < limit) QApplication::processEvents(QEventLoop::AllEvents, 20);
+        return done;
+    };
+    QTemporaryDir dir;
+    QDir(dir.path()).mkpath("fake/support");
+    QDir(dir.path()).mkpath(".cache");
+    QFile fake(dir.filePath("fake/support/analyzeHeadless"));
+    if (!fake.open(QIODevice::WriteOnly) || fake.write(kFakeGhidra) < 0) return fail("faux Ghidra");
+    fake.close();
+    fake.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+    const QByteArray oldCache = qgetenv("XDG_CACHE_HOME"), oldInstall = qgetenv("GHIDRA_INSTALL_DIR"), oldOff = qgetenv("DOLLYDBG_AI_NOGHIDRA");
+    auto restore = [](const char* name, const QByteArray& value) { value.isNull() ? qunsetenv(name) : qputenv(name, value); };
+    const auto environment = qScopeGuard([&] {
+        restore("XDG_CACHE_HOME", oldCache);
+        restore("GHIDRA_INSTALL_DIR", oldInstall);
+        restore("DOLLYDBG_AI_NOGHIDRA", oldOff);
+        for (const char* name : {"FAKE_LOG", "FAKE_TALLY", "FAKE_STATS", "FAKE_FAILS"}) qunsetenv(name);
+    });
+    qputenv("XDG_CACHE_HOME", dir.filePath(".cache").toUtf8());
+    qputenv("GHIDRA_INSTALL_DIR", dir.filePath("fake").toUtf8());
+    qunsetenv("DOLLYDBG_AI_NOGHIDRA");
+    qputenv("FAKE_LOG", dir.filePath("log").toUtf8());
+    qputenv("FAKE_FAILS", "1");
+
+    window.findChild<QButtonGroup*>()->button(MainWindow::PageDebug)->click();
+    window.resize(1500, 900);
+    auto* tool = qobject_cast<DecompilerTool*>(window.toolWidget("decompiler"));
+    if (!tool) return fail("panneau absent");
+    auto* text = tool->findChild<QPlainTextEdit*>("decompilerText");
+    auto* message = tool->findChild<QLabel*>("decompilerMessage");
+    auto* action = tool->findChild<QPushButton*>("decompilerAction");
+    auto* view = window.toolWidget("cpu")->findChild<DisasmView*>();
+    auto* dbg = ws->debugger();
+    uint64_t tally = 0, base = 0;
+    QString error;
+    auto launch = [&] {
+        if (!ws->launch(game, &error) || !waitFor([&] { return ws->stopped() && ws->resolve(QStringLiteral("tally")); })) return false;
+        tally = *ws->resolve(QStringLiteral("tally"));
+        base = ws->process().mainModule()->base;
+        qputenv("FAKE_TALLY", QByteArray::number(qulonglong(tally - base), 16));
+        qputenv("FAKE_STATS", QByteArray::number(qulonglong(*ws->resolve(QStringLiteral("g_stats")) - base), 16));
+        return waitFor([&] {
+            const auto r = dbg->registers(dbg->currentThread());
+            if (ws->stopped() && r && r->rip == tally) return true;
+            if (ws->stopped()) dbg->runTo(tally);
+            return false;
+        });
+    };
+    if (!launch()) return fail("lancement : " + error);
+    const auto close = qScopeGuard([&] {
+        ws->setLabel(*ws->resolve(QStringLiteral("g_stats")), {});
+        tool->rename({QStringLiteral("param_1"), DecompiledToken::Parameter, {}, {}, false, true, {}}, {});
+        ws->closeProcess();
+        if (auto* d = window.findChild<ads::CDockManager*>()->findDockWidget("decompiler")) d->toggleView(false);
+    });
+
+    // Échec de Ghidra : expliqué, avec de quoi recommencer.
+    emit ws->toolRequested(QStringLiteral("decompiler"));
+    if (!waitFor([&] { return message->isVisible() && message->text().contains("not permitted"); })) return fail("échec non expliqué : " + message->text());
+    if (tool->width() < 300 || !window.toolWidget("cpu")->isVisible()) return fail("panneau mal placé");
+    qunsetenv("FAKE_FAILS");
+    action->click();
+    if (!waitFor([&] { return text->isVisible() && text->toPlainText().contains("switch"); })) return fail("rien de décompilé : " + message->text());
+
+    // Noms de DollyDbg à la place de ceux que Ghidra invente.
+    if (!text->toPlainText().startsWith("void tally(uint param_1)")) return fail("signature : " + text->toPlainText());
+    if (!text->toPlainText().contains("    g_stats = 1")) return fail("variable globale : " + text->toPlainText());
+    if (text->extraSelections().isEmpty() || text->extraSelections().first().cursor.blockNumber() != 0) return fail("instruction courante non signalée");
+
+    // Le C et le CPU se suivent.
+    text->setTextCursor(QTextCursor(text->document()->findBlockByNumber(3)));
+    if (view->selection() != tally + 0x30) return fail("le CPU ne suit pas le code C");
+    emit ws->codeRevealRequested(tally + 0x57);
+    if (text->textCursor().blockNumber() != 2) return fail("le code C ne suit pas le CPU");
+
+    // Renommages : variable locale et globale, retrouvés à la session suivante ; l'analyse n'est pas refaite.
+    auto token = [&](const char* word) { return *tool->tokenAt(text->toPlainText().indexOf(QLatin1String(word)) + 1); };
+    tool->rename(token("param_1"), QStringLiteral("genre"));
+    tool->rename(token("g_stats"), QStringLiteral("compteurs"));
+    if (!text->toPlainText().contains("switch(genre)") || !text->toPlainText().contains("compteurs = 1")) return fail("renommage : " + text->toPlainText());
+    ws->closeProcess();
+    if (!waitFor([&] { return message->isVisible(); })) return fail("code montré sans programme");
+    if (!launch()) return fail("relance : " + error);
+    if (!waitFor([&] { return text->isVisible() && text->toPlainText().contains("switch(genre)"); })) return fail("noms perdus : " + text->toPlainText());
+    QFile log(dir.filePath("log"));
+    if (!log.open(QIODevice::ReadOnly) || log.readAll() != "-import\n-import\n-process\n-process\n") return fail("analyse refaite");
+
+    // Hors de toute fonction.
+    emit ws->codeRequested(base + 0x1000);
+    if (!waitFor([&] { return message->isVisible() && !action->isVisible(); })) return fail("adresse sans fonction");
+
+    const QByteArray real = qgetenv("DOLLYDBG_TEST_GHIDRA");
+    if (real.isEmpty()) return true;
+    ws->closeProcess();
+    QDir(dir.filePath(".cache")).removeRecursively();
+    qputenv("GHIDRA_INSTALL_DIR", real);
+    if (!launch()) return fail("relance pour Ghidra : " + error);
+    if (!waitFor([&] { return text->isVisible() && text->toPlainText().contains("case 6:"); }, 60000)) return fail("Ghidra : " + message->text() + text->toPlainText());
+    if (!text->toPlainText().contains("compteurs[") && !text->toPlainText().contains("g_stats[")) return fail("Ghidra, globales : " + text->toPlainText());
+    return true;
+}
+#else
+static bool testDecompiler(MainWindow&) { return true; } // Ghidra n'est piloté que sous Linux
+#endif
+
 static bool testOtherPages(MainWindow& window)
 {
     auto* ws = window.findChild<Workspace*>();
@@ -1501,8 +1770,9 @@ static bool testOtherPages(MainWindow& window)
     auto waitFor = [](const std::function<bool()>& ok) {
         QElapsedTimer t;
         t.start();
-        while (!ok() && t.elapsed() < 6000) QApplication::processEvents(QEventLoop::AllEvents, 20);
-        return ok();
+        bool done = false; // une seule lecture : l\'état peut changer juste après
+        while (!(done = ok()) && t.elapsed() < 6000) QApplication::processEvents(QEventLoop::AllEvents, 20);
+        return done;
     };
     auto* pages = window.findChild<QButtonGroup*>();
     auto show = [&](int page) {
@@ -1620,8 +1890,9 @@ static bool testDebugPage(MainWindow& window)
     auto waitFor = [](const std::function<bool()>& ok) {
         QElapsedTimer t;
         t.start();
-        while (!ok() && t.elapsed() < 5000) QApplication::processEvents(QEventLoop::AllEvents, 20);
-        return ok();
+        bool done = false; // une seule lecture : l\'état peut changer juste après
+        while (!(done = ok()) && t.elapsed() < 5000) QApplication::processEvents(QEventLoop::AllEvents, 20);
+        return done;
     };
     auto* pages = window.findChild<QButtonGroup*>();
     if (!pages) return fail("pages introuvables");
@@ -1732,8 +2003,9 @@ static bool testRestartAndClose(MainWindow& window)
     auto waitFor = [](const std::function<bool()>& ok) {
         QElapsedTimer t;
         t.start();
-        while (!ok() && t.elapsed() < 5000) QApplication::processEvents(QEventLoop::AllEvents, 20);
-        return ok();
+        bool done = false; // une seule lecture : l\'état peut changer juste après
+        while (!(done = ok()) && t.elapsed() < 5000) QApplication::processEvents(QEventLoop::AllEvents, 20);
+        return done;
     };
     auto gone = [](uint32_t pid) { return ::kill(static_cast<pid_t>(pid), 0) != 0 && errno == ESRCH; };
     QString err;
@@ -1830,8 +2102,9 @@ static bool testScriptAssistant(MainWindow& window)
     auto waitFor = [](const std::function<bool()>& ok, int ms = 10000) {
         QElapsedTimer t;
         t.start();
-        while (!ok() && t.elapsed() < ms) QApplication::processEvents(QEventLoop::AllEvents, 20);
-        return ok();
+        bool done = false; // une seule lecture : l\'état peut changer juste après
+        while (!(done = ok()) && t.elapsed() < ms) QApplication::processEvents(QEventLoop::AllEvents, 20);
+        return done;
     };
     QString err;
     if (!ws->launch(game, &err) || !waitFor([&] { return ws->stopped(); })) return fail("lancement de testgame");
@@ -3607,6 +3880,8 @@ int runUiAppearanceTest(QApplication& app, const QString& elfPath)
             {"testScriptAssistant", [&] { return testScriptAssistant(window); }},
             {"testDebugPage", [&] { return testDebugPage(window); }},
             {"testOtherPages", [&] { return testOtherPages(window); }},
+            {"testReadingAids", [&] { return testReadingAids(window); }},
+            {"testDecompiler", [&] { return testDecompiler(window); }},
             {"testRestartAndClose", [&] { return testRestartAndClose(window); }},
             {"testLab", [&] { return testLab(window); }},
             {"testAssistantMarkdown", [&] { return testAssistantMarkdown(); }},

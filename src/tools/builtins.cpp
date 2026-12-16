@@ -5,6 +5,7 @@
 #include "codetools.h"
 #include "consoletool.h"
 #include "debugtools.h"
+#include "decompilertool.h"
 #include "graphtool.h"
 #include "hextools.h"
 #include "historytool.h"
@@ -31,6 +32,7 @@ void registerBuiltins()
     add({"strings", tr("Chaînes"), "string", analysis, [](Workspace& ws) { return new StringsTool(ws); }});
     add({"results", tr("Résultats"), "results", analysis, [](Workspace& ws) { return new ResultsTool(ws); }});
     add({"graph", tr("Graphe"), "graph", analysis, createGraphTool});
+    add({"decompiler", tr("Décompilateur"), "decompiler", analysis, createDecompilerTool});
     add({"lab", tr("Labo"), "lab", analysis, createLabTool});
     add({"hex", tr("Hexa (mémoire)"), "hex", memory, createHexMemoryTool});
     add({"memorymap", tr("Carte mémoire"), "memory", memory, createMemoryMapTool});

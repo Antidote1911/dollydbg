@@ -71,7 +71,9 @@ class StackPanel : public QWidget {
 public:
     StackPanel(cm::Process& proc, cm::SymbolTable* symbols, QWidget* parent = nullptr);
     void setAnalysisLookup(AnalysisLookup lookup) { analysis_ = std::move(lookup); }
-    void showStack(uint64_t rsp, bool is64); // is64 : taille des mots (pile 64 bits même sous WoW64)
+    // is64 : taille des mots (pile 64 bits même sous WoW64) ; stop : numéro de l'arrêt, les valeurs qui ont changé
+    // depuis le précédent sont en rouge.
+    void showStack(uint64_t rsp, bool is64, uint64_t stop);
     void clear();
 
 signals:
@@ -83,6 +85,9 @@ private:
     cm::SymbolTable* symbols_;
     AnalysisLookup analysis_;
     QTableWidget* table_;
+    std::map<uint64_t, uint64_t> previous_, shown_; // adresse → valeur, à l'arrêt précédent et à celui-ci
+    uint64_t shownStop_ = 0;
+    bool is64_ = true;
 };
 
 class BreakpointsPanel : public QWidget {

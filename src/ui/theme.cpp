@@ -64,6 +64,8 @@ QToolButton { background: transparent; border: 1px solid transparent; border-rad
 QToolButton:focus, QPushButton:focus { border: 1px solid @accent; }
 QToolButton:hover { background: @raised; }
 QToolButton:pressed { background: @border; }
+QToolButton:disabled { color: @textFaint; }
+QToolButton#cpuPlaces::menu-indicator { image: none; }
 QToolButton:checked { background: @accentSoft; border-color: @accent; }
 QToolButton[choice="true"] { background: @raised; border: 1px solid @border; text-align: left; padding: 3px 8px; }
 QToolButton[choice="true"]:hover { border-color: @textDim; }
@@ -261,6 +263,7 @@ const QHash<QString, QString>& iconPaths()
         {"analyze", R"(<circle cx="10.5" cy="10.5" r="6"/><path d="M20 20l-5-5M8 10.5h5M10.5 8v5"/>)"},
         {"history", R"(<path d="M4 4v16h16"/><path d="M7 15l4-5 3 3 5-7"/>)"},
         {"graph", R"(<rect x="8.5" y="3" width="7" height="4.5" rx="1"/><rect x="3" y="16.5" width="7" height="4.5" rx="1"/><rect x="14" y="16.5" width="7" height="4.5" rx="1"/><path d="M12 7.5v4.5M6.5 16.5V12h11v4.5"/>)"},
+        {"decompiler", R"(<path d="M9 4.5c-2.5 0-3 1-3 3v2c0 1.600-.8 2.500-2.500 2.500 1.700 0 2.500.9 2.500 2.500v2c0 2 .5 3 3 3M15 4.500c2.500 0 3 1 3 3v2c0 1.600.8 2.500 2.500 2.500-1.700 0-2.500.9-2.500 2.500v2c0 2-.5 3-3 3M12 9.500v.01M12 14.500v.01"/>)"},
         {"lab", R"(<path d="M9.5 3.5h5M10.5 3.5v6L5 18.2a1.6 1.6 0 0 0 1.4 2.3h11.2a1.6 1.6 0 0 0 1.4-2.3L13.5 9.5v-6"/><path d="M7.6 14.5h8.8M11 17.5h.01M13.5 16.5h.01"/>)"},
         {"console", R"(<rect x="3" y="4.5" width="18" height="15" rx="1.5"/><path d="M7 9.5l3 2.5-3 2.5M12 15h5"/>)"},
     };

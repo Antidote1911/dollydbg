@@ -9,6 +9,7 @@
 #include "analysis.hpp"
 #include "symbols.hpp"
 #include "types.hpp"
+#include "valuepreview.h"
 
 #include <QAction>
 #include <QApplication>
@@ -39,6 +40,7 @@
 #include <map>
 #include <optional>
 #include <unordered_map>
+#include <utility>
 
 using namespace cm;
 
@@ -177,6 +179,14 @@ RegistersPanel::RegistersPanel(Process& proc, SymbolTable* symbols, QWidget* par
     table_->setToolTip(tr("Double-clic : modifier la valeur (jeu arrêté). En rouge : modifié depuis l'arrêt précédent "
                           "(rien n'est coloré quand plus de la moitié des registres ont changé)."));
     lay->addWidget(table_, 1);
+    installPreview(
+        table_,
+        [this](int row, int column) -> std::optional<uint64_t> {
+            const int idx = table_->item(row, 0)->data(Qt::UserRole).toInt();
+            if (column == 0 || idx < 0 || kRegs[idx].field == &CpuRegisters::rflags) return std::nullopt;
+            return table_->item(row, 1)->text().toULongLong(nullptr, 16);
+        },
+        [this](uint64_t v) { return previewAddress(proc_, symbols_, analysis_, v, valueDigits_ != 8); });
     connect(table_, &QTableWidget::cellDoubleClicked, this, [this](int r, int) { edit(r); });
     connect(table_, &QWidget::customContextMenuRequested, this, &RegistersPanel::contextMenu);
     connect(threads_, &QComboBox::activated, this, [this](int i) {
@@ -232,7 +242,7 @@ void RegistersPanel::refreshNames()
     for (int row = 0; row < table_->rowCount(); ++row) {
         const int idx = table_->item(row, 0)->data(Qt::UserRole).toInt();
         if (idx < 0 || kRegs[idx].field == &CpuRegisters::rflags) continue;
-        setCell(table_, row, 2, describeValue(proc_, symbols_, analysis_, it->second.*kRegs[idx].field), Colors::Dim);
+        setCell(table_, row, 2, describeChain(proc_, symbols_, analysis_, it->second.*kRegs[idx].field, valueDigits_ != 8), Colors::Dim);
     }
 }
 
@@ -293,7 +303,8 @@ void RegistersPanel::refresh(bool newStop)
         const bool changed = prev && def.field != &CpuRegisters::rip && (prev->*def.field) != v;
         setCell(table_, row, 0, QString::fromLatin1(is64 ? def.n64 : def.n32));
         setCell(table_, row, 1, hex(v, width), changed ? Colors::Changed : QColor());
-        setCell(table_, row, 2, def.field == &CpuRegisters::rflags ? flagsText(v) : describeValue(proc_, symbols_, analysis_, v), Colors::Dim);
+        setCell(table_, row, 2, def.field == &CpuRegisters::rflags ? flagsText(v) : describeChain(proc_, symbols_, analysis_, v, is64), Colors::Dim);
+        if (changed) table_->item(row, 1)->setToolTip(tr("Avant : %1").arg(hex(prev->*def.field, width)));
         table_->item(row, 0)->setData(Qt::UserRole, static_cast<int>(&def - kRegs));
         ++row;
     }
@@ -379,8 +390,16 @@ StackPanel::StackPanel(Process& proc, SymbolTable* symbols, QWidget* parent) : Q
     auto* lay = new QVBoxLayout(this);
     lay->setContentsMargins(2, 2, 2, 2);
     table_ = makeTable({tr("Adresse"), tr("Valeur"), tr("Info")});
-    table_->setToolTip(tr("Double-clic : suivre la valeur (code dans le désassembleur, données dans l'éditeur hexa)."));
+    table_->setToolTip(tr("Double-clic : suivre la valeur (code dans le désassembleur, données dans l'éditeur hexa). "
+                          "En rouge : modifié depuis l'arrêt précédent."));
     lay->addWidget(table_);
+    installPreview(
+        table_,
+        [this](int row, int column) -> std::optional<uint64_t> {
+            if (column == 0) return std::nullopt; // l'infobulle donne l'adresse de la case
+            return table_->item(row, 1)->text().toULongLong(nullptr, 16);
+        },
+        [this](uint64_t v) { return previewAddress(proc_, symbols_, analysis_, v, is64_); });
     connect(table_, &QTableWidget::cellDoubleClicked, this, [this](int r, int c) {
         if (!table_->item(r, 1)) return;
         const uint64_t a = c == 0 ? table_->item(r, 0)->data(Qt::UserRole).toULongLong()
@@ -390,14 +409,25 @@ StackPanel::StackPanel(Process& proc, SymbolTable* symbols, QWidget* parent) : Q
     });
 }
 
-void StackPanel::clear() { table_->setRowCount(0); }
+void StackPanel::clear() { table_->setRowCount(0); } // les valeurs vues restent : elles servent à l'arrêt suivant
 
-void StackPanel::showStack(uint64_t rsp, bool is64)
+void StackPanel::showStack(uint64_t rsp, bool is64, uint64_t stop)
 {
+    if (stop != shownStop_) {
+        previous_ = std::exchange(shown_, {});
+        shownStop_ = stop;
+    }
+    is64_ = is64;
     const size_t ps = is64 ? 8 : 4;
     const int rows = 64;
     std::vector<uint8_t> buf(ps * rows);
     const size_t got = proc_.read(rsp, buf.data(), buf.size());
+    // Sous rsp aussi : la case que le prochain « push » ou « call » va écrire.
+    constexpr uint64_t below = 16;
+    for (uint64_t i = 1; i <= below; ++i) {
+        uint64_t v = 0;
+        if (proc_.readExact(rsp - i * ps, &v, ps)) shown_[rsp - i * ps] = v;
+    }
     table_->setRowCount(0);
     for (int i = 0; i < rows && (i + 1) * ps <= got; ++i) {
         uint64_t v = 0;
@@ -408,12 +438,17 @@ void StackPanel::showStack(uint64_t rsp, bool is64)
         setCell(table_, i, 0, off);
         table_->item(i, 0)->setData(Qt::UserRole, QVariant::fromValue<qulonglong>(rsp + static_cast<uint64_t>(i) * ps));
         table_->item(i, 0)->setToolTip(QString::fromStdString(hexAddress(rsp + static_cast<uint64_t>(i) * ps)));
-        const QString info = describeValue(proc_, symbols_, analysis_, v);
+        const QString info = describeChain(proc_, symbols_, analysis_, v, is64);
+        const uint64_t slot = rsp + static_cast<uint64_t>(i) * ps;
+        shown_[slot] = v;
+        const auto before = previous_.find(slot);
+        const bool changed = before != previous_.end() && before->second != v;
         // Adresse de retour probable : valeur qui pointe juste après un call.
         bool ret = false;
         if (executableAt(proc_, v))
             if (auto prev = previousInstruction(proc_, v); prev && prev->isCall && prev->end() == v) ret = true;
-        setCell(table_, i, 1, hex(v, static_cast<int>(ps * 2)), ret ? Colors::Call : QColor());
+        setCell(table_, i, 1, hex(v, static_cast<int>(ps * 2)), changed ? Colors::Changed : ret ? Colors::Call : QColor());
+        if (changed) table_->item(i, 1)->setToolTip(tr("Avant : %1").arg(hex(before->second, static_cast<int>(ps * 2))));
         setCell(table_, i, 2, ret ? tr("retour vers %1").arg(info) : info, ret ? Colors::Call : Colors::Dim);
     }
 }

@@ -4,6 +4,7 @@
 #include <QFile>
 #include <QJsonDocument>
 #include <QProcess>
+#include <QSettings>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #ifdef Q_OS_LINUX
@@ -14,7 +15,8 @@ QString GhidraJob::executable()
 {
 #ifdef Q_OS_LINUX
     if (qEnvironmentVariableIsSet("DOLLYDBG_AI_NOGHIDRA")) return {};
-    const QString root = qEnvironmentVariable("GHIDRA_INSTALL_DIR");
+    QString root = qEnvironmentVariable("GHIDRA_INSTALL_DIR");
+    if (root.isEmpty()) root = QSettings().value("ghidra/dir").toString(); // choisi dans le décompilateur
     if (!root.isEmpty()) return QStandardPaths::findExecutable(QDir(root).absoluteFilePath("support/analyzeHeadless"));
     const QString inPath = QStandardPaths::findExecutable("analyzeHeadless");
     return inPath.isEmpty() ? QStandardPaths::findExecutable("/opt/ghidra/support/analyzeHeadless") : inPath;

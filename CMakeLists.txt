@@ -148,6 +148,7 @@ qt_add_executable(dollydbg WIN32
     src/ui/pluginloader.cpp src/ui/pluginloader.h src/plugin/dollydbgplugin.h
     src/views/disasmview.cpp src/views/disasmview.h
     src/views/debuggerpanels.cpp src/views/debuggerpanels.h
+    src/views/valuepreview.cpp src/views/valuepreview.h
     src/views/disasmtools.cpp src/views/disasmtools.h
     src/views/patchdialog.cpp src/views/patchdialog.h
     src/views/style.h src/views/icons.h
@@ -182,6 +183,9 @@ qt_add_executable(dollydbg WIN32
     src/app/programstudy.cpp src/app/programstudy.h
     src/app/framelookup.cpp src/app/framelookup.h
     src/app/framevariables.cpp src/app/framevariables.h
+    src/app/callarguments.cpp src/app/callarguments.h
+    src/app/decompiler.cpp src/app/decompiler.h
+    src/tools/decompilertool.cpp src/tools/decompilertool.h
     src/tools/assistanttool.cpp src/tools/assistanttool.h
     src/tools/localmodelsdialog.cpp src/tools/localmodelsdialog.h
     src/tools/debugtools.cpp src/tools/debugtools.h
@@ -192,7 +196,8 @@ qt_add_executable(dollydbg WIN32
     src/hex/templatetool.cpp
 )
 qt_add_resources(dollydbg ghidra_signature PREFIX /ghidra BASE resources/ghidra FILES
-    resources/ghidra/DollyDbgFrameSignature.java resources/ghidra/DollyDbgProgramStudy.java)
+    resources/ghidra/DollyDbgFrameSignature.java resources/ghidra/DollyDbgProgramStudy.java
+    resources/ghidra/DollyDbgDecompiler.java)
 # Icône de l'application.
 qt_add_resources(dollydbg appicon PREFIX /icons BASE resources/icons FILES resources/icons/dollydbg.svg)
 if(WIN32)
@@ -315,7 +320,7 @@ if(DOLLYDBG_BUILD_TESTS)
         add_test(NAME ui_plugins
                  COMMAND ${CMAKE_COMMAND} -E env QT_QPA_PLATFORM=offscreen QT_QPA_PLATFORMTHEME=none TESTGAME=$<TARGET_FILE:testgame>
                          $<TARGET_FILE:dollydbg> --self-test)
-        set_tests_properties(ui_plugins PROPERTIES TIMEOUT 90)
+        set_tests_properties(ui_plugins PROPERTIES TIMEOUT 150)
         # Script Lua sans interface : lancement, point d'arrêt, surveillance de données, fin (quit()).
         add_test(NAME lua_headless
                  COMMAND ${CMAKE_COMMAND} -DDOLLYDBG=$<TARGET_FILE:dollydbg> -DTESTGAME=$<TARGET_FILE:testgame>
@@ -407,6 +412,9 @@ if(DOLLYDBG_BUILD_TESTS)
                 get_filename_component(ghidra_support "${GHIDRA_HEADLESS}" REALPATH)
                 get_filename_component(ghidra_support "${ghidra_support}" DIRECTORY)
                 get_filename_component(ghidra_root "${ghidra_support}" DIRECTORY)
+                # Décompilateur : aussi avec le vrai Ghidra (sinon, avec un remplaçant seulement).
+                set_property(TEST ui_plugins APPEND PROPERTY ENVIRONMENT "DOLLYDBG_TEST_GHIDRA=${ghidra_root}")
+                set_property(TEST ui_plugins PROPERTY RESOURCE_LOCK ghidra)
                 foreach(layout IN ITEMS dwarf stripped)
                     add_executable(signature_${layout} tests/assistant/c12_signature.cpp)
                     target_compile_options(signature_${layout} PRIVATE -O2 -g -fPIE)

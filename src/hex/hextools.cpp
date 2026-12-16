@@ -8,6 +8,7 @@
 #include "process.hpp"
 #include "style.h"
 #include "symbols.hpp"
+#include "valuepreview.h"
 #include "workspace.h"
 
 #include <QApplication>
@@ -543,10 +544,30 @@ QWidget* createHexMemoryTool(Workspace& ws)
         ed->setFocus();
     });
     QObject::connect(&ws, &Workspace::processChanged, ed, [ed, &ws] {
+        ed->forgetStops();
         if (ws.isOpen()) ed->gotoOffset(ws.defaultCodeAddress());
         ed->viewport()->update();
     });
-    QObject::connect(&ws, &Workspace::stopStateChanged, ed->viewport(), qOverload<>(&QWidget::update));
+    QObject::connect(&ws, &Workspace::stopStateChanged, ed, [ed, &ws, shown = uint64_t(0)]() mutable {
+        const auto stop = ws.stopped() ? ws.debugger()->lastStop() : std::nullopt;
+        if (stop && stop->sequence != shown) {
+            shown = stop->sequence;
+            ed->programStopped();
+        }
+        ed->viewport()->update();
+    });
+    QObject::connect(&ws, &Workspace::debugStateChanged, ed, [ed, &ws] {
+        if (!ws.stopped()) ed->programRunning();
+    });
+    // Pointeur en mémoire (aligné) : ce qu'il vise.
+    ed->setPreviewProvider([&ws](uint64_t at) -> QString {
+        const bool is64 = ws.process().is64Bit();
+        const size_t size = is64 ? 8 : 4;
+        uint64_t target = 0;
+        if (!ws.process().readExact(at & ~uint64_t(size - 1), &target, size)) return {};
+        const QString preview = previewAddress(ws.process(), ws.symbols(), [&ws](uint64_t a) { return ws.analysis(a); }, target, is64);
+        return preview.isEmpty() ? QString() : QStringLiteral("→ ") + preview;
+    });
     QObject::connect(hub, &HexHub::showRequested, ed, [ed, hub](HexDocument* d) {
         if (d == hub->memory()) ed->setFocus();
     });
