@@ -863,8 +863,8 @@ if(DOLLYDBG_BUILD_TESTS)
                     endforeach()
                 endforeach()
                 # Défis à fenêtre (Qt) : texte d'un champ, réussite affichée dans un label (QStringLiteral, puis QString::fromUtf8
-                # et comparaison d'un bloc) ; vérifiés en simulation.
-                foreach(window window:fenetre-42 window_utf8:Qt-utf8-ok!?)
+                # et comparaison d'un bloc, mot de passe chiffré par XOR et comparé par ==) ; vérifiés en simulation.
+                foreach(window window:fenetre-42 window_utf8:Qt-utf8-ok!? window_xor:x0r-K3y-Labo)
                     string(REPLACE ":" ";" parts "${window}")
                     list(GET parts 0 name)
                     list(GET parts 1 expect)
