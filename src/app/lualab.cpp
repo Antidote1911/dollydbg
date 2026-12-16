@@ -716,6 +716,90 @@ int emulateCall(lua_State* L, Workspace& ws, std::string& error)
     return 1;
 }
 
+// lab.solve(f[, {size = n, start = texte, printable = vrai, goal = a, avoid = {a…}, args = {…, "input", …}, runs = n,
+// bits = 32, timeout = s}]) → {status, input, runs, steps, lost, stops} : entrée qui fait rendre autre chose que 0 à f (ou
+// qui mène à goal), trouvée par le solveur, sans faire avancer le programme. f reçoit l'adresse d'un texte terminé par un zéro.
+int solve(lua_State* L, Workspace& ws, std::string& error)
+{
+    const auto f = addressAt(L, 1, ws, error);
+    if (!f) return 0;
+    if (!ws.isOpen()) return error = T("aucun processus ouvert"), 0;
+    if (!Emulation::solverBuilt()) return error = T("lab.solve : ce DollyDbg a été compilé sans le solveur (Z3)"), 0;
+    if (!lua_isnoneornil(L, 2) && !lua_istable(L, 2)) return error = T("lab.solve : les options sont attendues dans une table"), 0;
+    SolveOptions o;
+    o.size = int(std::clamp(numberField(L, 2, "size", 32), 1.0, 1024.0));
+    o.runs = int(std::clamp(numberField(L, 2, "runs", 500), 1.0, 100000.0));
+    o.resultBits = int(std::clamp(numberField(L, 2, "bits", 32), 8.0, 64.0));
+    o.ms = int(std::clamp(numberField(L, 2, "timeout", 30), 0.1, 3600.0) * 1000);
+    if (lua_istable(L, 2)) {
+        lua_getfield(L, 2, "printable");
+        if (lua_isboolean(L, -1)) o.printable = lua_toboolean(L, -1);
+        lua_pop(L, 1);
+        lua_getfield(L, 2, "start");
+        if (const auto b = lua_isnil(L, -1) ? std::nullopt : bytesAt(L, -1)) o.start = QByteArray(reinterpret_cast<const char*>(b->data()), qsizetype(b->size()));
+        lua_pop(L, 1);
+        lua_getfield(L, 2, "goal");
+        if (!lua_isnil(L, -1)) {
+            const auto g = addressAt(L, -1, ws, error);
+            if (!g) return 0;
+            o.goal = *g;
+        }
+        lua_pop(L, 1);
+        lua_getfield(L, 2, "avoid");
+        if (lua_istable(L, -1))
+            for (lua_Integer i = 1, n = lua_Integer(lua_rawlen(L, -1)); i <= n; ++i) {
+                lua_rawgeti(L, -1, i);
+                const auto a = addressAt(L, -1, ws, error);
+                lua_pop(L, 1);
+                if (!a) return 0;
+                o.avoid.append(*a);
+            }
+        lua_pop(L, 1);
+        lua_getfield(L, 2, "args");
+        if (lua_istable(L, -1)) {
+            o.input = -1;
+            for (lua_Integer i = 1, n = lua_Integer(lua_rawlen(L, -1)); i <= n; ++i) {
+                lua_rawgeti(L, -1, i);
+                if (lua_type(L, -1) == LUA_TSTRING && std::string_view(lua_tostring(L, -1)) == "input") {
+                    o.input = int(i - 1);
+                    o.args.append(0);
+                } else if (lua_isinteger(L, -1)) {
+                    o.args.append(uint64_t(lua_tointeger(L, -1)));
+                } else {
+                    lua_pop(L, 2);
+                    return error = T("lab.solve : args attend des entiers et \"input\""), 0;
+                }
+                lua_pop(L, 1);
+            }
+            if (o.input < 0) {
+                lua_pop(L, 1);
+                return error = T("lab.solve : args doit contenir \"input\""), 0;
+            }
+        }
+        lua_pop(L, 1);
+    }
+    const SolveResult r = Emulation(ws.process(), ws.symbols(), *f).solve(*f, o);
+    if (gExtend) gExtend();
+    if (r.status == QLatin1String("error")) return error = r.error.toStdString(), 0;
+    lua_createtable(L, 0, 7);
+    lua_pushstring(L, r.status.toUtf8().constData());
+    lua_setfield(L, -2, "status");
+    if (r.solved()) {
+        lua_pushlstring(L, r.input.constData(), size_t(r.input.size()));
+        lua_setfield(L, -2, "input");
+    }
+    setInteger(L, "runs", uint64_t(r.runs));
+    setInteger(L, "steps", r.steps);
+    setInteger(L, "lost", r.lost);
+    lua_createtable(L, 0, int(r.stops.size()));
+    for (auto it = r.stops.begin(); it != r.stops.end(); ++it) {
+        lua_pushinteger(L, it.value().toInt());
+        lua_setfield(L, -2, it.key().toUtf8().constData());
+    }
+    lua_setfield(L, -2, "stops");
+    return 1;
+}
+
 // lab.hiddenTexts([f]) → {{address, function, text, inlined}…} : textes produits par les appels de f et par son
 // corps, ou par tout le programme. inlined : déchiffré sur place, 'address' est la fin de la boucle.
 int hiddenTexts(lua_State* L, Workspace& ws, std::string& error)
@@ -756,7 +840,7 @@ void openLabLibrary(lua_State* L, Workspace& ws, void (*extendDeadline)())
     static const luaL_Reg lab[] = {
         {"call", guarded<call>},           {"whatIf", guarded<whatIf>}, {"formula", guarded<formula>},
         {"influence", guarded<influence>}, {"climb", guarded<climb>},   {"compare", guarded<compare>}, {"find", guarded<find>},
-        {"emulate", guarded<emulateCall>}, {"hiddenTexts", guarded<hiddenTexts>},
+        {"emulate", guarded<emulateCall>}, {"hiddenTexts", guarded<hiddenTexts>}, {"solve", guarded<solve>},
         {nullptr, nullptr},
     };
     luaL_newlibtable(L, lab);

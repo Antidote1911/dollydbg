@@ -50,16 +50,19 @@ void DecompilerClient::request(uint64_t address, uint64_t base, const QJsonObjec
     send();
 }
 
-QJsonObject DecompilerClient::ask(const QJsonObject& query)
+QJsonObject DecompilerClient::ask(const QJsonObject& query, int timeoutMs)
 {
+    timeout_ = timeoutMs;
+    const auto ordinary = qScopeGuard([this] { timeout_ = 0; });
     std::optional<QJsonObject> result;
     reply_ = [&](const QJsonObject& o) { result = o; };
     const auto done = qScopeGuard([this] { reply_ = nullptr; });
     if (asked_) stop(); // une demande en cours n'intéresse plus personne
     request(0, 0, query);
     while (!result && process_) {
-        const qint64 left = kTimeout - running_.elapsed();
-        if (left <= 0) fail(tr("le décompilateur n'a pas fini en %1 s").arg(timeoutSeconds()));
+        const int most = timeout_ ? timeout_ : kTimeout;
+        const qint64 left = most - running_.elapsed();
+        if (left <= 0) fail(tr("le décompilateur n'a pas fini en %1 s").arg(most / 1000));
         else process_->waitForReadyRead(static_cast<int>(left)); // passe par read() ou finished()
     }
     return result.value_or(QJsonObject{{"error", tr("le décompilateur n'a pas pu démarrer")}});
@@ -81,7 +84,7 @@ void DecompilerClient::send()
     }
     asked_ = std::exchange(wanted_, std::nullopt);
     running_.start();
-    limit_.start();
+    limit_.start(timeout_ ? timeout_ : kTimeout);
     process_->write(QJsonDocument(asked_->query).toJson(QJsonDocument::Compact) + '\n');
 }
 

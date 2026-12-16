@@ -274,6 +274,27 @@ lab.hiddenTexts("reveal")                                       -- textes produi
 n'est pas trouvé. Les instructions AVX, le code qui se modifie et les appels du système arrêtent la simulation ; `status`
 et `error` le disent. Un message composé surtout de morceaux déjà visibles n'est pas listé.
 
+### Trouver le mot de passe (`lab.solve`)
+
+`lab.solve(f)` cherche le texte qui fait rendre à la fonction de vérification `f` autre chose que 0. La fonction est
+simulée avec un texte dont les octets restent des inconnues : chaque test qui en dépend est noté sous forme d'équation, et
+le solveur Z3 donne le texte qui prend l'autre chemin. Essai après essai, le solveur parcourt la fonction jusqu'à ce
+qu'elle accepte. Comparaisons de caractères, XOR et additions, tables de substitution, hachages d'entrées courtes,
+petites machines virtuelles, `strcmp`/`memcmp` sont traités ; la réponse est vérifiée en rejouant la fonction.
+
+```lua
+lab.solve("check")                                -- {status = "solved", input = "…", runs = n}
+lab.solve("check", {size = 16, printable = false}) -- 16 octets au plus, tout octet permis
+lab.solve("verify", {args = {"input", 8}})         -- verify(texte, 8)
+lab.solve("main_loop", {goal = 0x401234})          -- le texte qui mène à cette adresse
+```
+
+`status` vaut `solved`, `exhausted` (tous les chemins essayés, aucun accepté) ou `limit` (temps ou essais épuisés).
+Options : `size` (32 octets par défaut), `start` (premier texte essayé), `goal` et `avoid` (adresses), `runs`, `timeout`
+(secondes). Le solveur est compris quand la bibliothèque Z3 est présente à la compilation ; sinon, `lab.solve` dit
+qu'il manque. Les hachages solides (MD5, SHA) et les longs hachages sur toute l'entrée restent hors
+de portée.
+
 ## Éditeur hexadécimal
 
 - Fichiers de toute taille et mémoire vivante du processus débogué : annuler / rétablir, modes insertion et

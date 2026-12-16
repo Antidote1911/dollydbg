@@ -1547,7 +1547,9 @@ int runDecompilerProcess()
         ArchitectureCapability::sortCapabilities();
         for (;;) {
             const QJsonObject q = readEngineLine();
-            writeEngineLine(q.contains(QLatin1String("functions")) ? identifyFunctions(q) : q.contains(QLatin1String("emulate")) ? emulate(q) : decompile(q));
+            writeEngineLine(q.contains(QLatin1String("functions")) ? identifyFunctions(q) : q.contains(QLatin1String("emulate")) ? emulate(q)
+                           : q.contains(QLatin1String("solve"))   ? solveInput(q)
+                                                                    : decompile(q));
         }
     } catch (const EngineClosed&) {
         return 0;

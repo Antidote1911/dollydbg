@@ -8,6 +8,7 @@
 
 #include <QElapsedTimer>
 #include <QJsonArray>
+#include <QScopeGuard>
 #include <QStringDecoder>
 
 #include <algorithm>
@@ -18,11 +19,17 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <queue>
 #include <set>
+#include <tuple>
 #include <string>
 #include <string_view>
 #include <unordered_map>
 #include <vector>
+
+#ifdef DOLLYDBG_SOLVER
+#include <z3++.h>
+#endif
 
 using namespace ghidra;
 using namespace emulation;
@@ -608,6 +615,7 @@ private:
     }
     void setBytes(const Place& p, const uint8_t* in)
     {
+        symbolicWrite(p);
         switch (p.kind) {
         case Place::Register:
             if (p.offset + p.size > registers_.size()) throw Stop{"unsupported", pc_, "register"};
@@ -662,6 +670,7 @@ private:
     // ---------------------------------------------------------------- exécution
     void step()
     {
+        symbolicStep();
         const Decoded& d = decoded(pc_);
         uint64_t next = pc_ + d.length;
         for (size_t i = 0; i < d.operations.size();) {
@@ -679,6 +688,7 @@ private:
                 if (go(o.in[0])) return arrive(next, false);
                 continue;
             case CPUI_CBRANCH:
+                if (!symbolicGuard(d, i, value(o.in[1]) & 1)) symbolicBranch(o.in[1], value(o.in[1]) & 1);
                 if (value(o.in[1]) & 1) {
                     if (go(o.in[0])) return arrive(next, false);
                     continue;
@@ -686,12 +696,17 @@ private:
                 break;
             case CPUI_CALL: return arrive(o.in[0].offset, true);
             case CPUI_BRANCHIND:
-            case CPUI_CALLIND: return arrive(static_cast<uint64_t>(value(o.in[0])), true);
+            case CPUI_CALLIND:
+                symbolicPin(o.in[0], true);
+                return arrive(static_cast<uint64_t>(value(o.in[0])), true);
             case CPUI_RETURN:
+                symbolicPin(o.in[0], true);
                 // L'adresse de retour ne sert plus : elle ne doit pas se lire avec un texte voisin.
                 memory_.unmark(static_cast<uint64_t>(value(sp_)) - word_, word_);
                 return arrive(static_cast<uint64_t>(value(o.in[0])), false);
-            default: execute(o);
+            default:
+                execute(o);
+                symbolicGuarded(i);
             }
             ++i;
         }
@@ -700,6 +715,7 @@ private:
 
     void execute(const Operation& o)
     {
+        symbolicExecute(o);
         uint8_t b[64] = {};
         const size_t out = o.out.size, in = o.in.empty() ? 0 : o.in[0].size;
         if (out > sizeof b || in > sizeof b) throw Stop{"unsupported", pc_, "AVX-512"};
@@ -713,7 +729,12 @@ private:
         case CPUI_STORE:
             if (o.in[2].size > sizeof b) throw Stop{"unsupported", pc_, "AVX-512"};
             bytes(o.in[2], b);
-            return memory_.write(static_cast<uint64_t>(value(o.in[1])), b, o.in[2].size);
+            {
+                const auto to = static_cast<uint64_t>(value(o.in[1]));
+                memory_.write(to, b, o.in[2].size);
+                symbolicStore(to, o.in[2].size);
+            }
+            return;
         case CPUI_INT_ZEXT:
             bytes(o.in[0], b);
             return setBytes(o.out, b);
@@ -886,6 +907,7 @@ private:
         std::vector<uint8_t> b(size);
         memory_.load(from, b.data(), b.size());
         memory_.write(to, b.data(), b.size());
+        symbolicCopy(to, from, size);
     }
     int64_t compare(uint64_t a, uint64_t b, uint64_t size, bool text)
     {
@@ -927,6 +949,7 @@ private:
             if (argument(2) > kArena) throw Stop{"memory", r, "write"};
             const std::vector<uint8_t> v(argument(2), static_cast<uint8_t>(argument(1)));
             memory_.write(r, v.data(), v.size());
+            symbolicForget(r, v.size());
         } else if (n == "strlen" || n == "lstrlenA") r = length(argument(0), 1);
         else if (n == "strnlen") {
             const uint64_t at = argument(0), end = find(at, 0, argument(1), false);
@@ -946,12 +969,15 @@ private:
                 if (!v.back()) v.resize(size);
             }
             memory_.write(r, v.data(), v.size());
+            symbolicForget(r, v.size());
+            symbolicCopy(r, argument(1), std::min<uint64_t>(size, static_cast<uint64_t>(std::find(v.begin(), v.end(), 0) - v.begin()) + 1));
         } else if (n == "strcmp") r = static_cast<uint64_t>(compare(argument(0), argument(1), ~uint64_t(0), true));
         else if (n == "strncmp") r = static_cast<uint64_t>(compare(argument(0), argument(1), argument(2), true));
         else if (n == "memcmp") r = static_cast<uint64_t>(compare(argument(0), argument(1), argument(2), false));
         else if (n == "strchr") r = find(argument(0), static_cast<uint8_t>(argument(1)), ~uint64_t(0), true);
         else if (n == "memchr") r = find(argument(0), static_cast<uint8_t>(argument(1)), argument(2), false);
         // Le reste (affichage, verrous, libération) est sans effet ici.
+        symbolicCall(n);
         set(result_, r);
         const auto sp = static_cast<uint64_t>(value(sp_));
         uint64_t back = 0;
@@ -959,6 +985,712 @@ private:
         set(sp_, sp + word_ + (is64_ || !windows_ ? 0 : static_cast<uint64_t>(b.popped)));
         pc_ = back;
     }
+
+#ifdef DOLLYDBG_SOLVER
+    // ---------------------------------------------------------------- résolution
+    // Chaque octet qui dépend de l'entrée porte une expression de Z3 : l'octet 'index' de 'pool[whole]'. Les sauts qui en
+    // dépendent forment le chemin suivi ; Z3 cherche une entrée qui en retourne un, puis le programme est rejoué avec elle.
+    struct Sym {
+        uint32_t whole;
+        uint16_t index;
+    };
+    struct Branch {
+        z3::expr condition;  // vraie sur le chemin suivi
+        uint64_t at;
+        uint32_t occurrence; // passages précédents par ce saut, sur ce chemin
+        bool flippable, taken;
+    };
+    struct Symbolic {
+        explicit Symbolic(z3::context& context) : c(context) {}
+        z3::context& c;
+        std::vector<z3::expr> pool;
+        std::unordered_map<uint64_t, Sym> registers, temporaries, memory;
+        std::vector<Branch> path;
+        std::unordered_map<uint64_t, uint32_t> seen;
+        std::optional<z3::expr> pending; // valeur de la prochaine écriture
+        std::vector<std::pair<size_t, std::pair<Place, z3::expr>>> guarded; // opérations d'un cmov exécutées : leur valeur
+        std::map<std::pair<uint64_t, uint64_t>, z3::expr> tables; // mémoire du programme lue à une adresse inconnue
+        size_t lost = 0; // calculs que Z3 ne suit pas : leur résultat est pris tel quel
+        bool none() const { return registers.empty() && temporaries.empty() && memory.empty(); }
+    };
+
+    uint64_t masked(uint64_t a) const { return is64_ ? a : a & 0xffffffff; }
+    std::unordered_map<uint64_t, Sym>* shadowOf(const Place& p) const
+    {
+        switch (p.kind) {
+        case Place::Register: return &sym_->registers;
+        case Place::Temporary: return &sym_->temporaries;
+        case Place::Ram: return &sym_->memory;
+        default: return nullptr;
+        }
+    }
+    uint64_t key(const Place& p, uint64_t a) const { return p.kind == Place::Ram ? masked(a) : a; }
+    static z3::expr fit(const z3::expr& e, unsigned bits)
+    {
+        const unsigned n = e.get_sort().bv_size();
+        return n == bits ? e : n < bits ? z3::zext(e, bits - n) : e.extract(bits - 1, 0);
+    }
+    z3::expr constantOf(const uint8_t* b, size_t n) const
+    {
+        z3::expr out(sym_->c);
+        for (size_t at = 0; at < n; at += 8) {
+            const size_t m = std::min<size_t>(8, n - at);
+            uint64_t v = 0;
+            std::memcpy(&v, b + at, m);
+            const z3::expr piece = sym_->c.bv_val(v, static_cast<unsigned>(m * 8));
+            out = at ? z3::concat(piece, out) : piece;
+        }
+        return out;
+    }
+    z3::expr concrete(const Place& p)
+    {
+        if (p.size > 64) throw Stop{"unsupported", pc_, "AVX-512"};
+        uint8_t raw[64] = {};
+        bytes(p, raw);
+        return constantOf(raw, p.size);
+    }
+    // Valeur de 'p' en fonction de l'entrée ; rien si elle n'en dépend pas.
+    std::optional<z3::expr> symbolic(const Place& p)
+    {
+        auto* map = shadowOf(p);
+        if (!map || map->empty() || !p.size || p.size > 64) return std::nullopt;
+        std::array<const Sym*, 64> found{};
+        bool any = false;
+        for (uint32_t j = 0; j < p.size; ++j)
+            if (const auto it = map->find(key(p, p.offset + j)); it != map->end()) {
+                found[j] = &it->second;
+                any = true;
+            }
+        if (!any) return std::nullopt;
+        if (const Sym* f = found[0]; f && !f->index && sym_->pool[f->whole].get_sort().bv_size() == p.size * 8) {
+            bool whole = true;
+            for (uint32_t j = 1; j < p.size && whole; ++j) whole = found[j] && found[j]->whole == f->whole && found[j]->index == j;
+            if (whole) return sym_->pool[f->whole];
+        }
+        uint8_t raw[64] = {};
+        try {
+            bytes(p, raw);
+        } catch (const Stop&) {
+        }
+        z3::expr out(sym_->c);
+        for (uint32_t j = 0; j < p.size;) {
+            uint32_t k = j;
+            z3::expr piece(sym_->c);
+            if (found[j]) {
+                while (k + 1 < p.size && found[k + 1] && found[k + 1]->whole == found[j]->whole && found[k + 1]->index == found[k]->index + 1) ++k;
+                piece = sym_->pool[found[j]->whole].extract((found[k]->index + 1u) * 8 - 1, found[j]->index * 8u);
+            } else {
+                while (k + 1 < p.size && !found[k + 1]) ++k;
+                piece = constantOf(raw + j, k - j + 1);
+            }
+            out = j ? z3::concat(piece, out) : piece;
+            j = k + 1;
+        }
+        return out;
+    }
+    void remember(const Place& p, std::optional<z3::expr> e)
+    {
+        auto* map = shadowOf(p);
+        if (!map) return;
+        if (e && p.size <= 64) {
+            const z3::expr v = fit(*e, p.size * 8).simplify();
+            if (!v.is_numeral()) {
+                const auto id = static_cast<uint32_t>(sym_->pool.size());
+                sym_->pool.push_back(v);
+                for (uint32_t j = 0; j < p.size; ++j) (*map)[key(p, p.offset + j)] = {id, static_cast<uint16_t>(j)};
+                return;
+            }
+        }
+        if (!map->empty())
+            for (uint32_t j = 0; j < p.size; ++j) map->erase(key(p, p.offset + j));
+    }
+    void record(const z3::expr& condition, bool flippable, bool taken)
+    {
+        const z3::expr s = condition.simplify();
+        if (s.is_true()) return;
+        sym_->path.push_back({s, pc_, flippable ? sym_->seen[pc_]++ : 0, flippable, taken});
+    }
+
+    // Crochets de l'exécution.
+    void symbolicStep()
+    {
+        if (!sym_) return;
+        sym_->temporaries.clear();
+        sym_->guarded.clear();
+        sym_->pending.reset();
+    }
+    void symbolicWrite(const Place& p)
+    {
+        if (sym_) remember(p, std::exchange(sym_->pending, std::nullopt));
+    }
+    void symbolicStore(uint64_t at, uint32_t size)
+    {
+        if (sym_) remember(Place{Place::Ram, size, at}, std::exchange(sym_->pending, std::nullopt));
+    }
+    void symbolicBranch(const Place& condition, bool taken)
+    {
+        if (!sym_ || sym_->none()) return;
+        if (const auto e = symbolic(condition)) record(taken ? e->extract(0, 0) == 1 : e->extract(0, 0) == 0, true, taken);
+    }
+    // Saut interne qui ne fait que sauter la fin d'une instruction (cmov) : ce n'est pas un choix de chemin, mais de valeur.
+    // Les copies sautées deviennent « si la condition, l'ancienne valeur, sinon la nouvelle », sans rien ajouter au chemin :
+    // sinon la même décision serait posée deux fois, et retourner l'une sans l'autre serait impossible.
+    bool symbolicGuard(const Decoded& d, size_t i, bool taken)
+    {
+        if (!sym_ || sym_->none()) return false;
+        const Operation& o = d.operations[i];
+        const auto condition = symbolic(o.in[1]);
+        if (!condition) return false;
+        size_t end = 0;
+        if (o.in[0].kind == Place::Constant) {
+            const auto offset = static_cast<int64_t>(extended(o.in[0].offset, o.in[0].size));
+            if (offset <= 1) return false;
+            end = i + static_cast<size_t>(offset);
+        } else if (o.in[0].kind == Place::Ram && o.in[0].offset == pc_ + d.length) {
+            end = d.operations.size();
+        } else {
+            return false;
+        }
+        if (end > d.operations.size() || end - i - 1 > 4) return false;
+        auto storage = [](const Place& p) { return p.kind == Place::Register || p.kind == Place::Temporary; };
+        for (size_t k = i + 1; k < end; ++k) {
+            const Operation& c = d.operations[k];
+            if ((c.code != CPUI_COPY && c.code != CPUI_INT_ZEXT) || !storage(c.out) || c.out.size > 16 || (!storage(c.in[0]) && c.in[0].kind != Place::Constant))
+                return false;
+            for (size_t m = i + 1; m < k; ++m) // une copie qui lit ce qu'une autre vient d'écrire : pas ici
+                if (d.operations[m].out.kind == c.in[0].kind && d.operations[m].out.offset < c.in[0].offset + c.in[0].size && c.in[0].offset < d.operations[m].out.offset + d.operations[m].out.size)
+                    return false;
+        }
+        try {
+            const z3::expr skip = condition->extract(0, 0) == 1;
+            for (size_t k = i + 1; k < end; ++k) {
+                const Operation& c = d.operations[k];
+                const auto before = symbolic(c.out), from = symbolic(c.in[0]);
+                const z3::expr old = before ? *before : concrete(c.out), fresh = fit(from ? *from : concrete(c.in[0]), c.out.size * 8);
+                const z3::expr value = z3::ite(skip, old, fresh);
+                if (taken) remember(c.out, value); // sautée : la valeur reste, mais dépend de la condition
+                else sym_->guarded.push_back({k, {c.out, value}});
+            }
+        } catch (const z3::exception&) {
+            return false;
+        }
+        return true;
+    }
+    void symbolicGuarded(size_t i)
+    {
+        if (!sym_) return;
+        for (const auto& [k, write] : sym_->guarded)
+            if (k == i) remember(write.first, write.second);
+    }
+    // Adresse qui dépend de l'entrée : elle garde sa valeur, et le chemin s'en souvient. Une destination de saut peut être
+    // retournée comme un saut conditionnel (machine virtuelle qui choisit son instruction d'après l'entrée).
+    void symbolicPin(const Place& p, bool flippable = false)
+    {
+        if (!sym_ || sym_->none()) return;
+        if (const auto e = symbolic(p)) record(*e == concrete(p), flippable, true);
+    }
+    void symbolicExecute(const Operation& o)
+    {
+        if (!sym_) return;
+        sym_->pending.reset();
+        if (sym_->none()) return;
+        try {
+            if (o.code == CPUI_LOAD) {
+                sym_->pending = load(o);
+                return;
+            }
+            if (o.code == CPUI_STORE) {
+                symbolicPin(o.in[1]);
+                sym_->pending = symbolic(o.in[2]);
+                return;
+            }
+            std::array<std::optional<z3::expr>, 2> in;
+            bool any = false;
+            for (size_t i = 0; i < o.in.size(); ++i) {
+                auto s = symbolic(o.in[i]);
+                if (!s) continue;
+                any = true;
+                if (o.code != CPUI_CALLOTHER && i < in.size()) in[i] = std::move(s);
+            }
+            if (!any) return;
+            if (o.code != CPUI_CALLOTHER && o.out.kind != Place::None && o.out.size <= 64) sym_->pending = combine(o, in);
+            if (!sym_->pending) ++sym_->lost;
+        } catch (const z3::exception&) {
+            sym_->pending.reset();
+            ++sym_->lost;
+        }
+    }
+    std::optional<z3::expr> combine(const Operation& o, const std::array<std::optional<z3::expr>, 2>& in)
+    {
+        z3::context& c = sym_->c;
+        const unsigned bits = o.out.size * 8;
+        auto x = [&] { return in[0] ? *in[0] : concrete(o.in[0]); };
+        auto y = [&] { return in[1] ? *in[1] : concrete(o.in[1]); };
+        auto flag = [&](const z3::expr& b) { return z3::ite(b, c.bv_val(1, bits), c.bv_val(0, bits)); };
+        auto sign = [](const z3::expr& e) { const unsigned n = e.get_sort().bv_size(); return e.extract(n - 1, n - 1); };
+        // Décalage de la largeur de la valeur décalée ; au-delà de sa largeur, tout part.
+        auto amount = [&](const z3::expr& v, unsigned n) {
+            const unsigned m = v.get_sort().bv_size();
+            if (m == n) return v;
+            if (m < n) return z3::zext(v, n - m);
+            return z3::ite(z3::uge(v, c.bv_val(n, m)), c.bv_val(n, n), v.extract(n - 1, 0));
+        };
+        switch (o.code) {
+        case CPUI_COPY:
+        case CPUI_INT_ZEXT: return fit(x(), bits);
+        case CPUI_INT_SEXT: {
+            const z3::expr a = x();
+            const unsigned n = a.get_sort().bv_size();
+            return n < bits ? z3::sext(a, bits - n) : fit(a, bits);
+        }
+        case CPUI_INT_ADD: return x() + y();
+        case CPUI_INT_SUB: return x() - y();
+        case CPUI_INT_MULT: return x() * y();
+        case CPUI_INT_DIV: return z3::udiv(x(), y());
+        case CPUI_INT_SDIV: return x() / y();
+        case CPUI_INT_REM: return z3::urem(x(), y());
+        case CPUI_INT_SREM: return z3::srem(x(), y());
+        case CPUI_INT_AND:
+        case CPUI_BOOL_AND: return x() & y();
+        case CPUI_INT_OR:
+        case CPUI_BOOL_OR: return x() | y();
+        case CPUI_INT_XOR:
+        case CPUI_BOOL_XOR: return x() ^ y();
+        case CPUI_INT_NEGATE: return ~x();
+        case CPUI_INT_2COMP: return -x();
+        case CPUI_BOOL_NEGATE: return flag(x() == 0);
+        case CPUI_INT_EQUAL: return flag(x() == y());
+        case CPUI_INT_NOTEQUAL: return flag(x() != y());
+        case CPUI_INT_LESS: return flag(z3::ult(x(), y()));
+        case CPUI_INT_LESSEQUAL: return flag(z3::ule(x(), y()));
+        case CPUI_INT_SLESS: return flag(x() < y());
+        case CPUI_INT_SLESSEQUAL: return flag(x() <= y());
+        case CPUI_INT_CARRY: {
+            const z3::expr a = x();
+            return flag(z3::ult(a + y(), a));
+        }
+        case CPUI_INT_SCARRY: {
+            const z3::expr a = x(), b = y(), r = a + b;
+            return flag(sign(a) == sign(b) && sign(r) != sign(a));
+        }
+        case CPUI_INT_SBORROW: {
+            const z3::expr a = x(), b = y(), r = a - b;
+            return flag(sign(a) != sign(b) && sign(r) != sign(a));
+        }
+        case CPUI_INT_LEFT: {
+            const z3::expr a = x();
+            return z3::shl(a, amount(y(), a.get_sort().bv_size()));
+        }
+        case CPUI_INT_RIGHT: {
+            const z3::expr a = x();
+            return z3::lshr(a, amount(y(), a.get_sort().bv_size()));
+        }
+        case CPUI_INT_SRIGHT: {
+            const z3::expr a = x();
+            return z3::ashr(a, amount(y(), a.get_sort().bv_size()));
+        }
+        case CPUI_PIECE: return z3::concat(x(), y());
+        case CPUI_SUBPIECE: {
+            const z3::expr a = x();
+            const unsigned n = a.get_sort().bv_size(), lo = static_cast<unsigned>(o.in[1].offset) * 8;
+            if (lo >= n) return c.bv_val(0, bits);
+            return fit(a.extract(std::min(n, lo + bits) - 1, lo), bits);
+        }
+        case CPUI_POPCOUNT: {
+            const z3::expr a = x();
+            z3::expr total = c.bv_val(0, bits);
+            for (unsigned i = 0; i < a.get_sort().bv_size(); ++i) total = total + fit(a.extract(i, i), bits);
+            return total;
+        }
+        default: return std::nullopt;
+        }
+    }
+    std::optional<z3::expr> load(const Operation& o)
+    {
+        const auto address = symbolic(o.in[1]);
+        const uint64_t at = masked(static_cast<uint64_t>(value(o.in[1])));
+        if (!address) return symbolic(Place{Place::Ram, o.out.size, at});
+        return table(*address, at, o.out.size);
+    }
+    // Lecture à une adresse qui dépend de l'entrée : une table (substitution, alphabet, code d'une machine virtuelle), que
+    // Z3 lit d'après les octets qui entourent l'adresse.
+    std::optional<z3::expr> table(const z3::expr& address, uint64_t at, uint32_t size)
+    {
+        constexpr uint64_t kReach = 1024;
+        z3::context& c = sym_->c;
+        const unsigned bits = address.get_sort().bv_size();
+        if (auto chosen = byChoice(address, size)) return chosen;
+        auto readable = [&](uint64_t a) {
+            uint8_t b = 0;
+            return memory_.read(a, &b, 1) == 1;
+        };
+        const uint64_t floor = at > kReach ? at - kReach : 0, ceiling = at + kReach;
+        uint64_t lo = at, hi = at;
+        while (lo > floor && readable(lo - 1)) lo = std::max(floor, (lo - 1) / kPage * kPage);
+        while (hi < ceiling && readable(hi)) hi = std::min(ceiling, (hi / kPage + 1) * kPage);
+        if (hi < at + size || size > 64) {
+            ++sym_->lost;
+            return symbolic(Place{Place::Ram, size, at});
+        }
+        // Une table que le programme n'a pas touchée sert d'un essai à l'autre.
+        bool clean = true;
+        for (uint64_t page = lo / kPage; page <= (hi - 1) / kPage && clean; ++page) clean = !memory_.copies().count(page);
+        for (uint64_t a = lo; a < hi && clean; ++a) clean = !sym_->memory.count(a);
+        const auto range = std::make_pair(lo, hi);
+        auto cached = clean ? sym_->tables.find(range) : sym_->tables.end();
+        z3::expr array(c);
+        if (cached != sym_->tables.end()) {
+            array = cached->second;
+        } else {
+            std::vector<uint8_t> raw(hi - lo);
+            memory_.read(lo, raw.data(), raw.size());
+            array = z3::const_array(c.bv_sort(bits), c.bv_val(0, 8));
+            for (uint64_t a = lo; a < hi; ++a) {
+                const auto s = sym_->memory.find(a);
+                const z3::expr v = s != sym_->memory.end() ? sym_->pool[s->second.whole].extract(s->second.index * 8u + 7, s->second.index * 8u) : c.bv_val(raw[a - lo], 8);
+                array = z3::store(array, c.bv_val(a, bits), v);
+            }
+            if (clean) sym_->tables.insert_or_assign(range, array);
+        }
+        record(z3::uge(address, c.bv_val(lo, bits)) && z3::ule(address, c.bv_val(hi - size, bits)), false, true);
+        z3::expr out(c);
+        for (uint32_t j = 0; j < size; ++j) {
+            const z3::expr b = z3::select(array, address + c.bv_val(j, bits));
+            out = j ? z3::concat(b, out) : b;
+        }
+        return out;
+    }
+    // Octets de l'entrée dont dépend 'e'.
+    std::vector<z3::expr> inputsOf(const z3::expr& e)
+    {
+        std::vector<z3::expr> out, stack{e};
+        std::set<unsigned> seen;
+        while (!stack.empty() && seen.size() < 100000) {
+            const z3::expr x = stack.back();
+            stack.pop_back();
+            if (!seen.insert(x.id()).second || !x.is_app()) continue;
+            if (x.is_const() && x.decl().decl_kind() == Z3_OP_UNINTERPRETED) {
+                out.push_back(x);
+                continue;
+            }
+            for (unsigned i = 0; i < x.num_args(); ++i) stack.push_back(x.arg(i));
+        }
+        return out;
+    }
+    // Adresse qui ne dépend que d'un octet de l'entrée : ses 256 valeurs, lues une à une. Z3 choisit bien mieux parmi elles
+    // que dans un tableau de toute la mémoire voisine.
+    std::optional<z3::expr> byChoice(const z3::expr& address, uint32_t size)
+    {
+        const auto inputs = inputsOf(address);
+        if (inputs.size() != 1 || inputs[0].get_sort().bv_size() != 8) return std::nullopt;
+        z3::context& c = sym_->c;
+        const z3::expr& v = inputs[0];
+        std::optional<z3::expr> out;
+        z3::expr allowed = c.bool_val(false);
+        for (unsigned k = 0; k < 256; ++k) {
+            z3::expr_vector from(c), to(c);
+            from.push_back(v);
+            to.push_back(c.bv_val(k, 8));
+            const z3::expr a = z3::expr(address).substitute(from, to).simplify();
+            uint64_t where = 0;
+            if (!a.is_numeral_u64(where)) return std::nullopt;
+            where = masked(where);
+            uint8_t raw[64] = {};
+            if (memory_.read(where, raw, size) != size) continue; // ce choix mènerait hors de la mémoire
+            z3::expr value(c);
+            for (uint32_t j = 0; j < size; ++j) {
+                const auto s = sym_->memory.find(masked(where + j));
+                const z3::expr b = s != sym_->memory.end() ? sym_->pool[s->second.whole].extract(s->second.index * 8u + 7, s->second.index * 8u) : c.bv_val(raw[j], 8);
+                value = j ? z3::concat(b, value) : b;
+            }
+            out = out ? z3::ite(v == static_cast<int>(k), value, *out) : value;
+            allowed = allowed || v == static_cast<int>(k);
+        }
+        if (!out) return std::nullopt;
+        record(allowed, false, true);
+        return out->simplify();
+    }
+    void symbolicForget(uint64_t at, uint64_t size)
+    {
+        if (!sym_ || sym_->memory.empty()) return;
+        auto& m = sym_->memory;
+        if (size > m.size()) std::erase_if(m, [&](const auto& e) { return e.first - masked(at) < size; });
+        else
+            for (uint64_t i = 0; i < size; ++i) m.erase(masked(at + i));
+    }
+    void symbolicCopy(uint64_t to, uint64_t from, uint64_t size)
+    {
+        if (!sym_ || sym_->memory.empty()) return;
+        auto& m = sym_->memory;
+        std::vector<std::pair<uint64_t, Sym>> moved;
+        for (uint64_t i = 0; i < size; ++i)
+            if (const auto it = m.find(masked(from + i)); it != m.end()) moved.emplace_back(masked(to + i), it->second);
+        symbolicForget(to, size);
+        for (const auto& [a, s] : moved) m[a] = s;
+    }
+    // Fonctions de la bibliothèque rendues sans les exécuter : leur résultat, en fonction de l'entrée.
+    void symbolicCall(std::string_view n)
+    {
+        if (!sym_ || sym_->memory.empty()) return;
+        constexpr uint64_t kLongest = 4096;
+        z3::context& c = sym_->c;
+        const unsigned bits = result_.size * 8;
+        auto at = [&](uint64_t a) -> std::optional<z3::expr> {
+            const auto it = sym_->memory.find(masked(a));
+            if (it == sym_->memory.end()) return std::nullopt;
+            return sym_->pool[it->second.whole].extract(it->second.index * 8u + 7, it->second.index * 8u);
+        };
+        try {
+            if (n == "strlen" || n == "lstrlenA") {
+                const uint64_t s = argument(0);
+                std::vector<std::pair<z3::expr, uint64_t>> tests;
+                uint64_t k = 0;
+                for (; k < kLongest; ++k) {
+                    if (const auto b = at(s + k)) tests.emplace_back(*b == 0, k);
+                    else if (!byteAt(s + k)) break;
+                }
+                if (tests.empty()) return;
+                z3::expr r = c.bv_val(k, bits);
+                for (auto t = tests.rbegin(); t != tests.rend(); ++t) r = z3::ite(t->first, c.bv_val(t->second, bits), r);
+                sym_->pending = r;
+            } else if (n == "strcmp" || n == "strncmp" || n == "memcmp") {
+                const bool text = n != "memcmp";
+                const uint64_t a = argument(0), b = argument(1), limit = n == "strcmp" ? kLongest : std::min(argument(2), kLongest);
+                std::vector<std::pair<z3::expr, z3::expr>> steps;
+                z3::expr last = c.bv_val(0, 32);
+                for (uint64_t k = 0; k < limit; ++k) {
+                    const auto sx = at(a + k), sy = at(b + k);
+                    const uint8_t cx = byteAt(a + k), cy = byteAt(b + k);
+                    if (!sx && !sy) {
+                        if (cx != cy) {
+                            last = c.bv_val(int(cx) - int(cy), 32);
+                            break;
+                        }
+                        if (text && !cx) break;
+                        continue;
+                    }
+                    steps.emplace_back(sx ? *sx : c.bv_val(cx, 8), sy ? *sy : c.bv_val(cy, 8));
+                }
+                if (steps.empty()) return;
+                z3::expr r = last;
+                for (auto s = steps.rbegin(); s != steps.rend(); ++s) {
+                    const z3::expr& x = s->first;
+                    const z3::expr& y = s->second;
+                    r = z3::ite(x != y, z3::zext(x, 24) - z3::zext(y, 24), text ? z3::ite(x == 0, c.bv_val(0, 32), r) : r);
+                }
+                sym_->pending = bits > 32 ? z3::sext(r, bits - 32) : r;
+            } else if (n == "strchr" || n == "memchr" || n == "strnlen" || n == "strcpy" || n == "strcat") {
+                ++sym_->lost; // longueur ou position prise telle quelle
+            }
+        } catch (const z3::exception&) {
+            sym_->pending.reset();
+            ++sym_->lost;
+        }
+    }
+
+    struct Attempt {
+        QString status;
+        bool success = false;
+        uint64_t result = 0;
+        std::optional<z3::expr> symbolicResult;
+    };
+    struct Setup {
+        uint64_t function = 0, input = 0, goal = 0;
+        QJsonArray args;
+        int inputArgument = 0;
+        size_t size = 0;
+        std::set<uint64_t> avoid;
+        unsigned resultBits = 32;
+    };
+    // Un essai : la fonction appelée avec 'bytes', chaque octet de l'entrée suivi.
+    Attempt once(const Setup& s, const std::vector<uint8_t>& bytes, const std::vector<z3::expr>& vars, z3::context& c, uint64_t limit, const QElapsedTimer& clock, qint64 ms)
+    {
+        auto tables = sym_ ? std::move(sym_->tables) : std::map<std::pair<uint64_t, uint64_t>, z3::expr>{};
+        sym_.reset();
+        memory_.restart();
+        registers_.fill(0);
+        heap_ = arena_ + kHeap;
+        steps_ = 0;
+        sizes_.clear();
+        variant_ = 0;
+        pc_ = s.function;
+        function_ = pc_;
+        QJsonArray args = s.args;
+        while (args.size() <= s.inputArgument) args.append(0);
+        args[s.inputArgument] = jsonNumber(s.input);
+        QByteArray buffer(reinterpret_cast<const char*>(bytes.data()), static_cast<qsizetype>(bytes.size()));
+        buffer.append('\0');
+        const QJsonObject job{{"function", jsonNumber(s.function)}, {"args", args}, {"buffers", QJsonArray{QJsonArray{jsonNumber(s.input), QString::fromLatin1(buffer.toBase64())}}}};
+        Attempt a;
+        try {
+            const uint64_t back = enter(job);
+            memory_.forgetWrites();
+            sym_ = std::make_unique<Symbolic>(c);
+            sym_->tables = std::move(tables);
+            for (size_t i = 0; i < s.size; ++i) {
+                sym_->memory[masked(s.input + i)] = {static_cast<uint32_t>(sym_->pool.size()), 0};
+                sym_->pool.push_back(vars[i]);
+            }
+            while (pc_ != back) {
+                if (s.goal && pc_ == s.goal) {
+                    a.status = QStringLiteral("goal");
+                    a.success = true;
+                    return a;
+                }
+                if (s.avoid.count(pc_)) {
+                    a.status = QStringLiteral("avoided");
+                    return a;
+                }
+                if (++steps_ > limit || (!(steps_ & 1023) && clock.elapsed() > ms)) throw Stop{"limit", 0, {}};
+                step();
+            }
+            a.status = QStringLiteral("returned");
+            const uint64_t mask = s.resultBits >= 64 ? ~uint64_t(0) : (uint64_t(1) << s.resultBits) - 1;
+            a.result = static_cast<uint64_t>(value(result_)) & mask;
+            a.success = !s.goal && a.result != 0;
+            if (const auto r = symbolic(result_)) a.symbolicResult = fit(*r, s.resultBits).simplify();
+        } catch (const Stop& e) {
+            a.status = QString::fromLatin1(e.status);
+        } catch (const UnimplError&) {
+            a.status = QStringLiteral("unsupported");
+        } catch (const LowlevelError&) {
+            a.status = QStringLiteral("unsupported");
+        } catch (const z3::exception&) {
+            a.status = QStringLiteral("solver");
+        }
+        return a;
+    }
+
+public:
+    // Cherche une entrée qui fait rendre autre chose que 0 à la fonction, ou qui mène à 'goal'.
+    QJsonObject solve(const QJsonObject& job, uint64_t limit, const QElapsedTimer& clock, qint64 ms)
+    {
+        z3::context c;
+        const auto forget = qScopeGuard([this] { sym_.reset(); }); // avant le contexte
+        Setup s;
+        s.function = jsonUnsigned(job.value("function"));
+        s.goal = jsonUnsigned(job.value("goal"));
+        s.args = job.value("args").toArray();
+        s.inputArgument = std::max(0, job.value("input").toInt());
+        s.size = static_cast<size_t>(std::clamp<qint64>(job.value("size").toInteger(32), 1, 1024));
+        s.input = arena_ + kBuffers;
+        s.resultBits = static_cast<unsigned>(std::clamp(job.value("resultBits").toInt(32), 8, 64));
+        for (const QJsonValue& a : job.value("avoid").toArray()) s.avoid.insert(jsonUnsigned(a));
+        const bool printable = job.value("printable").toBool(true);
+        const int most = std::max(1, job.value("runs").toInt(500));
+        std::vector<z3::expr> vars;
+        for (size_t i = 0; i < s.size; ++i) vars.push_back(c.bv_const(("b" + std::to_string(i)).c_str(), 8));
+        // Premier essai : l'entrée donnée, sinon des A.
+        std::vector<uint8_t> first(s.size, 0);
+        const QByteArray start = QByteArray::fromBase64(job.value("start").toString().toLatin1());
+        if (start.isEmpty()) std::fill_n(first.begin(), std::min<size_t>(8, s.size), uint8_t('A'));
+        else std::copy_n(start.begin(), std::min<size_t>(static_cast<size_t>(start.size()), s.size), first.begin());
+
+        struct Candidate {
+            std::vector<uint8_t> bytes;
+            size_t bound;  // sauts déjà retournés par ses ancêtres
+            int priority;  // 3 : le but d'un coup ; 2 : un côté jamais pris ; 1 : le reste
+            uint64_t order;
+        };
+        auto later = [](const Candidate& a, const Candidate& b) { return a.priority != b.priority ? a.priority < b.priority : a.order > b.order; };
+        std::priority_queue<Candidate, std::vector<Candidate>, decltype(later)> queue(later);
+        std::set<std::vector<uint8_t>> queued{first};
+        std::set<std::pair<uint64_t, uint64_t>> tried; // début de chemin, saut retourné : déjà demandé
+        std::set<std::pair<uint64_t, bool>> covered;
+        uint64_t order = 0;
+        queue.push({first, 0, 0, order++});
+        const unsigned patience = static_cast<unsigned>(std::clamp<qint64>(ms / 3, 500, 20000));
+        // Une question, un solveur neuf : en mode incrémental, Z3 est bien plus lent sur ces équations.
+        std::optional<z3::model> model;
+        auto ask = [&](const std::vector<z3::expr>& conditions) {
+            z3::solver solver(c);
+            z3::params p(c);
+            p.set("timeout", std::min<unsigned>(patience, static_cast<unsigned>(std::max<qint64>(200, ms - clock.elapsed()))));
+            solver.set(p);
+            if (printable)
+                for (const z3::expr& v : vars) solver.add(v == 0 || (z3::uge(v, 0x20) && z3::ule(v, 0x7e)));
+            for (const z3::expr& e : conditions) solver.add(e);
+            const auto verdict = solver.check();
+            if (verdict == z3::sat) model = solver.get_model();
+            return verdict;
+        };
+        QJsonObject stops;
+        int runs = 0;
+        uint64_t steps = 0;
+        size_t lost = 0;
+        std::optional<std::vector<uint8_t>> found;
+        while (!queue.empty() && runs < most && clock.elapsed() < ms) {
+            const Candidate next = queue.top();
+            queue.pop();
+            ++runs;
+            const Attempt a = once(s, next.bytes, vars, c, limit, clock, ms);
+            steps += steps_;
+            stops[a.status] = stops.value(a.status).toInt() + 1;
+            if (sym_) lost = std::max(lost, sym_->lost);
+            if (a.success) {
+                found = next.bytes;
+                break;
+            }
+            if (!sym_) continue;
+            const std::vector<Branch> path = sym_->path;
+            for (const Branch& b : path) covered.emplace(b.at, b.taken);
+            auto child = [&](size_t bound, int priority) {
+                std::vector<uint8_t> bytes(s.size);
+                for (size_t i = 0; i < s.size; ++i) bytes[i] = static_cast<uint8_t>(model->eval(vars[i], true).get_numeral_uint64());
+                if (queued.insert(bytes).second) queue.push({std::move(bytes), bound, priority, order++});
+            };
+            try {
+                std::vector<z3::expr> prefix;
+                // Le but d'un coup, quand le résultat dépend de l'entrée.
+                if (a.status == QLatin1String("returned") && a.symbolicResult && !s.goal) {
+                    for (const Branch& b : path) prefix.push_back(b.condition);
+                    prefix.push_back(*a.symbolicResult != 0);
+                    if (ask(prefix) == z3::sat) child(path.size(), 3);
+                    prefix.clear();
+                }
+                // Empreinte des décisions qui précèdent : le même début de chemin n'est jamais demandé deux fois, mais un même
+                // saut l'est dans un autre contexte (« 9e passage dans la boucle » n'a pas le même sens partout).
+                uint64_t before = 0xcbf29ce484222325;
+                for (size_t i = 0; i < path.size() && clock.elapsed() < ms; ++i) {
+                    const Branch& b = path[i];
+                    const uint64_t here = (before ^ b.at ^ (uint64_t(b.taken) << 63)) * 0x100000001b3;
+                    if (b.flippable && i >= next.bound && tried.emplace(before, b.at ^ (uint64_t(!b.taken) << 63)).second) {
+                        prefix.push_back(!b.condition);
+                        const auto verdict = ask(prefix);
+                        if (verdict == z3::sat) child(i + 1, covered.count({b.at, !b.taken}) ? 1 : 2);
+                        prefix.pop_back();
+                    }
+                    prefix.push_back(b.condition);
+                    before = here;
+                }
+            } catch (const z3::exception&) {
+            }
+        }
+        QJsonObject out{{"runs", runs}, {"steps", jsonNumber(steps)}, {"lost", jsonNumber(lost)}, {"stops", stops}};
+        if (found) {
+            const auto end = std::find(found->begin(), found->end(), 0);
+            out["status"] = "solved";
+            out["input"] = QString::fromLatin1(QByteArray(reinterpret_cast<const char*>(found->data()), end - found->begin()).toBase64());
+        } else {
+            out["status"] = queue.empty() ? "exhausted" : "limit";
+        }
+        return out;
+    }
+
+private:
+#else
+    void symbolicStep() {}
+    void symbolicWrite(const Place&) {}
+    void symbolicStore(uint64_t, uint32_t) {}
+    void symbolicBranch(const Place&, bool) {}
+    bool symbolicGuard(const Decoded&, size_t, bool) { return false; }
+    void symbolicGuarded(size_t) {}
+    void symbolicPin(const Place&, bool = false) {}
+    void symbolicExecute(const Operation&) {}
+    void symbolicForget(uint64_t, uint64_t) {}
+    void symbolicCopy(uint64_t, uint64_t, uint64_t) {}
+    void symbolicCall(std::string_view) {}
+#endif
 
     // ---------------------------------------------------------------- compte rendu
     static bool printable(uint32_t c) { return (c >= 0x20 && c != 0x7f && !(c >= 0x80 && c < 0xa0)) || c == '\n' || c == '\t' || c == '\r'; }
@@ -1077,6 +1809,9 @@ private:
     Place sp_, result_;
     unsigned variant_ = 0;
     uint64_t pc_ = 0, function_ = 0, heap_ = 0, steps_ = 0;
+#ifdef DOLLYDBG_SOLVER
+    std::unique_ptr<Symbolic> sym_;
+#endif
 };
 } // namespace
 
@@ -1097,4 +1832,32 @@ QJsonObject emulate(const QJsonObject& q)
     } catch (const LowlevelError& e) {
         return {{"error", QString::fromStdString(e.explain)}};
     }
+}
+
+bool solverAvailable()
+{
+#ifdef DOLLYDBG_SOLVER
+    return true;
+#else
+    return false;
+#endif
+}
+
+QJsonObject solveInput(const QJsonObject& q)
+{
+#ifdef DOLLYDBG_SOLVER
+    QElapsedTimer clock;
+    clock.start();
+    try {
+        Processor processor(q);
+        return processor.solve(q.value("solve").toObject(), static_cast<uint64_t>(q.value("steps").toInteger(5000000)), clock, q.value("ms").toInteger(30000));
+    } catch (const LowlevelError& e) {
+        return {{"error", QString::fromStdString(e.explain)}};
+    } catch (const z3::exception& e) {
+        return {{"error", QString::fromUtf8(e.msg())}};
+    }
+#else
+    Q_UNUSED(q);
+    return {{"error", QStringLiteral("this DollyDbg was built without the solver (Z3 was not found)")}};
+#endif
 }

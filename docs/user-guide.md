@@ -266,6 +266,26 @@ lab.hiddenTexts("reveal")                                       -- texts produce
 instructions, self-modifying code and system calls stop the simulation; `status` and `error` say so. A message made mostly
 of already visible pieces is not listed.
 
+### Finding the password (`lab.solve`)
+
+`lab.solve(f)` looks for the text that makes the check function `f` return something other than 0. The function is
+simulated with a text whose bytes stay unknowns: every test that depends on them is written down as an equation, and the
+Z3 solver gives the text that takes the other way. Run after run, the solver goes through the function until it is
+accepted. Character comparisons, XOR and additions, substitution tables, hashes on short inputs, small virtual machines
+and `strcmp`/`memcmp` are handled; the answer is checked by replaying the function.
+
+```lua
+lab.solve("check")                                -- {status = "solved", input = "…", runs = n}
+lab.solve("check", {size = 16, printable = false}) -- at most 16 bytes, any byte allowed
+lab.solve("verify", {args = {"input", 8}})         -- verify(text, 8)
+lab.solve("main_loop", {goal = 0x401234})          -- the text that reaches this address
+```
+
+`status` is `solved`, `exhausted` (every way tried, none accepted) or `limit` (time or runs used up). Options: `size` (32
+bytes by default), `start` (first text tried), `goal` and `avoid` (addresses), `runs`, `timeout` (seconds). The solver is
+built in when the Z3 library is present at build time; otherwise `lab.solve` says it is missing.
+Strong hashes (MD5, SHA) and long hashes over the whole input stay out of reach.
+
 ## Hex editor
 
 - Files of any size and the live memory of the debugged process, with undo/redo, insert and overwrite modes,

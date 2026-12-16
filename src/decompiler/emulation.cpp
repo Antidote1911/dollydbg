@@ -94,6 +94,11 @@ Emulation::Emulation(const Process& process, SymbolTable* symbols, uint64_t plac
 
 QJsonObject Emulation::ask(const QJsonArray& jobs, uint64_t steps, int ms, const std::atomic<bool>* cancel)
 {
+    return engine({{"emulate", jobs}, {"steps", static_cast<qint64>(steps)}, {"ms", ms}}, 0, cancel);
+}
+
+QJsonObject Emulation::engine(const QJsonObject& question, int ms, const std::atomic<bool>* cancel)
+{
     if (!arena_) return {{"error", QString::fromUtf8(T("pas assez de place libre dans l'espace du programme"))}};
     DecompilerClient engine([&](const QJsonObject& question) -> QJsonObject {
         if (cancel && *cancel) return {};
@@ -110,7 +115,38 @@ QJsonObject Emulation::ask(const QJsonArray& jobs, uint64_t steps, int ms, const
         }
         return {{"pages", pages}};
     });
-    return engine.ask({{"emulate", jobs}, {"bits", is64_ ? 64 : 32}, {"windows", windows_}, {"arena", static_cast<qint64>(arena_)}, {"steps", static_cast<qint64>(steps)}, {"ms", ms}});
+    QJsonObject q = question;
+    q["bits"] = is64_ ? 64 : 32;
+    q["windows"] = windows_;
+    q["arena"] = static_cast<qint64>(arena_);
+    return engine.ask(q, ms);
+}
+
+bool Emulation::solverBuilt() { return solverAvailable(); }
+
+SolveResult Emulation::solve(uint64_t function, const SolveOptions& o, const std::atomic<bool>* cancel)
+{
+    QJsonArray args, avoid;
+    for (const uint64_t a : o.args) args.append(static_cast<qint64>(a));
+    for (const uint64_t a : o.avoid) avoid.append(static_cast<qint64>(a));
+    const QJsonObject job{{"function", static_cast<qint64>(function)}, {"args", args}, {"input", o.input}, {"size", o.size},
+                          {"start", QString::fromLatin1(o.start.toBase64())}, {"printable", o.printable}, {"goal", static_cast<qint64>(o.goal)},
+                          {"avoid", avoid}, {"runs", o.runs}, {"resultBits", o.resultBits}};
+    // Le moteur a sa limite ; la réponse peut arriver un peu après.
+    const QJsonObject answer = engine({{"solve", job}, {"steps", static_cast<qint64>(20000000)}, {"ms", o.ms}}, o.ms + 15000, cancel);
+    SolveResult r;
+    if (answer.contains("error")) {
+        r.status = QStringLiteral("error");
+        r.error = answer.value("error").toString();
+        return r;
+    }
+    r.status = answer.value("status").toString();
+    r.input = QByteArray::fromBase64(answer.value("input").toString().toLatin1());
+    r.runs = answer.value("runs").toInt();
+    r.steps = static_cast<uint64_t>(answer.value("steps").toInteger());
+    r.lost = static_cast<uint64_t>(answer.value("lost").toInteger());
+    r.stops = answer.value("stops").toObject();
+    return r;
 }
 
 EmulatedRun Emulation::call(uint64_t function, const QList<EmulatedArgument>& args, const QList<std::pair<QString, uint64_t>>& registers, uint64_t steps,

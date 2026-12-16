@@ -44,6 +44,27 @@ struct EmulatedArgument {
     QByteArray bytes;
 };
 
+// Recherche d'une entrée par le solveur (lab.solve) : la fonction reçoit l'adresse d'un texte, parmi ses arguments.
+struct SolveOptions {
+    QList<uint64_t> args; // les autres arguments ; celui de l'entrée est remplacé par son adresse
+    int input = 0;        // position de l'entrée parmi les arguments
+    int size = 32;        // longueur au plus
+    QByteArray start;     // premier essai (des A sinon)
+    bool printable = true;
+    uint64_t goal = 0;    // adresse à atteindre ; 0 : la fonction rend autre chose que 0
+    QList<uint64_t> avoid;
+    int runs = 500, resultBits = 32, ms = 30000;
+};
+struct SolveResult {
+    QString status; // solved, exhausted (plus rien à essayer), limit (temps ou essais épuisés), error
+    QByteArray input;
+    int runs = 0;
+    uint64_t steps = 0, lost = 0; // lost : calculs que le solveur n'a pas pu suivre
+    QString error;
+    QJsonObject stops; // comment les essais ont fini
+    bool solved() const { return status == QLatin1String("solved"); }
+};
+
 struct HiddenText {
     uint64_t call = 0, function = 0; // l'appel qui le produit, et la fonction appelée ; ou la fin de la boucle, et la fonction qui la contient
     QString text;
@@ -58,11 +79,14 @@ public:
     // Textes produits par les appels de 'function' dans le module, chacun rejoué avec ses arguments, et par
     // son propre corps (déchiffrement recopié par le compilateur). 'function' 0 : par
     // toutes les fonctions du programme, sans les textes déjà lisibles dans le module.
+    SolveResult solve(uint64_t function, const SolveOptions& options, const std::atomic<bool>* cancel = nullptr);
+    static bool solverBuilt();
     QList<HiddenText> hiddenTexts(const cm::ModuleAnalysis& analysis, uint64_t function, const std::atomic<bool>& cancel, QString& error,
                                   const std::function<void(int percent)>& progress = {});
 
 private:
     QJsonObject ask(const QJsonArray& jobs, uint64_t steps, int ms, const std::atomic<bool>* cancel);
+    QJsonObject engine(const QJsonObject& question, int ms, const std::atomic<bool>* cancel);
     const cm::Process& process_;
     cm::SymbolTable* symbols_;
     uint64_t arena_ = 0;

@@ -28,6 +28,46 @@ défis de rétro-ingénierie, séances de l'assistant, tutoriels).
       à leur icône plutôt que coupés, colonnes du CPU et octets par ligne de l'hexa adaptés à la largeur, accueil sans
       programme, registres colorés seulement quand c'est instructif. Test : `testDebugPage`.
 
+## Résolution automatique des défis (« Trouve le mot de passe »)
+
+Un bouton, pour qu'un débutant obtienne la réponse d'un défi de rétro-ingénierie, vérifiée dans le vrai programme et
+expliquée pas à pas. Chaque attaque part des résultats des précédentes, de la moins chère à la plus lourde. Mesure des
+progrès : une échelle de défis écrits exprès (`tests/assistant`), jamais la suite dollytest.
+
+- [ ] **1. Solveur qui suit l'exécution** (cœur, à faire en premier) : exécuter avec un essai, ne garder que les
+      instructions qui dépendent des octets de l'entrée, les traduire en équations (description des instructions de
+      Ghidra, déjà dans l'émulateur), puis chercher avec Z3 l'entrée qui fait basculer la décision ; recommencer avec
+      cette entrée jusqu'à la réussite. Couvre XOR, additions, rotations, tables et machines virtuelles (la mécanique de
+      la machine disparaît, il reste le calcul). Dépendance : Z3 (licence MIT).
+      Fait : `lab.solve` (exécution simulée de l'émulateur, recherche par générations), échelle `tests/solver/ladder.c`
+      (XOR, équations, table de substitution, FNV, machine virtuelle, décalage + `strcmp`, comptage) résolue en -O0, -O2
+      et 32 bits. Reste : Z3 dans les CI (Ubuntu, MSYS2) pour que les versions officielles l'incluent.
+- [ ] **2. Machine virtuelle** : premier objectif du solveur, sur une petite machine virtuelle écrite pour l'occasion ;
+      enregistrement nettoyé de ce qui ne dépend pas de l'entrée.
+- [ ] **3. Code chiffré ou qui se modifie** : enregistrer le code réellement exécuté, donc déjà déchiffré, au lieu du code
+      du fichier (cache de décodage de l'émulateur invalidé quand une page de code est réécrite).
+- [ ] **4. Chef d'orchestre** : trouver l'entrée (mot repère tapé dans la console, les arguments ou un champ de fenêtre,
+      puis repéré en mémoire), trouver la décision (message d'échec, puis le saut qui choisit), essayer les attaques dans
+      l'ordre (textes cachés, comparaisons, recherche caractère par caractère, solveur), vérifier en relançant le vrai
+      programme, et ne rien annoncer sans réussite constatée.
+- [ ] **5. Bouton et récit** : un bouton « Trouve le mot de passe », une explication cliquable de chaque étape, et un mode
+      « indice » qui aide sans donner la réponse. D'abord les programmes en console, puis ceux à fenêtres.
+- [ ] **6. Hachages** : petit hachage maison, CRC, FNV par le solveur ou la force brute (toute entrée acceptée convient) ;
+      MD5, SHA-1, SHA-256 reconnus à leurs constantes, puis dictionnaire et force brute (hashcat). Un long mot de passe
+      aléatoire derrière un vrai hachage ne se retrouve pas : le dire, et montrer ce que fait le programme après.
+- [ ] **7. Anti-débogage automatique** : contre-mesures de DollyDbg, puis comparer deux exécutions (avec et sans débogueur)
+      pour trouver le test qui les distingue, et le neutraliser.
+- [ ] **8. Nom et numéro de série** : générateur de clés à partir de l'équation trouvée par le solveur.
+- [ ] **10. Fuzzing en complément** (idée reprise d'une discussion avec ChatGPT) : quand les équations deviennent trop
+      grosses pour le solveur, essayer très vite beaucoup d'entrées dans les doubles du Labo ou l'émulateur, guidé par la
+      couverture du code ; les entrées qui ouvrent un nouveau chemin repartent au solveur.
+- [ ] **11. Solveur remplaçable** : Z3 derrière une interface simple, pour essayer Bitwuzla (souvent plus rapide sur ces
+      équations). Triton écarté pour l'instant : sa description des instructions x86 doublerait celle de Ghidra, déjà
+      partagée par le décompilateur et l'émulateur ; à reconsidérer si trop d'instructions manquent.
+- [ ] **9. Relais par l'assistant** : quand une attaque bloque, l'assistant reprend avec tout ce qui a été trouvé.
+- Limites annoncées : long mot de passe aléatoire derrière SHA-256 ; protections commerciales (VMProtect, Themida), dont
+  les équations peuvent être trop grosses.
+
 ## Cohérence et outils manquants (revue du 16 décembre 2026)
 Comparaison avec x64dbg, Cheat Engine, IDA, Ghidra, Binary Ninja, ImHex et pwndbg. Absences vérifiées dans le code.
 

@@ -1761,6 +1761,7 @@ int l_help(lua_State* L)
         "            lab.compare(f, entrée[, {as = \"QString\"}]) → {{address, value, expected, offset, length…}…}, entrée qui passe, change",
         "            lab.formula(f[, arguments]) → formule ou nil, détails ; lab.climb(f[, {length, alphabet}]) → texte ou nil, détails",
         "            lab.emulate(f[, {arguments}[, {registers, steps}]]) → {status, result, text, texts, output, changes} : simulé, sans débogueur",
+        "            lab.solve(f[, {size, start, printable, goal, avoid, args, runs, timeout}]) → {status, input, runs…} : mot de passe trouvé par le solveur",
         "            lab.hiddenTexts([f]) → {{address, function, text, inlined}…} : textes que le programme déchiffre, sans l'exécuter",
         "            lab.influence(f, entrée[, {args, mark}]) ou lab.influence({address, size}) → {{index, readAt, effectAt, branchAt, touched…}…}",
         "            lab.find({{entrée, résultat}…}[, {module, extra}]) → {{address, name, args, where}…} : fonction par l'exemple",

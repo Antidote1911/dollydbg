@@ -24,7 +24,7 @@ public:
     // Les adresses de la fonction rendue sont comptées depuis 'base'. Seule la dernière demande en attente est gardée.
     void request(uint64_t address, uint64_t base, const QJsonObject& query);
     // Même chose en attendant la réponse, sans boucle d'événements. Réponse brute du moteur, adresses absolues.
-    QJsonObject ask(const QJsonObject& query);
+    QJsonObject ask(const QJsonObject& query, int timeoutMs = 0); // 0 : le délai ordinaire
     void stop();
     bool busy() const { return asked_.has_value(); }
 
@@ -48,5 +48,6 @@ private:
     QProcess* process_ = nullptr;
     std::optional<Request> wanted_, asked_;
     QTimer limit_;
+    int timeout_ = 0; // ms ; 0 : le délai ordinaire
     QElapsedTimer running_;
 };
