@@ -31,37 +31,49 @@ constexpr int kKeptProjects = 10;
 
 QString cacheRoot() { return QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + QStringLiteral("/ghidra"); }
 
-std::optional<uint64_t> offset(const QJsonObject& o, const char* key)
-{
-    const QJsonValue v = o.value(QLatin1String(key));
-    return v.isDouble() ? std::optional(static_cast<uint64_t>(v.toInteger())) : std::nullopt;
-}
+} // namespace
 
-DecompiledFunction parse(const QJsonObject& o)
+DecompiledFunction decompiledFunction(const QJsonObject& o, uint64_t base)
 {
+    auto offset = [base](const QJsonObject& from, const char* key) -> std::optional<uint64_t> {
+        const QJsonValue v = from.value(QLatin1String(key));
+        return v.isDouble() ? std::optional(static_cast<uint64_t>(v.toInteger()) - base) : std::nullopt;
+    };
     DecompiledFunction f;
     f.error = o.value("error").toString();
     f.start = offset(o, "start").value_or(0);
     f.name = o.value("name").toString();
+    f.prototype = o.value("prototype").toString();
     for (const QJsonValue& r : o.value("ranges").toArray())
-        f.ranges.append({static_cast<uint64_t>(r.toArray().at(0).toInteger()), static_cast<uint64_t>(r.toArray().at(1).toInteger())});
+        f.ranges.append({static_cast<uint64_t>(r.toArray().at(0).toInteger()) - base, static_cast<uint64_t>(r.toArray().at(1).toInteger()) - base});
     for (const QJsonValue& l : o.value("lines").toArray()) {
         DecompiledLine line;
         line.indent = l.toObject().value("indent").toInt();
         for (const QJsonValue& v : l.toObject().value("tokens").toArray()) {
             const QJsonObject t = v.toObject();
             line.tokens.append({t.value("s").toString(), t.value("k").toInt(DecompiledToken::Default), offset(t, "a"), offset(t, "to"),
-                                t.value("f").toBool(), t.value("v").toBool(), t.value("t").toString()});
+                                t.value("f").toBool(), t.value("v").toBool(), t.value("t").toString(), t.value("p").toString(), t.value("arg").toInt(-1)});
         }
         f.lines.append(line);
     }
     return f;
 }
-} // namespace
 
 bool DecompiledFunction::contains(uint64_t offset) const
 {
     return std::any_of(ranges.begin(), ranges.end(), [&](const auto& r) { return offset >= r.first && offset <= r.second; });
+}
+
+QString DecompiledFunction::text() const
+{
+    QString out;
+    for (const DecompiledLine& l : lines) {
+        if (out.isEmpty() && l.tokens.isEmpty()) continue;
+        if (!l.tokens.isEmpty()) out += QString(l.indent, QLatin1Char(' '));
+        for (const DecompiledToken& t : l.tokens) out += t.text;
+        out += QLatin1Char('\n');
+    }
+    return out;
 }
 
 Decompiler::Decompiler(const QString& binary, QObject* parent) : QObject(parent), binary_(binary) {}
@@ -222,7 +234,7 @@ void Decompiler::readAnswers()
             trimCache();
             setState(Ready);
         } else if (const auto request = std::exchange(asked_, std::nullopt)) {
-            emit answered(*request, parse(o));
+            emit answered(*request, decompiledFunction(o));
         }
         send();
     }

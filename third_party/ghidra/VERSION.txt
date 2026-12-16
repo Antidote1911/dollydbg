@@ -1,0 +1,8 @@
+Ghidra 12.2 — https://github.com/NationalSecurityAgency/ghidra
+Étiquette Ghidra_12.2_build, commit 8ca9077040cc43cd790babcfccf19475622a3e9a. Fichiers non modifiés :
+  cpp/        moteur C++ du décompilateur et compilateur SLEIGH, sans la console, les tests ni le lien avec Java ;
+  languages/  description des processeurs x86 et x64, et de leurs conventions d'appel ;
+  zlib/       zlib 1.3.1, fournie avec Ghidra (licence zlib, en tête de zlib.h).
+Licence Apache-2.0 (LICENSE, NOTICE).
+
+Vérifier ou mettre à jour : scripts/update_ghidra.sh. Ce qui est propre à DollyDbg est dans src/decompiler.

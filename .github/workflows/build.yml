@@ -94,6 +94,8 @@ jobs:
           mkdir -p "$dist"
           cp build/dollydbg.exe LICENSE README.md README.fr.md THIRD-PARTY.md "$dist/"
           cp -r build/stubs "$dist/stubs"
+          mkdir -p "$dist/licenses/ghidra"
+          cp third_party/ghidra/LICENSE third_party/ghidra/NOTICE "$dist/licenses/ghidra/"
           # Aide des panneaux (F1) et tutoriels, ouverts depuis le menu Aide.
           mkdir -p "$dist/docs"
           cp docs/aide.html "$dist/docs/"

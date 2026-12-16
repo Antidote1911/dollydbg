@@ -22,6 +22,7 @@
 #include "callarguments.h"
 #include "codetools.h"
 #include "decompilertool.h"
+#include "quickdecompiler.h"
 #include "hexeditor.h"
 #include "valuepreview.h"
 #include "stubform.h"
@@ -1704,15 +1705,64 @@ static bool testDecompiler(MainWindow& window)
     if (!launch()) return fail("lancement : " + error);
     const auto close = qScopeGuard([&] {
         ws->setLabel(*ws->resolve(QStringLiteral("g_stats")), {});
-        tool->rename({QStringLiteral("param_1"), DecompiledToken::Parameter, {}, {}, false, true, {}}, {});
+        tool->rename({QStringLiteral("param_1"), DecompiledToken::Parameter, {}, {}, false, true, {}, {}, -1}, {});
         ws->closeProcess();
         if (auto* d = window.findChild<ads::CDockManager*>()->findDockWidget("decompiler")) d->toggleView(false);
     });
 
-    // Échec de Ghidra : expliqué, avec de quoi recommencer.
+    // Moteur intégré : rien à installer, le code vient de la mémoire, les noms et les types des informations de débogage.
     emit ws->toolRequested(QStringLiteral("decompiler"));
-    if (!waitFor([&] { return message->isVisible() && message->text().contains("not permitted"); })) return fail("échec non expliqué : " + message->text());
+    auto shows = [&](const char* what) { return waitFor([&] { return text->isVisible() && text->toPlainText().contains(QLatin1String(what)); }); };
+    if (!shows("g_stats[6] = g_stats[6] * 2 + 1;")) return fail("moteur intégré : " + message->text() + text->toPlainText());
+    if (!text->toPlainText().startsWith("void tally(uint kind)") || !text->toPlainText().contains("switch(kind)")) return fail("signature intégrée : " + text->toPlainText());
     if (tool->width() < 300 || !window.toolWidget("cpu")->isVisible()) return fail("panneau mal placé");
+    auto found = [&](const char* word) {
+        const DecompiledToken* t = tool->tokenAt(text->toPlainText().indexOf(QLatin1String(word)));
+        return t ? *t : DecompiledToken{};
+    };
+    const DecompiledToken stats = found("g_stats[6]");
+    if (!stats.target || base + *stats.target != *ws->resolve(QStringLiteral("g_stats"))) return fail("cible de la variable globale");
+    const uint64_t damage = *ws->resolve(QStringLiteral("takeDamage"));
+    const auto types = qScopeGuard([&] {
+        ws->setProgramTypes({});
+        ws->setTypeAt(damage, {});
+        ws->setTypeAt(*ws->resolve(QStringLiteral("g_stats")), {});
+    });
+    // Types écrits par l'utilisateur : déclarations, donnée, et structure déduite de l'usage d'un pointeur.
+    ws->setProgramTypes(QStringLiteral("enum Genre { Un = 1, Deux }; // commentaire ; avec un point-virgule\nstruct Comptes { unsigned int premiers[3]; uint32_t suite, autres[3]; };\n"
+                                       "struct Faux { Inconnu x; };"));
+    tool->setType(stats, QStringLiteral("struct Comptes"));
+    if (!shows("g_stats.autres[2]") || !shows("g_stats.suite")) return fail("structure de l'utilisateur : " + text->toPlainText());
+    QuickDecompiler quick(*ws);
+    const QJsonObject refused = quick.check(tally, {{"types", "struct A { int a; };\nstruct B {\n Inconnu x; };"}});
+    if (refused.value("error") != QStringLiteral("unknown|Inconnu") || refused.value("line").toInt() != 2) return fail("type inconnu : " + refused.value("error").toString());
+    const QJsonObject sizes = quick.check(tally, {{"types", "typedef struct { char a; double b; short c; } S; union U { S s[2]; char *t; }; typedef unsigned long long Grand; int f(S *s, ...);"}});
+    if (sizes.contains("error") || QJsonDocument(sizes.value("defined").toArray()).toJson(QJsonDocument::Compact) != "[[\"S\",24],[\"U\",48],[\"Grand\",8]]")
+        return fail("tailles : " + QString::fromUtf8(QJsonDocument(sizes).toJson()));
+    for (const auto& [type, size, error] : {std::tuple{"struct Comptes *", 8, ""}, {"unsigned char", 4, "size|1|4"}, {"Genre", 4, ""}, {"int[8]", 32, ""}, {"short[2][3]", 12, ""}, {"code *", 8, ""},
+                                           {"int (*)(int, char *)", 8, ""}, {"int (", 4, "syntax|int ("}})
+        if (const QString e = quick.check(tally, {{"type", type}, {"size", size}}).value("error").toString(); e != QLatin1String(error)) return fail(QStringLiteral("type %1 : %2").arg(type, e));
+    ws->setProgramTypes(ws->programTypes().section(QStringLiteral("struct Faux"), 0, 0));
+    emit ws->codeRequested(damage);
+    if (!shows("p->health")) return fail("structure du programme : " + text->toPlainText());
+    if (const QString e = tool->makeStructure(found("p->health"), QStringLiteral("Blesse")); !e.isEmpty()) return fail("structure déduite : " + e);
+    if (!ws->programTypes().contains("int field_10;") || !shows("Blesse *p") || !shows("p->field_10")) return fail("structure déduite : " + ws->programTypes() + text->toPlainText());
+    ws->setTypeAt(damage, {});
+    if (!shows("p->health")) return fail("type oublié : " + text->toPlainText());
+    // Le moteur s'arrête : il est relancé. Une adresse sans code compris n'arrête rien.
+    for (QProcess* engine : tool->findChildren<QProcess*>()) engine->kill();
+    emit ws->codeRequested(tally);
+    if (!shows("switch(kind)")) return fail("moteur non relancé : " + message->text());
+    ws->setTypeAt(*ws->resolve(QStringLiteral("g_stats")), {});
+    if (!shows("g_stats[6]")) return fail("donnée sans type : " + text->toPlainText());
+    const QString direct = quick.at(*ws->resolve(QStringLiteral("main"))).text();
+    if (!direct.contains("\"[%s] Vie: %d  Mana: %.1f  XP: %.2f  Or: %lld\\n\"") || !direct.contains("->name,")) return fail("format de printf : " + direct);
+
+    // Ghidra installé. Échec : expliqué, avec de quoi recommencer.
+    auto* full = tool->findChild<QToolButton*>("decompilerFull");
+    const auto embedded = qScopeGuard([&] { full->setChecked(false); });
+    full->setChecked(true);
+    if (!waitFor([&] { return message->isVisible() && message->text().contains("not permitted"); })) return fail("échec non expliqué : " + message->text());
     qunsetenv("FAKE_FAILS");
     action->click();
     if (!waitFor([&] { return text->isVisible() && text->toPlainText().contains("switch"); })) return fail("rien de décompilé : " + message->text());
@@ -1733,9 +1783,17 @@ static bool testDecompiler(MainWindow& window)
     tool->rename(token("param_1"), QStringLiteral("genre"));
     tool->rename(token("g_stats"), QStringLiteral("compteurs"));
     if (!text->toPlainText().contains("switch(genre)") || !text->toPlainText().contains("compteurs = 1")) return fail("renommage : " + text->toPlainText());
+    const QString declared = ws->programTypes(), ownPrototype = QStringLiteral("void tally(Genre kind)");
+    ws->setTypeAt(tally, ownPrototype);
+    ws->setLocalType(tally, QStringLiteral("s:register:0:0"), QStringLiteral("int"));
     ws->closeProcess();
     if (!waitFor([&] { return message->isVisible(); })) return fail("code montré sans programme");
     if (!launch()) return fail("relance : " + error);
+    if (declared.isEmpty() || ws->programTypes() != declared || ws->typeAt(tally) != ownPrototype || ws->localTypes(tally).value(QStringLiteral("s:register:0:0")) != "int")
+        return fail("types perdus à la session suivante");
+    if (const QString own = quick.at(tally).text(); !own.contains("tally(Genre kind)") || !own.contains("case Deux:")) return fail("énumération : " + own);
+    ws->setTypeAt(tally, {});
+    ws->setLocalType(tally, QStringLiteral("s:register:0:0"), {});
     if (!waitFor([&] { return text->isVisible() && text->toPlainText().contains("switch(genre)"); })) return fail("noms perdus : " + text->toPlainText());
     QFile log(dir.filePath("log"));
     if (!log.open(QIODevice::ReadOnly) || log.readAll() != "-import\n-import\n-process\n-process\n") return fail("analyse refaite");

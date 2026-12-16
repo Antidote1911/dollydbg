@@ -28,6 +28,12 @@ local function entryChecks()
   local takeDamage = address("takeDamage")
   check(address("takeDamage(Player*, int)") == takeDamage, 30, "nom complet")
   check(address('"takeDamage(Player*, int)"+4') == takeDamage + 4, 31, "nom complet entre guillemets")
+  -- Décompilateur : C, nom et début de la fonction ; une raison quand l'adresse n'est pas lisible.
+  local c, name, start = decompile(takeDamage + 4)
+  check(c and c:find("Player *p", 1, true) and c:find("p->health", 1, true), 93, c or name)
+  check(start == takeDamage and name:find("takeDamage", 1, true), 94, name)
+  local none, why = decompile(16)
+  check(none == nil and type(why) == "string" and #why > 0, 95, "raison du refus : " .. tostring(why))
   check(not pcall(address, "takeDamage(Player*"), 32, "parenthèse non fermée acceptée")
 
   -- Patchs : appliqué (onglet Patchs), désactivé, réappliqué, oublié.

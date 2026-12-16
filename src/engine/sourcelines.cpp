@@ -4,6 +4,7 @@
 #include "pdbvars.hpp"
 
 #include <algorithm>
+#include <tuple>
 #include <cstring>
 #include <fstream>
 #include <functional>
@@ -35,6 +36,15 @@ struct SourceLines::ModuleLines {
     std::shared_ptr<const PdbData> pdb;   // PE
     std::unique_ptr<PdbVariables> pdbVars; // ouvert à la première demande
     bool pdbTried = false;
+    std::unique_ptr<DwarfTypes> dwarf; // ELF ; index lu à la première demande
+    bool dwarfTried = false;
+    std::string path;
+    DwarfTypes* dwarfTypes()
+    {
+        if (!dwarfTried && !pdb) dwarf = DwarfTypes::open(path);
+        dwarfTried = true;
+        return dwarf.get();
+    }
     PdbVariables* variables()
     {
         if (!pdbTried && pdb) pdbVars = PdbVariables::open(*pdb);
@@ -50,6 +60,21 @@ bool isPe(const Process& proc, uint64_t address)
     auto mod = proc.moduleAt(address);
     uint8_t magic[2] = {};
     return mod && proc.read(mod->base, magic, 2) == 2 && magic[0] == 'M' && magic[1] == 'Z';
+}
+
+// Prologue 32 bits « push ebp ; mov ebp, esp ; push… ; and esp, -N » : place du cadre aligné par rapport à la pile à
+// l'entrée, celle-ci supposée alignée ; 0 si la pile n'est pas réalignée.
+int64_t realignedFrame(const Process& proc, uint64_t start)
+{
+    uint8_t b[24] = {};
+    proc.read(start, b, sizeof b);
+    size_t i = 0;
+    if (b[0] != 0x55 || !((b[1] == 0x89 && b[2] == 0xE5) || (b[1] == 0x8B && b[2] == 0xEC))) return 0;
+    int64_t used = 4;
+    for (i = 3; i < 8 && b[i] >= 0x50 && b[i] <= 0x57; ++i) used += 4;
+    if (b[i] != 0x83 || b[i + 1] != 0xE4) return 0;
+    const int64_t align = -static_cast<int64_t>(static_cast<int8_t>(b[i + 2]));
+    return align > 0 ? -((used + align - 1) / align * align) : 0;
 }
 
 // Registres de l'appelant d'après les tables de déroulement d'un PE 64 bits (.pdata, .xdata), lues en mémoire.
@@ -183,6 +208,46 @@ std::optional<SourceLines::RegisterSet> unwindPe(const Process& proc, uint64_t p
     out[7] = sp + 8;
     out[16] = rip;
     return out;
+}
+
+// Pile à l'entrée de la fonction moins rsp, et moins rbp s'il sert de cadre, une fois le prologue passé (tables de
+// déroulement d'un PE 64 bits). Sans entrée dans les tables, la fonction ne touche pas à la pile.
+std::pair<std::optional<int64_t>, std::optional<int64_t>> frameOffsets(const Process& proc, uint64_t base, uint32_t rva)
+{
+    auto u = [&](uint64_t a, size_t n) -> uint64_t {
+        uint64_t v = 0;
+        return proc.readExact(a, &v, n) ? v : 0;
+    };
+    const uint64_t opt = base + u(base + 0x3C, 4) + 24;
+    if (u(opt, 2) != 0x20B) return {};
+    const uint64_t table = base + u(opt + 112 + 3 * 8, 4);
+    uint64_t lo = 0, hi = std::min<uint64_t>(u(opt + 112 + 3 * 8 + 4, 4) / 12, 1u << 22), info = 0;
+    while (lo < hi && !info) {
+        const uint64_t mid = (lo + hi) / 2, begin = u(table + mid * 12, 4);
+        if (rva < begin) hi = mid;
+        else if (rva > begin) lo = mid + 1;
+        else info = base + u(table + mid * 12 + 8, 4);
+    }
+    if (!info) return {0, std::nullopt};
+    uint8_t head[4] = {};
+    uint16_t codes[256] = {};
+    if (!proc.readExact(info, head, 4) || (head[2] && !proc.readExact(info + 4, codes, head[2] * 2u))) return {};
+    int64_t stack = 0;
+    std::optional<int64_t> before; // pile prise après que rbp a été fixé
+    for (size_t i = 0; i < head[2]; ++i) { // de la dernière opération du prologue à la première
+        const unsigned op = codes[i] >> 8 & 15, arg = codes[i] >> 12;
+        auto wide = [&](size_t at) { return at < 256 ? int64_t(codes[at]) : 0; };
+        if (op == 0) stack += 8;
+        else if (op == 1 && arg == 0) stack += wide(++i) * 8;
+        else if (op == 1) stack += wide(i + 1) | wide(i + 2) << 16, i += 2;
+        else if (op == 2) stack += arg * 8 + 8;
+        else if (op == 3) before = stack;
+        else if (op == 4 || op == 6 || op == 8) ++i;
+        else if (op == 5 || op == 9) i += 2;
+        else return {};
+    }
+    if (!before || (head[3] & 15) != 5) return {stack, std::nullopt};
+    return {stack, stack - *before - int64_t(head[3] >> 4) * 16};
 }
 
 // Appelant d'une fonction 32 bits : à son entrée, ou si son cadre est classique (push ebp ; mov ebp, esp).
@@ -896,6 +961,56 @@ std::optional<FrameVariables> SourceLines::variablesAt(uint64_t address)
 #endif
 }
 
+void SourceLines::prepareTypes(uint64_t address)
+{
+    std::lock_guard lock(mtx_);
+    ModuleLines* m = moduleFor(address);
+    if (m && !m->variables()) m->dwarfTypes();
+    else if (m) m->variables()->type({});
+}
+
+std::optional<DebugFunction> SourceLines::functionInfo(uint64_t start)
+{
+    const bool is64 = proc_.codeIs64(start);
+    std::lock_guard lock(mtx_);
+    ModuleLines* m = moduleFor(start);
+    if (!m) return std::nullopt;
+    if (PdbVariables* v = m->variables()) {
+        const auto rva = static_cast<uint32_t>(start - m->base);
+        PdbVariables::Frame frame;
+        if (is64) {
+            std::tie(frame.stack, frame.frame) = frameOffsets(proc_, m->base, rva);
+        } else {
+            frame.virtualFrame = realignedFrame(proc_, start);
+        }
+        return v->function(*m->pdb, rva, is64, frame);
+    }
+    DwarfTypes* t = m->dwarfTypes();
+    return t ? t->function(start - m->base, is64) : std::nullopt;
+}
+
+std::optional<DebugVariable> SourceLines::globalInfo(uint64_t address)
+{
+    std::lock_guard lock(mtx_);
+    ModuleLines* m = moduleFor(address);
+    if (!m) return std::nullopt;
+    std::optional<DebugVariable> v;
+    if (PdbVariables* p = m->variables()) v = p->global(static_cast<uint32_t>(address - m->base));
+    else if (DwarfTypes* t = m->dwarfTypes()) v = t->global(address - m->base);
+    if (v) v->place += static_cast<int64_t>(m->base);
+    return v;
+}
+
+std::optional<DebugType> SourceLines::typeInfo(uint64_t address, const std::string& name)
+{
+    std::lock_guard lock(mtx_);
+    ModuleLines* m = moduleFor(address);
+    if (!m || name.empty()) return std::nullopt;
+    if (PdbVariables* p = m->variables()) return p->type(name);
+    DwarfTypes* t = m->dwarfTypes();
+    return t ? t->type(name) : std::nullopt;
+}
+
 SourceLines::SourceLines(const Process& proc) : proc_(proc) {}
 SourceLines::~SourceLines() = default;
 
@@ -954,6 +1069,7 @@ SourceLines::ModuleLines* SourceLines::moduleFor(uint64_t address)
         auto m = std::make_unique<ModuleLines>();
         m->base = mod->base;
         m->size = mod->size;
+        m->path = mod->path;
         uint8_t magic[2] = {};
         proc_.read(mod->base, magic, 2);
         if (magic[0] == 'M' && magic[1] == 'Z') {

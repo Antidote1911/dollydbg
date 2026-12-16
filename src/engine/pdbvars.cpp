@@ -5,11 +5,13 @@
 #include "PDB.h"
 #include "PDB_CoalescedMSFStream.h"
 #include "PDB_DBIStream.h"
+#include "PDB_GlobalSymbolStream.h"
 #include "PDB_RawFile.h"
 #include "PDB_TPIStream.h"
 
 #include <algorithm>
 #include <cstring>
+#include <map>
 #include <unordered_map>
 
 namespace cm {
@@ -103,7 +105,7 @@ const SimpleType* simpleType(uint32_t id)
 
 enum : uint16_t {
     LfModifier = 0x1001, LfPointer = 0x1002, LfProcedure = 0x1008, LfMFunction = 0x1009, LfFieldList = 0x1203, LfBitfield = 0x1205,
-    LfArray = 0x1503, LfClass = 0x1504, LfStructure = 0x1505, LfUnion = 0x1506, LfEnum = 0x1507, LfClass2 = 0x1608, LfStructure2 = 0x1609,
+    LfArgList = 0x1201, LfArray = 0x1503, LfClass = 0x1504, LfStructure = 0x1505, LfUnion = 0x1506, LfEnum = 0x1507, LfClass2 = 0x1608, LfStructure2 = 0x1609,
 };
 
 } // namespace
@@ -310,7 +312,9 @@ struct PdbVariables::Impl {
         }
     }
 
-    void readFields(uint32_t index, SourceVariable& v)
+    // Membres d'une structure (LF_MEMBER), classes de base (LF_BCLASS) et valeurs d'une énumération (LF_ENUMERATE) :
+    // member(genre, type, décalage ou valeur, nom).
+    template <typename Fn> void eachMember(uint32_t index, Fn&& member)
     {
         uint32_t list = udt(complete(index)).fields;
         for (int part = 0; list && part < 64; ++part) { // une longue liste se poursuit dans une autre (LF_INDEX)
@@ -325,23 +329,26 @@ struct PdbVariables::Impl {
                 const auto leaf = static_cast<uint16_t>(b.u(at, 2));
                 const uint64_t attributes = b.u(at + 2, 2);
                 const auto type = static_cast<uint32_t>(b.u(at + 4, 4));
-                at += 8;
                 auto skipText = [&] { at += b.text(at).size() + 1; };
+                if (leaf == 0x1502) { // LF_ENUMERATE : pas de type
+                    at += 4;
+                    const uint64_t value = b.number(at);
+                    member(leaf, 0u, value, b.text(at));
+                    skipText();
+                    continue;
+                }
+                at += 8;
                 switch (leaf) {
                 case 0x150D: { // LF_MEMBER
                     const uint64_t offset = b.number(at);
-                    const std::string member = b.text(at);
+                    member(leaf, type, offset, b.text(at));
                     skipText();
-                    if (kindOf(type) == LfBitfield || v.fields.size() >= 64) break;
-                    SourceVariable f;
-                    describe(type, f, false);
-                    v.fields.push_back({member, name(type), static_cast<uint32_t>(offset), f.kind, f.size, f.count});
                     break;
                 }
-                case 0x1400: b.number(at); break;                            // LF_BCLASS
+                case 0x1400: member(leaf, type, b.number(at), std::string()); break;   // LF_BCLASS
                 case 0x1401: case 0x1402: at += 4, b.number(at), b.number(at); break; // LF_VBCLASS, LF_IVBCLASS
                 case 0x1404: list = type; break;                             // LF_INDEX
-                case 0x1409: break;                                          // LF_VFUNCTAB
+                case 0x1409: member(leaf, type, 0, std::string()); break;    // LF_VFUNCTAB
                 case 0x150E: case 0x150F: case 0x1510: case 0x1512: skipText(); break; // statique, méthodes, type imbriqué
                 case 0x1511: { // LF_ONEMETHOD : décalage dans la table virtuelle pour une méthode qui l'introduit
                     const uint64_t property = (attributes >> 2) & 7;
@@ -352,6 +359,88 @@ struct PdbVariables::Impl {
                 default: return; // inconnu : longueur inconnue
                 }
             }
+        }
+    }
+
+    void readFields(uint32_t index, SourceVariable& v)
+    {
+        eachMember(index, [&](uint16_t leaf, uint32_t type, uint64_t offset, const std::string& member) {
+            if (leaf != 0x150D || kindOf(type) == LfBitfield || v.fields.size() >= 64) return;
+            SourceVariable f;
+            describe(type, f, false);
+            v.fields.push_back({member, name(type), static_cast<uint32_t>(offset), f.kind, f.size, f.count});
+        });
+    }
+
+    // Type écrit pour le décompilateur : sans mot-clé ni const, et avec un nom pour chaque type.
+    std::string plain(uint32_t index, int depth = 0)
+    {
+        index = core(index);
+        if (depth > 12) return "?";
+        if (index < firstType) {
+            const SimpleType* s = simpleType(index & 0xFF);
+            return std::string(s ? s->name : "void") + ((index >> 8) & 7 ? "*" : "");
+        }
+        const Bytes b = record(index);
+        switch (kindOf(index)) {
+        case LfPointer: return plain(uint32_t(b.u(4, 4)), depth + 1) + "*";
+        case LfMFunction: return "code";
+        case LfProcedure: { // fn<retour;argument;…>
+            std::string out = "fn<" + plain(uint32_t(b.u(4, 4)), depth + 1);
+            const Bytes list = record(uint32_t(b.u(12, 4)));
+            for (uint64_t i = 0, n = std::min<uint64_t>(list.u(4, 4), 64); i < n; ++i) {
+                const auto t = static_cast<uint32_t>(list.u(8 + 4 * i, 4));
+                out += ";" + (t ? plain(t, depth + 1) : std::string("..."));
+            }
+            return out.size() < 1000 && b.u(8, 1) != 0x07 ? out + ">" : "code"; // stdcall : convention que le texte ne dit pas
+        }
+        case LfArray: {
+            size_t at = 12;
+            const uint64_t total = b.number(at);
+            const auto element = uint32_t(b.u(4, 4));
+            const uint64_t one = sizeOf(element);
+            std::string inner = plain(element, depth + 1);
+            const std::string dim = "[" + std::to_string(one ? total / one : 0) + "]";
+            const size_t dims = inner.find('['); // int[3] dans un tableau de 2 : int[2][3]
+            return dims == std::string::npos ? inner + dim : inner.substr(0, dims) + dim + inner.substr(dims);
+        }
+        default: {
+            const Udt t = udt(index);
+            if (!t.keyword) return "?";
+            if (!t.name.empty() && t.name.find("<unnamed") == std::string::npos && t.name.find("<anonymous") == std::string::npos && t.name.find("__unnamed") == std::string::npos)
+                return plainTypeName(t.name);
+            char place[24];
+            std::snprintf(place, sizeof place, "anon_%x", complete(index));
+            return place;
+        }
+        }
+    }
+
+    std::map<uint32_t, std::pair<uint32_t, std::string>> globals; // rva → type, nom
+    bool globalsRead = false;
+    void readGlobals()
+    {
+        globalsRead = true;
+        const PDB::DBIStream dbi = PDB::CreateDBIStream(*raw);
+        if (dbi.HasValidImageSectionStream(*raw) != PDB::ErrorCode::Success || dbi.HasValidSymbolRecordStream(*raw) != PDB::ErrorCode::Success) return;
+        const PDB::ImageSectionStream sections = dbi.CreateImageSectionStream(*raw);
+        auto add = [&](const PDB::CodeView::DBI::Record* r) {
+            const auto kind = static_cast<uint16_t>(r->header.kind);
+            if (kind != 0x110C && kind != 0x110D) return; // S_LDATA32, S_GDATA32
+            const Bytes b{reinterpret_cast<const uint8_t*>(r), size_t(r->header.size) + 2};
+            const uint32_t at = sections.ConvertSectionOffsetToRVA(uint16_t(b.u(12, 2)), uint32_t(b.u(8, 4)));
+            if (at) globals.emplace(at, std::pair(uint32_t(b.u(4, 4)), b.text(14)));
+        };
+        if (dbi.HasValidGlobalSymbolStream(*raw) == PDB::ErrorCode::Success) {
+            const PDB::CoalescedMSFStream records = dbi.CreateSymbolRecordStream(*raw);
+            const PDB::GlobalSymbolStream stream = dbi.CreateGlobalSymbolStream(*raw);
+            for (const PDB::HashRecord& h : stream.GetRecords()) add(stream.GetRecord(records, h));
+        }
+        const PDB::ModuleInfoStream modules = dbi.CreateModuleInfoStream(*raw);
+        for (const auto& m : modules.GetModules()) {
+            if (!m.HasSymbolStream()) continue;
+            const PDB::ModuleSymbolStream stream = m.CreateSymbolStream(*raw);
+            stream.ForEachSymbol(add);
         }
     }
 };
@@ -381,6 +470,186 @@ std::optional<SourceVariable> PdbVariables::layout(const std::string& name)
     v.type = d->name(index);
     d->describe(index, v);
     return v;
+}
+
+// Enregistrement de la fonction qui commence à 'rva'.
+bool PdbVariables::signature(const PdbData& pdb, uint32_t rva, Signature& out)
+{
+    auto fn = std::lower_bound(pdb.functions.begin(), pdb.functions.end(), rva, [](const PdbData::Function& f, uint32_t a) { return f.rva < a; });
+    if (fn == pdb.functions.end() || fn->rva != rva || fn->module == UINT32_MAX) return false;
+    const PDB::DBIStream dbi = PDB::CreateDBIStream(*d->raw);
+    if (dbi.HasValidImageSectionStream(*d->raw) != PDB::ErrorCode::Success) return false;
+    const PDB::ImageSectionStream sections = dbi.CreateImageSectionStream(*d->raw);
+    const PDB::ModuleInfoStream modules = dbi.CreateModuleInfoStream(*d->raw);
+    const auto list = modules.GetModules();
+    if (fn->module >= list.GetLength() || !list[fn->module].HasSymbolStream()) return false;
+    const PDB::ModuleSymbolStream stream = list[fn->module].CreateSymbolStream(*d->raw);
+    enum { Before, In, After } state = Before;
+    int depth = 0, hidden = 0; // blocs ouverts ; fonctions intégrées ouvertes
+    std::vector<bool> sites;
+    stream.ForEachSymbol([&](const PDB::CodeView::DBI::Record* r) {
+        if (state == After) return;
+        const Bytes b{reinterpret_cast<const uint8_t*>(r), size_t(r->header.size) + 2};
+        const auto kind = static_cast<uint16_t>(r->header.kind);
+        if (state == Before) {
+            if ((kind == 0x110F || kind == 0x1110) && sections.ConvertSectionOffsetToRVA(uint16_t(b.u(36, 2)), uint32_t(b.u(32, 4))) == rva) {
+                state = In;
+                out.prologue = uint32_t(b.u(20, 4));
+                out.type = uint32_t(b.u(28, 4));
+                out.noReturn = b.u(38, 1) & 0x08; // CV_PFLAG_NEVER
+                out.name = b.text(39);
+            }
+            return;
+        }
+        switch (kind) {
+        case 0x0006: case 0x114E: case 0x114F:
+            if (depth == 0) {
+                state = After;
+                return;
+            }
+            --depth;
+            hidden -= sites.back();
+            sites.pop_back();
+            return;
+        case 0x1103: case 0x1102: case 0x1132: case 0x114D: case 0x115D:
+            ++depth;
+            sites.push_back(kind == 0x114D || kind == 0x115D);
+            hidden += sites.back();
+            return;
+        case 0x1012: {
+            const uint64_t flags = b.u(26, 4);
+            out.localBase = uint32_t(flags >> 14) & 3;
+            out.paramBase = uint32_t(flags >> 16) & 3;
+            return;
+        }
+        default: break;
+        }
+        if (hidden) return;
+        auto add = [&](uint32_t type, std::string name, bool parameter) { out.variables.push_back({std::move(name), type, parameter, 0, 0, 0}); };
+        if (kind == 0x1111) { // S_REGREL32
+            add(uint32_t(b.u(8, 4)), b.text(14), false);
+            out.variables.back().base = uint32_t(b.u(12, 2)), out.variables.back().offset = int32_t(b.u(4, 4)), out.variables.back().placed = 1;
+        } else if (kind == 0x110B) { // S_BPREL32
+            add(uint32_t(b.u(8, 4)), b.text(12), false);
+            out.variables.back().base = 22, out.variables.back().offset = int32_t(b.u(4, 4)), out.variables.back().placed = 1;
+        } else if (kind == 0x113E) { // S_LOCAL
+            add(uint32_t(b.u(4, 4)), b.text(10), b.u(8, 2) & 1);
+        } else if (kind == 0x1144 || kind == 0x1142 || kind == 0x1145) { // S_DEFRANGE_FRAMEPOINTER_REL[_FULL_SCOPE], S_DEFRANGE_REGISTER_REL
+            if (out.variables.empty()) return;
+            auto& v = out.variables.back();
+            if (kind == 0x1145 && ((b.u(6, 2) & 1) || (b.u(6, 2) >> 4))) {
+                v.placed = 2; // en morceaux
+                return;
+            }
+            const uint32_t base = kind == 0x1145 ? uint32_t(b.u(4, 2)) : 0;
+            const auto offset = static_cast<int32_t>(kind == 0x1145 ? b.u(8, 4) : b.u(4, 4));
+            if (v.placed == 1 && (v.base != base || v.offset != offset)) v.placed = 2; // change de place
+            else if (!v.placed) v.placed = 1, v.base = base, v.offset = offset;
+        } else if (kind == 0x1141 || kind == 0x1143) { // registre : pas (toujours) dans la pile
+            if (!out.variables.empty()) out.variables.back().placed = 2;
+        }
+    });
+    return state != Before;
+}
+
+std::optional<DebugFunction> PdbVariables::function(const PdbData& pdb, uint32_t rva, bool is64, const Frame& frame)
+{
+    Signature s;
+    if (!signature(pdb, rva, s)) return std::nullopt;
+    DebugFunction f;
+    f.name = s.name;
+    f.noReturn = s.noReturn;
+    const int64_t pointer = is64 ? 8 : 4;
+    const Bytes type = d->record(s.type);
+    const bool method = d->kindOf(s.type) == LfMFunction;
+    if (!method && d->kindOf(s.type) != LfProcedure) return std::nullopt;
+    f.returnType = d->plain(uint32_t(type.u(4, 4)));
+    std::vector<uint32_t> arguments;
+    if (method && type.u(12, 4)) arguments.push_back(uint32_t(type.u(12, 4)));
+    const Bytes list = d->record(uint32_t(type.u(method ? 20 : 12, 4)));
+    const uint64_t count = std::min<uint64_t>(list.u(4, 4), 256);
+    for (uint64_t i = 0; i < count; ++i) {
+        const auto t = static_cast<uint32_t>(list.u(8 + 4 * i, 4));
+        if (t == 0) f.variadic = true;
+        else arguments.push_back(t);
+    }
+    if (!is64) {
+        switch (type.u(method ? 16 : 8, 1)) {
+        case 0x04: f.convention = "__fastcall"; break;
+        case 0x07: f.convention = "__stdcall"; break;
+        case 0x0B: f.convention = "__thiscall"; break;
+        default: f.convention = "__cdecl"; break;
+        }
+    }
+    // Les noms viennent des variables : les arguments y sont en premier, dans l'ordre.
+    for (size_t i = 0; i < arguments.size(); ++i) {
+        DebugVariable p;
+        p.type = d->plain(arguments[i]);
+        p.size = static_cast<uint32_t>(d->sizeOf(arguments[i]));
+        if (i < s.variables.size() && d->core(s.variables[i].type) == d->core(arguments[i])) p.name = s.variables[i].name;
+        f.parameters.push_back(std::move(p));
+    }
+    for (size_t i = 0; i < s.variables.size(); ++i) {
+        const auto& v = s.variables[i];
+        if (v.placed != 1 || v.name.empty()) continue;
+        const bool argument = i < arguments.size() && d->core(v.type) == d->core(arguments[i]);
+        uint32_t base = v.base;
+        if (!base) { // relatif au cadre : 1 pile, 2 rbp / ebp
+            const uint32_t code = v.parameter ? s.paramBase : s.localBase;
+            base = code == 1 ? (is64 ? 335 : kVFrame) : code == 2 ? (is64 ? 334 : 22) : 0;
+        }
+        std::optional<int64_t> place;
+        if (is64 && base == 335 && frame.stack) place = v.offset - *frame.stack;
+        else if (is64 && base == 334 && frame.frame) place = v.offset - *frame.frame;
+        else if (!is64 && base == 22) place = v.offset - pointer;  // « push ebp ; mov ebp, esp »
+        else if (!is64 && base == kVFrame) place = v.offset + frame.virtualFrame;
+        if (!place || (argument && *place >= 0)) continue;
+        f.locals.push_back({argument ? v.name + "_local" : v.name, d->plain(v.type), static_cast<uint32_t>(d->sizeOf(v.type)), *place});
+    }
+    return f;
+}
+
+std::optional<DebugVariable> PdbVariables::global(uint32_t rva)
+{
+    if (!d->globalsRead) d->readGlobals();
+    auto it = d->globals.upper_bound(rva);
+    if (it == d->globals.begin()) return std::nullopt;
+    --it;
+    const auto& [type, name] = it->second;
+    const uint64_t size = d->sizeOf(type);
+    if (rva - it->first >= size || name.empty()) return std::nullopt;
+    return DebugVariable{name, d->plain(type), static_cast<uint32_t>(size), it->first};
+}
+
+std::optional<DebugType> PdbVariables::type(const std::string& name)
+{
+    uint32_t index = d->definition(name);
+    if (!index && name.rfind("anon_", 0) == 0) index = static_cast<uint32_t>(std::strtoul(name.c_str() + 5, nullptr, 16));
+    if (!index && !name.empty()) { // nom réécrit par plainTypeName
+        for (const auto& [known, i] : d->definitions)
+            if (known.size() == name.size() && plainTypeName(known) == name) index = i;
+    }
+    const auto u = d->udt(index);
+    if (!u.keyword || u.forward) return std::nullopt;
+    DebugType t;
+    t.name = name;
+    t.size = d->sizeOf(index);
+    t.kind = u.underlying ? DebugType::Kind::Enum : std::string_view(u.keyword) == "union " ? DebugType::Kind::Union : DebugType::Kind::Struct;
+    d->eachMember(index, [&](uint16_t leaf, uint32_t type, uint64_t value, const std::string& member) {
+        if (leaf == 0x1502) {
+            t.values.emplace_back(member, static_cast<int64_t>(value));
+            return;
+        }
+        if (d->kindOf(type) == LfBitfield || t.fields.size() >= 4096) return;
+        DebugType::Field f;
+        f.type = leaf == 0x1409 ? "void**" : d->plain(type);
+        f.offset = static_cast<uint32_t>(value);
+        f.size = static_cast<uint32_t>(d->sizeOf(type));
+        f.name = leaf == 0x1409 ? "vftable" : !member.empty() ? member : "super_" + f.type.substr(f.type.rfind(':') == std::string::npos ? 0 : f.type.rfind(':') + 1);
+        if (f.size) t.fields.push_back(std::move(f));
+    });
+    std::stable_sort(t.fields.begin(), t.fields.end(), [](const auto& a, const auto& b) { return a.offset < b.offset; });
+    return t;
 }
 
 std::optional<FrameVariables> PdbVariables::at(const PdbData& pdb, uint32_t rva, uint64_t base, bool is64)

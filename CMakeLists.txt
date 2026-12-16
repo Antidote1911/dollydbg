@@ -131,6 +131,8 @@ else()
     message(STATUS "Lua compilé depuis ses sources (5.4.7)")
 endif()
 
+include(cmake/decompiler.cmake)
+
 # ---------------------------------------------------------------- application
 qt_add_executable(dollydbg WIN32
     src/main.cpp
@@ -185,6 +187,10 @@ qt_add_executable(dollydbg WIN32
     src/app/framevariables.cpp src/app/framevariables.h
     src/app/callarguments.cpp src/app/callarguments.h
     src/app/decompiler.cpp src/app/decompiler.h
+    src/decompiler/decompilerprocess.cpp src/decompiler/decompilerprocess.h
+    src/decompiler/decompilerclient.cpp src/decompiler/decompilerclient.h
+    src/decompiler/decompilerfacts.cpp src/decompiler/decompilerfacts.h
+    src/decompiler/quickdecompiler.cpp src/decompiler/quickdecompiler.h
     src/tools/decompilertool.cpp src/tools/decompilertool.h
     src/tools/assistanttool.cpp src/tools/assistanttool.h
     src/tools/localmodelsdialog.cpp src/tools/localmodelsdialog.h
@@ -198,6 +204,14 @@ qt_add_executable(dollydbg WIN32
 qt_add_resources(dollydbg ghidra_signature PREFIX /ghidra BASE resources/ghidra FILES
     resources/ghidra/DollyDbgFrameSignature.java resources/ghidra/DollyDbgProgramStudy.java
     resources/ghidra/DollyDbgDecompiler.java)
+# Décompilateur : jeux d'instructions et conventions d'appel de Ghidra.
+qt_add_resources(dollydbg decompiler_tables PREFIX /decompiler BASE ${GHIDRA_TABLES} FILES ${GHIDRA_TABLES}/x86.sla ${GHIDRA_TABLES}/x86-64.sla)
+qt_add_resources(dollydbg decompiler_specs PREFIX /decompiler BASE third_party/ghidra/languages FILES
+    third_party/ghidra/languages/x86.pspec third_party/ghidra/languages/x86-64.pspec
+    third_party/ghidra/languages/x86gcc.cspec third_party/ghidra/languages/x86win.cspec
+    third_party/ghidra/languages/x86-64-gcc.cspec third_party/ghidra/languages/x86-64-win.cspec)
+qt_add_resources(dollydbg decompiler_prototypes PREFIX /decompiler BASE resources/decompiler FILES
+    resources/decompiler/linux64.txt resources/decompiler/linux32.txt resources/decompiler/windows64.txt resources/decompiler/windows32.txt)
 # Icône de l'application.
 qt_add_resources(dollydbg appicon PREFIX /icons BASE resources/icons FILES resources/icons/dollydbg.svg)
 if(WIN32)
@@ -208,8 +222,8 @@ qt_add_resources(dollydbg style PREFIX /style BASE resources/style FILES
     resources/style/check.svg resources/style/check-disabled.svg resources/style/partial.svg resources/style/chevron-down.svg
     resources/style/chevron-down-hover.svg resources/style/chevron-down-disabled.svg
     resources/style/tab-close.svg resources/style/tab-close-hover.svg)
-target_include_directories(dollydbg PRIVATE src/app src/ui src/views src/tools src/plugin src/hex)
-target_link_libraries(dollydbg PRIVATE Qt6::Widgets Qt6::Svg Qt6::Concurrent Qt6::Network ads::qtadvanceddocking-qt6 cmcore cmdisasm hexcore dd_lua)
+target_include_directories(dollydbg PRIVATE src/app src/ui src/views src/tools src/plugin src/hex src/decompiler)
+target_link_libraries(dollydbg PRIVATE ghidra_decompiler Qt6::Widgets Qt6::Svg Qt6::Concurrent Qt6::Network ads::qtadvanceddocking-qt6 cmcore cmdisasm hexcore dd_lua)
 target_compile_definitions(dollydbg PRIVATE DOLLYDBG_VERSION="${PROJECT_VERSION}")
 if(NOT MSVC)
     target_compile_options(dollydbg PRIVATE -Wall -Wextra)
@@ -272,6 +286,7 @@ if(UNIX AND NOT APPLE)
         install(TARGETS cmspeed LIBRARY DESTINATION lib/dollydbg)
     endif()
     install(FILES LICENSE DESTINATION share/licenses/dollydbg)
+    install(FILES third_party/ghidra/LICENSE third_party/ghidra/NOTICE DESTINATION share/licenses/dollydbg/ghidra)
     # Identifiant AppStream : nom du .desktop et des métadonnées (exigé par appimagetool).
     install(FILES resources/io.github.antidote1911.dollydbg.desktop DESTINATION share/applications)
     install(FILES resources/io.github.antidote1911.dollydbg.metainfo.xml DESTINATION share/metainfo

@@ -53,19 +53,29 @@ Every feature of DollyDbg in detail. To build it from source, see [building.md](
 
 ### Decompiler
 
-**Analysis › Decompile the function** (F6) opens the function next to the CPU, as C rebuilt by
-[Ghidra](https://ghidra-sre.org), installed separately (Linux only; Linux programs and Windows ones under Wine). DollyDbg
-looks in `GHIDRA_INSTALL_DIR`, `PATH` and `/opt/ghidra`; otherwise the panel asks for its folder.
+**Analysis › Decompile the function** (F6) opens the function next to the CPU, rebuilt as C. The engine is
+[Ghidra](https://ghidra-sre.org)'s, built into DollyDbg on Linux and Windows alike: there is nothing to install. It reads
+the program's memory, so your patches and the code of a program unpacked in memory are included.
 
-- The first time, Ghidra analyzes the file: a few seconds for a small program, minutes for a large one. The result is kept
-  (`~/.cache`), and functions then appear at once. For a large file or a library, the analysis only starts on request.
 - Both views follow each other: a click in the C selects the instruction, and the other way round. The line of the
   current instruction is highlighted, those with breakpoints are red; F5 and "Run to here" work from the C.
-- **N** renames a function, a global (as a label, visible everywhere) or a local variable; names are saved in the session.
-  Double-click: go to the function, or to the variable in the hex view.
-- This C is a reconstruction: names and types are guesses when the program has no debug information, and the compiler may
-  have rearranged the code. Ghidra reads the file on disk: your patches in memory are not in it, and a packed program
-  shows its unpacker.
+- Names, structures and prototypes come from the debug information (DWARF, PDB) when there is some, and from a database of
+  libc and Windows functions.
+- **N** renames a function, a global (as a label, visible everywhere) or a local variable. Double-click: go to the
+  function, or to the variable in the hex view.
+- **Y** changes the type of a variable or the prototype of a function, written in C: `Player *`, `int[8]`,
+  `int read_name(char *name, int size)`. An empty text restores the original type.
+- **Types…** holds the program's structures, unions, enumerations, `typedef`s and prototypes. Errors are reported while
+  you type, with their line; the size of each type is shown below.
+- **Create a structure from the use of…** (right click on a pointer) deduces the fields from the accesses made by the
+  function. The structure is added to **Types…**, where you can rename and complete its fields.
+- Names and types are saved in the session. In Lua, `decompile(address)` returns the C text.
+- **Full Ghidra** (Linux) hands the analysis of the whole file to the Ghidra installed on the machine, looked up in
+  `GHIDRA_INSTALL_DIR`, `PATH` and `/opt/ghidra`. It is slower (minutes for a large file) and uses its signature
+  databases; it reads the file on disk, without your patches. The result is kept in `~/.cache`.
+
+This C is a reconstruction: names and types are guesses when the program has no debug information, and the compiler may
+have rearranged the code.
 
 ## Cheating
 

@@ -4,6 +4,8 @@
 #include "debugger.hpp"
 #include "ghidrajob.h"
 #include "process.hpp"
+#include "quickdecompiler.h"
+#include "sourcelines.hpp"
 #include "symbols.hpp"
 #include "theme.h"
 #include "types.hpp"
@@ -12,22 +14,30 @@
 
 #include <QApplication>
 #include <QClipboard>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QHelpEvent>
 #include <QInputDialog>
+#include <QJsonArray>
+#include <QJsonObject>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QMenu>
+#include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QSettings>
 #include <QStackedWidget>
 #include <QTextBlock>
+#include <QToolButton>
 #include <QToolTip>
 #include <QVBoxLayout>
+#include <QtConcurrentRun>
 
 #include <algorithm>
 
@@ -35,7 +45,7 @@ using namespace cm;
 
 namespace {
 constexpr qint64 kLargeFile = 8 << 20; // au-delà, l'analyse dure des minutes : elle est proposée, pas lancée d'office
-constexpr size_t kEngines = 2;         // une JVM par module
+constexpr size_t kEngines = 2;         // Ghidra complet : une JVM par module
 
 QColor tokenColor(const DecompiledToken& t)
 {
@@ -59,7 +69,8 @@ bool automaticName(const QString& name)
 }
 } // namespace
 
-DecompilerTool::DecompilerTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws)
+DecompilerTool::DecompilerTool(Workspace& ws, QWidget* parent)
+    : QWidget(parent), ws_(ws), facts_(ws), engine_([this](const QJsonObject& q) { return ws_.isOpen() ? facts_.answer(q) : QJsonObject(); })
 {
     auto* lay = new QVBoxLayout(this);
     lay->setContentsMargins(0, 0, 0, 0);
@@ -75,8 +86,21 @@ DecompilerTool::DecompilerTool(Workspace& ws, QWidget* parent) : QWidget(parent)
     note_ = new QLabel(tr("fichier d'origine, sans vos patchs"));
     note_->setObjectName("Dim");
     note_->setToolTip(tr("Ghidra lit le fichier du disque : le code modifié en mémoire n'y est pas."));
+    full_ = new QToolButton;
+    full_->setObjectName("decompilerFull");
+    full_->setText(tr("Ghidra complet"));
+    full_->setCheckable(true);
+    full_->setToolTip(tr("Faire analyser tout le fichier par le Ghidra installé sur cette machine : plus long, avec ses bases de signatures."));
+    full_->setVisible(Decompiler::supported() && !GhidraJob::executable().isEmpty());
+    types_ = new QToolButton;
+    types_->setObjectName("decompilerTypes");
+    types_->setText(tr("Types…"));
+    types_->setToolTip(tr("Structures, énumérations et prototypes du programme, écrits en C : le code décompilé s'en sert."));
+    connect(types_, &QToolButton::clicked, this, &DecompilerTool::typesDialog);
     bar->addWidget(title_, 1);
     bar->addWidget(note_);
+    bar->addWidget(types_);
+    bar->addWidget(full_);
     lay->addWidget(strip);
 
     text_ = new QPlainTextEdit;
@@ -121,6 +145,15 @@ DecompilerTool::DecompilerTool(Workspace& ws, QWidget* parent) : QWidget(parent)
     });
     connect(text_, &QPlainTextEdit::cursorPositionChanged, this, &DecompilerTool::cursorMoved);
     connect(text_, &QWidget::customContextMenuRequested, this, &DecompilerTool::contextMenu);
+    connect(full_, &QToolButton::toggled, this, [this](bool on) {
+        if (!on) {
+            engines_.clear();
+            recent_.clear();
+        }
+        function_ = {};
+        update();
+    });
+    connect(&engine_, &DecompilerClient::answered, this, &DecompilerTool::received);
     tick_.setInterval(1000);
     connect(&tick_, &QTimer::timeout, this, [this] { update(); });
     later_.setSingleShot(true);
@@ -131,17 +164,27 @@ DecompilerTool::DecompilerTool(Workspace& ws, QWidget* parent) : QWidget(parent)
     connect(&ws, &Workspace::stopStateChanged, this, &DecompilerTool::highlight);
     connect(&ws, &Workspace::debugStateChanged, this, &DecompilerTool::highlight);
     connect(&ws, &Workspace::breakpointsChanged, this, &DecompilerTool::highlight);
-    auto redraw = [this] {
-        if (!function_.lines.isEmpty()) showFunction(Module(module_), DecompiledFunction(function_));
+    auto redo = [this] { // noms, types ou code changés : la traduction ne prend que quelques millisecondes
+        if (full_->isChecked()) {
+            if (!function_.lines.isEmpty()) showFunction(Module(module_), DecompiledFunction(function_));
+            return;
+        }
+        stale_ = true;
+        later_.start();
     };
-    connect(&ws, &Workspace::labelsChanged, this, redraw);
-    connect(&ws, &Workspace::analysisFinished, this, redraw);
-    connect(&ws, &Workspace::patchesChanged, this, redraw);
+    connect(&ws, &Workspace::labelsChanged, this, redo);
+    connect(&ws, &Workspace::analysisFinished, this, redo);
+    connect(&ws, &Workspace::patchesChanged, this, redo);
     connect(&ws, &Workspace::processChanged, this, [this] {
         if (!ws_.isOpen()) {
             engines_.clear(); // les JVM s'arrêtent avec le programme étudié
             recent_.clear();
+            engine_.stop();
         }
+        reading_.waitForFinished();
+        facts_.clear();
+        read_.clear();
+        forced_.clear();
         done_.clear();
         approved_.clear();
         function_ = {};
@@ -151,10 +194,16 @@ DecompilerTool::DecompilerTool(Workspace& ws, QWidget* parent) : QWidget(parent)
     update();
 }
 
+DecompilerTool::~DecompilerTool() { reading_.waitForFinished(); }
+
 std::optional<DecompilerTool::Module> DecompilerTool::moduleAt(uint64_t address) const
 {
     const auto m = ws_.process().moduleAt(address);
-    if (!m) return std::nullopt;
+    if (!m) { // code écrit en mémoire par le programme
+        for (const MemoryRegion& r : ws_.process().regions())
+            if (address >= r.base && address < r.end() && r.readable) return Module{{}, tr("mémoire %1").arg(QString::fromStdString(hexAddress(r.base))), r.base, false};
+        return std::nullopt;
+    }
     const auto main = ws_.process().mainModule();
     return Module{QString::fromStdString(m->path), QString::fromStdString(m->name), m->base, main && main->base == m->base};
 }
@@ -172,7 +221,7 @@ void DecompilerTool::follow(uint64_t address)
     address_ = address;
     if (!isVisible()) return;
     const auto module = moduleAt(address);
-    if (pages_->currentWidget() == text_ && module && module->base == module_.base && function_.contains(address - module->base)) highlight();
+    if (pages_->currentWidget() == text_ && module && module->base == module_.base && function_.contains(address - module->base) && !stale_) highlight();
     else later_.start(); // en pas à pas rapide, seule la dernière adresse compte
 }
 
@@ -194,19 +243,46 @@ void DecompilerTool::message(const QString& text, const QString& button, std::fu
 void DecompilerTool::update()
 {
     if (!ws_.isOpen()) return message(tr("La fonction montrée par le CPU s'affiche ici, traduite en C."));
-    if (!Decompiler::supported()) return message(tr("Le décompilateur s'appuie sur Ghidra, que DollyDbg ne pilote que sous Linux."));
-    if (GhidraJob::executable().isEmpty())
-        return message(tr("Le décompilateur s'appuie sur Ghidra, un logiciel libre à installer à part (ghidra-sre.org, ou le paquet « ghidra » "
-                          "de votre distribution). S'il est déjà là, indiquez son dossier."),
-                       tr("Dossier de Ghidra…"), [this] {
-                           const QString dir = QFileDialog::getExistingDirectory(this, tr("Dossier de Ghidra"));
-                           if (dir.isEmpty()) return;
-                           QSettings().setValue(QStringLiteral("ghidra/dir"), dir);
+    if (!isVisible()) return; // rien à calculer pour un panneau que personne ne regarde
+    const auto module = moduleAt(address_);
+    if (!module) return message(tr("Il n'y a pas de code lisible à l'adresse montrée par le CPU."));
+    if (full_->isChecked()) return updateFull(*module);
+
+    if (read_.insert(module->base).second && !module->path.isEmpty()) {
+        reading_.waitForFinished();
+        reading_ = QtConcurrent::run([this, at = address_] { ws_.sources()->prepareTypes(at); });
+        reading_.then(this, [this] { later_.start(); });
+    }
+    if (reading_.isRunning()) return message(tr("Lecture des informations de débogage de %1…").arg(module->name), {}, {}, true);
+
+    auto start = facts_.functionStart(address_);
+    if (forced_.contains(address_)) start = address_;
+    else if (const auto it = forced_.upper_bound(address_); it != forced_.begin() && (!start || *std::prev(it) > *start))
+        if (function_.contains(address_ - module->base) && module_.base + function_.start == *std::prev(it)) start = *std::prev(it);
+    if (!start) {
+        return message(ws_.analyzing() ? tr("Analyse de %1 en cours…").arg(module->name) : tr("DollyDbg ne connaît pas de fonction à cette adresse."),
+                       tr("Décompiler à partir d'ici"), [this, at = address_] {
+                           forced_.insert(at);
                            update();
                        });
-    if (!isVisible()) return; // pas de JVM pour un panneau que personne ne regarde
-    const auto module = moduleAt(address_);
-    if (!module) return message(tr("L'adresse montrée par le CPU n'appartient à aucun module : il n'y a pas de fichier à décompiler."));
+    }
+    stale_ = false;
+    engine_.request(*start, module->base, facts_.query(*start));
+}
+
+void DecompilerTool::received(uint64_t address, const DecompiledFunction& f)
+{
+    const auto module = moduleAt(address);
+    if (full_->isChecked() || !module) return;
+    if (facts_.functionStart(address_) != address && !f.contains(address_ - module->base) && address_ != address) return; // le CPU est déjà ailleurs
+    if (f.error.isEmpty()) return showFunction(*module, f);
+    message(tr("Cette fonction n'a pas pu être décompilée : %1.").arg(f.error), tr("Réessayer"), [this] { update(); });
+}
+
+// Avec le Ghidra installé : le fichier du disque est analysé en entier, une fois.
+void DecompilerTool::updateFull(const Module& given)
+{
+    const auto module = std::optional(given);
     if (!QFileInfo(module->path).isReadable())
         return message(tr("%1 n'a pas de fichier lisible sur le disque : Ghidra ne peut pas l'étudier.").arg(module->name));
     const uint64_t offset = address_ - module->base;
@@ -277,7 +353,7 @@ void DecompilerTool::update()
 QString DecompilerTool::displayed(const DecompiledToken& t) const
 {
     if (t.local) {
-        const QString own = ws_.localName(module_.base + function_.start, t.text);
+        const QString own = ws_.localName(module_.base + function_.start, t.place.isEmpty() ? t.text : t.place);
         return own.isEmpty() ? t.text : own;
     }
     std::optional<uint64_t> at = t.target;
@@ -333,7 +409,7 @@ void DecompilerTool::showFunction(const Module& module, const DecompiledFunction
     self.function = true;
     title_->setText(QStringLiteral("%1   %2").arg(displayed(self), module.name));
     const auto& patches = *ws_.patches();
-    note_->setVisible(std::any_of(patches.begin(), patches.end(), [&](const auto& p) { return p.first >= module.base && function_.contains(p.first - module.base); }));
+    note_->setVisible(full_->isChecked() && std::any_of(patches.begin(), patches.end(), [&](const auto& p) { return p.first >= module.base && function_.contains(p.first - module.base); }));
     pages_->setCurrentWidget(text_);
     highlight();
 }
@@ -430,7 +506,7 @@ void DecompilerTool::open(const DecompiledToken& token)
 
 void DecompilerTool::rename(const DecompiledToken& token, const QString& name)
 {
-    if (token.local) ws_.setLocalName(module_.base + function_.start, token.text, name);
+    if (token.local) ws_.setLocalName(module_.base + function_.start, token.place.isEmpty() ? token.text : token.place, name);
     else if (token.target) ws_.setLabel(module_.base + *token.target, name);
     else if (token.function && token.text == function_.name) ws_.setLabel(module_.base + function_.start, name);
 }
@@ -440,9 +516,192 @@ void DecompilerTool::renameDialog(const DecompiledToken& token)
     const DecompiledToken renamed = token; // le texte est refait au changement de nom
     if (!renamed.local && !renamed.target && !(renamed.function && renamed.text == function_.name)) return;
     bool ok = false;
-    const QString name = QInputDialog::getText(this, tr("Renommer"), tr("Nom à la place de %1 (vide pour reprendre celui de Ghidra) :").arg(renamed.text),
+    const QString name = QInputDialog::getText(this, tr("Renommer"), tr("Nom à la place de %1 (vide pour reprendre le nom d'origine) :").arg(renamed.text),
                                                QLineEdit::Normal, displayed(renamed), &ok);
     if (ok) rename(renamed, name.trimmed() == renamed.text ? QString() : name.trimmed());
+}
+
+// ------------------------------------------------------------------ types de l'utilisateur
+namespace {
+// Saisie de C vérifiée au fil de la frappe : l'erreur s'affiche dessous, OK attend un texte compris.
+class TypeEditor : public QDialog {
+public:
+    using Check = std::function<QString(const QString& text, bool* valid)>; // message à montrer
+    TypeEditor(const QString& title, const QString& label, const QString& text, bool large, Check check, QWidget* parent) : QDialog(parent), check_(std::move(check))
+    {
+        setWindowTitle(title);
+        auto* lay = new QVBoxLayout(this);
+        auto* caption = new QLabel(label);
+        caption->setWordWrap(true);
+        lay->addWidget(caption);
+        edit_ = new QPlainTextEdit(text);
+        edit_->setObjectName("typeText");
+        edit_->setAccessibleName(title);
+        edit_->setFont(theme::monospaceFont());
+        edit_->setTabStopDistance(4 * edit_->fontMetrics().horizontalAdvance(QLatin1Char(' ')));
+        if (!large) {
+            edit_->setFixedHeight(edit_->fontMetrics().lineSpacing() * 3 + 16);
+            edit_->setTabChangesFocus(true);
+            edit_->installEventFilter(this);
+        }
+        lay->addWidget(edit_, large ? 1 : 0);
+        status_ = new QLabel;
+        status_->setObjectName("typeStatus");
+        status_->setWordWrap(true);
+        status_->setMinimumHeight(status_->fontMetrics().lineSpacing() * 2);
+        status_->setAlignment(Qt::AlignTop | Qt::AlignLeft);
+        lay->addWidget(status_);
+        auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+        ok_ = buttons->button(QDialogButtonBox::Ok);
+        connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
+        connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+        lay->addWidget(buttons);
+        resize(large ? QSize(720, 560) : QSize(560, 0));
+        later_.setSingleShot(true);
+        later_.setInterval(200);
+        connect(&later_, &QTimer::timeout, this, &TypeEditor::verify);
+        connect(edit_, &QPlainTextEdit::textChanged, this, [this] {
+            ok_->setEnabled(false);
+            later_.start();
+        });
+        verify();
+        if (large) edit_->moveCursor(QTextCursor::End);
+        else edit_->selectAll();
+        edit_->setFocus();
+    }
+    QString text() const { return edit_->toPlainText().trimmed(); }
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override
+    {
+        if (event->type() != QEvent::KeyPress) return QDialog::eventFilter(watched, event);
+        const int key = static_cast<QKeyEvent*>(event)->key();
+        if (key != Qt::Key_Return && key != Qt::Key_Enter) return QDialog::eventFilter(watched, event);
+        later_.stop();
+        verify();
+        if (ok_->isEnabled()) accept();
+        return true;
+    }
+
+private:
+    void verify()
+    {
+        bool valid = true;
+        status_->setText(check_(text(), &valid));
+        status_->setStyleSheet(QStringLiteral("color: %1;").arg((valid ? theme::surfaces().TextDim : theme::code::Changed).name()));
+        ok_->setEnabled(valid);
+    }
+    Check check_;
+    QPlainTextEdit* edit_;
+    QLabel* status_;
+    QPushButton* ok_;
+    QTimer later_;
+};
+} // namespace
+
+QuickDecompiler& DecompilerTool::quick()
+{
+    if (!quick_) quick_ = std::make_unique<QuickDecompiler>(ws_);
+    return *quick_;
+}
+
+bool DecompilerTool::typeable(const DecompiledToken& token) const
+{
+    if (full_->isChecked()) return false;
+    return (token.local && (token.argument >= 0 || !token.place.isEmpty())) || token.target || (token.function && token.text == function_.name);
+}
+
+void DecompilerTool::setType(const DecompiledToken& token, const QString& type)
+{
+    const uint64_t self = module_.base + function_.start;
+    if (token.local && token.argument < 0) ws_.setLocalType(self, token.place, type);
+    else ws_.setTypeAt(token.local || !token.target ? self : module_.base + *token.target, type);
+}
+
+void DecompilerTool::typeDialog(const DecompiledToken& token)
+{
+    const DecompiledToken typed = token; // le texte est refait au changement de type
+    if (!typeable(typed) || !ws_.isOpen()) return;
+    const uint64_t self = module_.base + function_.start;
+    const bool function = typed.function || typed.argument >= 0; // le type d'un argument se donne dans le prototype
+    const uint64_t at = typed.local || !typed.target ? self : module_.base + *typed.target;
+    QString now = typed.local && !function ? ws_.localTypes(self).value(typed.place) : ws_.typeAt(at);
+    if (now.isEmpty() && function) now = at == self ? function_.prototype : quick().check(self, {{"of", static_cast<qint64>(at)}}).value("prototype").toString();
+    if (now.isEmpty()) now = typed.type;
+    const int size = typed.local && !function ? quick().check(self, {{"type", typed.type}}).value("size").toInt() : 0;
+    const auto check = [&](const QString& text, bool* valid) {
+        if (text.isEmpty()) return tr("Vide : le type trouvé par DollyDbg est repris.");
+        const QString error = quick().check(self, {{function ? "prototype" : "type", text}, {"size", size}}).value("error").toString();
+        *valid = error.isEmpty();
+        return *valid ? QString() : tr("Erreur : %1").arg(decompilerMistake(error));
+    };
+    DecompiledToken subject = typed;
+    if (typed.argument >= 0) subject = {}, subject.text = function_.name, subject.function = true;
+    TypeEditor dialog(function ? tr("Prototype") : tr("Type"), function ? tr("Prototype de %1, écrit en C :").arg(displayed(subject)) : tr("Type de %1, écrit en C :").arg(displayed(subject)),
+                      now, false, check, this);
+    if (dialog.exec() == QDialog::Accepted && dialog.text() != now) setType(typed, dialog.text());
+}
+
+void DecompilerTool::typesDialog()
+{
+    if (!ws_.isOpen()) return;
+    const uint64_t near = function_.lines.isEmpty() ? address_ : module_.base + function_.start;
+    const auto check = [&](const QString& text, bool* valid) {
+        const QJsonObject answer = quick().check(near, {{"types", text}});
+        const QString error = answer.value("error").toString();
+        *valid = error.isEmpty();
+        if (!*valid) return tr("Ligne %1 : %2").arg(answer.value("line").toInt()).arg(decompilerMistake(error));
+        QStringList sizes;
+        for (const QJsonValue& v : answer.value("defined").toArray()) sizes << tr("%1 : %2 octets").arg(v.toArray().at(0).toString()).arg(v.toArray().at(1).toInt());
+        return sizes.join(QStringLiteral("  ·  "));
+    };
+    TypeEditor dialog(tr("Types du programme"),
+                      tr("Structures, unions, énumérations, typedef et prototypes, en C. Exemple : struct Joueur { char nom[16]; int vie; struct Joueur *suivant; };"),
+                      ws_.programTypes(), true, check, this);
+    if (dialog.exec() == QDialog::Accepted) ws_.setProgramTypes(dialog.text());
+}
+
+// Les accès faits à travers un pointeur donnent les champs ; la structure rejoint les types du programme, où elle se
+// complète à la main.
+void DecompilerTool::createStructure(const DecompiledToken& token)
+{
+    const DecompiledToken typed = token;
+    bool ok = false;
+    const QString name = QInputDialog::getText(this, tr("Créer une structure"), tr("Nom de la structure désignée par %1 :").arg(displayed(typed)), QLineEdit::Normal,
+                                               QStringLiteral("Structure_%1").arg(function_.start, 0, 16), &ok).trimmed();
+    static const QRegularExpression identifier(QStringLiteral("^[A-Za-z_]\\w*$"));
+    if (!ok || !identifier.match(name).hasMatch()) return;
+    if (const QString error = makeStructure(typed, name); !error.isEmpty()) QMessageBox::information(this, tr("Créer une structure"), error);
+}
+
+QString DecompilerTool::makeStructure(const DecompiledToken& token, const QString& name)
+{
+    const uint64_t self = module_.base + function_.start;
+    QString error;
+    const QString text = quick().structure(self, token.place, name, &error);
+    if (text.isEmpty()) return tr("Structure impossible à déduire : %1.").arg(error);
+    const QString all = ws_.programTypes().isEmpty() ? text : ws_.programTypes() + QStringLiteral("\n\n") + text;
+    if (const QString refused = quick().check(self, {{"types", all}}).value("error").toString(); !refused.isEmpty()) return decompilerMistake(refused);
+    QString type = name + QStringLiteral(" *");
+    if (token.argument >= 0) { // le prototype, avec ce seul argument changé
+        const qsizetype open = function_.prototype.indexOf(QLatin1Char('('));
+        QStringList arguments{QString()};
+        int depth = 0; // les virgules d'un pointeur de fonction ne séparent pas les arguments
+        for (const QChar c : function_.prototype.mid(open + 1).chopped(1)) {
+            if (c == QLatin1Char('(')) ++depth;
+            if (c == QLatin1Char(')')) --depth;
+            if (c == QLatin1Char(',') && !depth) arguments << QString();
+            else arguments.last() += c;
+        }
+        for (QString& a : arguments) a = a.trimmed();
+        if (token.argument >= arguments.size()) return tr("prototype inattendu : %1").arg(function_.prototype);
+        arguments[token.argument] = type + token.text;
+        type = function_.prototype.left(open + 1) + arguments.join(QStringLiteral(", ")) + QLatin1Char(')');
+    }
+    const DecompiledToken typed = token;
+    ws_.setProgramTypes(all);
+    setType(typed, type);
+    return {};
 }
 
 QString DecompilerTool::tooltip(const DecompiledToken& token) const
@@ -476,6 +735,10 @@ bool DecompilerTool::eventFilter(QObject* watched, QEvent* event)
             renameDialog(*t);
             return true;
         }
+        if (t && key->modifiers() == Qt::NoModifier && key->key() == Qt::Key_Y) {
+            typeDialog(*t);
+            return true;
+        }
         if (t && t->target && (key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter)) {
             open(DecompiledToken(*t));
             return true;
@@ -494,6 +757,11 @@ void DecompilerTool::contextMenu(const QPoint& pos)
     if (token.target) m.addAction(token.function ? tr("Aller à %1").arg(displayed(token)) : tr("Afficher %1 dans l'éditeur hexa").arg(displayed(token)), this, [&] { open(token); });
     if (token.local || token.target || (token.function && token.text == function_.name))
         m.addAction(tr("Renommer %1…").arg(displayed(token)), this, [&] { renameDialog(token); })->setShortcut(Qt::Key_N);
+    if (typeable(token)) {
+        const bool function = token.function || token.argument >= 0;
+        m.addAction(function ? tr("Prototype…") : tr("Type de %1…").arg(displayed(token)), this, [&] { typeDialog(token); })->setShortcut(Qt::Key_Y);
+        if (token.local && !token.place.isEmpty()) m.addAction(tr("Créer une structure d'après l'usage de %1…").arg(displayed(token)), this, [&] { createStructure(token); });
+    }
     if (address) {
         if (!m.isEmpty()) m.addSeparator();
         m.addAction(theme::icon("breakpoints"), tr("Poser ou retirer un point d'arrêt ici"), this, [&] { ws_.toggleBreakpoint(*address); });

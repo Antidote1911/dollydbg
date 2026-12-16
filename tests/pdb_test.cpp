@@ -144,6 +144,14 @@ static void checkVariables(const std::string& exe, bool is64)
                 const auto world = src.typeLayout(*fn, "struct World");
                 CHECK(world && world->fields.size() == 3 && world->fields[2].offset == 40 && world->fields[2].type == "struct Player*");
                 CHECK(!src.typeLayout(*fn, "Inconnu"));
+                // Ce que le décompilateur en tire.
+                const auto f = src.functionInfo(*fn);
+                CHECK(f && f->name == "takeDamage" && f->returnType == "void" && f->parameters.size() == 2 && f->parameters[0].name == "p" &&
+                      f->parameters[0].type == "Player*" && f->parameters[1].type == "int");
+                const auto player = src.typeInfo(*fn, "Player");
+                CHECK(player && player->kind == DebugType::Kind::Struct && player->size == 40 && player->fields.size() == 5 &&
+                      player->fields[0].type == "char[16]" && player->fields[2].name == "mana" && player->fields[2].offset == 20);
+                CHECK(!src.typeInfo(*fn, "Inconnu"));
             }
             if (is64) CHECK(above && (!first || above == first)); // main : retrouvé depuis n'importe quelle instruction
             if (ebp) { // main réaligne sa pile : locales inconnues, arguments relatifs à son ebp

@@ -8,6 +8,9 @@
 | [Lua](https://www.lua.org/) 5.4 / 5.5 | MIT | Console de scripts (bibliothèque du système, ou 5.4.7 téléchargé et compilé avec `DOLLYDBG_BUNDLED_LUA`) |
 | [elfutils](https://sourceware.org/elfutils/) libdw / libelf | LGPL-3.0-or-later ou GPL-2.0-or-later | Lignes de code source DWARF (facultatif, lié dynamiquement) |
 | [raw_pdb](https://github.com/MolecularMatters/raw_pdb) | BSD-2-Clause | Lecture des fichiers PDB (`third_party/raw_pdb`, copie non modifiée, voir `VERSION.txt`) |
+| [Ghidra](https://github.com/NationalSecurityAgency/ghidra) 12.2, décompilateur | Apache-2.0 | Traduction du code en C : moteur C++ et description des processeurs x86 (`third_party/ghidra`, copie non modifiée, voir `VERSION.txt`, `LICENSE` et `NOTICE`) |
+| [zlib](https://zlib.net/) 1.3.1 | zlib | Fournie avec le décompilateur de Ghidra (`third_party/ghidra/zlib`) |
+| En-têtes de [mingw-w64](https://www.mingw-w64.org/) et de la [glibc](https://sourceware.org/glibc/) | Domaine public, ZPL-2.1 ; LGPL-2.1-or-later | Noms et types des fonctions de Windows et de la libc, extraits par `scripts/make_prototypes.py` (`resources/decompiler/*.txt`) |
 | [libxm](https://github.com/Artefact2/libxm) | WTFPL v2 | Musique des trainers (`third_party/libxm`) |
 | [UPX](https://upx.github.io/) 5.3.1 | GPL-2.0 ou ultérieure, avec l'exception UPX | Exécutable séparé, fourni avec les versions officielles (`upx`, `upx.exe`) et téléchargé à la demande : compression des trainers, patchers et loaders, décompression sur disque. Licence dans `licenses/upx` |
 | [llama.cpp](https://github.com/ggml-org/llama.cpp) b13338 | MIT | Programme séparé, non fourni : téléchargé à la demande (release officielle, Vulkan ou CUDA) pour lancer les modèles gratuits de l'assistant |

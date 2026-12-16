@@ -4,6 +4,7 @@
 //   PE  : fichier PDB (voir pdb.hpp), sous Windows et pour les programmes lancés sous Wine.
 #pragma once
 
+#include "debugtypes.hpp"
 #include "process.hpp"
 
 #include <array>
@@ -96,6 +97,12 @@ public:
     // l'appelant : DW_TAG_call_site_parameter, DW_AT_call_value) : calcul à évaluer avec les registres de l'appelant.
     std::optional<std::vector<std::pair<uint8_t, uint64_t>>> callSiteValue(uint64_t returnAddress, int reg);
     std::optional<RegisterSet> callerRegisters(uint64_t pc, const std::function<std::optional<uint64_t>(int)>& reg);
+    // Pour le décompilateur : signature et variables d'une fonction (son début), globale qui contient une adresse, type
+    // nommé. La première question lit tout l'index du module : prepareTypes() le fait à l'avance, hors de l'interface.
+    void prepareTypes(uint64_t address);
+    std::optional<DebugFunction> functionInfo(uint64_t start);
+    std::optional<DebugVariable> globalInfo(uint64_t address);
+    std::optional<DebugType> typeInfo(uint64_t address, const std::string& name);
     void clear();
 
     struct ModuleLines;

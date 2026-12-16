@@ -1117,6 +1117,18 @@ int main(int argc, char** argv)
                     auto text = line ? src.sourceText(*line) : std::nullopt;
                     CHECK(text && (text->find("tally") != std::string::npos || text->find("switch") != std::string::npos ||
                                    text->find('{') != std::string::npos));
+                    // Ce que le décompilateur en tire : prototype, donnée globale et structure.
+                    const auto damage = syms.addressOf("takeDamage"), stats = syms.addressOf("g_stats");
+                    const auto f = damage ? src.functionInfo(*damage) : std::nullopt;
+                    CHECK(f && f->name == "takeDamage" && f->returnType == "void" && f->parameters.size() == 2 && f->parameters[0].name == "p" &&
+                          f->parameters[0].type == "Player*" && f->parameters[1].type == "int");
+                    CHECK(damage && !src.functionInfo(*damage + 1));
+                    const auto g = stats ? src.globalInfo(*stats + 4) : std::nullopt; // à l'intérieur aussi
+                    CHECK(g && g->name == "g_stats" && static_cast<uint64_t>(g->place) == *stats && g->type.starts_with("int["));
+                    const auto player = src.typeInfo(tally->start, "Player");
+                    CHECK(player && player->kind == DebugType::Kind::Struct && player->size == 40 && player->fields.size() == 5 &&
+                          player->fields[0].type == "char[16]" && player->fields[2].name == "mana" && player->fields[2].offset == 20);
+                    CHECK(!src.typeInfo(tally->start, "Inconnu"));
                     if (line) std::cout << "     tally() : " << line->file.substr(line->file.rfind('/') + 1) << ":" << line->line << "\n";
                 }
             }

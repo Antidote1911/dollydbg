@@ -48,10 +48,11 @@ Fait : `valuepreview`, `callarguments` ; test `testReadingAids`.
 - [ ] **Vue du code source** (une seule ligne en commentaire aujourd'hui).
 
 **Lot 3**
-- [x] **Décompilateur** (F6) : pseudo-C à côté du CPU, par le décompilateur de Ghidra (facultatif). Analyse en arrière-plan,
-      résultat gardé ; ligne courante et sélection liées au CPU ; renommages. Test : `testDecompiler` (faux Ghidra, et le
-      vrai s'il est installé).
-- [ ] Décompilateur, suites possibles : valeur des variables au survol, accès pour l'assistant et Lua, Windows.
+- [x] **Décompilateur** (F6) : moteur C++ de Ghidra 12.2 intégré (`third_party/ghidra`, `src/decompiler`), dans un
+      processus à part, sous Linux et Windows ; types des informations de débogage et de la libc / de Windows ; types,
+      prototypes et structures de l'utilisateur ; `decompile()` en Lua. Ghidra complet facultatif. Test : `testDecompiler`.
+- [ ] Décompilateur, suites possibles : valeur des variables au survol, accès pour l'assistant, classes et tables
+      virtuelles C++, signatures de bibliothèques liées statiquement.
 
 **Ensuite**
 - [ ] **L'assistant en sait plus que l'interface** : montrer aussi le contrôle du tas (`heapCheck`), les classes Delphi

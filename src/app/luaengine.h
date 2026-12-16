@@ -10,6 +10,7 @@
 
 #include <functional>
 #include <map>
+#include <memory>
 #include <vector>
 
 struct lua_State;
@@ -17,6 +18,7 @@ class QTimer;
 class Workspace;
 
 class Assistant;
+class QuickDecompiler;
 
 class LuaEngine : public QObject {
 public:
@@ -74,6 +76,7 @@ public:
     };
     static UiHooks& uiHooks();
     int addTimer(int ms, int callbackRef);
+    QuickDecompiler& decompiler(); // créé à la demande
     // Assistant (modèle local) des fonctions ai.* ; créé à la demande.
     Assistant& assistant();
     // Question de ai.ask en cours sur 'a' (celui du moteur ou celui du panneau) : la réponse ou l'erreur est rendue à
@@ -90,6 +93,7 @@ private:
     std::map<int, std::pair<QTimer*, int>> timers_; // id -> (minuteur, référence de la fonction)
     int nextTimer_ = 1;
     Assistant* assistant_ = nullptr;
+    std::unique_ptr<QuickDecompiler> decompiler_;
     QString aiAnswer_;            // réponse en cours de ai.ask
     QObject* aiGuard_ = nullptr;  // contexte des connexions de la question en cours (détruit à la réponse)
     void deliverAnswer(const QString& error);

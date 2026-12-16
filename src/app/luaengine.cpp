@@ -1,4 +1,5 @@
 #include "luaengine.h"
+#include "quickdecompiler.h"
 
 #include "assistant.h"
 
@@ -300,6 +301,23 @@ int l_disassemble(lua_State* L)
     lua_pushstring(L, ins->text().c_str());
     lua_pushinteger(L, lua_Integer(ins->bytes.size()));
     return 2;
+}
+
+// decompile(a) → C de la fonction qui contient a, nom, début ; nil, raison si elle ne se décompile pas.
+int l_decompile(lua_State* L)
+{
+    const uint64_t a = checkAddress(L, 1);
+    openProcess(L);
+    const DecompiledFunction f = engine(L).decompiler().at(a);
+    if (!f.error.isEmpty()) {
+        lua_pushnil(L);
+        lua_pushstring(L, f.error.toUtf8().constData());
+        return 2;
+    }
+    lua_pushstring(L, f.text().toUtf8().constData());
+    lua_pushstring(L, f.name.toUtf8().constData());
+    lua_pushinteger(L, static_cast<lua_Integer>(f.start));
+    return 3;
 }
 
 int l_process(lua_State* L)
@@ -1511,6 +1529,7 @@ int l_help(lua_State* L)
         "Mémoire     readByte/Short/Integer/Qword/Float/Double(a), readString(a[, max]), readBytes(a, n)",
         "            writeByte/Short/Integer/Qword/Float/Double(a, v), writeString(a, s), writeBytes(a, {…})",
         "Adresses    address(expr) → entier, describe(a), hex(n), disassemble(a) → texte, taille",
+        "            decompile(a) → C de la fonction qui contient a, nom, début ; nil, raison en cas d'échec",
         "            a : entier ou expression « module+décalage », « [pgame]+18C », symbole",
         "            noms complets acceptés : « <chenille_neon::game::Game>::update+10 », « ns::f(int) » (aussi entre guillemets)",
         "Patchs      patch(a, \"nop; nop\" | {0x90, 0x90} | {bytes = \"90 90\"}) → ok[, raison] : dans l'onglet Patchs (comme F2)",
@@ -1895,6 +1914,7 @@ void LuaEngine::open()
         {"describe", l_describe},
         {"hex", l_hex},
         {"disassemble", l_disassemble},
+        {"decompile", l_decompile},
         {"process", l_process},
         {"modules", l_modules},
         {"regions", l_regions},
@@ -1995,6 +2015,12 @@ LuaEngine::UiHooks& LuaEngine::uiHooks()
 {
     static UiHooks hooks;
     return hooks;
+}
+
+QuickDecompiler& LuaEngine::decompiler()
+{
+    if (!decompiler_) decompiler_ = std::make_unique<QuickDecompiler>(ws_);
+    return *decompiler_;
 }
 
 Assistant& LuaEngine::assistant()

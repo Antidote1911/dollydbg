@@ -79,6 +79,7 @@ Pass `--cm6 tigress` to test the Tigress version of level 06 (default `plain`).
 ```
 src/engine     Qt-free engine: processes, debugger, symbols (ELF, DWARF, PDB), disassembler,
                static analysis, assembler, value and pointer scanners, scripts, trainers
+src/decompiler Ghidra's engine run in a separate process (third_party/ghidra), facts sent to it, user types
 src/app        Workspace: process, debugger, symbols, cheat table, session, Lua console
 src/ui         main window (ADS panels, pages, menus), theme, tool registry
 src/views      views: disassembler, hex, registers, stack, cheat table, scanner, pointers…

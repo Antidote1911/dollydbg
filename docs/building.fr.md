@@ -80,6 +80,7 @@ Pour tester la version Tigress du niveau 06, ajoute `--cm6 tigress` (par défaut
 ```
 src/engine     moteur sans Qt : processus, débogueur, symboles (ELF, DWARF, PDB), désassembleur,
                analyse statique, assembleur, recherche de valeurs et de pointeurs, scripts, trainers
+src/decompiler moteur de Ghidra dans un processus à part (third_party/ghidra), renseignements fournis, types saisis
 src/app        Workspace : processus, débogueur, symboles, table de triche, session, console Lua
 src/ui         fenêtre (panneaux ADS, pages, menus), thème, registre des outils
 src/views      vues : désassembleur, hexa, registres, pile, table, scan, pointeurs…

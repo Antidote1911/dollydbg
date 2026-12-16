@@ -1,0 +1,3903 @@
+E	ACTION	4	0	FIND	1	ENTER
+T	DIR	__dirstream
+S	Dl_info	32	0	8	char*	dli_fname	8	8	void*	dli_fbase	16	8	char*	dli_sname	24	8	void*	dli_saddr
+T	ENTRY	entry
+T	Elf32_Addr	uint32_t
+T	Elf32_Section	uint16_t
+S	Elf32_Sym	16	0	4	Elf32_Word	st_name	4	4	Elf32_Addr	st_value	8	4	Elf32_Word	st_size	12	1	unsigned char	st_info	13	1	unsigned char	st_other	14	2	Elf32_Section	st_shndx
+T	Elf32_Word	uint32_t
+T	Elf64_Addr	uint64_t
+S	Elf64_Dyn	16	0	8	Elf64_Sxword	d_tag	8	8	Elf64_Dyn_d_un	d_un
+U	Elf64_Dyn_d_un	8	0	8	Elf64_Xword	d_val	0	8	Elf64_Addr	d_ptr
+T	Elf64_Section	uint16_t
+T	Elf64_Sxword	int64_t
+S	Elf64_Sym	24	0	4	Elf64_Word	st_name	4	1	unsigned char	st_info	5	1	unsigned char	st_other	6	2	Elf64_Section	st_shndx	8	8	Elf64_Addr	st_value	16	8	Elf64_Xword	st_size
+T	Elf64_Word	uint32_t
+T	Elf64_Xword	uint64_t
+F	_Exit	void		int	status
+F	_Fork	__pid_t	
+F	_Unwind_Resume	void		void*	exception
+F	__acos	double		double	x
+F	__acosf	float		float	x
+F	__acosf128	_Float128		_Float128	x
+F	__acosf32	_Float32		_Float32	x
+F	__acosf32x	_Float32x		_Float32x	x
+F	__acosf64	_Float64		_Float64	x
+F	__acosf64x	_Float64x		_Float64x	x
+F	__acosh	double		double	x
+F	__acoshf	float		float	x
+F	__acoshf128	_Float128		_Float128	x
+F	__acoshf32	_Float32		_Float32	x
+F	__acoshf32x	_Float32x		_Float32x	x
+F	__acoshf64	_Float64		_Float64	x
+F	__acoshf64x	_Float64x		_Float64x	x
+F	__acoshl	long double		long double	x
+F	__acosl	long double		long double	x
+F	__acospi	double		double	x
+F	__acospif	float		float	x
+F	__acospif128	_Float128		_Float128	x
+F	__acospif32	_Float32		_Float32	x
+F	__acospif32x	_Float32x		_Float32x	x
+F	__acospif64	_Float64		_Float64	x
+F	__acospif64x	_Float64x		_Float64x	x
+F	__acospil	long double		long double	x
+F	__asin	double		double	x
+F	__asinf	float		float	x
+F	__asinf128	_Float128		_Float128	x
+F	__asinf32	_Float32		_Float32	x
+F	__asinf32x	_Float32x		_Float32x	x
+F	__asinf64	_Float64		_Float64	x
+F	__asinf64x	_Float64x		_Float64x	x
+F	__asinh	double		double	x
+F	__asinhf	float		float	x
+F	__asinhf128	_Float128		_Float128	x
+F	__asinhf32	_Float32		_Float32	x
+F	__asinhf32x	_Float32x		_Float32x	x
+F	__asinhf64	_Float64		_Float64	x
+F	__asinhf64x	_Float64x		_Float64x	x
+F	__asinhl	long double		long double	x
+F	__asinl	long double		long double	x
+F	__asinpi	double		double	x
+F	__asinpif	float		float	x
+F	__asinpif128	_Float128		_Float128	x
+F	__asinpif32	_Float32		_Float32	x
+F	__asinpif32x	_Float32x		_Float32x	x
+F	__asinpif64	_Float64		_Float64	x
+F	__asinpif64x	_Float64x		_Float64x	x
+F	__asinpil	long double		long double	x
+F	__asprintf	int	v	char**	ptr	char*	fmt
+F	__asprintf_chk	int	v	char**	out	int	flag	char*	format
+F	__atan	double		double	x
+F	__atan2	double		double	y	double	x
+F	__atan2f	float		float	y	float	x
+F	__atan2f128	_Float128		_Float128	y	_Float128	x
+F	__atan2f32	_Float32		_Float32	y	_Float32	x
+F	__atan2f32x	_Float32x		_Float32x	y	_Float32x	x
+F	__atan2f64	_Float64		_Float64	y	_Float64	x
+F	__atan2f64x	_Float64x		_Float64x	y	_Float64x	x
+F	__atan2l	long double		long double	y	long double	x
+F	__atan2pi	double		double	y	double	x
+F	__atan2pif	float		float	y	float	x
+F	__atan2pif128	_Float128		_Float128	y	_Float128	x
+F	__atan2pif32	_Float32		_Float32	y	_Float32	x
+F	__atan2pif32x	_Float32x		_Float32x	y	_Float32x	x
+F	__atan2pif64	_Float64		_Float64	y	_Float64	x
+F	__atan2pif64x	_Float64x		_Float64x	y	_Float64x	x
+F	__atan2pil	long double		long double	y	long double	x
+F	__atanf	float		float	x
+F	__atanf128	_Float128		_Float128	x
+F	__atanf32	_Float32		_Float32	x
+F	__atanf32x	_Float32x		_Float32x	x
+F	__atanf64	_Float64		_Float64	x
+F	__atanf64x	_Float64x		_Float64x	x
+F	__atanh	double		double	x
+F	__atanhf	float		float	x
+F	__atanhf128	_Float128		_Float128	x
+F	__atanhf32	_Float32		_Float32	x
+F	__atanhf32x	_Float32x		_Float32x	x
+F	__atanhf64	_Float64		_Float64	x
+F	__atanhf64x	_Float64x		_Float64x	x
+F	__atanhl	long double		long double	x
+F	__atanl	long double		long double	x
+F	__atanpi	double		double	x
+F	__atanpif	float		float	x
+F	__atanpif128	_Float128		_Float128	x
+F	__atanpif32	_Float32		_Float32	x
+F	__atanpif32x	_Float32x		_Float32x	x
+F	__atanpif64	_Float64		_Float64	x
+F	__atanpif64x	_Float64x		_Float64x	x
+F	__atanpil	long double		long double	x
+F	__cabs	double		_Complex double	z
+F	__cabsf	float		_Complex float	z
+F	__cabsf128	_Float128		__cfloat128	z
+F	__cabsf32	_Float32		_Complex float	z
+F	__cabsf32x	_Float32x		_Complex double	z
+F	__cabsf64	_Float64		_Complex double	z
+F	__cabsf64x	_Float64x		_Complex long double	z
+F	__cabsl	long double		_Complex long double	z
+F	__cacos	_Complex double		_Complex double	z
+F	__cacosf	_Complex float		_Complex float	z
+F	__cacosf128	__cfloat128		__cfloat128	z
+F	__cacosf32	_Complex float		_Complex float	z
+F	__cacosf32x	_Complex double		_Complex double	z
+F	__cacosf64	_Complex double		_Complex double	z
+F	__cacosf64x	_Complex long double		_Complex long double	z
+F	__cacosh	_Complex double		_Complex double	z
+F	__cacoshf	_Complex float		_Complex float	z
+F	__cacoshf128	__cfloat128		__cfloat128	z
+F	__cacoshf32	_Complex float		_Complex float	z
+F	__cacoshf32x	_Complex double		_Complex double	z
+F	__cacoshf64	_Complex double		_Complex double	z
+F	__cacoshf64x	_Complex long double		_Complex long double	z
+F	__cacoshl	_Complex long double		_Complex long double	z
+F	__cacosl	_Complex long double		_Complex long double	z
+F	__carg	double		_Complex double	z
+F	__cargf	float		_Complex float	z
+F	__cargf128	_Float128		__cfloat128	z
+F	__cargf32	_Float32		_Complex float	z
+F	__cargf32x	_Float32x		_Complex double	z
+F	__cargf64	_Float64		_Complex double	z
+F	__cargf64x	_Float64x		_Complex long double	z
+F	__cargl	long double		_Complex long double	z
+F	__casin	_Complex double		_Complex double	z
+F	__casinf	_Complex float		_Complex float	z
+F	__casinf128	__cfloat128		__cfloat128	z
+F	__casinf32	_Complex float		_Complex float	z
+F	__casinf32x	_Complex double		_Complex double	z
+F	__casinf64	_Complex double		_Complex double	z
+F	__casinf64x	_Complex long double		_Complex long double	z
+F	__casinh	_Complex double		_Complex double	z
+F	__casinhf	_Complex float		_Complex float	z
+F	__casinhf128	__cfloat128		__cfloat128	z
+F	__casinhf32	_Complex float		_Complex float	z
+F	__casinhf32x	_Complex double		_Complex double	z
+F	__casinhf64	_Complex double		_Complex double	z
+F	__casinhf64x	_Complex long double		_Complex long double	z
+F	__casinhl	_Complex long double		_Complex long double	z
+F	__casinl	_Complex long double		_Complex long double	z
+F	__catan	_Complex double		_Complex double	z
+F	__catanf	_Complex float		_Complex float	z
+F	__catanf128	__cfloat128		__cfloat128	z
+F	__catanf32	_Complex float		_Complex float	z
+F	__catanf32x	_Complex double		_Complex double	z
+F	__catanf64	_Complex double		_Complex double	z
+F	__catanf64x	_Complex long double		_Complex long double	z
+F	__catanh	_Complex double		_Complex double	z
+F	__catanhf	_Complex float		_Complex float	z
+F	__catanhf128	__cfloat128		__cfloat128	z
+F	__catanhf32	_Complex float		_Complex float	z
+F	__catanhf32x	_Complex double		_Complex double	z
+F	__catanhf64	_Complex double		_Complex double	z
+F	__catanhf64x	_Complex long double		_Complex long double	z
+F	__catanhl	_Complex long double		_Complex long double	z
+F	__catanl	_Complex long double		_Complex long double	z
+F	__cbrt	double		double	x
+F	__cbrtf	float		float	x
+F	__cbrtf128	_Float128		_Float128	x
+F	__cbrtf32	_Float32		_Float32	x
+F	__cbrtf32x	_Float32x		_Float32x	x
+F	__cbrtf64	_Float64		_Float64	x
+F	__cbrtf64x	_Float64x		_Float64x	x
+F	__cbrtl	long double		long double	x
+F	__ccos	_Complex double		_Complex double	z
+F	__ccosf	_Complex float		_Complex float	z
+F	__ccosf128	__cfloat128		__cfloat128	z
+F	__ccosf32	_Complex float		_Complex float	z
+F	__ccosf32x	_Complex double		_Complex double	z
+F	__ccosf64	_Complex double		_Complex double	z
+F	__ccosf64x	_Complex long double		_Complex long double	z
+F	__ccosh	_Complex double		_Complex double	z
+F	__ccoshf	_Complex float		_Complex float	z
+F	__ccoshf128	__cfloat128		__cfloat128	z
+F	__ccoshf32	_Complex float		_Complex float	z
+F	__ccoshf32x	_Complex double		_Complex double	z
+F	__ccoshf64	_Complex double		_Complex double	z
+F	__ccoshf64x	_Complex long double		_Complex long double	z
+F	__ccoshl	_Complex long double		_Complex long double	z
+F	__ccosl	_Complex long double		_Complex long double	z
+F	__cexp	_Complex double		_Complex double	z
+F	__cexpf	_Complex float		_Complex float	z
+F	__cexpf128	__cfloat128		__cfloat128	z
+F	__cexpf32	_Complex float		_Complex float	z
+F	__cexpf32x	_Complex double		_Complex double	z
+F	__cexpf64	_Complex double		_Complex double	z
+F	__cexpf64x	_Complex long double		_Complex long double	z
+F	__cexpl	_Complex long double		_Complex long double	z
+F	__cimag	double		_Complex double	z
+F	__cimagf	float		_Complex float	z
+F	__cimagf128	_Float128		__cfloat128	z
+F	__cimagf32	_Float32		_Complex float	z
+F	__cimagf32x	_Float32x		_Complex double	z
+F	__cimagf64	_Float64		_Complex double	z
+F	__cimagf64x	_Float64x		_Complex long double	z
+F	__cimagl	long double		_Complex long double	z
+F	__clog	_Complex double		_Complex double	z
+F	__clog10	_Complex double		_Complex double	z
+F	__clog10f	_Complex float		_Complex float	z
+F	__clog10f128	__cfloat128		__cfloat128	z
+F	__clog10f32	_Complex float		_Complex float	z
+F	__clog10f32x	_Complex double		_Complex double	z
+F	__clog10f64	_Complex double		_Complex double	z
+F	__clog10f64x	_Complex long double		_Complex long double	z
+F	__clog10l	_Complex long double		_Complex long double	z
+F	__clogf	_Complex float		_Complex float	z
+F	__clogf128	__cfloat128		__cfloat128	z
+F	__clogf32	_Complex float		_Complex float	z
+F	__clogf32x	_Complex double		_Complex double	z
+F	__clogf64	_Complex double		_Complex double	z
+F	__clogf64x	_Complex long double		_Complex long double	z
+F	__clogl	_Complex long double		_Complex long double	z
+F	__cmsg_nxthdr	cmsghdr*		msghdr*	mhdr	cmsghdr*	cmsg
+F	__compoundn	double		double	x	long long	y
+F	__compoundnf	float		float	x	long long	y
+F	__compoundnf128	_Float128		_Float128	x	long long	y
+F	__compoundnf32	_Float32		_Float32	x	long long	y
+F	__compoundnf32x	_Float32x		_Float32x	x	long long	y
+F	__compoundnf64	_Float64		_Float64	x	long long	y
+F	__compoundnf64x	_Float64x		_Float64x	x	long long	y
+F	__compoundnl	long double		long double	x	long long	y
+F	__conj	_Complex double		_Complex double	z
+F	__conjf	_Complex float		_Complex float	z
+F	__conjf128	__cfloat128		__cfloat128	z
+F	__conjf32	_Complex float		_Complex float	z
+F	__conjf32x	_Complex double		_Complex double	z
+F	__conjf64	_Complex double		_Complex double	z
+F	__conjf64x	_Complex long double		_Complex long double	z
+F	__conjl	_Complex long double		_Complex long double	z
+F	__cos	double		double	x
+F	__cosf	float		float	x
+F	__cosf128	_Float128		_Float128	x
+F	__cosf32	_Float32		_Float32	x
+F	__cosf32x	_Float32x		_Float32x	x
+F	__cosf64	_Float64		_Float64	x
+F	__cosf64x	_Float64x		_Float64x	x
+F	__cosh	double		double	x
+F	__coshf	float		float	x
+F	__coshf128	_Float128		_Float128	x
+F	__coshf32	_Float32		_Float32	x
+F	__coshf32x	_Float32x		_Float32x	x
+F	__coshf64	_Float64		_Float64	x
+F	__coshf64x	_Float64x		_Float64x	x
+F	__coshl	long double		long double	x
+F	__cosl	long double		long double	x
+F	__cospi	double		double	x
+F	__cospif	float		float	x
+F	__cospif128	_Float128		_Float128	x
+F	__cospif32	_Float32		_Float32	x
+F	__cospif32x	_Float32x		_Float32x	x
+F	__cospif64	_Float64		_Float64	x
+F	__cospif64x	_Float64x		_Float64x	x
+F	__cospil	long double		long double	x
+F	__cpow	_Complex double		_Complex double	x	_Complex double	y
+F	__cpowf	_Complex float		_Complex float	x	_Complex float	y
+F	__cpowf128	__cfloat128		__cfloat128	x	__cfloat128	y
+F	__cpowf32	_Complex float		_Complex float	x	_Complex float	y
+F	__cpowf32x	_Complex double		_Complex double	x	_Complex double	y
+F	__cpowf64	_Complex double		_Complex double	x	_Complex double	y
+F	__cpowf64x	_Complex long double		_Complex long double	x	_Complex long double	y
+F	__cpowl	_Complex long double		_Complex long double	x	_Complex long double	y
+F	__cproj	_Complex double		_Complex double	z
+F	__cprojf	_Complex float		_Complex float	z
+F	__cprojf128	__cfloat128		__cfloat128	z
+F	__cprojf32	_Complex float		_Complex float	z
+F	__cprojf32x	_Complex double		_Complex double	z
+F	__cprojf64	_Complex double		_Complex double	z
+F	__cprojf64x	_Complex long double		_Complex long double	z
+F	__cprojl	_Complex long double		_Complex long double	z
+F	__creal	double		_Complex double	z
+F	__crealf	float		_Complex float	z
+F	__crealf128	_Float128		__cfloat128	z
+F	__crealf32	_Float32		_Complex float	z
+F	__crealf32x	_Float32x		_Complex double	z
+F	__crealf64	_Float64		_Complex double	z
+F	__crealf64x	_Float64x		_Complex long double	z
+F	__creall	long double		_Complex long double	z
+F	__csin	_Complex double		_Complex double	z
+F	__csinf	_Complex float		_Complex float	z
+F	__csinf128	__cfloat128		__cfloat128	z
+F	__csinf32	_Complex float		_Complex float	z
+F	__csinf32x	_Complex double		_Complex double	z
+F	__csinf64	_Complex double		_Complex double	z
+F	__csinf64x	_Complex long double		_Complex long double	z
+F	__csinh	_Complex double		_Complex double	z
+F	__csinhf	_Complex float		_Complex float	z
+F	__csinhf128	__cfloat128		__cfloat128	z
+F	__csinhf32	_Complex float		_Complex float	z
+F	__csinhf32x	_Complex double		_Complex double	z
+F	__csinhf64	_Complex double		_Complex double	z
+F	__csinhf64x	_Complex long double		_Complex long double	z
+F	__csinhl	_Complex long double		_Complex long double	z
+F	__csinl	_Complex long double		_Complex long double	z
+F	__csqrt	_Complex double		_Complex double	z
+F	__csqrtf	_Complex float		_Complex float	z
+F	__csqrtf128	__cfloat128		__cfloat128	z
+F	__csqrtf32	_Complex float		_Complex float	z
+F	__csqrtf32x	_Complex double		_Complex double	z
+F	__csqrtf64	_Complex double		_Complex double	z
+F	__csqrtf64x	_Complex long double		_Complex long double	z
+F	__csqrtl	_Complex long double		_Complex long double	z
+F	__ctan	_Complex double		_Complex double	z
+F	__ctanf	_Complex float		_Complex float	z
+F	__ctanf128	__cfloat128		__cfloat128	z
+F	__ctanf32	_Complex float		_Complex float	z
+F	__ctanf32x	_Complex double		_Complex double	z
+F	__ctanf64	_Complex double		_Complex double	z
+F	__ctanf64x	_Complex long double		_Complex long double	z
+F	__ctanh	_Complex double		_Complex double	z
+F	__ctanhf	_Complex float		_Complex float	z
+F	__ctanhf128	__cfloat128		__cfloat128	z
+F	__ctanhf32	_Complex float		_Complex float	z
+F	__ctanhf32x	_Complex double		_Complex double	z
+F	__ctanhf64	_Complex double		_Complex double	z
+F	__ctanhf64x	_Complex long double		_Complex long double	z
+F	__ctanhl	_Complex long double		_Complex long double	z
+F	__ctanl	_Complex long double		_Complex long double	z
+F	__ctype_b_loc	unsigned short**	
+F	__ctype_get_mb_cur_max	size_t	
+F	__ctype_tolower_loc	__int32_t**	
+F	__ctype_toupper_loc	__int32_t**	
+F	__cxa_allocate_exception	void*		size_t	size
+F	__cxa_atexit	int		code*	f	void*	arg	void*	d
+F	__cxa_bad_cast	void	
+F	__cxa_begin_catch	void*		void*	exception
+F	__cxa_end_catch	void	
+F	__cxa_finalize	void		void*	d
+F	__cxa_free_exception	void		void*	object
+F	__cxa_guard_abort	void		void*	guard
+F	__cxa_guard_acquire	int		void*	guard
+F	__cxa_guard_release	void		void*	guard
+F	__cxa_pure_virtual	void	
+F	__cxa_rethrow	void	
+F	__cxa_throw	void		void*	object	void*	type	code*	destructor
+F	__dprintf_chk	int	v	int	fd	int	flag	char*	format
+F	__drem	double		double	x	double	y
+F	__dremf	float		float	x	float	y
+F	__dreml	long double		long double	x	long double	y
+F	__dynamic_cast	void*		void*	object	void*	from	void*	to	ptrdiff_t	hint
+F	__erf	double		double	param_1
+F	__erfc	double		double	param_1
+F	__erfcf	float		float	param_1
+F	__erfcf128	_Float128		_Float128	param_1
+F	__erfcf32	_Float32		_Float32	param_1
+F	__erfcf32x	_Float32x		_Float32x	param_1
+F	__erfcf64	_Float64		_Float64	param_1
+F	__erfcf64x	_Float64x		_Float64x	param_1
+F	__erfcl	long double		long double	param_1
+F	__erff	float		float	param_1
+F	__erff128	_Float128		_Float128	param_1
+F	__erff32	_Float32		_Float32	param_1
+F	__erff32x	_Float32x		_Float32x	param_1
+F	__erff64	_Float64		_Float64	param_1
+F	__erff64x	_Float64x		_Float64x	param_1
+F	__erfl	long double		long double	param_1
+F	__errno_location	int*	
+F	__exp	double		double	x
+F	__exp10	double		double	x
+F	__exp10f	float		float	x
+F	__exp10f128	_Float128		_Float128	x
+F	__exp10f32	_Float32		_Float32	x
+F	__exp10f32x	_Float32x		_Float32x	x
+F	__exp10f64	_Float64		_Float64	x
+F	__exp10f64x	_Float64x		_Float64x	x
+F	__exp10l	long double		long double	x
+F	__exp10m1	double		double	x
+F	__exp10m1f	float		float	x
+F	__exp10m1f128	_Float128		_Float128	x
+F	__exp10m1f32	_Float32		_Float32	x
+F	__exp10m1f32x	_Float32x		_Float32x	x
+F	__exp10m1f64	_Float64		_Float64	x
+F	__exp10m1f64x	_Float64x		_Float64x	x
+F	__exp10m1l	long double		long double	x
+F	__exp2	double		double	x
+F	__exp2f	float		float	x
+F	__exp2f128	_Float128		_Float128	x
+F	__exp2f32	_Float32		_Float32	x
+F	__exp2f32x	_Float32x		_Float32x	x
+F	__exp2f64	_Float64		_Float64	x
+F	__exp2f64x	_Float64x		_Float64x	x
+F	__exp2l	long double		long double	x
+F	__exp2m1	double		double	x
+F	__exp2m1f	float		float	x
+F	__exp2m1f128	_Float128		_Float128	x
+F	__exp2m1f32	_Float32		_Float32	x
+F	__exp2m1f32x	_Float32x		_Float32x	x
+F	__exp2m1f64	_Float64		_Float64	x
+F	__exp2m1f64x	_Float64x		_Float64x	x
+F	__exp2m1l	long double		long double	x
+F	__expf	float		float	x
+F	__expf128	_Float128		_Float128	x
+F	__expf32	_Float32		_Float32	x
+F	__expf32x	_Float32x		_Float32x	x
+F	__expf64	_Float64		_Float64	x
+F	__expf64x	_Float64x		_Float64x	x
+F	__expl	long double		long double	x
+F	__expm1	double		double	x
+F	__expm1f	float		float	x
+F	__expm1f128	_Float128		_Float128	x
+F	__expm1f32	_Float32		_Float32	x
+F	__expm1f32x	_Float32x		_Float32x	x
+F	__expm1f64	_Float64		_Float64	x
+F	__expm1f64x	_Float64x		_Float64x	x
+F	__expm1l	long double		long double	x
+F	__fdim	double		double	x	double	y
+F	__fdimf	float		float	x	float	y
+F	__fdimf128	_Float128		_Float128	x	_Float128	y
+F	__fdimf32	_Float32		_Float32	x	_Float32	y
+F	__fdimf32x	_Float32x		_Float32x	x	_Float32x	y
+F	__fdimf64	_Float64		_Float64	x	_Float64	y
+F	__fdimf64x	_Float64x		_Float64x	x	_Float64x	y
+F	__fdiml	long double		long double	x	long double	y
+F	__fgets_chk	char*		char*	s	size_t	size	int	n	FILE*	stream
+F	__finite	int		double	value
+F	__finitef	int		float	value
+F	__finitef128	int		_Float128	value
+F	__finitel	int		long double	value
+F	__fma	double		double	x	double	y	double	z
+F	__fmaf	float		float	x	float	y	float	z
+F	__fmaf128	_Float128		_Float128	x	_Float128	y	_Float128	z
+F	__fmaf32	_Float32		_Float32	x	_Float32	y	_Float32	z
+F	__fmaf32x	_Float32x		_Float32x	x	_Float32x	y	_Float32x	z
+F	__fmaf64	_Float64		_Float64	x	_Float64	y	_Float64	z
+F	__fmaf64x	_Float64x		_Float64x	x	_Float64x	y	_Float64x	z
+F	__fmal	long double		long double	x	long double	y	long double	z
+F	__fmod	double		double	x	double	y
+F	__fmodf	float		float	x	float	y
+F	__fmodf128	_Float128		_Float128	x	_Float128	y
+F	__fmodf32	_Float32		_Float32	x	_Float32	y
+F	__fmodf32x	_Float32x		_Float32x	x	_Float32x	y
+F	__fmodf64	_Float64		_Float64	x	_Float64	y
+F	__fmodf64x	_Float64x		_Float64x	x	_Float64x	y
+F	__fmodl	long double		long double	x	long double	y
+F	__fpclassify	int		double	value
+F	__fpclassifyf	int		float	value
+F	__fpclassifyf128	int		_Float128	value
+F	__fpclassifyl	int		long double	value
+F	__fprintf_chk	int	v	FILE*	stream	int	flag	char*	format
+F	__frexp	double		double	x	int*	exponent
+F	__frexpf	float		float	x	int*	exponent
+F	__frexpf128	_Float128		_Float128	x	int*	exponent
+F	__frexpf32	_Float32		_Float32	x	int*	exponent
+F	__frexpf32x	_Float32x		_Float32x	x	int*	exponent
+F	__frexpf64	_Float64		_Float64	x	int*	exponent
+F	__frexpf64x	_Float64x		_Float64x	x	int*	exponent
+F	__frexpl	long double		long double	x	int*	exponent
+F	__fromfp	double		double	x	int	round	unsigned int	width
+F	__fromfpf	float		float	x	int	round	unsigned int	width
+F	__fromfpf128	_Float128		_Float128	x	int	round	unsigned int	width
+F	__fromfpf32	_Float32		_Float32	x	int	round	unsigned int	width
+F	__fromfpf32x	_Float32x		_Float32x	x	int	round	unsigned int	width
+F	__fromfpf64	_Float64		_Float64	x	int	round	unsigned int	width
+F	__fromfpf64x	_Float64x		_Float64x	x	int	round	unsigned int	width
+F	__fromfpl	long double		long double	x	int	round	unsigned int	width
+F	__fromfpx	double		double	x	int	round	unsigned int	width
+F	__fromfpxf	float		float	x	int	round	unsigned int	width
+F	__fromfpxf128	_Float128		_Float128	x	int	round	unsigned int	width
+F	__fromfpxf32	_Float32		_Float32	x	int	round	unsigned int	width
+F	__fromfpxf32x	_Float32x		_Float32x	x	int	round	unsigned int	width
+F	__fromfpxf64	_Float64		_Float64	x	int	round	unsigned int	width
+F	__fromfpxf64x	_Float64x		_Float64x	x	int	round	unsigned int	width
+F	__fromfpxl	long double		long double	x	int	round	unsigned int	width
+F	__gamma	double		double	param_1
+F	__gammaf	float		float	param_1
+F	__gammal	long double		long double	param_1
+F	__getdelim	__ssize_t		char**	lineptr	size_t*	n	int	delimiter	FILE*	stream
+F	__getpagesize	int	
+F	__getpayload	double		double*	x
+F	__getpayloadf	float		float*	x
+F	__getpayloadf128	_Float128		_Float128*	x
+F	__getpayloadf32	_Float32		_Float32*	x
+F	__getpayloadf32x	_Float32x		_Float32x*	x
+F	__getpayloadf64	_Float64		_Float64*	x
+F	__getpayloadf64x	_Float64x		_Float64x*	x
+F	__getpayloadl	long double		long double*	x
+F	__getpgid	__pid_t		__pid_t	pid
+F	__h_errno_location	int*	
+F	__hypot	double		double	x	double	y
+F	__hypotf	float		float	x	float	y
+F	__hypotf128	_Float128		_Float128	x	_Float128	y
+F	__hypotf32	_Float32		_Float32	x	_Float32	y
+F	__hypotf32x	_Float32x		_Float32x	x	_Float32x	y
+F	__hypotf64	_Float64		_Float64	x	_Float64	y
+F	__hypotf64x	_Float64x		_Float64x	x	_Float64x	y
+F	__hypotl	long double		long double	x	long double	y
+F	__ilogb	int		double	x
+F	__ilogbf	int		float	x
+F	__ilogbf128	int		_Float128	x
+F	__ilogbf32	int		_Float32	x
+F	__ilogbf32x	int		_Float32x	x
+F	__ilogbf64	int		_Float64	x
+F	__ilogbf64x	int		_Float64x	x
+F	__ilogbl	int		long double	x
+F	__iscanonicall	int		long double	x
+F	__iseqsig	int		double	x	double	y
+F	__iseqsigf	int		float	x	float	y
+F	__iseqsigf128	int		_Float128	x	_Float128	y
+F	__iseqsigl	int		long double	x	long double	y
+F	__isinf	int		double	value
+F	__isinff	int		float	value
+F	__isinff128	int		_Float128	value
+F	__isinfl	int		long double	value
+F	__isnan	int		double	value
+F	__isnanf	int		float	value
+F	__isnanf128	int		_Float128	value
+F	__isnanl	int		long double	value
+F	__isoc23_fscanf	int	v	FILE*	stream	char*	format
+F	__isoc23_scanf	int	v	char*	format
+F	__isoc23_sscanf	int	v	char*	s	char*	format
+F	__isoc23_strtol	long		char*	nptr	char**	endptr	int	base
+F	__isoc23_strtoll	long long		char*	nptr	char**	endptr	int	base
+F	__isoc23_strtoul	unsigned long		char*	nptr	char**	endptr	int	base
+F	__isoc23_strtoull	unsigned long long		char*	nptr	char**	endptr	int	base
+F	__isoc99_fscanf	int	v	FILE*	stream	char*	format
+F	__isoc99_scanf	int	v	char*	format
+F	__isoc99_sscanf	int	v	char*	s	char*	format
+F	__issignaling	int		double	value
+F	__issignalingf	int		float	value
+F	__issignalingf128	int		_Float128	value
+F	__issignalingl	int		long double	value
+F	__j0	double		double	param_1
+F	__j0f	float		float	param_1
+F	__j0f128	_Float128		_Float128	param_1
+F	__j0f32	_Float32		_Float32	param_1
+F	__j0f32x	_Float32x		_Float32x	param_1
+F	__j0f64	_Float64		_Float64	param_1
+F	__j0f64x	_Float64x		_Float64x	param_1
+F	__j0l	long double		long double	param_1
+F	__j1	double		double	param_1
+F	__j1f	float		float	param_1
+F	__j1f128	_Float128		_Float128	param_1
+F	__j1f32	_Float32		_Float32	param_1
+F	__j1f32x	_Float32x		_Float32x	param_1
+F	__j1f64	_Float64		_Float64	param_1
+F	__j1f64x	_Float64x		_Float64x	param_1
+F	__j1l	long double		long double	param_1
+F	__jn	double		int	param_1	double	param_2
+F	__jnf	float		int	param_1	float	param_2
+F	__jnf128	_Float128		int	param_1	_Float128	param_2
+F	__jnf32	_Float32		int	param_1	_Float32	param_2
+F	__jnf32x	_Float32x		int	param_1	_Float32x	param_2
+F	__jnf64	_Float64		int	param_1	_Float64	param_2
+F	__jnf64x	_Float64x		int	param_1	_Float64x	param_2
+F	__jnl	long double		int	param_1	long double	param_2
+F	__ldexp	double		double	x	int	exponent
+F	__ldexpf	float		float	x	int	exponent
+F	__ldexpf128	_Float128		_Float128	x	int	exponent
+F	__ldexpf32	_Float32		_Float32	x	int	exponent
+F	__ldexpf32x	_Float32x		_Float32x	x	int	exponent
+F	__ldexpf64	_Float64		_Float64	x	int	exponent
+F	__ldexpf64x	_Float64x		_Float64x	x	int	exponent
+F	__ldexpl	long double		long double	x	int	exponent
+F	__lgamma	double		double	param_1
+F	__lgamma_r	double		double	param_1	int*	signgamp
+F	__lgammaf	float		float	param_1
+F	__lgammaf128	_Float128		_Float128	param_1
+F	__lgammaf128_r	_Float128		_Float128	param_1	int*	signgamp
+F	__lgammaf32	_Float32		_Float32	param_1
+F	__lgammaf32_r	_Float32		_Float32	param_1	int*	signgamp
+F	__lgammaf32x	_Float32x		_Float32x	param_1
+F	__lgammaf32x_r	_Float32x		_Float32x	param_1	int*	signgamp
+F	__lgammaf64	_Float64		_Float64	param_1
+F	__lgammaf64_r	_Float64		_Float64	param_1	int*	signgamp
+F	__lgammaf64x	_Float64x		_Float64x	param_1
+F	__lgammaf64x_r	_Float64x		_Float64x	param_1	int*	signgamp
+F	__lgammaf_r	float		float	param_1	int*	signgamp
+F	__lgammal	long double		long double	param_1
+F	__lgammal_r	long double		long double	param_1	int*	signgamp
+F	__libc_current_sigrtmax	int	
+F	__libc_current_sigrtmin	int	
+F	__libc_start_main	int		code*	main	int	argc	char**	argv	code*	init	code*	fini	code*	rtld_fini	void*	stack_end
+F	__llogb	long		double	x
+F	__llogbf	long		float	x
+F	__llogbf128	long		_Float128	x
+F	__llogbf32	long		_Float32	x
+F	__llogbf32x	long		_Float32x	x
+F	__llogbf64	long		_Float64	x
+F	__llogbf64x	long		_Float64x	x
+F	__llogbl	long		long double	x
+F	__llrint	long long		double	x
+F	__llrintf	long long		float	x
+F	__llrintf128	long long		_Float128	x
+F	__llrintf32	long long		_Float32	x
+F	__llrintf32x	long long		_Float32x	x
+F	__llrintf64	long long		_Float64	x
+F	__llrintf64x	long long		_Float64x	x
+F	__llrintl	long long		long double	x
+F	__llround	long long		double	x
+F	__llroundf	long long		float	x
+F	__llroundf128	long long		_Float128	x
+F	__llroundf32	long long		_Float32	x
+F	__llroundf32x	long long		_Float32x	x
+F	__llroundf64	long long		_Float64	x
+F	__llroundf64x	long long		_Float64x	x
+F	__llroundl	long long		long double	x
+F	__log	double		double	x
+F	__log10	double		double	x
+F	__log10f	float		float	x
+F	__log10f128	_Float128		_Float128	x
+F	__log10f32	_Float32		_Float32	x
+F	__log10f32x	_Float32x		_Float32x	x
+F	__log10f64	_Float64		_Float64	x
+F	__log10f64x	_Float64x		_Float64x	x
+F	__log10l	long double		long double	x
+F	__log10p1	double		double	x
+F	__log10p1f	float		float	x
+F	__log10p1f128	_Float128		_Float128	x
+F	__log10p1f32	_Float32		_Float32	x
+F	__log10p1f32x	_Float32x		_Float32x	x
+F	__log10p1f64	_Float64		_Float64	x
+F	__log10p1f64x	_Float64x		_Float64x	x
+F	__log10p1l	long double		long double	x
+F	__log1p	double		double	x
+F	__log1pf	float		float	x
+F	__log1pf128	_Float128		_Float128	x
+F	__log1pf32	_Float32		_Float32	x
+F	__log1pf32x	_Float32x		_Float32x	x
+F	__log1pf64	_Float64		_Float64	x
+F	__log1pf64x	_Float64x		_Float64x	x
+F	__log1pl	long double		long double	x
+F	__log2	double		double	x
+F	__log2f	float		float	x
+F	__log2f128	_Float128		_Float128	x
+F	__log2f32	_Float32		_Float32	x
+F	__log2f32x	_Float32x		_Float32x	x
+F	__log2f64	_Float64		_Float64	x
+F	__log2f64x	_Float64x		_Float64x	x
+F	__log2l	long double		long double	x
+F	__log2p1	double		double	x
+F	__log2p1f	float		float	x
+F	__log2p1f128	_Float128		_Float128	x
+F	__log2p1f32	_Float32		_Float32	x
+F	__log2p1f32x	_Float32x		_Float32x	x
+F	__log2p1f64	_Float64		_Float64	x
+F	__log2p1f64x	_Float64x		_Float64x	x
+F	__log2p1l	long double		long double	x
+F	__logb	double		double	x
+F	__logbf	float		float	x
+F	__logbf128	_Float128		_Float128	x
+F	__logbf32	_Float32		_Float32	x
+F	__logbf32x	_Float32x		_Float32x	x
+F	__logbf64	_Float64		_Float64	x
+F	__logbf64x	_Float64x		_Float64x	x
+F	__logbl	long double		long double	x
+F	__logf	float		float	x
+F	__logf128	_Float128		_Float128	x
+F	__logf32	_Float32		_Float32	x
+F	__logf32x	_Float32x		_Float32x	x
+F	__logf64	_Float64		_Float64	x
+F	__logf64x	_Float64x		_Float64x	x
+F	__logl	long double		long double	x
+F	__logp1	double		double	x
+F	__logp1f	float		float	x
+F	__logp1f128	_Float128		_Float128	x
+F	__logp1f32	_Float32		_Float32	x
+F	__logp1f32x	_Float32x		_Float32x	x
+F	__logp1f64	_Float64		_Float64	x
+F	__logp1f64x	_Float64x		_Float64x	x
+F	__logp1l	long double		long double	x
+F	__lrint	long		double	x
+F	__lrintf	long		float	x
+F	__lrintf128	long		_Float128	x
+F	__lrintf32	long		_Float32	x
+F	__lrintf32x	long		_Float32x	x
+F	__lrintf64	long		_Float64	x
+F	__lrintf64x	long		_Float64x	x
+F	__lrintl	long		long double	x
+F	__lround	long		double	x
+F	__lroundf	long		float	x
+F	__lroundf128	long		_Float128	x
+F	__lroundf32	long		_Float32	x
+F	__lroundf32x	long		_Float32x	x
+F	__lroundf64	long		_Float64	x
+F	__lroundf64x	long		_Float64x	x
+F	__lroundl	long		long double	x
+F	__nan	double		char*	tagb
+F	__nanf	float		char*	tagb
+F	__nanf128	_Float128		char*	tagb
+F	__nanf32	_Float32		char*	tagb
+F	__nanf32x	_Float32x		char*	tagb
+F	__nanf64	_Float64		char*	tagb
+F	__nanf64x	_Float64x		char*	tagb
+F	__nanl	long double		char*	tagb
+F	__nearbyint	double		double	x
+F	__nearbyintf	float		float	x
+F	__nearbyintf128	_Float128		_Float128	x
+F	__nearbyintf32	_Float32		_Float32	x
+F	__nearbyintf32x	_Float32x		_Float32x	x
+F	__nearbyintf64	_Float64		_Float64	x
+F	__nearbyintf64x	_Float64x		_Float64x	x
+F	__nearbyintl	long double		long double	x
+F	__nextafter	double		double	x	double	y
+F	__nextafterf	float		float	x	float	y
+F	__nextafterf128	_Float128		_Float128	x	_Float128	y
+F	__nextafterf32	_Float32		_Float32	x	_Float32	y
+F	__nextafterf32x	_Float32x		_Float32x	x	_Float32x	y
+F	__nextafterf64	_Float64		_Float64	x	_Float64	y
+F	__nextafterf64x	_Float64x		_Float64x	x	_Float64x	y
+F	__nextafterl	long double		long double	x	long double	y
+F	__nextdown	double		double	x
+F	__nextdownf	float		float	x
+F	__nextdownf128	_Float128		_Float128	x
+F	__nextdownf32	_Float32		_Float32	x
+F	__nextdownf32x	_Float32x		_Float32x	x
+F	__nextdownf64	_Float64		_Float64	x
+F	__nextdownf64x	_Float64x		_Float64x	x
+F	__nextdownl	long double		long double	x
+F	__nexttoward	double		double	x	long double	y
+F	__nexttowardf	float		float	x	long double	y
+F	__nexttowardl	long double		long double	x	long double	y
+F	__nextup	double		double	x
+F	__nextupf	float		float	x
+F	__nextupf128	_Float128		_Float128	x
+F	__nextupf32	_Float32		_Float32	x
+F	__nextupf32x	_Float32x		_Float32x	x
+F	__nextupf64	_Float64		_Float64	x
+F	__nextupf64x	_Float64x		_Float64x	x
+F	__nextupl	long double		long double	x
+F	__overflow	int		FILE*	param_1	int	param_2
+F	__pow	double		double	x	double	y
+F	__powf	float		float	x	float	y
+F	__powf128	_Float128		_Float128	x	_Float128	y
+F	__powf32	_Float32		_Float32	x	_Float32	y
+F	__powf32x	_Float32x		_Float32x	x	_Float32x	y
+F	__powf64	_Float64		_Float64	x	_Float64	y
+F	__powf64x	_Float64x		_Float64x	x	_Float64x	y
+F	__powl	long double		long double	x	long double	y
+F	__pown	double		double	x	long long	y
+F	__pownf	float		float	x	long long	y
+F	__pownf128	_Float128		_Float128	x	long long	y
+F	__pownf32	_Float32		_Float32	x	long long	y
+F	__pownf32x	_Float32x		_Float32x	x	long long	y
+F	__pownf64	_Float64		_Float64	x	long long	y
+F	__pownf64x	_Float64x		_Float64x	x	long long	y
+F	__pownl	long double		long double	x	long long	y
+F	__powr	double		double	x	double	y
+F	__powrf	float		float	x	float	y
+F	__powrf128	_Float128		_Float128	x	_Float128	y
+F	__powrf32	_Float32		_Float32	x	_Float32	y
+F	__powrf32x	_Float32x		_Float32x	x	_Float32x	y
+F	__powrf64	_Float64		_Float64	x	_Float64	y
+F	__powrf64x	_Float64x		_Float64x	x	_Float64x	y
+F	__powrl	long double		long double	x	long double	y
+F	__printf_chk	int	v	int	flag	char*	format
+F	__pthread_register_cancel	void		__pthread_unwind_buf_t*	buf
+F	__pthread_register_cancel_defer	void		__pthread_unwind_buf_t*	buf
+F	__pthread_unregister_cancel	void		__pthread_unwind_buf_t*	buf
+F	__pthread_unregister_cancel_restore	void		__pthread_unwind_buf_t*	buf
+F	__pthread_unwind_next	void		__pthread_unwind_buf_t*	buf
+F	__read_chk	ssize_t		int	fd	void*	buf	size_t	n	size_t	size
+F	__remainder	double		double	x	double	y
+F	__remainderf	float		float	x	float	y
+F	__remainderf128	_Float128		_Float128	x	_Float128	y
+F	__remainderf32	_Float32		_Float32	x	_Float32	y
+F	__remainderf32x	_Float32x		_Float32x	x	_Float32x	y
+F	__remainderf64	_Float64		_Float64	x	_Float64	y
+F	__remainderf64x	_Float64x		_Float64x	x	_Float64x	y
+F	__remainderl	long double		long double	x	long double	y
+F	__remquo	double		double	x	double	y	int*	quo
+F	__remquof	float		float	x	float	y	int*	quo
+F	__remquof128	_Float128		_Float128	x	_Float128	y	int*	quo
+F	__remquof32	_Float32		_Float32	x	_Float32	y	int*	quo
+F	__remquof32x	_Float32x		_Float32x	x	_Float32x	y	int*	quo
+F	__remquof64	_Float64		_Float64	x	_Float64	y	int*	quo
+F	__remquof64x	_Float64x		_Float64x	x	_Float64x	y	int*	quo
+F	__remquol	long double		long double	x	long double	y	int*	quo
+F	__rint	double		double	x
+F	__rintf	float		float	x
+F	__rintf128	_Float128		_Float128	x
+F	__rintf32	_Float32		_Float32	x
+F	__rintf32x	_Float32x		_Float32x	x
+F	__rintf64	_Float64		_Float64	x
+F	__rintf64x	_Float64x		_Float64x	x
+F	__rintl	long double		long double	x
+F	__rootn	double		double	x	long long	y
+F	__rootnf	float		float	x	long long	y
+F	__rootnf128	_Float128		_Float128	x	long long	y
+F	__rootnf32	_Float32		_Float32	x	long long	y
+F	__rootnf32x	_Float32x		_Float32x	x	long long	y
+F	__rootnf64	_Float64		_Float64	x	long long	y
+F	__rootnf64x	_Float64x		_Float64x	x	long long	y
+F	__rootnl	long double		long double	x	long long	y
+F	__rsqrt	double		double	x
+F	__rsqrtf	float		float	x
+F	__rsqrtf128	_Float128		_Float128	x
+F	__rsqrtf32	_Float32		_Float32	x
+F	__rsqrtf32x	_Float32x		_Float32x	x
+F	__rsqrtf64	_Float64		_Float64	x
+F	__rsqrtf64x	_Float64x		_Float64x	x
+F	__rsqrtl	long double		long double	x
+F	__scalb	double		double	x	double	n
+F	__scalbf	float		float	x	float	n
+F	__scalbl	long double		long double	x	long double	n
+F	__scalbln	double		double	x	long	n
+F	__scalblnf	float		float	x	long	n
+F	__scalblnf128	_Float128		_Float128	x	long	n
+F	__scalblnf32	_Float32		_Float32	x	long	n
+F	__scalblnf32x	_Float32x		_Float32x	x	long	n
+F	__scalblnf64	_Float64		_Float64	x	long	n
+F	__scalblnf64x	_Float64x		_Float64x	x	long	n
+F	__scalblnl	long double		long double	x	long	n
+F	__scalbn	double		double	x	int	n
+F	__scalbnf	float		float	x	int	n
+F	__scalbnf128	_Float128		_Float128	x	int	n
+F	__scalbnf32	_Float32		_Float32	x	int	n
+F	__scalbnf32x	_Float32x		_Float32x	x	int	n
+F	__scalbnf64	_Float64		_Float64	x	int	n
+F	__scalbnf64x	_Float64x		_Float64x	x	int	n
+F	__scalbnl	long double		long double	x	int	n
+F	__sched_cpualloc	cpu_set_t*		size_t	count
+F	__sched_cpucount	int		size_t	setsize	cpu_set_t*	setp
+F	__sched_cpufree	void		cpu_set_t*	set
+F	__signbit	int		double	value
+F	__signbitf	int		float	value
+F	__signbitf128	int		_Float128	value
+F	__signbitl	int		long double	value
+F	__significand	double		double	x
+F	__significandf	float		float	x
+F	__significandl	long double		long double	x
+F	__sigsetjmp	int		__jmp_buf_tag[1]	env	int	savemask
+F	__sin	double		double	x
+F	__sincos	void		double	x	double*	sinx	double*	cosx
+F	__sincosf	void		float	x	float*	sinx	float*	cosx
+F	__sincosf128	void		_Float128	x	_Float128*	sinx	_Float128*	cosx
+F	__sincosf32	void		_Float32	x	_Float32*	sinx	_Float32*	cosx
+F	__sincosf32x	void		_Float32x	x	_Float32x*	sinx	_Float32x*	cosx
+F	__sincosf64	void		_Float64	x	_Float64*	sinx	_Float64*	cosx
+F	__sincosf64x	void		_Float64x	x	_Float64x*	sinx	_Float64x*	cosx
+F	__sincosl	void		long double	x	long double*	sinx	long double*	cosx
+F	__sinf	float		float	x
+F	__sinf128	_Float128		_Float128	x
+F	__sinf32	_Float32		_Float32	x
+F	__sinf32x	_Float32x		_Float32x	x
+F	__sinf64	_Float64		_Float64	x
+F	__sinf64x	_Float64x		_Float64x	x
+F	__sinh	double		double	x
+F	__sinhf	float		float	x
+F	__sinhf128	_Float128		_Float128	x
+F	__sinhf32	_Float32		_Float32	x
+F	__sinhf32x	_Float32x		_Float32x	x
+F	__sinhf64	_Float64		_Float64	x
+F	__sinhf64x	_Float64x		_Float64x	x
+F	__sinhl	long double		long double	x
+F	__sinl	long double		long double	x
+F	__sinpi	double		double	x
+F	__sinpif	float		float	x
+F	__sinpif128	_Float128		_Float128	x
+F	__sinpif32	_Float32		_Float32	x
+F	__sinpif32x	_Float32x		_Float32x	x
+F	__sinpif64	_Float64		_Float64	x
+F	__sinpif64x	_Float64x		_Float64x	x
+F	__sinpil	long double		long double	x
+F	__snprintf_chk	int	v	char*	s	size_t	n	int	flag	size_t	size	char*	format
+F	__sprintf_chk	int	v	char*	s	int	flag	size_t	size	char*	format
+F	__sqrt	double		double	x
+F	__sqrtf	float		float	x
+F	__sqrtf128	_Float128		_Float128	x
+F	__sqrtf32	_Float32		_Float32	x
+F	__sqrtf32x	_Float32x		_Float32x	x
+F	__sqrtf64	_Float64		_Float64	x
+F	__sqrtf64x	_Float64x		_Float64x	x
+F	__sqrtl	long double		long double	x
+F	__stack_chk_fail	void	
+F	__stpcpy	char*		char*	dest	char*	src
+F	__stpncpy	char*		char*	dest	char*	src	size_t	n
+F	__strcat_chk	char*		char*	dest	char*	src	size_t	size
+F	__strcpy_chk	char*		char*	dest	char*	src	size_t	size
+F	__strncat_chk	char*		char*	dest	char*	src	size_t	n	size_t	size
+F	__strncpy_chk	char*		char*	dest	char*	src	size_t	n	size_t	size
+F	__strtok_r	char*		char*	s	char*	delim	char**	save_ptr
+F	__sysconf	long		int	name
+F	__sysv_signal	__sighandler_t		int	sig	__sighandler_t	handler
+F	__tan	double		double	x
+F	__tanf	float		float	x
+F	__tanf128	_Float128		_Float128	x
+F	__tanf32	_Float32		_Float32	x
+F	__tanf32x	_Float32x		_Float32x	x
+F	__tanf64	_Float64		_Float64	x
+F	__tanf64x	_Float64x		_Float64x	x
+F	__tanh	double		double	x
+F	__tanhf	float		float	x
+F	__tanhf128	_Float128		_Float128	x
+F	__tanhf32	_Float32		_Float32	x
+F	__tanhf32x	_Float32x		_Float32x	x
+F	__tanhf64	_Float64		_Float64	x
+F	__tanhf64x	_Float64x		_Float64x	x
+F	__tanhl	long double		long double	x
+F	__tanl	long double		long double	x
+F	__tanpi	double		double	x
+F	__tanpif	float		float	x
+F	__tanpif128	_Float128		_Float128	x
+F	__tanpif32	_Float32		_Float32	x
+F	__tanpif32x	_Float32x		_Float32x	x
+F	__tanpif64	_Float64		_Float64	x
+F	__tanpif64x	_Float64x		_Float64x	x
+F	__tanpil	long double		long double	x
+F	__tgamma	double		double	param_1
+F	__tgammaf	float		float	param_1
+F	__tgammaf128	_Float128		_Float128	param_1
+F	__tgammaf32	_Float32		_Float32	param_1
+F	__tgammaf32x	_Float32x		_Float32x	param_1
+F	__tgammaf64	_Float64		_Float64	param_1
+F	__tgammaf64x	_Float64x		_Float64x	param_1
+F	__tgammal	long double		long double	param_1
+F	__tolower_l	int		int	c	locale_t	l
+F	__toupper_l	int		int	c	locale_t	l
+F	__uflow	int		FILE*	param_1
+F	__ufromfp	double		double	x	int	round	unsigned int	width
+F	__ufromfpf	float		float	x	int	round	unsigned int	width
+F	__ufromfpf128	_Float128		_Float128	x	int	round	unsigned int	width
+F	__ufromfpf32	_Float32		_Float32	x	int	round	unsigned int	width
+F	__ufromfpf32x	_Float32x		_Float32x	x	int	round	unsigned int	width
+F	__ufromfpf64	_Float64		_Float64	x	int	round	unsigned int	width
+F	__ufromfpf64x	_Float64x		_Float64x	x	int	round	unsigned int	width
+F	__ufromfpl	long double		long double	x	int	round	unsigned int	width
+F	__ufromfpx	double		double	x	int	round	unsigned int	width
+F	__ufromfpxf	float		float	x	int	round	unsigned int	width
+F	__ufromfpxf128	_Float128		_Float128	x	int	round	unsigned int	width
+F	__ufromfpxf32	_Float32		_Float32	x	int	round	unsigned int	width
+F	__ufromfpxf32x	_Float32x		_Float32x	x	int	round	unsigned int	width
+F	__ufromfpxf64	_Float64		_Float64	x	int	round	unsigned int	width
+F	__ufromfpxf64x	_Float64x		_Float64x	x	int	round	unsigned int	width
+F	__ufromfpxl	long double		long double	x	int	round	unsigned int	width
+F	__vfprintf_chk	int		FILE*	stream	int	flag	char*	format	void*	args
+F	__vprintf_chk	int		int	flag	char*	format	void*	args
+F	__vsnprintf_chk	int		char*	s	size_t	n	int	flag	size_t	size	char*	format	void*	args
+F	__xpg_basename	char*		char*	path
+F	__y0	double		double	param_1
+F	__y0f	float		float	param_1
+F	__y0f128	_Float128		_Float128	param_1
+F	__y0f32	_Float32		_Float32	param_1
+F	__y0f32x	_Float32x		_Float32x	param_1
+F	__y0f64	_Float64		_Float64	param_1
+F	__y0f64x	_Float64x		_Float64x	param_1
+F	__y0l	long double		long double	param_1
+F	__y1	double		double	param_1
+F	__y1f	float		float	param_1
+F	__y1f128	_Float128		_Float128	param_1
+F	__y1f32	_Float32		_Float32	param_1
+F	__y1f32x	_Float32x		_Float32x	param_1
+F	__y1f64	_Float64		_Float64	param_1
+F	__y1f64x	_Float64x		_Float64x	param_1
+F	__y1l	long double		long double	param_1
+F	__yn	double		int	param_1	double	param_2
+F	__ynf	float		int	param_1	float	param_2
+F	__ynf128	_Float128		int	param_1	_Float128	param_2
+F	__ynf32	_Float32		int	param_1	_Float32	param_2
+F	__ynf32x	_Float32x		int	param_1	_Float32x	param_2
+F	__ynf64	_Float64		int	param_1	_Float64	param_2
+F	__ynf64x	_Float64x		int	param_1	_Float64x	param_2
+F	__ynl	long double		int	param_1	long double	param_2
+F	_dl_find_object	int		void*	address	dl_find_object*	result
+F	_dl_mcount_wrapper_check	void		void*	selfpc
+F	_exit	void		int	status
+F	_longjmp	void		__jmp_buf_tag[1]	env	int	val
+F	_setjmp	int		__jmp_buf_tag[1]	env
+F	_tolower	int		int	param_1
+F	_toupper	int		int	param_1
+F	a64l	long		char*	s
+F	abort	void	
+F	abs	int		int	x
+F	accept	int		int	fd	__SOCKADDR_ARG	addr	socklen_t*	addr_len
+F	accept4	int		int	fd	__SOCKADDR_ARG	addr	socklen_t*	addr_len	int	flags
+F	access	int		char*	name	int	type
+F	acct	int		char*	name
+F	acos	double		double	x
+F	acosf	float		float	x
+F	acosf128	_Float128		_Float128	x
+F	acosf32	_Float32		_Float32	x
+F	acosf32x	_Float32x		_Float32x	x
+F	acosf64	_Float64		_Float64	x
+F	acosf64x	_Float64x		_Float64x	x
+F	acosh	double		double	x
+F	acoshf	float		float	x
+F	acoshf128	_Float128		_Float128	x
+F	acoshf32	_Float32		_Float32	x
+F	acoshf32x	_Float32x		_Float32x	x
+F	acoshf64	_Float64		_Float64	x
+F	acoshf64x	_Float64x		_Float64x	x
+F	acoshl	long double		long double	x
+F	acosl	long double		long double	x
+F	acospi	double		double	x
+F	acospif	float		float	x
+F	acospif128	_Float128		_Float128	x
+F	acospif32	_Float32		_Float32	x
+F	acospif32x	_Float32x		_Float32x	x
+F	acospif64	_Float64		_Float64	x
+F	acospif64x	_Float64x		_Float64x	x
+F	acospil	long double		long double	x
+F	addmntent	int		FILE*	stream	mntent*	mnt
+F	adjtime	int		timeval*	delta	timeval*	olddelta
+F	aio_cancel	int		int	fildes	aiocb*	aiocbp
+F	aio_cancel64	int		int	fildes	aiocb64*	aiocbp
+F	aio_error	int		aiocb*	aiocbp
+F	aio_error64	int		aiocb64*	aiocbp
+F	aio_fsync	int		int	operation	aiocb*	aiocbp
+F	aio_fsync64	int		int	operation	aiocb64*	aiocbp
+F	aio_init	void		aioinit*	init
+F	aio_read	int		aiocb*	aiocbp
+F	aio_read64	int		aiocb64*	aiocbp
+F	aio_return	__ssize_t		aiocb*	aiocbp
+F	aio_return64	__ssize_t		aiocb64*	aiocbp
+F	aio_suspend	int		aiocb**	list	int	nent	timespec*	timeout
+F	aio_suspend64	int		aiocb64**	list	int	nent	timespec*	timeout
+F	aio_write	int		aiocb*	aiocbp
+F	aio_write64	int		aiocb64*	aiocbp
+F	alarm	unsigned int		unsigned int	seconds
+F	aligned_alloc	void*		size_t	alignment	size_t	size
+F	alloca	void*		size_t	size
+F	alphasort	int		dirent**	e1	dirent**	e2
+F	alphasort64	int		dirent64**	e1	dirent64**	e2
+F	arc4random	__uint32_t	
+F	arc4random_buf	void		void*	buf	size_t	size
+F	arc4random_uniform	__uint32_t		__uint32_t	upper_bound
+F	asctime	char*		tm*	tp
+F	asctime_r	char*		tm*	tp	char*	buf
+F	asin	double		double	x
+F	asinf	float		float	x
+F	asinf128	_Float128		_Float128	x
+F	asinf32	_Float32		_Float32	x
+F	asinf32x	_Float32x		_Float32x	x
+F	asinf64	_Float64		_Float64	x
+F	asinf64x	_Float64x		_Float64x	x
+F	asinh	double		double	x
+F	asinhf	float		float	x
+F	asinhf128	_Float128		_Float128	x
+F	asinhf32	_Float32		_Float32	x
+F	asinhf32x	_Float32x		_Float32x	x
+F	asinhf64	_Float64		_Float64	x
+F	asinhf64x	_Float64x		_Float64x	x
+F	asinhl	long double		long double	x
+F	asinl	long double		long double	x
+F	asinpi	double		double	x
+F	asinpif	float		float	x
+F	asinpif128	_Float128		_Float128	x
+F	asinpif32	_Float32		_Float32	x
+F	asinpif32x	_Float32x		_Float32x	x
+F	asinpif64	_Float64		_Float64	x
+F	asinpif64x	_Float64x		_Float64x	x
+F	asinpil	long double		long double	x
+F	asprintf	int	v	char**	ptr	char*	fmt
+F	at_quick_exit	int		code*	func
+F	atan	double		double	x
+F	atan2	double		double	y	double	x
+F	atan2f	float		float	y	float	x
+F	atan2f128	_Float128		_Float128	y	_Float128	x
+F	atan2f32	_Float32		_Float32	y	_Float32	x
+F	atan2f32x	_Float32x		_Float32x	y	_Float32x	x
+F	atan2f64	_Float64		_Float64	y	_Float64	x
+F	atan2f64x	_Float64x		_Float64x	y	_Float64x	x
+F	atan2l	long double		long double	y	long double	x
+F	atan2pi	double		double	y	double	x
+F	atan2pif	float		float	y	float	x
+F	atan2pif128	_Float128		_Float128	y	_Float128	x
+F	atan2pif32	_Float32		_Float32	y	_Float32	x
+F	atan2pif32x	_Float32x		_Float32x	y	_Float32x	x
+F	atan2pif64	_Float64		_Float64	y	_Float64	x
+F	atan2pif64x	_Float64x		_Float64x	y	_Float64x	x
+F	atan2pil	long double		long double	y	long double	x
+F	atanf	float		float	x
+F	atanf128	_Float128		_Float128	x
+F	atanf32	_Float32		_Float32	x
+F	atanf32x	_Float32x		_Float32x	x
+F	atanf64	_Float64		_Float64	x
+F	atanf64x	_Float64x		_Float64x	x
+F	atanh	double		double	x
+F	atanhf	float		float	x
+F	atanhf128	_Float128		_Float128	x
+F	atanhf32	_Float32		_Float32	x
+F	atanhf32x	_Float32x		_Float32x	x
+F	atanhf64	_Float64		_Float64	x
+F	atanhf64x	_Float64x		_Float64x	x
+F	atanhl	long double		long double	x
+F	atanl	long double		long double	x
+F	atanpi	double		double	x
+F	atanpif	float		float	x
+F	atanpif128	_Float128		_Float128	x
+F	atanpif32	_Float32		_Float32	x
+F	atanpif32x	_Float32x		_Float32x	x
+F	atanpif64	_Float64		_Float64	x
+F	atanpif64x	_Float64x		_Float64x	x
+F	atanpil	long double		long double	x
+F	atexit	int		code*	func
+F	atof	double		char*	nptr
+F	atoi	int		char*	nptr
+F	atol	long		char*	nptr
+F	atoll	long long		char*	nptr
+F	backtrace	int		void**	array	int	size
+F	backtrace_symbols	char**		void**	array	int	size
+F	backtrace_symbols_fd	void		void**	array	int	size	int	fd
+F	basename	char*		char*	filename
+F	bcmp	int		void*	s1	void*	s2	size_t	n
+F	bcopy	void		void*	src	void*	dest	size_t	n
+F	bind	int		int	fd	__CONST_SOCKADDR_ARG	addr	socklen_t	len
+F	bindresvport	int		int	sockfd	sockaddr_in*	sock_in
+F	bindresvport6	int		int	sockfd	sockaddr_in6*	sock_in
+F	brk	int		void*	addr
+F	bsearch	void*		void*	key	void*	base	size_t	nmemb	size_t	size	__compar_fn_t	compar
+F	btowc	wint_t		int	c
+F	bzero	void		void*	s	size_t	n
+F	c16rtomb	size_t		char*	s	char16_t	c16	mbstate_t*	ps
+F	c32rtomb	size_t		char*	s	char32_t	c32	mbstate_t*	ps
+F	c8rtomb	size_t		char*	s	char8_t	c8	mbstate_t*	ps
+F	cabs	double		_Complex double	z
+F	cabsf	float		_Complex float	z
+F	cabsf128	_Float128		__cfloat128	z
+F	cabsf32	_Float32		_Complex float	z
+F	cabsf32x	_Float32x		_Complex double	z
+F	cabsf64	_Float64		_Complex double	z
+F	cabsf64x	_Float64x		_Complex long double	z
+F	cabsl	long double		_Complex long double	z
+F	cacos	_Complex double		_Complex double	z
+F	cacosf	_Complex float		_Complex float	z
+F	cacosf128	__cfloat128		__cfloat128	z
+F	cacosf32	_Complex float		_Complex float	z
+F	cacosf32x	_Complex double		_Complex double	z
+F	cacosf64	_Complex double		_Complex double	z
+F	cacosf64x	_Complex long double		_Complex long double	z
+F	cacosh	_Complex double		_Complex double	z
+F	cacoshf	_Complex float		_Complex float	z
+F	cacoshf128	__cfloat128		__cfloat128	z
+F	cacoshf32	_Complex float		_Complex float	z
+F	cacoshf32x	_Complex double		_Complex double	z
+F	cacoshf64	_Complex double		_Complex double	z
+F	cacoshf64x	_Complex long double		_Complex long double	z
+F	cacoshl	_Complex long double		_Complex long double	z
+F	cacosl	_Complex long double		_Complex long double	z
+F	call_once	void		once_flag*	flag	code*	func
+F	calloc	void*		size_t	nmemb	size_t	size
+F	canonicalize	int		double*	cx	double*	x
+F	canonicalize_file_name	char*		char*	name
+F	canonicalizef	int		float*	cx	float*	x
+F	canonicalizef128	int		_Float128*	cx	_Float128*	x
+F	canonicalizef32	int		_Float32*	cx	_Float32*	x
+F	canonicalizef32x	int		_Float32x*	cx	_Float32x*	x
+F	canonicalizef64	int		_Float64*	cx	_Float64*	x
+F	canonicalizef64x	int		_Float64x*	cx	_Float64x*	x
+F	canonicalizel	int		long double*	cx	long double*	x
+F	carg	double		_Complex double	z
+F	cargf	float		_Complex float	z
+F	cargf128	_Float128		__cfloat128	z
+F	cargf32	_Float32		_Complex float	z
+F	cargf32x	_Float32x		_Complex double	z
+F	cargf64	_Float64		_Complex double	z
+F	cargf64x	_Float64x		_Complex long double	z
+F	cargl	long double		_Complex long double	z
+F	casin	_Complex double		_Complex double	z
+F	casinf	_Complex float		_Complex float	z
+F	casinf128	__cfloat128		__cfloat128	z
+F	casinf32	_Complex float		_Complex float	z
+F	casinf32x	_Complex double		_Complex double	z
+F	casinf64	_Complex double		_Complex double	z
+F	casinf64x	_Complex long double		_Complex long double	z
+F	casinh	_Complex double		_Complex double	z
+F	casinhf	_Complex float		_Complex float	z
+F	casinhf128	__cfloat128		__cfloat128	z
+F	casinhf32	_Complex float		_Complex float	z
+F	casinhf32x	_Complex double		_Complex double	z
+F	casinhf64	_Complex double		_Complex double	z
+F	casinhf64x	_Complex long double		_Complex long double	z
+F	casinhl	_Complex long double		_Complex long double	z
+F	casinl	_Complex long double		_Complex long double	z
+F	catan	_Complex double		_Complex double	z
+F	catanf	_Complex float		_Complex float	z
+F	catanf128	__cfloat128		__cfloat128	z
+F	catanf32	_Complex float		_Complex float	z
+F	catanf32x	_Complex double		_Complex double	z
+F	catanf64	_Complex double		_Complex double	z
+F	catanf64x	_Complex long double		_Complex long double	z
+F	catanh	_Complex double		_Complex double	z
+F	catanhf	_Complex float		_Complex float	z
+F	catanhf128	__cfloat128		__cfloat128	z
+F	catanhf32	_Complex float		_Complex float	z
+F	catanhf32x	_Complex double		_Complex double	z
+F	catanhf64	_Complex double		_Complex double	z
+F	catanhf64x	_Complex long double		_Complex long double	z
+F	catanhl	_Complex long double		_Complex long double	z
+F	catanl	_Complex long double		_Complex long double	z
+F	catclose	int		nl_catd	catalog
+F	catgets	char*		nl_catd	catalog	int	set	int	number	char*	string
+F	catopen	nl_catd		char*	cat_name	int	flag
+F	cbrt	double		double	x
+F	cbrtf	float		float	x
+F	cbrtf128	_Float128		_Float128	x
+F	cbrtf32	_Float32		_Float32	x
+F	cbrtf32x	_Float32x		_Float32x	x
+F	cbrtf64	_Float64		_Float64	x
+F	cbrtf64x	_Float64x		_Float64x	x
+F	cbrtl	long double		long double	x
+F	ccos	_Complex double		_Complex double	z
+F	ccosf	_Complex float		_Complex float	z
+F	ccosf128	__cfloat128		__cfloat128	z
+F	ccosf32	_Complex float		_Complex float	z
+F	ccosf32x	_Complex double		_Complex double	z
+F	ccosf64	_Complex double		_Complex double	z
+F	ccosf64x	_Complex long double		_Complex long double	z
+F	ccosh	_Complex double		_Complex double	z
+F	ccoshf	_Complex float		_Complex float	z
+F	ccoshf128	__cfloat128		__cfloat128	z
+F	ccoshf32	_Complex float		_Complex float	z
+F	ccoshf32x	_Complex double		_Complex double	z
+F	ccoshf64	_Complex double		_Complex double	z
+F	ccoshf64x	_Complex long double		_Complex long double	z
+F	ccoshl	_Complex long double		_Complex long double	z
+F	ccosl	_Complex long double		_Complex long double	z
+F	ceil	double		double	x
+F	ceilf	float		float	x
+F	ceilf128	_Float128		_Float128	x
+F	ceilf32	_Float32		_Float32	x
+F	ceilf32x	_Float32x		_Float32x	x
+F	ceilf64	_Float64		_Float64	x
+F	ceilf64x	_Float64x		_Float64x	x
+F	ceill	long double		long double	x
+F	cexp	_Complex double		_Complex double	z
+F	cexpf	_Complex float		_Complex float	z
+F	cexpf128	__cfloat128		__cfloat128	z
+F	cexpf32	_Complex float		_Complex float	z
+F	cexpf32x	_Complex double		_Complex double	z
+F	cexpf64	_Complex double		_Complex double	z
+F	cexpf64x	_Complex long double		_Complex long double	z
+F	cexpl	_Complex long double		_Complex long double	z
+F	cfgetibaud	baud_t		termios*	termios_p
+F	cfgetispeed	speed_t		termios*	termios_p
+F	cfgetobaud	baud_t		termios*	termios_p
+F	cfgetospeed	speed_t		termios*	termios_p
+F	cfmakeraw	void		termios*	termios_p
+F	cfsetbaud	int		termios*	termios_p	baud_t	baud
+F	cfsetibaud	int		termios*	termios_p	baud_t	baud
+F	cfsetispeed	int		termios*	termios_p	speed_t	speed
+F	cfsetobaud	int		termios*	termios_p	baud_t	baud
+F	cfsetospeed	int		termios*	termios_p	speed_t	speed
+F	cfsetspeed	int		termios*	termios_p	speed_t	speed
+F	chdir	int		char*	path
+F	chmod	int		char*	file	__mode_t	mode
+F	chown	int		char*	file	__uid_t	owner	__gid_t	group
+F	chroot	int		char*	path
+F	cimag	double		_Complex double	z
+F	cimagf	float		_Complex float	z
+F	cimagf128	_Float128		__cfloat128	z
+F	cimagf32	_Float32		_Complex float	z
+F	cimagf32x	_Float32x		_Complex double	z
+F	cimagf64	_Float64		_Complex double	z
+F	cimagf64x	_Float64x		_Complex long double	z
+F	cimagl	long double		_Complex long double	z
+F	clearenv	int	
+F	clearerr	void		FILE*	stream
+F	clearerr_unlocked	void		FILE*	stream
+F	clock	clock_t	
+F	clock_adjtime	int		__clockid_t	clock_id	timex*	utx
+F	clock_getcpuclockid	int		pid_t	pid	clockid_t*	clock_id
+F	clock_getres	int		clockid_t	clock_id	timespec*	res
+F	clock_gettime	int		clockid_t	clock_id	timespec*	tp
+F	clock_nanosleep	int		clockid_t	clock_id	int	flags	timespec*	req	timespec*	rem
+F	clock_settime	int		clockid_t	clock_id	timespec*	tp
+F	clog	_Complex double		_Complex double	z
+F	clog10	_Complex double		_Complex double	z
+F	clog10f	_Complex float		_Complex float	z
+F	clog10f128	__cfloat128		__cfloat128	z
+F	clog10f32	_Complex float		_Complex float	z
+F	clog10f32x	_Complex double		_Complex double	z
+F	clog10f64	_Complex double		_Complex double	z
+F	clog10f64x	_Complex long double		_Complex long double	z
+F	clog10l	_Complex long double		_Complex long double	z
+F	clogf	_Complex float		_Complex float	z
+F	clogf128	__cfloat128		__cfloat128	z
+F	clogf32	_Complex float		_Complex float	z
+F	clogf32x	_Complex double		_Complex double	z
+F	clogf64	_Complex double		_Complex double	z
+F	clogf64x	_Complex long double		_Complex long double	z
+F	clogl	_Complex long double		_Complex long double	z
+F	clone	int	v	code*	fn	void*	child_stack	int	flags	void*	arg
+F	close	int		int	fd
+F	close_range	int		unsigned int	fd	unsigned int	max_fd	int	flags
+F	closedir	int		DIR*	dirp
+F	closefrom	void		int	lowfd
+F	closelog	void	
+F	cnd_broadcast	int		cnd_t*	cond
+F	cnd_destroy	void		cnd_t*	COND
+F	cnd_init	int		cnd_t*	cond
+F	cnd_signal	int		cnd_t*	cond
+F	cnd_timedwait	int		cnd_t*	cond	mtx_t*	mutex	timespec*	time_point
+F	cnd_wait	int		cnd_t*	cond	mtx_t*	mutex
+F	compoundn	double		double	x	long long	y
+F	compoundnf	float		float	x	long long	y
+F	compoundnf128	_Float128		_Float128	x	long long	y
+F	compoundnf32	_Float32		_Float32	x	long long	y
+F	compoundnf32x	_Float32x		_Float32x	x	long long	y
+F	compoundnf64	_Float64		_Float64	x	long long	y
+F	compoundnf64x	_Float64x		_Float64x	x	long long	y
+F	compoundnl	long double		long double	x	long long	y
+F	confstr	size_t		int	name	char*	buf	size_t	len
+F	conj	_Complex double		_Complex double	z
+F	conjf	_Complex float		_Complex float	z
+F	conjf128	__cfloat128		__cfloat128	z
+F	conjf32	_Complex float		_Complex float	z
+F	conjf32x	_Complex double		_Complex double	z
+F	conjf64	_Complex double		_Complex double	z
+F	conjf64x	_Complex long double		_Complex long double	z
+F	conjl	_Complex long double		_Complex long double	z
+F	connect	int		int	fd	__CONST_SOCKADDR_ARG	addr	socklen_t	len
+F	copy_file_range	ssize_t		int	infd	__off64_t*	pinoff	int	outfd	__off64_t*	poutoff	size_t	length	unsigned int	flags
+F	copysign	double		double	x	double	y
+F	copysignf	float		float	x	float	y
+F	copysignf128	_Float128		_Float128	x	_Float128	y
+F	copysignf32	_Float32		_Float32	x	_Float32	y
+F	copysignf32x	_Float32x		_Float32x	x	_Float32x	y
+F	copysignf64	_Float64		_Float64	x	_Float64	y
+F	copysignf64x	_Float64x		_Float64x	x	_Float64x	y
+F	copysignl	long double		long double	x	long double	y
+F	cos	double		double	x
+F	cosf	float		float	x
+F	cosf128	_Float128		_Float128	x
+F	cosf32	_Float32		_Float32	x
+F	cosf32x	_Float32x		_Float32x	x
+F	cosf64	_Float64		_Float64	x
+F	cosf64x	_Float64x		_Float64x	x
+F	cosh	double		double	x
+F	coshf	float		float	x
+F	coshf128	_Float128		_Float128	x
+F	coshf32	_Float32		_Float32	x
+F	coshf32x	_Float32x		_Float32x	x
+F	coshf64	_Float64		_Float64	x
+F	coshf64x	_Float64x		_Float64x	x
+F	coshl	long double		long double	x
+F	cosl	long double		long double	x
+F	cospi	double		double	x
+F	cospif	float		float	x
+F	cospif128	_Float128		_Float128	x
+F	cospif32	_Float32		_Float32	x
+F	cospif32x	_Float32x		_Float32x	x
+F	cospif64	_Float64		_Float64	x
+F	cospif64x	_Float64x		_Float64x	x
+F	cospil	long double		long double	x
+F	cpow	_Complex double		_Complex double	x	_Complex double	y
+F	cpowf	_Complex float		_Complex float	x	_Complex float	y
+F	cpowf128	__cfloat128		__cfloat128	x	__cfloat128	y
+F	cpowf32	_Complex float		_Complex float	x	_Complex float	y
+F	cpowf32x	_Complex double		_Complex double	x	_Complex double	y
+F	cpowf64	_Complex double		_Complex double	x	_Complex double	y
+F	cpowf64x	_Complex long double		_Complex long double	x	_Complex long double	y
+F	cpowl	_Complex long double		_Complex long double	x	_Complex long double	y
+F	cproj	_Complex double		_Complex double	z
+F	cprojf	_Complex float		_Complex float	z
+F	cprojf128	__cfloat128		__cfloat128	z
+F	cprojf32	_Complex float		_Complex float	z
+F	cprojf32x	_Complex double		_Complex double	z
+F	cprojf64	_Complex double		_Complex double	z
+F	cprojf64x	_Complex long double		_Complex long double	z
+F	cprojl	_Complex long double		_Complex long double	z
+F	creal	double		_Complex double	z
+F	crealf	float		_Complex float	z
+F	crealf128	_Float128		__cfloat128	z
+F	crealf32	_Float32		_Complex float	z
+F	crealf32x	_Float32x		_Complex double	z
+F	crealf64	_Float64		_Complex double	z
+F	crealf64x	_Float64x		_Complex long double	z
+F	creall	long double		_Complex long double	z
+F	creat	int		char*	file	mode_t	mode
+F	creat64	int		char*	file	mode_t	mode
+F	crypt	char*		char*	key	char*	salt
+F	csin	_Complex double		_Complex double	z
+F	csinf	_Complex float		_Complex float	z
+F	csinf128	__cfloat128		__cfloat128	z
+F	csinf32	_Complex float		_Complex float	z
+F	csinf32x	_Complex double		_Complex double	z
+F	csinf64	_Complex double		_Complex double	z
+F	csinf64x	_Complex long double		_Complex long double	z
+F	csinh	_Complex double		_Complex double	z
+F	csinhf	_Complex float		_Complex float	z
+F	csinhf128	__cfloat128		__cfloat128	z
+F	csinhf32	_Complex float		_Complex float	z
+F	csinhf32x	_Complex double		_Complex double	z
+F	csinhf64	_Complex double		_Complex double	z
+F	csinhf64x	_Complex long double		_Complex long double	z
+F	csinhl	_Complex long double		_Complex long double	z
+F	csinl	_Complex long double		_Complex long double	z
+F	csqrt	_Complex double		_Complex double	z
+F	csqrtf	_Complex float		_Complex float	z
+F	csqrtf128	__cfloat128		__cfloat128	z
+F	csqrtf32	_Complex float		_Complex float	z
+F	csqrtf32x	_Complex double		_Complex double	z
+F	csqrtf64	_Complex double		_Complex double	z
+F	csqrtf64x	_Complex long double		_Complex long double	z
+F	csqrtl	_Complex long double		_Complex long double	z
+F	ctan	_Complex double		_Complex double	z
+F	ctanf	_Complex float		_Complex float	z
+F	ctanf128	__cfloat128		__cfloat128	z
+F	ctanf32	_Complex float		_Complex float	z
+F	ctanf32x	_Complex double		_Complex double	z
+F	ctanf64	_Complex double		_Complex double	z
+F	ctanf64x	_Complex long double		_Complex long double	z
+F	ctanh	_Complex double		_Complex double	z
+F	ctanhf	_Complex float		_Complex float	z
+F	ctanhf128	__cfloat128		__cfloat128	z
+F	ctanhf32	_Complex float		_Complex float	z
+F	ctanhf32x	_Complex double		_Complex double	z
+F	ctanhf64	_Complex double		_Complex double	z
+F	ctanhf64x	_Complex long double		_Complex long double	z
+F	ctanhl	_Complex long double		_Complex long double	z
+F	ctanl	_Complex long double		_Complex long double	z
+F	ctermid	char*		char*	s
+F	ctime	char*		time_t*	timer
+F	ctime_r	char*		time_t*	timer	char*	buf
+F	cuserid	char*		char*	s
+F	daddl	double		long double	x	long double	y
+F	daemon	int		int	nochdir	int	noclose
+F	ddivl	double		long double	x	long double	y
+F	dfmal	double		long double	x	long double	y	long double	z
+F	difftime	double		time_t	time1	time_t	time0
+F	dirfd	int		DIR*	dirp
+F	dirname	char*		char*	path
+F	div	div_t		int	numer	int	denom
+F	dl_iterate_phdr	int		code*	callback	void*	data
+F	dladdr	int		void*	address	Dl_info*	info
+F	dladdr1	int		void*	address	Dl_info*	info	void**	extra_info	int	flags
+F	dlclose	int		void*	handle
+F	dlerror	char*	
+F	dlinfo	int		void*	handle	int	request	void*	arg
+F	dlmopen	void*		Lmid_t	nsid	char*	file	int	mode
+F	dlopen	void*		char*	file	int	mode
+F	dlsym	void*		void*	handle	char*	name
+F	dlvsym	void*		void*	handle	char*	name	char*	version
+F	dmull	double		long double	x	long double	y
+F	dprintf	int	v	int	fd	char*	fmt
+F	drand48	double	
+F	drand48_r	int		drand48_data*	buffer	double*	result
+F	drem	double		double	x	double	y
+F	dremf	float		float	x	float	y
+F	dreml	long double		long double	x	long double	y
+F	dsqrtl	double		long double	x
+F	dsubl	double		long double	x	long double	y
+F	dup	int		int	fd
+F	dup2	int		int	fd	int	fd2
+F	dup3	int		int	fd	int	fd2	int	flags
+F	duplocale	locale_t		locale_t	dataset
+F	dysize	int		int	year
+F	eaccess	int		char*	name	int	type
+F	ecvt	char*		double	value	int	ndigit	int*	decpt	int*	sign
+F	ecvt_r	int		double	value	int	ndigit	int*	decpt	int*	sign	char*	buf	size_t	len
+F	endgrent	void	
+F	endhostent	void	
+F	endmntent	int		FILE*	stream
+F	endnetent	void	
+F	endnetgrent	void	
+F	endprotoent	void	
+F	endpwent	void	
+F	endrpcent	void	
+F	endservent	void	
+F	endspent	void	
+F	endusershell	void	
+F	epoll_create	int		int	size
+F	epoll_create1	int		int	flags
+F	epoll_ctl	int		int	epfd	int	op	int	fd	epoll_event*	event
+F	epoll_pwait	int		int	epfd	epoll_event*	events	int	maxevents	int	timeout	__sigset_t*	ss
+F	epoll_pwait2	int		int	epfd	epoll_event*	events	int	maxevents	timespec*	timeout	__sigset_t*	ss
+F	epoll_wait	int		int	epfd	epoll_event*	events	int	maxevents	int	timeout
+F	erand48	double		unsigned short[3]	xsubi
+F	erand48_r	int		unsigned short[3]	xsubi	drand48_data*	buffer	double*	result
+F	erf	double		double	param_1
+F	erfc	double		double	param_1
+F	erfcf	float		float	param_1
+F	erfcf128	_Float128		_Float128	param_1
+F	erfcf32	_Float32		_Float32	param_1
+F	erfcf32x	_Float32x		_Float32x	param_1
+F	erfcf64	_Float64		_Float64	param_1
+F	erfcf64x	_Float64x		_Float64x	param_1
+F	erfcl	long double		long double	param_1
+F	erff	float		float	param_1
+F	erff128	_Float128		_Float128	param_1
+F	erff32	_Float32		_Float32	param_1
+F	erff32x	_Float32x		_Float32x	param_1
+F	erff64	_Float64		_Float64	param_1
+F	erff64x	_Float64x		_Float64x	param_1
+F	erfl	long double		long double	param_1
+F	euidaccess	int		char*	name	int	type
+F	eventfd	int		unsigned int	count	int	flags
+F	eventfd_read	int		int	fd	eventfd_t*	value
+F	eventfd_write	int		int	fd	eventfd_t	value
+F	execl	int	v	char*	path	char*	arg
+F	execle	int	v	char*	path	char*	arg
+F	execlp	int	v	char*	file	char*	arg
+F	execv	int		char*	path	char**	argv
+F	execve	int		char*	path	char**	argv	char**	envp
+F	execveat	int		int	fd	char*	path	char**	argv	char**	envp	int	flags
+F	execvp	int		char*	file	char**	argv
+F	execvpe	int		char*	file	char**	argv	char**	envp
+F	exit	void		int	status
+F	exp	double		double	x
+F	exp10	double		double	x
+F	exp10f	float		float	x
+F	exp10f128	_Float128		_Float128	x
+F	exp10f32	_Float32		_Float32	x
+F	exp10f32x	_Float32x		_Float32x	x
+F	exp10f64	_Float64		_Float64	x
+F	exp10f64x	_Float64x		_Float64x	x
+F	exp10l	long double		long double	x
+F	exp10m1	double		double	x
+F	exp10m1f	float		float	x
+F	exp10m1f128	_Float128		_Float128	x
+F	exp10m1f32	_Float32		_Float32	x
+F	exp10m1f32x	_Float32x		_Float32x	x
+F	exp10m1f64	_Float64		_Float64	x
+F	exp10m1f64x	_Float64x		_Float64x	x
+F	exp10m1l	long double		long double	x
+F	exp2	double		double	x
+F	exp2f	float		float	x
+F	exp2f128	_Float128		_Float128	x
+F	exp2f32	_Float32		_Float32	x
+F	exp2f32x	_Float32x		_Float32x	x
+F	exp2f64	_Float64		_Float64	x
+F	exp2f64x	_Float64x		_Float64x	x
+F	exp2l	long double		long double	x
+F	exp2m1	double		double	x
+F	exp2m1f	float		float	x
+F	exp2m1f128	_Float128		_Float128	x
+F	exp2m1f32	_Float32		_Float32	x
+F	exp2m1f32x	_Float32x		_Float32x	x
+F	exp2m1f64	_Float64		_Float64	x
+F	exp2m1f64x	_Float64x		_Float64x	x
+F	exp2m1l	long double		long double	x
+F	expf	float		float	x
+F	expf128	_Float128		_Float128	x
+F	expf32	_Float32		_Float32	x
+F	expf32x	_Float32x		_Float32x	x
+F	expf64	_Float64		_Float64	x
+F	expf64x	_Float64x		_Float64x	x
+F	expl	long double		long double	x
+F	explicit_bzero	void		void*	s	size_t	n
+F	expm1	double		double	x
+F	expm1f	float		float	x
+F	expm1f128	_Float128		_Float128	x
+F	expm1f32	_Float32		_Float32	x
+F	expm1f32x	_Float32x		_Float32x	x
+F	expm1f64	_Float64		_Float64	x
+F	expm1f64x	_Float64x		_Float64x	x
+F	expm1l	long double		long double	x
+F	f32addf128	_Float32		_Float128	x	_Float128	y
+F	f32addf32x	_Float32		_Float32x	x	_Float32x	y
+F	f32addf64	_Float32		_Float64	x	_Float64	y
+F	f32addf64x	_Float32		_Float64x	x	_Float64x	y
+F	f32divf128	_Float32		_Float128	x	_Float128	y
+F	f32divf32x	_Float32		_Float32x	x	_Float32x	y
+F	f32divf64	_Float32		_Float64	x	_Float64	y
+F	f32divf64x	_Float32		_Float64x	x	_Float64x	y
+F	f32fmaf128	_Float32		_Float128	x	_Float128	y	_Float128	z
+F	f32fmaf32x	_Float32		_Float32x	x	_Float32x	y	_Float32x	z
+F	f32fmaf64	_Float32		_Float64	x	_Float64	y	_Float64	z
+F	f32fmaf64x	_Float32		_Float64x	x	_Float64x	y	_Float64x	z
+F	f32mulf128	_Float32		_Float128	x	_Float128	y
+F	f32mulf32x	_Float32		_Float32x	x	_Float32x	y
+F	f32mulf64	_Float32		_Float64	x	_Float64	y
+F	f32mulf64x	_Float32		_Float64x	x	_Float64x	y
+F	f32sqrtf128	_Float32		_Float128	x
+F	f32sqrtf32x	_Float32		_Float32x	x
+F	f32sqrtf64	_Float32		_Float64	x
+F	f32sqrtf64x	_Float32		_Float64x	x
+F	f32subf128	_Float32		_Float128	x	_Float128	y
+F	f32subf32x	_Float32		_Float32x	x	_Float32x	y
+F	f32subf64	_Float32		_Float64	x	_Float64	y
+F	f32subf64x	_Float32		_Float64x	x	_Float64x	y
+F	f32xaddf128	_Float32x		_Float128	x	_Float128	y
+F	f32xaddf64	_Float32x		_Float64	x	_Float64	y
+F	f32xaddf64x	_Float32x		_Float64x	x	_Float64x	y
+F	f32xdivf128	_Float32x		_Float128	x	_Float128	y
+F	f32xdivf64	_Float32x		_Float64	x	_Float64	y
+F	f32xdivf64x	_Float32x		_Float64x	x	_Float64x	y
+F	f32xfmaf128	_Float32x		_Float128	x	_Float128	y	_Float128	z
+F	f32xfmaf64	_Float32x		_Float64	x	_Float64	y	_Float64	z
+F	f32xfmaf64x	_Float32x		_Float64x	x	_Float64x	y	_Float64x	z
+F	f32xmulf128	_Float32x		_Float128	x	_Float128	y
+F	f32xmulf64	_Float32x		_Float64	x	_Float64	y
+F	f32xmulf64x	_Float32x		_Float64x	x	_Float64x	y
+F	f32xsqrtf128	_Float32x		_Float128	x
+F	f32xsqrtf64	_Float32x		_Float64	x
+F	f32xsqrtf64x	_Float32x		_Float64x	x
+F	f32xsubf128	_Float32x		_Float128	x	_Float128	y
+F	f32xsubf64	_Float32x		_Float64	x	_Float64	y
+F	f32xsubf64x	_Float32x		_Float64x	x	_Float64x	y
+F	f64addf128	_Float64		_Float128	x	_Float128	y
+F	f64addf64x	_Float64		_Float64x	x	_Float64x	y
+F	f64divf128	_Float64		_Float128	x	_Float128	y
+F	f64divf64x	_Float64		_Float64x	x	_Float64x	y
+F	f64fmaf128	_Float64		_Float128	x	_Float128	y	_Float128	z
+F	f64fmaf64x	_Float64		_Float64x	x	_Float64x	y	_Float64x	z
+F	f64mulf128	_Float64		_Float128	x	_Float128	y
+F	f64mulf64x	_Float64		_Float64x	x	_Float64x	y
+F	f64sqrtf128	_Float64		_Float128	x
+F	f64sqrtf64x	_Float64		_Float64x	x
+F	f64subf128	_Float64		_Float128	x	_Float128	y
+F	f64subf64x	_Float64		_Float64x	x	_Float64x	y
+F	f64xaddf128	_Float64x		_Float128	x	_Float128	y
+F	f64xdivf128	_Float64x		_Float128	x	_Float128	y
+F	f64xfmaf128	_Float64x		_Float128	x	_Float128	y	_Float128	z
+F	f64xmulf128	_Float64x		_Float128	x	_Float128	y
+F	f64xsqrtf128	_Float64x		_Float128	x
+F	f64xsubf128	_Float64x		_Float128	x	_Float128	y
+F	fabs	double		double	x
+F	fabsf	float		float	x
+F	fabsf128	_Float128		_Float128	x
+F	fabsf32	_Float32		_Float32	x
+F	fabsf32x	_Float32x		_Float32x	x
+F	fabsf64	_Float64		_Float64	x
+F	fabsf64x	_Float64x		_Float64x	x
+F	fabsl	long double		long double	x
+F	faccessat	int		int	fd	char*	file	int	type	int	flag
+F	fadd	float		double	x	double	y
+F	faddl	float		long double	x	long double	y
+F	fallocate	int		int	fd	int	mode	__off_t	offset	__off_t	len
+F	fallocate64	int		int	fd	int	mode	__off64_t	offset	__off64_t	len
+F	fanotify_init	int		unsigned int	flags	unsigned int	event_f_flags
+F	fanotify_mark	int		int	fanotify_fd	unsigned int	flags	uint64_t	mask	int	dfd	char*	pathname
+F	fchdir	int		int	fd
+F	fchmod	int		int	fd	__mode_t	mode
+F	fchmodat	int		int	fd	char*	file	__mode_t	mode	int	flag
+F	fchown	int		int	fd	__uid_t	owner	__gid_t	group
+F	fchownat	int		int	fd	char*	file	__uid_t	owner	__gid_t	group	int	flag
+F	fclose	int		FILE*	stream
+F	fcloseall	int	
+F	fcntl	int	v	int	fd	int	cmd
+F	fcntl64	int	v	int	fd	int	cmd
+F	fcvt	char*		double	value	int	ndigit	int*	decpt	int*	sign
+F	fcvt_r	int		double	value	int	ndigit	int*	decpt	int*	sign	char*	buf	size_t	len
+F	fdatasync	int		int	fildes
+F	fdim	double		double	x	double	y
+F	fdimf	float		float	x	float	y
+F	fdimf128	_Float128		_Float128	x	_Float128	y
+F	fdimf32	_Float32		_Float32	x	_Float32	y
+F	fdimf32x	_Float32x		_Float32x	x	_Float32x	y
+F	fdimf64	_Float64		_Float64	x	_Float64	y
+F	fdimf64x	_Float64x		_Float64x	x	_Float64x	y
+F	fdiml	long double		long double	x	long double	y
+F	fdiv	float		double	x	double	y
+F	fdivl	float		long double	x	long double	y
+F	fdopen	FILE*		int	fd	char*	modes
+F	fdopendir	DIR*		int	fd
+F	feclearexcept	int		int	excepts
+F	fedisableexcept	int		int	excepts
+F	feenableexcept	int		int	excepts
+F	fegetenv	int		fenv_t*	envp
+F	fegetexcept	int	
+F	fegetexceptflag	int		fexcept_t*	flagp	int	excepts
+F	fegetmode	int		femode_t*	modep
+F	fegetround	int	
+F	feholdexcept	int		fenv_t*	envp
+F	feof	int		FILE*	stream
+F	feof_unlocked	int		FILE*	stream
+F	feraiseexcept	int		int	excepts
+F	ferror	int		FILE*	stream
+F	ferror_unlocked	int		FILE*	stream
+F	fesetenv	int		fenv_t*	envp
+F	fesetexcept	int		int	excepts
+F	fesetexceptflag	int		fexcept_t*	flagp	int	excepts
+F	fesetmode	int		femode_t*	modep
+F	fesetround	int		int	rounding_direction
+F	fetestexcept	int		int	excepts
+F	fetestexceptflag	int		fexcept_t*	flagp	int	excepts
+F	feupdateenv	int		fenv_t*	envp
+F	fexecve	int		int	fd	char**	argv	char**	envp
+F	fflush	int		FILE*	stream
+F	fflush_unlocked	int		FILE*	stream
+F	ffma	float		double	x	double	y	double	z
+F	ffmal	float		long double	x	long double	y	long double	z
+F	ffs	int		int	i
+F	ffsl	int		long	l
+F	ffsll	int		long long	ll
+F	fgetc	int		FILE*	stream
+F	fgetc_unlocked	int		FILE*	stream
+F	fgetgrent	group*		FILE*	stream
+F	fgetgrent_r	int		FILE*	stream	group*	resultbuf	char*	buffer	size_t	buflen	group**	result
+F	fgetpos	int		FILE*	stream	fpos_t*	pos
+F	fgetpos64	int		FILE*	stream	fpos64_t*	pos
+F	fgetpwent	passwd*		FILE*	stream
+F	fgetpwent_r	int		FILE*	stream	passwd*	resultbuf	char*	buffer	size_t	buflen	passwd**	result
+F	fgets	char*		char*	s	int	n	FILE*	stream
+F	fgets_unlocked	char*		char*	s	int	n	FILE*	stream
+F	fgetspent	spwd*		FILE*	stream
+F	fgetspent_r	int		FILE*	stream	spwd*	result_buf	char*	buffer	size_t	buflen	spwd**	result
+F	fgetwc	wint_t		__FILE*	stream
+F	fgetwc_unlocked	wint_t		__FILE*	stream
+F	fgetws	wchar_t*		wchar_t*	ws	int	n	__FILE*	stream
+F	fgetws_unlocked	wchar_t*		wchar_t*	ws	int	n	__FILE*	stream
+F	fgetxattr	ssize_t		int	fd	char*	name	void*	value	size_t	size
+F	fileno	int		FILE*	stream
+F	fileno_unlocked	int		FILE*	stream
+F	finite	int		double	value
+F	finitef	int		float	value
+F	finitel	int		long double	value
+F	flistxattr	ssize_t		int	fd	char*	list	size_t	size
+F	flock	int		int	fd	int	operation
+F	flockfile	void		FILE*	stream
+F	floor	double		double	x
+F	floorf	float		float	x
+F	floorf128	_Float128		_Float128	x
+F	floorf32	_Float32		_Float32	x
+F	floorf32x	_Float32x		_Float32x	x
+F	floorf64	_Float64		_Float64	x
+F	floorf64x	_Float64x		_Float64x	x
+F	floorl	long double		long double	x
+F	fma	double		double	x	double	y	double	z
+F	fmaf	float		float	x	float	y	float	z
+F	fmaf128	_Float128		_Float128	x	_Float128	y	_Float128	z
+F	fmaf32	_Float32		_Float32	x	_Float32	y	_Float32	z
+F	fmaf32x	_Float32x		_Float32x	x	_Float32x	y	_Float32x	z
+F	fmaf64	_Float64		_Float64	x	_Float64	y	_Float64	z
+F	fmaf64x	_Float64x		_Float64x	x	_Float64x	y	_Float64x	z
+F	fmal	long double		long double	x	long double	y	long double	z
+F	fmax	double		double	x	double	y
+F	fmaxf	float		float	x	float	y
+F	fmaxf128	_Float128		_Float128	x	_Float128	y
+F	fmaxf32	_Float32		_Float32	x	_Float32	y
+F	fmaxf32x	_Float32x		_Float32x	x	_Float32x	y
+F	fmaxf64	_Float64		_Float64	x	_Float64	y
+F	fmaxf64x	_Float64x		_Float64x	x	_Float64x	y
+F	fmaximum	double		double	x	double	y
+F	fmaximum_mag	double		double	x	double	y
+F	fmaximum_mag_num	double		double	x	double	y
+F	fmaximum_mag_numf	float		float	x	float	y
+F	fmaximum_mag_numf128	_Float128		_Float128	x	_Float128	y
+F	fmaximum_mag_numf32	_Float32		_Float32	x	_Float32	y
+F	fmaximum_mag_numf32x	_Float32x		_Float32x	x	_Float32x	y
+F	fmaximum_mag_numf64	_Float64		_Float64	x	_Float64	y
+F	fmaximum_mag_numf64x	_Float64x		_Float64x	x	_Float64x	y
+F	fmaximum_mag_numl	long double		long double	x	long double	y
+F	fmaximum_magf	float		float	x	float	y
+F	fmaximum_magf128	_Float128		_Float128	x	_Float128	y
+F	fmaximum_magf32	_Float32		_Float32	x	_Float32	y
+F	fmaximum_magf32x	_Float32x		_Float32x	x	_Float32x	y
+F	fmaximum_magf64	_Float64		_Float64	x	_Float64	y
+F	fmaximum_magf64x	_Float64x		_Float64x	x	_Float64x	y
+F	fmaximum_magl	long double		long double	x	long double	y
+F	fmaximum_num	double		double	x	double	y
+F	fmaximum_numf	float		float	x	float	y
+F	fmaximum_numf128	_Float128		_Float128	x	_Float128	y
+F	fmaximum_numf32	_Float32		_Float32	x	_Float32	y
+F	fmaximum_numf32x	_Float32x		_Float32x	x	_Float32x	y
+F	fmaximum_numf64	_Float64		_Float64	x	_Float64	y
+F	fmaximum_numf64x	_Float64x		_Float64x	x	_Float64x	y
+F	fmaximum_numl	long double		long double	x	long double	y
+F	fmaximumf	float		float	x	float	y
+F	fmaximumf128	_Float128		_Float128	x	_Float128	y
+F	fmaximumf32	_Float32		_Float32	x	_Float32	y
+F	fmaximumf32x	_Float32x		_Float32x	x	_Float32x	y
+F	fmaximumf64	_Float64		_Float64	x	_Float64	y
+F	fmaximumf64x	_Float64x		_Float64x	x	_Float64x	y
+F	fmaximuml	long double		long double	x	long double	y
+F	fmaxl	long double		long double	x	long double	y
+F	fmaxmag	double		double	x	double	y
+F	fmaxmagf	float		float	x	float	y
+F	fmaxmagf128	_Float128		_Float128	x	_Float128	y
+F	fmaxmagf32	_Float32		_Float32	x	_Float32	y
+F	fmaxmagf32x	_Float32x		_Float32x	x	_Float32x	y
+F	fmaxmagf64	_Float64		_Float64	x	_Float64	y
+F	fmaxmagf64x	_Float64x		_Float64x	x	_Float64x	y
+F	fmaxmagl	long double		long double	x	long double	y
+F	fmemopen	FILE*		void*	s	size_t	len	char*	modes
+F	fmin	double		double	x	double	y
+F	fminf	float		float	x	float	y
+F	fminf128	_Float128		_Float128	x	_Float128	y
+F	fminf32	_Float32		_Float32	x	_Float32	y
+F	fminf32x	_Float32x		_Float32x	x	_Float32x	y
+F	fminf64	_Float64		_Float64	x	_Float64	y
+F	fminf64x	_Float64x		_Float64x	x	_Float64x	y
+F	fminimum	double		double	x	double	y
+F	fminimum_mag	double		double	x	double	y
+F	fminimum_mag_num	double		double	x	double	y
+F	fminimum_mag_numf	float		float	x	float	y
+F	fminimum_mag_numf128	_Float128		_Float128	x	_Float128	y
+F	fminimum_mag_numf32	_Float32		_Float32	x	_Float32	y
+F	fminimum_mag_numf32x	_Float32x		_Float32x	x	_Float32x	y
+F	fminimum_mag_numf64	_Float64		_Float64	x	_Float64	y
+F	fminimum_mag_numf64x	_Float64x		_Float64x	x	_Float64x	y
+F	fminimum_mag_numl	long double		long double	x	long double	y
+F	fminimum_magf	float		float	x	float	y
+F	fminimum_magf128	_Float128		_Float128	x	_Float128	y
+F	fminimum_magf32	_Float32		_Float32	x	_Float32	y
+F	fminimum_magf32x	_Float32x		_Float32x	x	_Float32x	y
+F	fminimum_magf64	_Float64		_Float64	x	_Float64	y
+F	fminimum_magf64x	_Float64x		_Float64x	x	_Float64x	y
+F	fminimum_magl	long double		long double	x	long double	y
+F	fminimum_num	double		double	x	double	y
+F	fminimum_numf	float		float	x	float	y
+F	fminimum_numf128	_Float128		_Float128	x	_Float128	y
+F	fminimum_numf32	_Float32		_Float32	x	_Float32	y
+F	fminimum_numf32x	_Float32x		_Float32x	x	_Float32x	y
+F	fminimum_numf64	_Float64		_Float64	x	_Float64	y
+F	fminimum_numf64x	_Float64x		_Float64x	x	_Float64x	y
+F	fminimum_numl	long double		long double	x	long double	y
+F	fminimumf	float		float	x	float	y
+F	fminimumf128	_Float128		_Float128	x	_Float128	y
+F	fminimumf32	_Float32		_Float32	x	_Float32	y
+F	fminimumf32x	_Float32x		_Float32x	x	_Float32x	y
+F	fminimumf64	_Float64		_Float64	x	_Float64	y
+F	fminimumf64x	_Float64x		_Float64x	x	_Float64x	y
+F	fminimuml	long double		long double	x	long double	y
+F	fminl	long double		long double	x	long double	y
+F	fminmag	double		double	x	double	y
+F	fminmagf	float		float	x	float	y
+F	fminmagf128	_Float128		_Float128	x	_Float128	y
+F	fminmagf32	_Float32		_Float32	x	_Float32	y
+F	fminmagf32x	_Float32x		_Float32x	x	_Float32x	y
+F	fminmagf64	_Float64		_Float64	x	_Float64	y
+F	fminmagf64x	_Float64x		_Float64x	x	_Float64x	y
+F	fminmagl	long double		long double	x	long double	y
+F	fmod	double		double	x	double	y
+F	fmodf	float		float	x	float	y
+F	fmodf128	_Float128		_Float128	x	_Float128	y
+F	fmodf32	_Float32		_Float32	x	_Float32	y
+F	fmodf32x	_Float32x		_Float32x	x	_Float32x	y
+F	fmodf64	_Float64		_Float64	x	_Float64	y
+F	fmodf64x	_Float64x		_Float64x	x	_Float64x	y
+F	fmodl	long double		long double	x	long double	y
+F	fmul	float		double	x	double	y
+F	fmull	float		long double	x	long double	y
+F	fnmatch	int		char*	pattern	char*	name	int	flags
+F	fopen	FILE*		char*	filename	char*	modes
+F	fopen64	FILE*		char*	filename	char*	modes
+F	fopencookie	FILE*		void*	magic_cookie	char*	modes	cookie_io_functions_t	io_funcs
+F	fork	__pid_t	
+F	forkpty	int		int*	amaster	char*	name	termios*	termp	winsize*	winp
+F	fpathconf	long		int	fd	int	name
+F	fprintf	int	v	FILE*	stream	char*	format
+F	fputc	int		int	c	FILE*	stream
+F	fputc_unlocked	int		int	c	FILE*	stream
+F	fputs	int		char*	s	FILE*	stream
+F	fputs_unlocked	int		char*	s	FILE*	stream
+F	fputwc	wint_t		wchar_t	wc	__FILE*	stream
+F	fputwc_unlocked	wint_t		wchar_t	wc	__FILE*	stream
+F	fputws	int		wchar_t*	ws	__FILE*	stream
+F	fputws_unlocked	int		wchar_t*	ws	__FILE*	stream
+F	fread	unsigned long		void*	ptr	size_t	size	size_t	n	FILE*	stream
+F	fread_unlocked	size_t		void*	ptr	size_t	size	size_t	n	FILE*	stream
+F	free	void		void*	ptr
+F	free_aligned_sized	void		void*	ptr	size_t	alignment	size_t	size
+F	free_sized	void		void*	ptr	size_t	size
+F	freeaddrinfo	void		addrinfo*	ai
+F	freeifaddrs	void		ifaddrs*	ifa
+F	freelocale	void		locale_t	dataset
+F	fremovexattr	int		int	fd	char*	name
+F	freopen	FILE*		char*	filename	char*	modes	FILE*	stream
+F	freopen64	FILE*		char*	filename	char*	modes	FILE*	stream
+F	frexp	double		double	x	int*	exponent
+F	frexpf	float		float	x	int*	exponent
+F	frexpf128	_Float128		_Float128	x	int*	exponent
+F	frexpf32	_Float32		_Float32	x	int*	exponent
+F	frexpf32x	_Float32x		_Float32x	x	int*	exponent
+F	frexpf64	_Float64		_Float64	x	int*	exponent
+F	frexpf64x	_Float64x		_Float64x	x	int*	exponent
+F	frexpl	long double		long double	x	int*	exponent
+F	fromfp	double		double	x	int	round	unsigned int	width
+F	fromfpf	float		float	x	int	round	unsigned int	width
+F	fromfpf128	_Float128		_Float128	x	int	round	unsigned int	width
+F	fromfpf32	_Float32		_Float32	x	int	round	unsigned int	width
+F	fromfpf32x	_Float32x		_Float32x	x	int	round	unsigned int	width
+F	fromfpf64	_Float64		_Float64	x	int	round	unsigned int	width
+F	fromfpf64x	_Float64x		_Float64x	x	int	round	unsigned int	width
+F	fromfpl	long double		long double	x	int	round	unsigned int	width
+F	fromfpx	double		double	x	int	round	unsigned int	width
+F	fromfpxf	float		float	x	int	round	unsigned int	width
+F	fromfpxf128	_Float128		_Float128	x	int	round	unsigned int	width
+F	fromfpxf32	_Float32		_Float32	x	int	round	unsigned int	width
+F	fromfpxf32x	_Float32x		_Float32x	x	int	round	unsigned int	width
+F	fromfpxf64	_Float64		_Float64	x	int	round	unsigned int	width
+F	fromfpxf64x	_Float64x		_Float64x	x	int	round	unsigned int	width
+F	fromfpxl	long double		long double	x	int	round	unsigned int	width
+F	fscanf	int	v	FILE*	stream	char*	format
+F	fsconfig	int		int	fd	unsigned int	cmd	char*	key	void*	value	int	aux
+F	fseek	int		FILE*	stream	long	off	int	whence
+F	fseeko	int		FILE*	stream	__off_t	off	int	whence
+F	fseeko64	int		FILE*	stream	__off64_t	off	int	whence
+F	fsetpos	int		FILE*	stream	fpos_t*	pos
+F	fsetpos64	int		FILE*	stream	fpos64_t*	pos
+F	fsetxattr	int		int	fd	char*	name	void*	value	size_t	size	int	flags
+F	fsmount	int		int	fd	unsigned int	flags	unsigned int	ms_flags
+F	fsopen	int		char*	fs_name	unsigned int	flags
+F	fspick	int		int	dfd	char*	path	unsigned int	flags
+F	fsqrt	float		double	x
+F	fsqrtl	float		long double	x
+F	fstat	int		int	fd	stat*	buf
+F	fstat64	int		int	fd	stat64*	buf
+F	fstatat	int		int	fd	char*	file	stat*	buf	int	flag
+F	fstatat64	int		int	fd	char*	file	stat64*	buf	int	flag
+F	fstatfs	int		int	fildes	statfs*	buf
+F	fstatfs64	int		int	fildes	statfs64*	buf
+F	fstatvfs	int		int	fildes	statvfs*	buf
+F	fstatvfs64	int		int	fildes	statvfs64*	buf
+F	fsub	float		double	x	double	y
+F	fsubl	float		long double	x	long double	y
+F	fsync	int		int	fd
+F	ftell	long		FILE*	stream
+F	ftello	__off_t		FILE*	stream
+F	ftello64	__off64_t		FILE*	stream
+F	ftok	key_t		char*	pathname	int	proj_id
+F	ftruncate	int		int	fd	__off_t	length
+F	ftruncate64	int		int	fd	__off64_t	length
+F	ftrylockfile	int		FILE*	stream
+F	ftw	int		char*	dir	__ftw_func_t	func	int	descriptors
+F	ftw64	int		char*	dir	__ftw64_func_t	func	int	descriptors
+F	funlockfile	void		FILE*	stream
+F	futimens	int		int	fd	timespec[2]	times
+F	futimes	int		int	fd	timeval[2]	tvp
+F	futimesat	int		int	fd	char*	file	timeval[2]	tvp
+F	fwide	int		__FILE*	fp	int	mode
+F	fwprintf	int	v	__FILE*	stream	wchar_t*	format
+F	fwrite	unsigned long		void*	ptr	size_t	size	size_t	n	FILE*	s
+F	fwrite_unlocked	size_t		void*	ptr	size_t	size	size_t	n	FILE*	stream
+F	fwscanf	int	v	__FILE*	stream	wchar_t*	format
+F	gai_cancel	int		gaicb*	gaicbp
+F	gai_error	int		gaicb*	req
+F	gai_strerror	char*		int	ecode
+F	gai_suspend	int		gaicb**	list	int	ent	timespec*	timeout
+F	gamma	double		double	param_1
+F	gammaf	float		float	param_1
+F	gammal	long double		long double	param_1
+F	gcvt	char*		double	value	int	ndigit	char*	buf
+F	get_avphys_pages	long	
+F	get_current_dir_name	char*	
+F	get_nprocs	int	
+F	get_nprocs_conf	int	
+F	get_phys_pages	long	
+F	getaddrinfo	int		char*	name	char*	service	addrinfo*	req	addrinfo**	pai
+F	getaddrinfo_a	int		int	mode	gaicb**	list	int	ent	sigevent*	sig
+F	getauxval	unsigned long		unsigned long	type
+F	getc	int		FILE*	stream
+F	getc_unlocked	int		FILE*	stream
+F	getchar	int	
+F	getchar_unlocked	int	
+F	getcontext	int		ucontext_t*	ucp
+F	getcpu	int		unsigned int*	param_1	unsigned int*	param_2
+F	getcwd	char*		char*	buf	size_t	size
+F	getdate	tm*		char*	string
+F	getdate_r	int		char*	string	tm*	resbufp
+F	getdelim	__ssize_t		char**	lineptr	size_t*	n	int	delimiter	FILE*	stream
+F	getdents64	__ssize_t		int	fd	void*	buffer	size_t	length
+F	getdirentries	__ssize_t		int	fd	char*	buf	size_t	nbytes	__off_t*	basep
+F	getdirentries64	__ssize_t		int	fd	char*	buf	size_t	nbytes	__off64_t*	basep
+F	getdomainname	int		char*	name	size_t	len
+F	getdtablesize	int	
+F	getegid	__gid_t	
+F	getentropy	int		void*	buffer	size_t	length
+F	getenv	char*		char*	name
+F	geteuid	__uid_t	
+F	getgid	__gid_t	
+F	getgrent	group*	
+F	getgrent_r	int		group*	resultbuf	char*	buffer	size_t	buflen	group**	result
+F	getgrgid	group*		__gid_t	gid
+F	getgrgid_r	int		__gid_t	gid	group*	resultbuf	char*	buffer	size_t	buflen	group**	result
+F	getgrnam	group*		char*	name
+F	getgrnam_r	int		char*	name	group*	resultbuf	char*	buffer	size_t	buflen	group**	result
+F	getgrouplist	int		char*	user	__gid_t	group	__gid_t*	groups	int*	ngroups
+F	getgroups	int		int	size	__gid_t*	list
+F	gethostbyaddr	hostent*		void*	addr	__socklen_t	len	int	type
+F	gethostbyaddr_r	int		void*	addr	__socklen_t	len	int	type	hostent*	result_buf	char*	buf	size_t	buflen	hostent**	result	int*	h_errnop
+F	gethostbyname	hostent*		char*	name
+F	gethostbyname2	hostent*		char*	name	int	af
+F	gethostbyname2_r	int		char*	name	int	af	hostent*	result_buf	char*	buf	size_t	buflen	hostent**	result	int*	h_errnop
+F	gethostbyname_r	int		char*	name	hostent*	result_buf	char*	buf	size_t	buflen	hostent**	result	int*	h_errnop
+F	gethostent	hostent*	
+F	gethostent_r	int		hostent*	result_buf	char*	buf	size_t	buflen	hostent**	result	int*	h_errnop
+F	gethostid	long	
+F	gethostname	int		char*	name	size_t	len
+F	getifaddrs	int		ifaddrs**	ifap
+F	getipv4sourcefilter	int		int	s	in_addr	interface_addr	in_addr	group	uint32_t*	fmode	uint32_t*	numsrc	in_addr*	slist
+F	getitimer	int		__itimer_which_t	which	itimerval*	value
+F	getline	__ssize_t		char**	lineptr	size_t*	n	FILE*	stream
+F	getloadavg	int		double*	loadavg	int	nelem
+F	getlogin	char*	
+F	getlogin_r	int		char*	name	size_t	name_len
+F	getmntent	mntent*		FILE*	stream
+F	getmntent_r	mntent*		FILE*	stream	mntent*	result	char*	buffer	int	bufsize
+F	getnameinfo	int		sockaddr*	sa	socklen_t	salen	char*	host	socklen_t	hostlen	char*	serv	socklen_t	servlen	int	flags
+F	getnetbyaddr	netent*		uint32_t	net	int	type
+F	getnetbyaddr_r	int		uint32_t	net	int	type	netent*	result_buf	char*	buf	size_t	buflen	netent**	result	int*	h_errnop
+F	getnetbyname	netent*		char*	name
+F	getnetbyname_r	int		char*	name	netent*	result_buf	char*	buf	size_t	buflen	netent**	result	int*	h_errnop
+F	getnetent	netent*	
+F	getnetent_r	int		netent*	result_buf	char*	buf	size_t	buflen	netent**	result	int*	h_errnop
+F	getnetgrent	int		char**	hostp	char**	userp	char**	domainp
+F	getnetgrent_r	int		char**	hostp	char**	userp	char**	domainp	char*	buffer	size_t	buflen
+F	getopt	int		int	argc	char**	argv	char*	shortopts
+F	getopt_long	int		int	argc	char**	argv	char*	shortopts	option*	longopts	int*	longind
+F	getopt_long_only	int		int	argc	char**	argv	char*	shortopts	option*	longopts	int*	longind
+F	getpagesize	int	
+F	getpass	char*		char*	prompt
+F	getpayload	double		double*	x
+F	getpayloadf	float		float*	x
+F	getpayloadf128	_Float128		_Float128*	x
+F	getpayloadf32	_Float32		_Float32*	x
+F	getpayloadf32x	_Float32x		_Float32x*	x
+F	getpayloadf64	_Float64		_Float64*	x
+F	getpayloadf64x	_Float64x		_Float64x*	x
+F	getpayloadl	long double		long double*	x
+F	getpeername	int		int	fd	__SOCKADDR_ARG	addr	socklen_t*	len
+F	getpgid	__pid_t		__pid_t	pid
+F	getpgrp	__pid_t	
+F	getpid	__pid_t	
+F	getppid	__pid_t	
+F	getpriority	int		__priority_which_t	which	id_t	who
+F	getprotobyname	protoent*		char*	name
+F	getprotobyname_r	int		char*	name	protoent*	result_buf	char*	buf	size_t	buflen	protoent**	result
+F	getprotobynumber	protoent*		int	proto
+F	getprotobynumber_r	int		int	proto	protoent*	result_buf	char*	buf	size_t	buflen	protoent**	result
+F	getprotoent	protoent*	
+F	getprotoent_r	int		protoent*	result_buf	char*	buf	size_t	buflen	protoent**	result
+F	getpt	int	
+F	getpw	int		__uid_t	uid	char*	buffer
+F	getpwent	passwd*	
+F	getpwent_r	int		passwd*	resultbuf	char*	buffer	size_t	buflen	passwd**	result
+F	getpwnam	passwd*		char*	name
+F	getpwnam_r	int		char*	name	passwd*	resultbuf	char*	buffer	size_t	buflen	passwd**	result
+F	getpwuid	passwd*		__uid_t	uid
+F	getpwuid_r	int		__uid_t	uid	passwd*	resultbuf	char*	buffer	size_t	buflen	passwd**	result
+F	getrandom	ssize_t		void*	buffer	size_t	length	unsigned int	flags
+F	getresgid	int		__gid_t*	rgid	__gid_t*	egid	__gid_t*	sgid
+F	getresuid	int		__uid_t*	ruid	__uid_t*	euid	__uid_t*	suid
+F	getrlimit	int		__rlimit_resource_t	resource	rlimit*	rlimits
+F	getrlimit64	int		__rlimit_resource_t	resource	rlimit64*	rlimits
+F	getrpcbyname	rpcent*		char*	name
+F	getrpcbyname_r	int		char*	name	rpcent*	result_buf	char*	buffer	size_t	buflen	rpcent**	result
+F	getrpcbynumber	rpcent*		int	number
+F	getrpcbynumber_r	int		int	number	rpcent*	result_buf	char*	buffer	size_t	buflen	rpcent**	result
+F	getrpcent	rpcent*	
+F	getrpcent_r	int		rpcent*	result_buf	char*	buffer	size_t	buflen	rpcent**	result
+F	getrusage	int		__rusage_who_t	who	rusage*	usage
+F	getservbyname	servent*		char*	name	char*	proto
+F	getservbyname_r	int		char*	name	char*	proto	servent*	result_buf	char*	buf	size_t	buflen	servent**	result
+F	getservbyport	servent*		int	port	char*	proto
+F	getservbyport_r	int		int	port	char*	proto	servent*	result_buf	char*	buf	size_t	buflen	servent**	result
+F	getservent	servent*	
+F	getservent_r	int		servent*	result_buf	char*	buf	size_t	buflen	servent**	result
+F	getsid	__pid_t		__pid_t	pid
+F	getsockname	int		int	fd	__SOCKADDR_ARG	addr	socklen_t*	len
+F	getsockopt	int		int	fd	int	level	int	optname	void*	optval	socklen_t*	optlen
+F	getsourcefilter	int		int	s	uint32_t	interface_addr	sockaddr*	group	socklen_t	grouplen	uint32_t*	fmode	uint32_t*	numsrc	sockaddr_storage*	slist
+F	getspent	spwd*	
+F	getspent_r	int		spwd*	result_buf	char*	buffer	size_t	buflen	spwd**	result
+F	getspnam	spwd*		char*	name
+F	getspnam_r	int		char*	name	spwd*	result_buf	char*	buffer	size_t	buflen	spwd**	result
+F	getsubopt	int		char**	optionp	char**	tokens	char**	valuep
+F	gettid	__pid_t	
+F	gettimeofday	int		timeval*	tv	void*	tz
+F	getuid	__uid_t	
+F	getumask	__mode_t	
+F	getusershell	char*	
+F	getw	int		FILE*	stream
+F	getwc	wint_t		__FILE*	stream
+F	getwc_unlocked	wint_t		__FILE*	stream
+F	getwchar	wint_t	
+F	getwchar_unlocked	wint_t	
+F	getwd	char*		char*	buf
+F	getxattr	ssize_t		char*	path	char*	name	void*	value	size_t	size
+F	glob	int		char*	pattern	int	flags	code*	errfunc	glob_t*	pglob
+F	glob64	int		char*	pattern	int	flags	code*	errfunc	glob64_t*	pglob
+F	glob_pattern_p	int		char*	pattern	int	quote
+F	globfree	void		glob_t*	pglob
+F	globfree64	void		glob64_t*	pglob
+F	gmtime	tm*		time_t*	timer
+F	gmtime_r	tm*		time_t*	timer	tm*	tp
+F	grantpt	int		int	fd
+F	group_member	int		__gid_t	gid
+F	gsignal	int		int	sig
+F	hasmntopt	char*		mntent*	mnt	char*	opt
+F	hcreate	int		size_t	nel
+F	hcreate_r	int		size_t	nel	hsearch_data*	htab
+F	hdestroy	void	
+F	hdestroy_r	void		hsearch_data*	htab
+F	herror	void		char*	str
+F	hsearch	ENTRY*		ENTRY	item	ACTION	action
+F	hsearch_r	int		ENTRY	item	ACTION	action	ENTRY**	retval	hsearch_data*	htab
+F	hstrerror	char*		int	err_num
+F	htonl	uint32_t		uint32_t	hostlong
+F	htons	uint16_t		uint16_t	hostshort
+F	hypot	double		double	x	double	y
+F	hypotf	float		float	x	float	y
+F	hypotf128	_Float128		_Float128	x	_Float128	y
+F	hypotf32	_Float32		_Float32	x	_Float32	y
+F	hypotf32x	_Float32x		_Float32x	x	_Float32x	y
+F	hypotf64	_Float64		_Float64	x	_Float64	y
+F	hypotf64x	_Float64x		_Float64x	x	_Float64x	y
+F	hypotl	long double		long double	x	long double	y
+F	iconv	size_t		iconv_t	cd	char**	inbuf	size_t*	inbytesleft	char**	outbuf	size_t*	outbytesleft
+F	iconv_close	int		iconv_t	cd
+F	iconv_open	iconv_t		char*	tocode	char*	fromcode
+F	if_freenameindex	void		if_nameindex*	ptr
+F	if_indextoname	char*		unsigned int	ifindex	char[16]	ifname
+F	if_nameindex	if_nameindex*	
+F	if_nametoindex	unsigned int		char*	ifname
+F	ilogb	int		double	x
+F	ilogbf	int		float	x
+F	ilogbf128	int		_Float128	x
+F	ilogbf32	int		_Float32	x
+F	ilogbf32x	int		_Float32x	x
+F	ilogbf64	int		_Float64	x
+F	ilogbf64x	int		_Float64x	x
+F	ilogbl	int		long double	x
+F	imaxabs	intmax_t		intmax_t	n
+F	imaxdiv	imaxdiv_t		intmax_t	numer	intmax_t	denom
+F	index	char*		char*	s	int	c
+F	inet6_opt_append	int		void*	extbuf	socklen_t	extlen	int	offset	uint8_t	type	socklen_t	len	uint8_t	align	void**	databufp
+F	inet6_opt_find	int		void*	extbuf	socklen_t	extlen	int	offset	uint8_t	type	socklen_t*	lenp	void**	databufp
+F	inet6_opt_finish	int		void*	extbuf	socklen_t	extlen	int	offset
+F	inet6_opt_get_val	int		void*	databuf	int	offset	void*	val	socklen_t	vallen
+F	inet6_opt_init	int		void*	extbuf	socklen_t	extlen
+F	inet6_opt_next	int		void*	extbuf	socklen_t	extlen	int	offset	uint8_t*	typep	socklen_t*	lenp	void**	databufp
+F	inet6_opt_set_val	int		void*	databuf	int	offset	void*	val	socklen_t	vallen
+F	inet6_option_alloc	uint8_t*		cmsghdr*	cmsg	int	datalen	int	multx	int	plusy
+F	inet6_option_append	int		cmsghdr*	cmsg	uint8_t*	typep	int	multx	int	plusy
+F	inet6_option_find	int		cmsghdr*	cmsg	uint8_t**	tptrp	int	type
+F	inet6_option_init	int		void*	bp	cmsghdr**	cmsgp	int	type
+F	inet6_option_next	int		cmsghdr*	cmsg	uint8_t**	tptrp
+F	inet6_option_space	int		int	nbytes
+F	inet6_rth_add	int		void*	bp	in6_addr*	addr
+F	inet6_rth_getaddr	in6_addr*		void*	bp	int	index
+F	inet6_rth_init	void*		void*	bp	socklen_t	bp_len	int	type	int	segments
+F	inet6_rth_reverse	int		void*	in	void*	out
+F	inet6_rth_segments	int		void*	bp
+F	inet6_rth_space	socklen_t		int	type	int	segments
+F	inet_addr	in_addr_t		char*	cp
+F	inet_aton	int		char*	cp	in_addr*	inp
+F	inet_lnaof	in_addr_t		in_addr	in
+F	inet_makeaddr	in_addr		in_addr_t	net	in_addr_t	host
+F	inet_net_ntop	char*		int	af	void*	cp	int	bits	char*	buf	size_t	len
+F	inet_net_pton	int		int	af	char*	cp	void*	buf	size_t	len
+F	inet_neta	char*		in_addr_t	net	char*	buf	size_t	len
+F	inet_netof	in_addr_t		in_addr	in
+F	inet_network	in_addr_t		char*	cp
+F	inet_nsap_addr	unsigned int		char*	cp	unsigned char*	buf	int	len
+F	inet_nsap_ntoa	char*		int	len	unsigned char*	cp	char*	buf
+F	inet_ntoa	char*		in_addr	in
+F	inet_ntop	char*		int	af	void*	cp	char*	buf	socklen_t	len
+F	inet_pton	int		int	af	char*	cp	void*	buf
+F	initgroups	int		char*	user	__gid_t	group
+F	initstate	char*		unsigned int	seed	char*	statebuf	size_t	statelen
+F	initstate_r	int		unsigned int	seed	char*	statebuf	size_t	statelen	random_data*	buf
+F	innetgr	int		char*	netgroup	char*	host	char*	user	char*	domain
+F	inotify_add_watch	int		int	fd	char*	name	uint32_t	mask
+F	inotify_init	int	
+F	inotify_init1	int		int	flags
+F	inotify_rm_watch	int		int	fd	int	wd
+F	insque	void		void*	elem	void*	prev
+F	ioctl	int	v	int	fd	unsigned long	request
+F	iruserok	int		uint32_t	raddr	int	suser	char*	remuser	char*	locuser
+F	iruserok_af	int		void*	raddr	int	suser	char*	remuser	char*	locuser	sa_family_t	af
+F	isalnum	int		int	param_1
+F	isalnum_l	int		int	param_1	locale_t	param_2
+F	isalpha	int		int	param_1
+F	isalpha_l	int		int	param_1	locale_t	param_2
+F	isascii	int		int	c
+F	isatty	int		int	fd
+F	isblank	int		int	param_1
+F	isblank_l	int		int	param_1	locale_t	param_2
+F	iscntrl	int		int	param_1
+F	iscntrl_l	int		int	param_1	locale_t	param_2
+F	isctype	int		int	c	int	mask
+F	isdigit	int		int	param_1
+F	isdigit_l	int		int	param_1	locale_t	param_2
+F	isfdtype	int		int	fd	int	fdtype
+F	isgraph	int		int	param_1
+F	isgraph_l	int		int	param_1	locale_t	param_2
+F	isinf	int		double	value
+F	isinff	int		float	value
+F	isinfl	int		long double	value
+F	islower	int		int	param_1
+F	islower_l	int		int	param_1	locale_t	param_2
+F	isnan	int		double	value
+F	isnanf	int		float	value
+F	isnanl	int		long double	value
+F	isprint	int		int	param_1
+F	isprint_l	int		int	param_1	locale_t	param_2
+F	ispunct	int		int	param_1
+F	ispunct_l	int		int	param_1	locale_t	param_2
+F	isspace	int		int	param_1
+F	isspace_l	int		int	param_1	locale_t	param_2
+F	isupper	int		int	param_1
+F	isupper_l	int		int	param_1	locale_t	param_2
+F	iswalnum	int		wint_t	wc
+F	iswalnum_l	int		wint_t	wc	locale_t	locale
+F	iswalpha	int		wint_t	wc
+F	iswalpha_l	int		wint_t	wc	locale_t	locale
+F	iswblank	int		wint_t	wc
+F	iswblank_l	int		wint_t	wc	locale_t	locale
+F	iswcntrl	int		wint_t	wc
+F	iswcntrl_l	int		wint_t	wc	locale_t	locale
+F	iswctype	int		wint_t	wc	wctype_t	desc
+F	iswctype_l	int		wint_t	wc	wctype_t	desc	locale_t	locale
+F	iswdigit	int		wint_t	wc
+F	iswdigit_l	int		wint_t	wc	locale_t	locale
+F	iswgraph	int		wint_t	wc
+F	iswgraph_l	int		wint_t	wc	locale_t	locale
+F	iswlower	int		wint_t	wc
+F	iswlower_l	int		wint_t	wc	locale_t	locale
+F	iswprint	int		wint_t	wc
+F	iswprint_l	int		wint_t	wc	locale_t	locale
+F	iswpunct	int		wint_t	wc
+F	iswpunct_l	int		wint_t	wc	locale_t	locale
+F	iswspace	int		wint_t	wc
+F	iswspace_l	int		wint_t	wc	locale_t	locale
+F	iswupper	int		wint_t	wc
+F	iswupper_l	int		wint_t	wc	locale_t	locale
+F	iswxdigit	int		wint_t	wc
+F	iswxdigit_l	int		wint_t	wc	locale_t	locale
+F	isxdigit	int		int	param_1
+F	isxdigit_l	int		int	param_1	locale_t	param_2
+F	j0	double		double	param_1
+F	j0f	float		float	param_1
+F	j0f128	_Float128		_Float128	param_1
+F	j0f32	_Float32		_Float32	param_1
+F	j0f32x	_Float32x		_Float32x	param_1
+F	j0f64	_Float64		_Float64	param_1
+F	j0f64x	_Float64x		_Float64x	param_1
+F	j0l	long double		long double	param_1
+F	j1	double		double	param_1
+F	j1f	float		float	param_1
+F	j1f128	_Float128		_Float128	param_1
+F	j1f32	_Float32		_Float32	param_1
+F	j1f32x	_Float32x		_Float32x	param_1
+F	j1f64	_Float64		_Float64	param_1
+F	j1f64x	_Float64x		_Float64x	param_1
+F	j1l	long double		long double	param_1
+F	jn	double		int	param_1	double	param_2
+F	jnf	float		int	param_1	float	param_2
+F	jnf128	_Float128		int	param_1	_Float128	param_2
+F	jnf32	_Float32		int	param_1	_Float32	param_2
+F	jnf32x	_Float32x		int	param_1	_Float32x	param_2
+F	jnf64	_Float64		int	param_1	_Float64	param_2
+F	jnf64x	_Float64x		int	param_1	_Float64x	param_2
+F	jnl	long double		int	param_1	long double	param_2
+F	jrand48	long		unsigned short[3]	xsubi
+F	jrand48_r	int		unsigned short[3]	xsubi	drand48_data*	buffer	long*	result
+F	kill	int		__pid_t	pid	int	sig
+F	killpg	int		__pid_t	pgrp	int	sig
+F	l64a	char*		long	n
+F	la_activity	void		uintptr_t*	cookie	unsigned int	flag
+F	la_objclose	unsigned int		uintptr_t*	cookie
+F	la_objopen	unsigned int		link_map*	map	Lmid_t	lmid	uintptr_t*	cookie
+F	la_objsearch	char*		char*	name	uintptr_t*	cookie	unsigned int	flag
+F	la_preinit	void		uintptr_t*	cookie
+F	la_symbind32	uintptr_t		Elf32_Sym*	sym	unsigned int	ndx	uintptr_t*	refcook	uintptr_t*	defcook	unsigned int*	flags	char*	symname
+F	la_symbind64	uintptr_t		Elf64_Sym*	sym	unsigned int	ndx	uintptr_t*	refcook	uintptr_t*	defcook	unsigned int*	flags	char*	symname
+F	la_version	unsigned int		unsigned int	version
+F	la_x32_gnu_pltenter	Elf32_Addr		Elf32_Sym*	sym	unsigned int	ndx	uintptr_t*	refcook	uintptr_t*	defcook	La_x86_64_regs*	regs	unsigned int*	flags	char*	symname	long*	framesizep
+F	la_x32_gnu_pltexit	unsigned int		Elf32_Sym*	sym	unsigned int	ndx	uintptr_t*	refcook	uintptr_t*	defcook	La_x86_64_regs*	inregs	La_x86_64_retval*	outregs	char*	symname
+F	la_x86_64_gnu_pltenter	Elf64_Addr		Elf64_Sym*	sym	unsigned int	ndx	uintptr_t*	refcook	uintptr_t*	defcook	La_x86_64_regs*	regs	unsigned int*	flags	char*	symname	long*	framesizep
+F	la_x86_64_gnu_pltexit	unsigned int		Elf64_Sym*	sym	unsigned int	ndx	uintptr_t*	refcook	uintptr_t*	defcook	La_x86_64_regs*	inregs	La_x86_64_retval*	outregs	char*	symname
+F	labs	long		long	x
+F	lchmod	int		char*	file	__mode_t	mode
+F	lchown	int		char*	file	__uid_t	owner	__gid_t	group
+F	lckpwdf	int	
+F	lcong48	void		unsigned short[7]	param
+F	lcong48_r	int		unsigned short[7]	param	drand48_data*	buffer
+F	ldexp	double		double	x	int	exponent
+F	ldexpf	float		float	x	int	exponent
+F	ldexpf128	_Float128		_Float128	x	int	exponent
+F	ldexpf32	_Float32		_Float32	x	int	exponent
+F	ldexpf32x	_Float32x		_Float32x	x	int	exponent
+F	ldexpf64	_Float64		_Float64	x	int	exponent
+F	ldexpf64x	_Float64x		_Float64x	x	int	exponent
+F	ldexpl	long double		long double	x	int	exponent
+F	ldiv	ldiv_t		long	numer	long	denom
+F	lfind	void*		void*	key	void*	base	size_t*	nmemb	size_t	size	__compar_fn_t	compar
+F	lgamma	double		double	param_1
+F	lgamma_r	double		double	param_1	int*	signgamp
+F	lgammaf	float		float	param_1
+F	lgammaf128	_Float128		_Float128	param_1
+F	lgammaf128_r	_Float128		_Float128	param_1	int*	signgamp
+F	lgammaf32	_Float32		_Float32	param_1
+F	lgammaf32_r	_Float32		_Float32	param_1	int*	signgamp
+F	lgammaf32x	_Float32x		_Float32x	param_1
+F	lgammaf32x_r	_Float32x		_Float32x	param_1	int*	signgamp
+F	lgammaf64	_Float64		_Float64	param_1
+F	lgammaf64_r	_Float64		_Float64	param_1	int*	signgamp
+F	lgammaf64x	_Float64x		_Float64x	param_1
+F	lgammaf64x_r	_Float64x		_Float64x	param_1	int*	signgamp
+F	lgammaf_r	float		float	param_1	int*	signgamp
+F	lgammal	long double		long double	param_1
+F	lgammal_r	long double		long double	param_1	int*	signgamp
+F	lgetxattr	ssize_t		char*	path	char*	name	void*	value	size_t	size
+F	link	int		char*	from	char*	to
+F	linkat	int		int	fromfd	char*	from	int	tofd	char*	to	int	flags
+F	lio_listio	int		int	mode	aiocb**	list	int	nent	sigevent*	sig
+F	lio_listio64	int		int	mode	aiocb64**	list	int	nent	sigevent*	sig
+F	listen	int		int	fd	int	n
+F	listxattr	ssize_t		char*	path	char*	list	size_t	size
+F	llabs	long long		long long	x
+F	lldiv	lldiv_t		long long	numer	long long	denom
+F	llistxattr	ssize_t		char*	path	char*	list	size_t	size
+F	llogb	long		double	x
+F	llogbf	long		float	x
+F	llogbf128	long		_Float128	x
+F	llogbf32	long		_Float32	x
+F	llogbf32x	long		_Float32x	x
+F	llogbf64	long		_Float64	x
+F	llogbf64x	long		_Float64x	x
+F	llogbl	long		long double	x
+F	llrint	long long		double	x
+F	llrintf	long long		float	x
+F	llrintf128	long long		_Float128	x
+F	llrintf32	long long		_Float32	x
+F	llrintf32x	long long		_Float32x	x
+F	llrintf64	long long		_Float64	x
+F	llrintf64x	long long		_Float64x	x
+F	llrintl	long long		long double	x
+F	llround	long long		double	x
+F	llroundf	long long		float	x
+F	llroundf128	long long		_Float128	x
+F	llroundf32	long long		_Float32	x
+F	llroundf32x	long long		_Float32x	x
+F	llroundf64	long long		_Float64	x
+F	llroundf64x	long long		_Float64x	x
+F	llroundl	long long		long double	x
+F	localeconv	lconv*	
+F	localtime	tm*		time_t*	timer
+F	localtime_r	tm*		time_t*	timer	tm*	tp
+F	lockf	int		int	fd	int	cmd	__off_t	len
+F	lockf64	int		int	fd	int	cmd	__off64_t	len
+F	log	double		double	x
+F	log10	double		double	x
+F	log10f	float		float	x
+F	log10f128	_Float128		_Float128	x
+F	log10f32	_Float32		_Float32	x
+F	log10f32x	_Float32x		_Float32x	x
+F	log10f64	_Float64		_Float64	x
+F	log10f64x	_Float64x		_Float64x	x
+F	log10l	long double		long double	x
+F	log10p1	double		double	x
+F	log10p1f	float		float	x
+F	log10p1f128	_Float128		_Float128	x
+F	log10p1f32	_Float32		_Float32	x
+F	log10p1f32x	_Float32x		_Float32x	x
+F	log10p1f64	_Float64		_Float64	x
+F	log10p1f64x	_Float64x		_Float64x	x
+F	log10p1l	long double		long double	x
+F	log1p	double		double	x
+F	log1pf	float		float	x
+F	log1pf128	_Float128		_Float128	x
+F	log1pf32	_Float32		_Float32	x
+F	log1pf32x	_Float32x		_Float32x	x
+F	log1pf64	_Float64		_Float64	x
+F	log1pf64x	_Float64x		_Float64x	x
+F	log1pl	long double		long double	x
+F	log2	double		double	x
+F	log2f	float		float	x
+F	log2f128	_Float128		_Float128	x
+F	log2f32	_Float32		_Float32	x
+F	log2f32x	_Float32x		_Float32x	x
+F	log2f64	_Float64		_Float64	x
+F	log2f64x	_Float64x		_Float64x	x
+F	log2l	long double		long double	x
+F	log2p1	double		double	x
+F	log2p1f	float		float	x
+F	log2p1f128	_Float128		_Float128	x
+F	log2p1f32	_Float32		_Float32	x
+F	log2p1f32x	_Float32x		_Float32x	x
+F	log2p1f64	_Float64		_Float64	x
+F	log2p1f64x	_Float64x		_Float64x	x
+F	log2p1l	long double		long double	x
+F	logb	double		double	x
+F	logbf	float		float	x
+F	logbf128	_Float128		_Float128	x
+F	logbf32	_Float32		_Float32	x
+F	logbf32x	_Float32x		_Float32x	x
+F	logbf64	_Float64		_Float64	x
+F	logbf64x	_Float64x		_Float64x	x
+F	logbl	long double		long double	x
+F	logf	float		float	x
+F	logf128	_Float128		_Float128	x
+F	logf32	_Float32		_Float32	x
+F	logf32x	_Float32x		_Float32x	x
+F	logf64	_Float64		_Float64	x
+F	logf64x	_Float64x		_Float64x	x
+F	logl	long double		long double	x
+F	logp1	double		double	x
+F	logp1f	float		float	x
+F	logp1f128	_Float128		_Float128	x
+F	logp1f32	_Float32		_Float32	x
+F	logp1f32x	_Float32x		_Float32x	x
+F	logp1f64	_Float64		_Float64	x
+F	logp1f64x	_Float64x		_Float64x	x
+F	logp1l	long double		long double	x
+F	longjmp	void		__jmp_buf_tag[1]	env	int	val
+F	lrand48	long	
+F	lrand48_r	int		drand48_data*	buffer	long*	result
+F	lremovexattr	int		char*	path	char*	name
+F	lrint	long		double	x
+F	lrintf	long		float	x
+F	lrintf128	long		_Float128	x
+F	lrintf32	long		_Float32	x
+F	lrintf32x	long		_Float32x	x
+F	lrintf64	long		_Float64	x
+F	lrintf64x	long		_Float64x	x
+F	lrintl	long		long double	x
+F	lround	long		double	x
+F	lroundf	long		float	x
+F	lroundf128	long		_Float128	x
+F	lroundf32	long		_Float32	x
+F	lroundf32x	long		_Float32x	x
+F	lroundf64	long		_Float64	x
+F	lroundf64x	long		_Float64x	x
+F	lroundl	long		long double	x
+F	lsearch	void*		void*	key	void*	base	size_t*	nmemb	size_t	size	__compar_fn_t	compar
+F	lseek	__off_t		int	fd	__off_t	offset	int	whence
+F	lseek64	__off64_t		int	fd	__off64_t	offset	int	whence
+F	lsetxattr	int		char*	path	char*	name	void*	value	size_t	size	int	flags
+F	lstat	int		char*	file	stat*	buf
+F	lstat64	int		char*	file	stat64*	buf
+F	lutimes	int		char*	file	timeval[2]	tvp
+F	madvise	int		void*	addr	size_t	len	int	advice
+F	makecontext	void	v	ucontext_t*	ucp	code*	func	int	argc
+F	mallinfo	mallinfo	
+F	mallinfo2	mallinfo2	
+F	malloc	void*		size_t	size
+F	malloc_info	int		int	options	FILE*	fp
+F	malloc_stats	void	
+F	malloc_trim	int		size_t	pad
+F	malloc_usable_size	size_t		void*	ptr
+F	mallopt	int		int	param	int	val
+F	mblen	int		char*	s	size_t	n
+F	mbrlen	size_t		char*	s	size_t	n	mbstate_t*	ps
+F	mbrtoc16	size_t		char16_t*	pc16	char*	s	size_t	n	mbstate_t*	p
+F	mbrtoc32	size_t		char32_t*	pc32	char*	s	size_t	n	mbstate_t*	p
+F	mbrtoc8	size_t		char8_t*	pc8	char*	s	size_t	n	mbstate_t*	p
+F	mbrtowc	size_t		wchar_t*	pwc	char*	s	size_t	n	mbstate_t*	p
+F	mbsinit	int		mbstate_t*	ps
+F	mbsnrtowcs	size_t		wchar_t*	dst	char**	src	size_t	nmc	size_t	len	mbstate_t*	ps
+F	mbsrtowcs	size_t		wchar_t*	dst	char**	src	size_t	len	mbstate_t*	ps
+F	mbstowcs	size_t		wchar_t*	pwcs	char*	s	size_t	n
+F	mbtowc	int		wchar_t*	pwc	char*	s	size_t	n
+F	memalign	void*		size_t	alignment	size_t	size
+F	memalignment	size_t		void*	p
+F	memccpy	void*		void*	dest	void*	src	int	c	size_t	n
+F	memchr	void*		void*	s	int	c	size_t	n
+F	memcmp	int		void*	s1	void*	s2	size_t	n
+F	memcpy	void*		void*	dest	void*	src	size_t	n
+F	memfd_create	int		char*	name	unsigned int	flags
+F	memfrob	void*		void*	s	size_t	n
+F	memmem	void*		void*	haystack	size_t	haystacklen	void*	needle	size_t	needlelen
+F	memmove	void*		void*	dest	void*	src	size_t	n
+F	mempcpy	void*		void*	dest	void*	src	size_t	n
+F	memrchr	void*		void*	s	int	c	size_t	n
+F	memset	void*		void*	s	int	c	size_t	n
+F	memset_explicit	void*		void*	s	int	c	size_t	n
+F	mincore	int		void*	start	size_t	len	unsigned char*	vec
+F	mkdir	int		char*	path	__mode_t	mode
+F	mkdirat	int		int	fd	char*	path	__mode_t	mode
+F	mkdtemp	char*		char*	template
+F	mkfifo	int		char*	path	__mode_t	mode
+F	mkfifoat	int		int	fd	char*	path	__mode_t	mode
+F	mknod	int		char*	path	__mode_t	mode	__dev_t	dev
+F	mknodat	int		int	fd	char*	path	__mode_t	mode	__dev_t	dev
+F	mkostemp	int		char*	template	int	flags
+F	mkostemp64	int		char*	template	int	flags
+F	mkostemps	int		char*	template	int	suffixlen	int	flags
+F	mkostemps64	int		char*	template	int	suffixlen	int	flags
+F	mkstemp	int		char*	template
+F	mkstemp64	int		char*	template
+F	mkstemps	int		char*	template	int	suffixlen
+F	mkstemps64	int		char*	template	int	suffixlen
+F	mktemp	char*		char*	template
+F	mktime	time_t		tm*	tp
+F	mlock	int		void*	addr	size_t	len
+F	mlock2	int		void*	addr	size_t	length	unsigned int	flags
+F	mlockall	int		int	flags
+F	mmap	void*		void*	addr	size_t	len	int	prot	int	flags	int	fd	__off_t	offset
+F	mmap64	void*		void*	addr	size_t	len	int	prot	int	flags	int	fd	__off64_t	offset
+F	modf	double		double	x	double*	iptr
+F	modff	float		float	x	float*	iptr
+F	modff128	_Float128		_Float128	x	_Float128*	iptr
+F	modff32	_Float32		_Float32	x	_Float32*	iptr
+F	modff32x	_Float32x		_Float32x	x	_Float32x*	iptr
+F	modff64	_Float64		_Float64	x	_Float64*	iptr
+F	modff64x	_Float64x		_Float64x	x	_Float64x*	iptr
+F	modfl	long double		long double	x	long double*	iptr
+F	mount	int		char*	special_file	char*	dir	char*	fstype	unsigned long	rwflag	void*	data
+F	mount_setattr	int		int	dfd	char*	path	unsigned int	flags	mount_attr*	uattr	size_t	usize
+F	move_mount	int		int	from_dfd	char*	from_pathname	int	to_dfd	char*	to_pathname	unsigned int	flags
+F	mprotect	int		void*	addr	size_t	len	int	prot
+F	mq_close	int		mqd_t	mqdes
+F	mq_getattr	int		mqd_t	mqdes	mq_attr*	mqstat
+F	mq_notify	int		mqd_t	mqdes	sigevent*	notification
+F	mq_open	mqd_t	v	char*	name	int	oflag
+F	mq_receive	ssize_t		mqd_t	mqdes	char*	msg_ptr	size_t	msg_len	unsigned int*	msg_prio
+F	mq_send	int		mqd_t	mqdes	char*	msg_ptr	size_t	msg_len	unsigned int	msg_prio
+F	mq_setattr	int		mqd_t	mqdes	mq_attr*	mqstat	mq_attr*	omqstat
+F	mq_timedreceive	ssize_t		mqd_t	mqdes	char*	msg_ptr	size_t	msg_len	unsigned int*	msg_prio	timespec*	abs_timeout
+F	mq_timedsend	int		mqd_t	mqdes	char*	msg_ptr	size_t	msg_len	unsigned int	msg_prio	timespec*	abs_timeout
+F	mq_unlink	int		char*	name
+F	mrand48	long	
+F	mrand48_r	int		drand48_data*	buffer	long*	result
+F	mremap	void*	v	void*	addr	size_t	old_len	size_t	new_len	int	flags
+F	mseal	int		void*	addr	size_t	len	unsigned long	flags
+F	msgctl	int		int	msqid	int	cmd	msqid_ds*	buf
+F	msgget	int		key_t	key	int	msgflg
+F	msgrcv	ssize_t		int	msqid	void*	msgp	size_t	msgsz	long	msgtyp	int	msgflg
+F	msgsnd	int		int	msqid	void*	msgp	size_t	msgsz	int	msgflg
+F	msync	int		void*	addr	size_t	len	int	flags
+F	mtx_destroy	void		mtx_t*	mutex
+F	mtx_init	int		mtx_t*	mutex	int	type
+F	mtx_lock	int		mtx_t*	mutex
+F	mtx_timedlock	int		mtx_t*	mutex	timespec*	time_point
+F	mtx_trylock	int		mtx_t*	mutex
+F	mtx_unlock	int		mtx_t*	mutex
+F	munlock	int		void*	addr	size_t	len
+F	munlockall	int	
+F	munmap	int		void*	addr	size_t	len
+F	name_to_handle_at	int		int	dfd	char*	name	file_handle*	handle	int*	mnt_id	int	flags
+F	nan	double		char*	tagb
+F	nanf	float		char*	tagb
+F	nanf128	_Float128		char*	tagb
+F	nanf32	_Float32		char*	tagb
+F	nanf32x	_Float32x		char*	tagb
+F	nanf64	_Float64		char*	tagb
+F	nanf64x	_Float64x		char*	tagb
+F	nanl	long double		char*	tagb
+F	nanosleep	int		timespec*	requested_time	timespec*	remaining
+F	nearbyint	double		double	x
+F	nearbyintf	float		float	x
+F	nearbyintf128	_Float128		_Float128	x
+F	nearbyintf32	_Float32		_Float32	x
+F	nearbyintf32x	_Float32x		_Float32x	x
+F	nearbyintf64	_Float64		_Float64	x
+F	nearbyintf64x	_Float64x		_Float64x	x
+F	nearbyintl	long double		long double	x
+F	newlocale	locale_t		int	category_mask	char*	locale	locale_t	base
+F	nextafter	double		double	x	double	y
+F	nextafterf	float		float	x	float	y
+F	nextafterf128	_Float128		_Float128	x	_Float128	y
+F	nextafterf32	_Float32		_Float32	x	_Float32	y
+F	nextafterf32x	_Float32x		_Float32x	x	_Float32x	y
+F	nextafterf64	_Float64		_Float64	x	_Float64	y
+F	nextafterf64x	_Float64x		_Float64x	x	_Float64x	y
+F	nextafterl	long double		long double	x	long double	y
+F	nextdown	double		double	x
+F	nextdownf	float		float	x
+F	nextdownf128	_Float128		_Float128	x
+F	nextdownf32	_Float32		_Float32	x
+F	nextdownf32x	_Float32x		_Float32x	x
+F	nextdownf64	_Float64		_Float64	x
+F	nextdownf64x	_Float64x		_Float64x	x
+F	nextdownl	long double		long double	x
+F	nexttoward	double		double	x	long double	y
+F	nexttowardf	float		float	x	long double	y
+F	nexttowardl	long double		long double	x	long double	y
+F	nextup	double		double	x
+F	nextupf	float		float	x
+F	nextupf128	_Float128		_Float128	x
+F	nextupf32	_Float32		_Float32	x
+F	nextupf32x	_Float32x		_Float32x	x
+F	nextupf64	_Float64		_Float64	x
+F	nextupf64x	_Float64x		_Float64x	x
+F	nextupl	long double		long double	x
+F	nftw	int		char*	dir	__nftw_func_t	func	int	descriptors	int	flag
+F	nftw64	int		char*	dir	__nftw64_func_t	func	int	descriptors	int	flag
+F	nice	int		int	inc
+F	nl_langinfo	char*		nl_item	item
+F	nl_langinfo_l	char*		nl_item	item	locale_t	l
+F	nrand48	long		unsigned short[3]	xsubi
+F	nrand48_r	int		unsigned short[3]	xsubi	drand48_data*	buffer	long*	result
+F	ntohl	uint32_t		uint32_t	netlong
+F	ntohs	uint16_t		uint16_t	netshort
+F	obstack_printf	int	v	obstack*	obstack	char*	format
+F	obstack_vprintf	int		obstack*	obstack	char*	format	void*	args
+F	on_exit	int		code*	func	void*	arg
+F	open	int	v	char*	file	int	oflag
+F	open64	int	v	char*	file	int	oflag
+F	open_by_handle_at	int		int	mountdirfd	file_handle*	handle	int	flags
+F	open_memstream	FILE*		char**	bufloc	size_t*	sizeloc
+F	open_tree	int		int	dfd	char*	filename	unsigned int	flags
+F	open_wmemstream	__FILE*		wchar_t**	bufloc	size_t*	sizeloc
+F	openat	int	v	int	fd	char*	file	int	oflag
+F	openat2	int		int	dfd	char*	filename	open_how*	how	unsigned long	usize
+F	openat64	int	v	int	fd	char*	file	int	oflag
+F	opendir	DIR*		char*	name
+F	openlog	void		char*	ident	int	option	int	facility
+F	openpty	int		int*	amaster	int*	aslave	char*	name	termios*	termp	winsize*	winp
+F	pathconf	long		char*	path	int	name
+F	pause	int	
+F	pclose	int		FILE*	stream
+F	perror	void		char*	s
+F	personality	int		unsigned long	persona
+F	pidfd_spawn	int		int*	pidfd	char*	path	posix_spawn_file_actions_t*	facts	posix_spawnattr_t*	attrp	char**	argv	char**	envp
+F	pidfd_spawnp	int		int*	pidfd	char*	file	posix_spawn_file_actions_t*	facts	posix_spawnattr_t*	attrp	char**	argv	char**	envp
+F	pipe	int		int[2]	pipedes
+F	pipe2	int		int[2]	pipedes	int	flags
+F	pkey_alloc	int		unsigned int	flags	unsigned int	access_restrictions
+F	pkey_free	int		int	key
+F	pkey_get	int		int	key
+F	pkey_mprotect	int		void*	addr	size_t	len	int	prot	int	pkey
+F	pkey_set	int		int	key	unsigned int	access_restrictions
+F	poll	int		pollfd*	fds	nfds_t	nfds	int	timeout
+F	popen	FILE*		char*	command	char*	modes
+F	posix_fadvise	int		int	fd	off_t	offset	off_t	len	int	advise
+F	posix_fadvise64	int		int	fd	off64_t	offset	off64_t	len	int	advise
+F	posix_fallocate	int		int	fd	off_t	offset	off_t	len
+F	posix_fallocate64	int		int	fd	off64_t	offset	off64_t	len
+F	posix_madvise	int		void*	addr	size_t	len	int	advice
+F	posix_memalign	int		void**	memptr	size_t	alignment	size_t	size
+F	posix_openpt	int		int	oflag
+F	posix_spawn	int		pid_t*	pid	char*	path	posix_spawn_file_actions_t*	file_actions	posix_spawnattr_t*	attrp	char**	argv	char**	envp
+F	posix_spawn_file_actions_addchdir_np	int		posix_spawn_file_actions_t*	actions	char*	path
+F	posix_spawn_file_actions_addclose	int		posix_spawn_file_actions_t*	file_actions	int	fd
+F	posix_spawn_file_actions_addclosefrom_np	int		posix_spawn_file_actions_t*	param_1	int	from
+F	posix_spawn_file_actions_adddup2	int		posix_spawn_file_actions_t*	file_actions	int	fd	int	newfd
+F	posix_spawn_file_actions_addfchdir_np	int		posix_spawn_file_actions_t*	param_1	int	fd
+F	posix_spawn_file_actions_addopen	int		posix_spawn_file_actions_t*	file_actions	int	fd	char*	path	int	oflag	mode_t	mode
+F	posix_spawn_file_actions_addtcsetpgrp_np	int		posix_spawn_file_actions_t*	param_1	int	tcfd
+F	posix_spawn_file_actions_destroy	int		posix_spawn_file_actions_t*	file_actions
+F	posix_spawn_file_actions_init	int		posix_spawn_file_actions_t*	file_actions
+F	posix_spawnattr_destroy	int		posix_spawnattr_t*	attr
+F	posix_spawnattr_getcgroup_np	int		posix_spawnattr_t*	attr	int*	cgroup
+F	posix_spawnattr_getflags	int		posix_spawnattr_t*	attr	short*	flags
+F	posix_spawnattr_getpgroup	int		posix_spawnattr_t*	attr	pid_t*	pgroup
+F	posix_spawnattr_getschedparam	int		posix_spawnattr_t*	attr	sched_param*	schedparam
+F	posix_spawnattr_getschedpolicy	int		posix_spawnattr_t*	attr	int*	schedpolicy
+F	posix_spawnattr_getsigdefault	int		posix_spawnattr_t*	attr	sigset_t*	sigdefault
+F	posix_spawnattr_getsigmask	int		posix_spawnattr_t*	attr	sigset_t*	sigmask
+F	posix_spawnattr_init	int		posix_spawnattr_t*	attr
+F	posix_spawnattr_setcgroup_np	int		posix_spawnattr_t*	attr	int	cgroup
+F	posix_spawnattr_setflags	int		posix_spawnattr_t*	attr	short	flags
+F	posix_spawnattr_setpgroup	int		posix_spawnattr_t*	attr	pid_t	pgroup
+F	posix_spawnattr_setschedparam	int		posix_spawnattr_t*	attr	sched_param*	schedparam
+F	posix_spawnattr_setschedpolicy	int		posix_spawnattr_t*	attr	int	schedpolicy
+F	posix_spawnattr_setsigdefault	int		posix_spawnattr_t*	attr	sigset_t*	sigdefault
+F	posix_spawnattr_setsigmask	int		posix_spawnattr_t*	attr	sigset_t*	sigmask
+F	posix_spawnp	int		pid_t*	pid	char*	file	posix_spawn_file_actions_t*	file_actions	posix_spawnattr_t*	attrp	char**	argv	char**	envp
+F	pow	double		double	x	double	y
+F	powf	float		float	x	float	y
+F	powf128	_Float128		_Float128	x	_Float128	y
+F	powf32	_Float32		_Float32	x	_Float32	y
+F	powf32x	_Float32x		_Float32x	x	_Float32x	y
+F	powf64	_Float64		_Float64	x	_Float64	y
+F	powf64x	_Float64x		_Float64x	x	_Float64x	y
+F	powl	long double		long double	x	long double	y
+F	pown	double		double	x	long long	y
+F	pownf	float		float	x	long long	y
+F	pownf128	_Float128		_Float128	x	long long	y
+F	pownf32	_Float32		_Float32	x	long long	y
+F	pownf32x	_Float32x		_Float32x	x	long long	y
+F	pownf64	_Float64		_Float64	x	long long	y
+F	pownf64x	_Float64x		_Float64x	x	long long	y
+F	pownl	long double		long double	x	long long	y
+F	powr	double		double	x	double	y
+F	powrf	float		float	x	float	y
+F	powrf128	_Float128		_Float128	x	_Float128	y
+F	powrf32	_Float32		_Float32	x	_Float32	y
+F	powrf32x	_Float32x		_Float32x	x	_Float32x	y
+F	powrf64	_Float64		_Float64	x	_Float64	y
+F	powrf64x	_Float64x		_Float64x	x	_Float64x	y
+F	powrl	long double		long double	x	long double	y
+F	ppoll	int		pollfd*	fds	nfds_t	nfds	timespec*	timeout	__sigset_t*	ss
+F	prctl	int	v	int	option
+F	pread	ssize_t		int	fd	void*	buf	size_t	nbytes	__off_t	offset
+F	pread64	ssize_t		int	fd	void*	buf	size_t	nbytes	__off64_t	offset
+F	preadv	ssize_t		int	fd	iovec*	iovec	int	count	__off_t	offset
+F	preadv2	ssize_t		int	fp	iovec*	iovec	int	count	__off_t	offset	int	flags
+F	preadv64	ssize_t		int	fd	iovec*	iovec	int	count	__off64_t	offset
+F	preadv64v2	ssize_t		int	fp	iovec*	iovec	int	count	__off64_t	offset	int	flags
+F	printf	int	v	char*	format
+F	prlimit	int		__pid_t	pid	__rlimit_resource	resource	rlimit*	new_limit	rlimit*	old_limit
+F	prlimit64	int		__pid_t	pid	__rlimit_resource	resource	rlimit64*	new_limit	rlimit64*	old_limit
+F	process_madvise	__ssize_t		int	pid_fd	iovec*	iov	size_t	count	int	advice	unsigned int	flags
+F	process_mrelease	int		int	pidfd	unsigned int	flags
+F	process_vm_readv	ssize_t		pid_t	pid	iovec*	lvec	unsigned long	liovcnt	iovec*	rvec	unsigned long	riovcnt	unsigned long	flags
+F	process_vm_writev	ssize_t		pid_t	pid	iovec*	lvec	unsigned long	liovcnt	iovec*	rvec	unsigned long	riovcnt	unsigned long	flags
+F	profil	int		unsigned short*	sample_buffer	size_t	size	size_t	offset	unsigned int	scale
+F	pselect	int		int	nfds	fd_set*	readfds	fd_set*	writefds	fd_set*	exceptfds	timespec*	timeout	__sigset_t*	sigmask
+F	psiginfo	void		siginfo_t*	pinfo	char*	s
+F	psignal	void		int	sig	char*	s
+F	pthread_atfork	int		code*	prepare	code*	parent	code*	child
+F	pthread_attr_destroy	int		pthread_attr_t*	attr
+F	pthread_attr_getaffinity_np	int		pthread_attr_t*	attr	size_t	cpusetsize	cpu_set_t*	cpuset
+F	pthread_attr_getdetachstate	int		pthread_attr_t*	attr	int*	detachstate
+F	pthread_attr_getguardsize	int		pthread_attr_t*	attr	size_t*	guardsize
+F	pthread_attr_getinheritsched	int		pthread_attr_t*	attr	int*	inherit
+F	pthread_attr_getschedparam	int		pthread_attr_t*	attr	sched_param*	param
+F	pthread_attr_getschedpolicy	int		pthread_attr_t*	attr	int*	policy
+F	pthread_attr_getscope	int		pthread_attr_t*	attr	int*	scope
+F	pthread_attr_getsigmask_np	int		pthread_attr_t*	attr	__sigset_t*	sigmask
+F	pthread_attr_getstack	int		pthread_attr_t*	attr	void**	stackaddr	size_t*	stacksize
+F	pthread_attr_getstackaddr	int		pthread_attr_t*	attr	void**	stackaddr
+F	pthread_attr_getstacksize	int		pthread_attr_t*	attr	size_t*	stacksize
+F	pthread_attr_init	int		pthread_attr_t*	attr
+F	pthread_attr_setaffinity_np	int		pthread_attr_t*	attr	size_t	cpusetsize	cpu_set_t*	cpuset
+F	pthread_attr_setdetachstate	int		pthread_attr_t*	attr	int	detachstate
+F	pthread_attr_setguardsize	int		pthread_attr_t*	attr	size_t	guardsize
+F	pthread_attr_setinheritsched	int		pthread_attr_t*	attr	int	inherit
+F	pthread_attr_setschedparam	int		pthread_attr_t*	attr	sched_param*	param
+F	pthread_attr_setschedpolicy	int		pthread_attr_t*	attr	int	policy
+F	pthread_attr_setscope	int		pthread_attr_t*	attr	int	scope
+F	pthread_attr_setsigmask_np	int		pthread_attr_t*	attr	__sigset_t*	sigmask
+F	pthread_attr_setstack	int		pthread_attr_t*	attr	void*	stackaddr	size_t	stacksize
+F	pthread_attr_setstackaddr	int		pthread_attr_t*	attr	void*	stackaddr
+F	pthread_attr_setstacksize	int		pthread_attr_t*	attr	size_t	stacksize
+F	pthread_barrier_destroy	int		pthread_barrier_t*	barrier
+F	pthread_barrier_init	int		pthread_barrier_t*	barrier	pthread_barrierattr_t*	attr	unsigned int	count
+F	pthread_barrier_wait	int		pthread_barrier_t*	barrier
+F	pthread_barrierattr_destroy	int		pthread_barrierattr_t*	attr
+F	pthread_barrierattr_getpshared	int		pthread_barrierattr_t*	attr	int*	pshared
+F	pthread_barrierattr_init	int		pthread_barrierattr_t*	attr
+F	pthread_barrierattr_setpshared	int		pthread_barrierattr_t*	attr	int	pshared
+F	pthread_cancel	int		pthread_t	th
+F	pthread_clockjoin_np	int		pthread_t	th	void**	thread_return	clockid_t	clockid	timespec*	abstime
+F	pthread_cond_broadcast	int		pthread_cond_t*	cond
+F	pthread_cond_clockwait	int		pthread_cond_t*	cond	pthread_mutex_t*	mutex	__clockid_t	clock_id	timespec*	abstime
+F	pthread_cond_destroy	int		pthread_cond_t*	cond
+F	pthread_cond_init	int		pthread_cond_t*	cond	pthread_condattr_t*	cond_attr
+F	pthread_cond_signal	int		pthread_cond_t*	cond
+F	pthread_cond_timedwait	int		pthread_cond_t*	cond	pthread_mutex_t*	mutex	timespec*	abstime
+F	pthread_cond_wait	int		pthread_cond_t*	cond	pthread_mutex_t*	mutex
+F	pthread_condattr_destroy	int		pthread_condattr_t*	attr
+F	pthread_condattr_getclock	int		pthread_condattr_t*	attr	__clockid_t*	clock_id
+F	pthread_condattr_getpshared	int		pthread_condattr_t*	attr	int*	pshared
+F	pthread_condattr_init	int		pthread_condattr_t*	attr
+F	pthread_condattr_setclock	int		pthread_condattr_t*	attr	__clockid_t	clock_id
+F	pthread_condattr_setpshared	int		pthread_condattr_t*	attr	int	pshared
+F	pthread_create	int		pthread_t*	newthread	pthread_attr_t*	attr	code*	start_routine	void*	arg
+F	pthread_detach	int		pthread_t	th
+F	pthread_equal	int		pthread_t	thread1	pthread_t	thread2
+F	pthread_exit	void		void*	retval
+F	pthread_getaffinity_np	int		pthread_t	th	size_t	cpusetsize	cpu_set_t*	cpuset
+F	pthread_getattr_default_np	int		pthread_attr_t*	attr
+F	pthread_getattr_np	int		pthread_t	th	pthread_attr_t*	attr
+F	pthread_getconcurrency	int	
+F	pthread_getcpuclockid	int		pthread_t	thread_id	__clockid_t*	clock_id
+F	pthread_getname_np	int		pthread_t	target_thread	char*	buf	size_t	buflen
+F	pthread_getschedparam	int		pthread_t	target_thread	int*	policy	sched_param*	param
+F	pthread_getspecific	void*		pthread_key_t	key
+F	pthread_gettid_np	pid_t		pthread_t	thread_id
+F	pthread_join	int		pthread_t	th	void**	thread_return
+F	pthread_key_create	int		pthread_key_t*	key	code*	destr_function
+F	pthread_key_delete	int		pthread_key_t	key
+F	pthread_kill	int		pthread_t	threadid	int	signo
+F	pthread_mutex_clocklock	int		pthread_mutex_t*	mutex	clockid_t	clockid	timespec*	abstime
+F	pthread_mutex_consistent	int		pthread_mutex_t*	mutex
+F	pthread_mutex_consistent_np	int		pthread_mutex_t*	param_1
+F	pthread_mutex_destroy	int		pthread_mutex_t*	mutex
+F	pthread_mutex_getprioceiling	int		pthread_mutex_t*	mutex	int*	prioceiling
+F	pthread_mutex_init	int		pthread_mutex_t*	mutex	pthread_mutexattr_t*	mutexattr
+F	pthread_mutex_lock	int		pthread_mutex_t*	mutex
+F	pthread_mutex_setprioceiling	int		pthread_mutex_t*	mutex	int	prioceiling	int*	old_ceiling
+F	pthread_mutex_timedlock	int		pthread_mutex_t*	mutex	timespec*	abstime
+F	pthread_mutex_trylock	int		pthread_mutex_t*	mutex
+F	pthread_mutex_unlock	int		pthread_mutex_t*	mutex
+F	pthread_mutexattr_destroy	int		pthread_mutexattr_t*	attr
+F	pthread_mutexattr_getprioceiling	int		pthread_mutexattr_t*	attr	int*	prioceiling
+F	pthread_mutexattr_getprotocol	int		pthread_mutexattr_t*	attr	int*	protocol
+F	pthread_mutexattr_getpshared	int		pthread_mutexattr_t*	attr	int*	pshared
+F	pthread_mutexattr_getrobust	int		pthread_mutexattr_t*	attr	int*	robustness
+F	pthread_mutexattr_getrobust_np	int		pthread_mutexattr_t*	param_1	int*	param_2
+F	pthread_mutexattr_gettype	int		pthread_mutexattr_t*	attr	int*	kind
+F	pthread_mutexattr_init	int		pthread_mutexattr_t*	attr
+F	pthread_mutexattr_setprioceiling	int		pthread_mutexattr_t*	attr	int	prioceiling
+F	pthread_mutexattr_setprotocol	int		pthread_mutexattr_t*	attr	int	protocol
+F	pthread_mutexattr_setpshared	int		pthread_mutexattr_t*	attr	int	pshared
+F	pthread_mutexattr_setrobust	int		pthread_mutexattr_t*	attr	int	robustness
+F	pthread_mutexattr_setrobust_np	int		pthread_mutexattr_t*	param_1	int	param_2
+F	pthread_mutexattr_settype	int		pthread_mutexattr_t*	attr	int	kind
+F	pthread_once	int		pthread_once_t*	once_control	code*	init_routine
+F	pthread_rwlock_clockrdlock	int		pthread_rwlock_t*	rwlock	clockid_t	clockid	timespec*	abstime
+F	pthread_rwlock_clockwrlock	int		pthread_rwlock_t*	rwlock	clockid_t	clockid	timespec*	abstime
+F	pthread_rwlock_destroy	int		pthread_rwlock_t*	rwlock
+F	pthread_rwlock_init	int		pthread_rwlock_t*	rwlock	pthread_rwlockattr_t*	attr
+F	pthread_rwlock_rdlock	int		pthread_rwlock_t*	rwlock
+F	pthread_rwlock_timedrdlock	int		pthread_rwlock_t*	rwlock	timespec*	abstime
+F	pthread_rwlock_timedwrlock	int		pthread_rwlock_t*	rwlock	timespec*	abstime
+F	pthread_rwlock_tryrdlock	int		pthread_rwlock_t*	rwlock
+F	pthread_rwlock_trywrlock	int		pthread_rwlock_t*	rwlock
+F	pthread_rwlock_unlock	int		pthread_rwlock_t*	rwlock
+F	pthread_rwlock_wrlock	int		pthread_rwlock_t*	rwlock
+F	pthread_rwlockattr_destroy	int		pthread_rwlockattr_t*	attr
+F	pthread_rwlockattr_getkind_np	int		pthread_rwlockattr_t*	attr	int*	pref
+F	pthread_rwlockattr_getpshared	int		pthread_rwlockattr_t*	attr	int*	pshared
+F	pthread_rwlockattr_init	int		pthread_rwlockattr_t*	attr
+F	pthread_rwlockattr_setkind_np	int		pthread_rwlockattr_t*	attr	int	pref
+F	pthread_rwlockattr_setpshared	int		pthread_rwlockattr_t*	attr	int	pshared
+F	pthread_self	pthread_t	
+F	pthread_setaffinity_np	int		pthread_t	th	size_t	cpusetsize	cpu_set_t*	cpuset
+F	pthread_setattr_default_np	int		pthread_attr_t*	attr
+F	pthread_setcancelstate	int		int	state	int*	oldstate
+F	pthread_setcanceltype	int		int	type	int*	oldtype
+F	pthread_setconcurrency	int		int	level
+F	pthread_setname_np	int		pthread_t	target_thread	char*	name
+F	pthread_setschedparam	int		pthread_t	target_thread	int	policy	sched_param*	param
+F	pthread_setschedprio	int		pthread_t	target_thread	int	prio
+F	pthread_setspecific	int		pthread_key_t	key	void*	pointer
+F	pthread_sigmask	int		int	how	__sigset_t*	newmask	__sigset_t*	oldmask
+F	pthread_sigqueue	int		pthread_t	threadid	int	signo	sigval	value
+F	pthread_spin_destroy	int		pthread_spinlock_t*	lock
+F	pthread_spin_init	int		pthread_spinlock_t*	lock	int	pshared
+F	pthread_spin_lock	int		pthread_spinlock_t*	lock
+F	pthread_spin_trylock	int		pthread_spinlock_t*	lock
+F	pthread_spin_unlock	int		pthread_spinlock_t*	lock
+F	pthread_testcancel	void	
+F	pthread_timedjoin_np	int		pthread_t	th	void**	thread_return	timespec*	abstime
+F	pthread_tryjoin_np	int		pthread_t	th	void**	thread_return
+F	pthread_yield	int	
+F	ptrace	long	v	__ptrace_request	request
+F	ptsname	char*		int	fd
+F	ptsname_r	int		int	fd	char*	buf	size_t	buflen
+F	putc	int		int	c	FILE*	stream
+F	putc_unlocked	int		int	c	FILE*	stream
+F	putchar	int		int	c
+F	putchar_unlocked	int		int	c
+F	putenv	int		char*	string
+F	putgrent	int		group*	p	FILE*	f
+F	putpwent	int		passwd*	p	FILE*	f
+F	puts	int		char*	s
+F	putspent	int		spwd*	p	FILE*	stream
+F	putw	int		int	w	FILE*	stream
+F	putwc	wint_t		wchar_t	wc	__FILE*	stream
+F	putwc_unlocked	wint_t		wchar_t	wc	__FILE*	stream
+F	putwchar	wint_t		wchar_t	wc
+F	putwchar_unlocked	wint_t		wchar_t	wc
+F	pvalloc	void*		size_t	size
+F	pwrite	ssize_t		int	fd	void*	buf	size_t	n	__off_t	offset
+F	pwrite64	ssize_t		int	fd	void*	buf	size_t	n	__off64_t	offset
+F	pwritev	ssize_t		int	fd	iovec*	iovec	int	count	__off_t	offset
+F	pwritev2	ssize_t		int	fd	iovec*	iodev	int	count	__off_t	offset	int	flags
+F	pwritev64	ssize_t		int	fd	iovec*	iovec	int	count	__off64_t	offset
+F	pwritev64v2	ssize_t		int	fd	iovec*	iodev	int	count	__off64_t	offset	int	flags
+F	qecvt	char*		long double	value	int	ndigit	int*	decpt	int*	sign
+F	qecvt_r	int		long double	value	int	ndigit	int*	decpt	int*	sign	char*	buf	size_t	len
+F	qfcvt	char*		long double	value	int	ndigit	int*	decpt	int*	sign
+F	qfcvt_r	int		long double	value	int	ndigit	int*	decpt	int*	sign	char*	buf	size_t	len
+F	qgcvt	char*		long double	value	int	ndigit	char*	buf
+F	qsort	void		void*	base	size_t	nmemb	size_t	size	__compar_fn_t	compar
+F	qsort_r	void		void*	base	size_t	nmemb	size_t	size	__compar_d_fn_t	compar	void*	arg
+F	quick_exit	void		int	status
+F	raise	int		int	sig
+F	rand	int	
+F	rand_r	int		unsigned int*	seed
+F	random	long	
+F	random_r	int		random_data*	buf	int32_t*	result
+F	rawmemchr	void*		void*	s	int	c
+F	rcmd	int		char**	ahost	unsigned short	rport	char*	locuser	char*	remuser	char*	cmd	int*	fd2p
+F	rcmd_af	int		char**	ahost	unsigned short	rport	char*	locuser	char*	remuser	char*	cmd	int*	fd2p	sa_family_t	af
+F	re_compile_fastmap	int		re_pattern_buffer*	buffer
+F	re_compile_pattern	char*		char*	pattern	size_t	length	re_pattern_buffer*	buffer
+F	re_match	regoff_t		re_pattern_buffer*	buffer	char*	String	regoff_t	length	regoff_t	start	re_registers*	regs
+F	re_match_2	regoff_t		re_pattern_buffer*	buffer	char*	string1	regoff_t	length1	char*	string2	regoff_t	length2	regoff_t	start	re_registers*	regs	regoff_t	stop
+F	re_search	regoff_t		re_pattern_buffer*	buffer	char*	String	regoff_t	length	regoff_t	start	regoff_t	range	re_registers*	regs
+F	re_search_2	regoff_t		re_pattern_buffer*	buffer	char*	string1	regoff_t	length1	char*	string2	regoff_t	length2	regoff_t	start	regoff_t	range	re_registers*	regs	regoff_t	stop
+F	re_set_registers	void		re_pattern_buffer*	buffer	re_registers*	regs	__re_size_t	num_regs	regoff_t*	starts	regoff_t*	ends
+F	re_set_syntax	reg_syntax_t		reg_syntax_t	syntax
+F	read	ssize_t		int	fd	void*	buf	size_t	nbytes
+F	readahead	__ssize_t		int	fd	__off64_t	offset	size_t	count
+F	readdir	dirent*		DIR*	dirp
+F	readdir64	dirent64*		DIR*	dirp
+F	readdir64_r	int		DIR*	dirp	dirent64*	entry	dirent64**	result
+F	readdir_r	int		DIR*	dirp	dirent*	entry	dirent**	result
+F	readlink	ssize_t		char*	path	char*	buf	size_t	len
+F	readlinkat	ssize_t		int	fd	char*	path	char*	buf	size_t	len
+F	readv	ssize_t		int	fd	iovec*	iovec	int	count
+F	realloc	void*		void*	ptr	size_t	size
+F	reallocarray	void*		void*	ptr	size_t	nmemb	size_t	size
+F	realpath	char*		char*	name	char*	resolved
+F	reboot	int		int	howto
+F	recv	ssize_t		int	fd	void*	buf	size_t	n	int	flags
+F	recvfrom	ssize_t		int	fd	void*	buf	size_t	n	int	flags	__SOCKADDR_ARG	addr	socklen_t*	addr_len
+F	recvmmsg	int		int	fd	mmsghdr*	vmessages	unsigned int	vlen	int	flags	timespec*	tmo
+F	recvmsg	ssize_t		int	fd	msghdr*	message	int	flags
+F	regcomp	int		regex_t*	preg	char*	pattern	int	cflags
+F	regerror	size_t		int	errcode	regex_t*	preg	char*	errbuf	size_t	errbuf_size
+F	regexec	int		regex_t*	preg	char*	String	size_t	nmatch	regmatch_t*	pmatch	int	eflags
+F	regfree	void		regex_t*	preg
+F	remainder	double		double	x	double	y
+F	remainderf	float		float	x	float	y
+F	remainderf128	_Float128		_Float128	x	_Float128	y
+F	remainderf32	_Float32		_Float32	x	_Float32	y
+F	remainderf32x	_Float32x		_Float32x	x	_Float32x	y
+F	remainderf64	_Float64		_Float64	x	_Float64	y
+F	remainderf64x	_Float64x		_Float64x	x	_Float64x	y
+F	remainderl	long double		long double	x	long double	y
+F	remap_file_pages	int		void*	start	size_t	size	int	prot	size_t	pgoff	int	flags
+F	remove	int		char*	filename
+F	removexattr	int		char*	path	char*	name
+F	remque	void		void*	elem
+F	remquo	double		double	x	double	y	int*	quo
+F	remquof	float		float	x	float	y	int*	quo
+F	remquof128	_Float128		_Float128	x	_Float128	y	int*	quo
+F	remquof32	_Float32		_Float32	x	_Float32	y	int*	quo
+F	remquof32x	_Float32x		_Float32x	x	_Float32x	y	int*	quo
+F	remquof64	_Float64		_Float64	x	_Float64	y	int*	quo
+F	remquof64x	_Float64x		_Float64x	x	_Float64x	y	int*	quo
+F	remquol	long double		long double	x	long double	y	int*	quo
+F	rename	int		char*	old	char*	new
+F	renameat	int		int	oldfd	char*	old	int	newfd	char*	new
+F	renameat2	int		int	oldfd	char*	old	int	newfd	char*	new	unsigned int	flags
+F	revoke	int		char*	file
+F	rewind	void		FILE*	stream
+F	rewinddir	void		DIR*	dirp
+F	rexec	int		char**	ahost	int	rport	char*	name	char*	pass	char*	cmd	int*	fd2p
+F	rexec_af	int		char**	ahost	int	rport	char*	name	char*	pass	char*	cmd	int*	fd2p	sa_family_t	af
+F	rindex	char*		char*	s	int	c
+F	rint	double		double	x
+F	rintf	float		float	x
+F	rintf128	_Float128		_Float128	x
+F	rintf32	_Float32		_Float32	x
+F	rintf32x	_Float32x		_Float32x	x
+F	rintf64	_Float64		_Float64	x
+F	rintf64x	_Float64x		_Float64x	x
+F	rintl	long double		long double	x
+F	rmdir	int		char*	path
+F	rootn	double		double	x	long long	y
+F	rootnf	float		float	x	long long	y
+F	rootnf128	_Float128		_Float128	x	long long	y
+F	rootnf32	_Float32		_Float32	x	long long	y
+F	rootnf32x	_Float32x		_Float32x	x	long long	y
+F	rootnf64	_Float64		_Float64	x	long long	y
+F	rootnf64x	_Float64x		_Float64x	x	long long	y
+F	rootnl	long double		long double	x	long long	y
+F	round	double		double	x
+F	roundeven	double		double	x
+F	roundevenf	float		float	x
+F	roundevenf128	_Float128		_Float128	x
+F	roundevenf32	_Float32		_Float32	x
+F	roundevenf32x	_Float32x		_Float32x	x
+F	roundevenf64	_Float64		_Float64	x
+F	roundevenf64x	_Float64x		_Float64x	x
+F	roundevenl	long double		long double	x
+F	roundf	float		float	x
+F	roundf128	_Float128		_Float128	x
+F	roundf32	_Float32		_Float32	x
+F	roundf32x	_Float32x		_Float32x	x
+F	roundf64	_Float64		_Float64	x
+F	roundf64x	_Float64x		_Float64x	x
+F	roundl	long double		long double	x
+F	rpmatch	int		char*	response
+F	rresvport	int		int*	alport
+F	rresvport_af	int		int*	alport	sa_family_t	af
+F	rsqrt	double		double	x
+F	rsqrtf	float		float	x
+F	rsqrtf128	_Float128		_Float128	x
+F	rsqrtf32	_Float32		_Float32	x
+F	rsqrtf32x	_Float32x		_Float32x	x
+F	rsqrtf64	_Float64		_Float64	x
+F	rsqrtf64x	_Float64x		_Float64x	x
+F	rsqrtl	long double		long double	x
+F	ruserok	int		char*	rhost	int	suser	char*	remuser	char*	locuser
+F	ruserok_af	int		char*	rhost	int	suser	char*	remuser	char*	locuser	sa_family_t	af
+F	sbrk	void*		intptr_t	delta
+F	scalb	double		double	x	double	n
+F	scalbf	float		float	x	float	n
+F	scalbl	long double		long double	x	long double	n
+F	scalbln	double		double	x	long	n
+F	scalblnf	float		float	x	long	n
+F	scalblnf128	_Float128		_Float128	x	long	n
+F	scalblnf32	_Float32		_Float32	x	long	n
+F	scalblnf32x	_Float32x		_Float32x	x	long	n
+F	scalblnf64	_Float64		_Float64	x	long	n
+F	scalblnf64x	_Float64x		_Float64x	x	long	n
+F	scalblnl	long double		long double	x	long	n
+F	scalbn	double		double	x	int	n
+F	scalbnf	float		float	x	int	n
+F	scalbnf128	_Float128		_Float128	x	int	n
+F	scalbnf32	_Float32		_Float32	x	int	n
+F	scalbnf32x	_Float32x		_Float32x	x	int	n
+F	scalbnf64	_Float64		_Float64	x	int	n
+F	scalbnf64x	_Float64x		_Float64x	x	int	n
+F	scalbnl	long double		long double	x	int	n
+F	scandir	int		char*	dir	dirent***	namelist	code*	selector	code*	cmp
+F	scandir64	int		char*	dir	dirent64***	namelist	code*	selector	code*	cmp
+F	scandirat	int		int	dfd	char*	dir	dirent***	namelist	code*	selector	code*	cmp
+F	scandirat64	int		int	dfd	char*	dir	dirent64***	namelist	code*	selector	code*	cmp
+F	scanf	int	v	char*	format
+F	sched_get_priority_max	int		int	algorithm
+F	sched_get_priority_min	int		int	algorithm
+F	sched_getaffinity	int		__pid_t	pid	size_t	cpusetsize	cpu_set_t*	cpuset
+F	sched_getattr	int		pid_t	tid	sched_attr*	attr	unsigned int	size	unsigned int	flags
+F	sched_getcpu	int	
+F	sched_getparam	int		__pid_t	pid	sched_param*	param
+F	sched_getscheduler	int		__pid_t	pid
+F	sched_rr_get_interval	int		__pid_t	pid	timespec*	t
+F	sched_setaffinity	int		__pid_t	pid	size_t	cpusetsize	cpu_set_t*	cpuset
+F	sched_setattr	int		pid_t	tid	sched_attr*	attr	unsigned int	flags
+F	sched_setparam	int		__pid_t	pid	sched_param*	param
+F	sched_setscheduler	int		__pid_t	pid	int	policy	sched_param*	param
+F	sched_yield	int	
+F	secure_getenv	char*		char*	name
+F	seed48	unsigned short*		unsigned short[3]	seed16v
+F	seed48_r	int		unsigned short[3]	seed16v	drand48_data*	buffer
+F	seekdir	void		DIR*	dirp	long	pos
+F	select	int		int	nfds	fd_set*	readfds	fd_set*	writefds	fd_set*	exceptfds	timeval*	timeout
+F	sem_clockwait	int		sem_t*	sem	clockid_t	clock	timespec*	abstime
+F	sem_close	int		sem_t*	sem
+F	sem_destroy	int		sem_t*	sem
+F	sem_getvalue	int		sem_t*	sem	int*	sval
+F	sem_init	int		sem_t*	sem	int	pshared	unsigned int	value
+F	sem_open	sem_t*	v	char*	name	int	oflag
+F	sem_post	int		sem_t*	sem
+F	sem_timedwait	int		sem_t*	sem	timespec*	abstime
+F	sem_trywait	int		sem_t*	sem
+F	sem_unlink	int		char*	name
+F	sem_wait	int		sem_t*	sem
+F	semctl	int	v	int	semid	int	semnum	int	cmd
+F	semget	int		key_t	key	int	nsems	int	semflg
+F	semop	int		int	semid	sembuf*	sops	size_t	nsops
+F	semtimedop	int		int	semid	sembuf*	sops	size_t	nsops	timespec*	timeout
+F	send	ssize_t		int	fd	void*	buf	size_t	n	int	flags
+F	sendfile	ssize_t		int	out_fd	int	in_fd	off_t*	offset	size_t	count
+F	sendfile64	ssize_t		int	out_fd	int	in_fd	__off64_t*	offset	size_t	count
+F	sendmmsg	int		int	fd	mmsghdr*	vmessages	unsigned int	vlen	int	flags
+F	sendmsg	ssize_t		int	fd	msghdr*	message	int	flags
+F	sendto	ssize_t		int	fd	void*	buf	size_t	n	int	flags	__CONST_SOCKADDR_ARG	addr	socklen_t	addr_len
+F	setbuf	void		FILE*	stream	char*	buf
+F	setbuffer	void		FILE*	stream	char*	buf	size_t	size
+F	setcontext	int		ucontext_t*	ucp
+F	setdomainname	int		char*	name	size_t	len
+F	setegid	int		__gid_t	gid
+F	setenv	int		char*	name	char*	value	int	replace
+F	seteuid	int		__uid_t	uid
+F	setgid	int		__gid_t	gid
+F	setgrent	void	
+F	setgroups	int		size_t	n	__gid_t*	groups
+F	sethostent	void		int	stay_open
+F	sethostid	int		long	id
+F	sethostname	int		char*	name	size_t	len
+F	setipv4sourcefilter	int		int	s	in_addr	interface_addr	in_addr	group	uint32_t	fmode	uint32_t	numsrc	in_addr*	slist
+F	setitimer	int		__itimer_which_t	which	itimerval*	new	itimerval*	old
+F	setjmp	int		jmp_buf	env
+F	setlinebuf	void		FILE*	stream
+F	setlocale	char*		int	category	char*	locale
+F	setlogin	int		char*	name
+F	setlogmask	int		int	mask
+F	setmntent	FILE*		char*	file	char*	mode
+F	setnetent	void		int	stay_open
+F	setnetgrent	int		char*	netgroup
+F	setns	int		int	fd	int	nstype
+F	setpayload	int		double*	x	double	payload
+F	setpayloadf	int		float*	x	float	payload
+F	setpayloadf128	int		_Float128*	x	_Float128	payload
+F	setpayloadf32	int		_Float32*	x	_Float32	payload
+F	setpayloadf32x	int		_Float32x*	x	_Float32x	payload
+F	setpayloadf64	int		_Float64*	x	_Float64	payload
+F	setpayloadf64x	int		_Float64x*	x	_Float64x	payload
+F	setpayloadl	int		long double*	x	long double	payload
+F	setpayloadsig	int		double*	x	double	payload
+F	setpayloadsigf	int		float*	x	float	payload
+F	setpayloadsigf128	int		_Float128*	x	_Float128	payload
+F	setpayloadsigf32	int		_Float32*	x	_Float32	payload
+F	setpayloadsigf32x	int		_Float32x*	x	_Float32x	payload
+F	setpayloadsigf64	int		_Float64*	x	_Float64	payload
+F	setpayloadsigf64x	int		_Float64x*	x	_Float64x	payload
+F	setpayloadsigl	int		long double*	x	long double	payload
+F	setpgid	int		__pid_t	pid	__pid_t	pgid
+F	setpgrp	int	
+F	setpriority	int		__priority_which_t	which	id_t	who	int	prio
+F	setprotoent	void		int	stay_open
+F	setpwent	void	
+F	setregid	int		__gid_t	rgid	__gid_t	egid
+F	setresgid	int		__gid_t	rgid	__gid_t	egid	__gid_t	sgid
+F	setresuid	int		__uid_t	ruid	__uid_t	euid	__uid_t	suid
+F	setreuid	int		__uid_t	ruid	__uid_t	euid
+F	setrlimit	int		__rlimit_resource_t	resource	rlimit*	rlimits
+F	setrlimit64	int		__rlimit_resource_t	resource	rlimit64*	rlimits
+F	setrpcent	void		int	stayopen
+F	setservent	void		int	stay_open
+F	setsid	__pid_t	
+F	setsockopt	int		int	fd	int	level	int	optname	void*	optval	socklen_t	optlen
+F	setsourcefilter	int		int	s	uint32_t	interface_addr	sockaddr*	group	socklen_t	grouplen	uint32_t	fmode	uint32_t	numsrc	sockaddr_storage*	slist
+F	setspent	void	
+F	setstate	char*		char*	statebuf
+F	setstate_r	int		char*	statebuf	random_data*	buf
+F	settimeofday	int		timeval*	tv	timezone*	tz
+F	setuid	int		__uid_t	uid
+F	setusershell	void	
+F	setvbuf	int		FILE*	stream	char*	buf	int	modes	size_t	n
+F	setxattr	int		char*	path	char*	name	void*	value	size_t	size	int	flags
+F	sgetspent	spwd*		char*	string
+F	sgetspent_r	int		char*	string	spwd*	result_buf	char*	buffer	size_t	buflen	spwd**	result
+F	shm_open	int		char*	name	int	oflag	mode_t	mode
+F	shm_unlink	int		char*	name
+F	shmat	void*		int	shmid	void*	shmaddr	int	shmflg
+F	shmctl	int		int	shmid	int	cmd	shmid_ds*	buf
+F	shmdt	int		void*	shmaddr
+F	shmget	int		key_t	key	size_t	size	int	shmflg
+F	shutdown	int		int	fd	int	how
+F	sigabbrev_np	char*		int	sig
+F	sigaction	int		int	sig	sigaction*	act	sigaction*	oact
+F	sigaddset	int		sigset_t*	set	int	signo
+F	sigaltstack	int		stack_t*	ss	stack_t*	oss
+F	sigandset	int		sigset_t*	set	sigset_t*	left	sigset_t*	right
+F	sigblock	int		int	mask
+F	sigdelset	int		sigset_t*	set	int	signo
+F	sigdescr_np	char*		int	sig
+F	sigemptyset	int		sigset_t*	set
+F	sigfillset	int		sigset_t*	set
+F	siggetmask	int	
+F	sighold	int		int	sig
+F	sigignore	int		int	sig
+F	siginterrupt	int		int	sig	int	interrupt
+F	sigisemptyset	int		sigset_t*	set
+F	sigismember	int		sigset_t*	set	int	signo
+F	siglongjmp	void		sigjmp_buf	env	int	val
+F	signal	__sighandler_t		int	sig	__sighandler_t	handler
+F	signalfd	int		int	fd	sigset_t*	mask	int	flags
+F	significand	double		double	x
+F	significandf	float		float	x
+F	significandl	long double		long double	x
+F	sigorset	int		sigset_t*	set	sigset_t*	left	sigset_t*	right
+F	sigpause	int		int	sig
+F	sigpending	int		sigset_t*	set
+F	sigprocmask	int		int	how	sigset_t*	set	sigset_t*	oset
+F	sigqueue	int		__pid_t	pid	int	sig	sigval	val
+F	sigrelse	int		int	sig
+F	sigreturn	int		sigcontext*	scp
+F	sigset	__sighandler_t		int	sig	__sighandler_t	disp
+F	sigsetmask	int		int	mask
+F	sigstack	int		sigstack*	ss	sigstack*	oss
+F	sigsuspend	int		sigset_t*	set
+F	sigtimedwait	int		sigset_t*	set	siginfo_t*	info	timespec*	timeout
+F	sigwait	int		sigset_t*	set	int*	sig
+F	sigwaitinfo	int		sigset_t*	set	siginfo_t*	info
+F	sin	double		double	x
+F	sincos	void		double	x	double*	sinx	double*	cosx
+F	sincosf	void		float	x	float*	sinx	float*	cosx
+F	sincosf128	void		_Float128	x	_Float128*	sinx	_Float128*	cosx
+F	sincosf32	void		_Float32	x	_Float32*	sinx	_Float32*	cosx
+F	sincosf32x	void		_Float32x	x	_Float32x*	sinx	_Float32x*	cosx
+F	sincosf64	void		_Float64	x	_Float64*	sinx	_Float64*	cosx
+F	sincosf64x	void		_Float64x	x	_Float64x*	sinx	_Float64x*	cosx
+F	sincosl	void		long double	x	long double*	sinx	long double*	cosx
+F	sinf	float		float	x
+F	sinf128	_Float128		_Float128	x
+F	sinf32	_Float32		_Float32	x
+F	sinf32x	_Float32x		_Float32x	x
+F	sinf64	_Float64		_Float64	x
+F	sinf64x	_Float64x		_Float64x	x
+F	sinh	double		double	x
+F	sinhf	float		float	x
+F	sinhf128	_Float128		_Float128	x
+F	sinhf32	_Float32		_Float32	x
+F	sinhf32x	_Float32x		_Float32x	x
+F	sinhf64	_Float64		_Float64	x
+F	sinhf64x	_Float64x		_Float64x	x
+F	sinhl	long double		long double	x
+F	sinl	long double		long double	x
+F	sinpi	double		double	x
+F	sinpif	float		float	x
+F	sinpif128	_Float128		_Float128	x
+F	sinpif32	_Float32		_Float32	x
+F	sinpif32x	_Float32x		_Float32x	x
+F	sinpif64	_Float64		_Float64	x
+F	sinpif64x	_Float64x		_Float64x	x
+F	sinpil	long double		long double	x
+F	sleep	unsigned int		unsigned int	seconds
+F	snprintf	int	v	char*	s	size_t	maxlen	char*	format
+F	sockatmark	int		int	fd
+F	socket	int		int	domain	int	type	int	protocol
+F	socketpair	int		int	domain	int	type	int	protocol	int[2]	fds
+F	splice	__ssize_t		int	fdin	__off64_t*	offin	int	fdout	__off64_t*	offout	size_t	len	unsigned int	flags
+F	sprintf	int	v	char*	s	char*	format
+F	sqrt	double		double	x
+F	sqrtf	float		float	x
+F	sqrtf128	_Float128		_Float128	x
+F	sqrtf32	_Float32		_Float32	x
+F	sqrtf32x	_Float32x		_Float32x	x
+F	sqrtf64	_Float64		_Float64	x
+F	sqrtf64x	_Float64x		_Float64x	x
+F	sqrtl	long double		long double	x
+F	srand	void		unsigned int	seed
+F	srand48	void		long	seedval
+F	srand48_r	int		long	seedval	drand48_data*	buffer
+F	srandom	void		unsigned int	seed
+F	srandom_r	int		unsigned int	seed	random_data*	buf
+F	sscanf	int	v	char*	s	char*	format
+F	ssignal	__sighandler_t		int	sig	__sighandler_t	handler
+F	stat	int		char*	file	stat*	buf
+F	stat64	int		char*	file	stat64*	buf
+F	statfs	int		char*	file	statfs*	buf
+F	statfs64	int		char*	file	statfs64*	buf
+F	statvfs	int		char*	file	statvfs*	buf
+F	statvfs64	int		char*	file	statvfs64*	buf
+F	statx	int		int	dirfd	char*	path	int	flags	unsigned int	mask	statx*	buf
+F	stpcpy	char*		char*	dest	char*	src
+F	stpncpy	char*		char*	dest	char*	src	size_t	n
+F	strcasecmp	int		char*	s1	char*	s2
+F	strcasecmp_l	int		char*	s1	char*	s2	locale_t	loc
+F	strcasestr	char*		char*	haystack	char*	needle
+F	strcat	char*		char*	dest	char*	src
+F	strchr	char*		char*	s	int	c
+F	strchrnul	char*		char*	s	int	c
+F	strcmp	int		char*	s1	char*	s2
+F	strcoll	int		char*	s1	char*	s2
+F	strcoll_l	int		char*	s1	char*	s2	locale_t	l
+F	strcpy	char*		char*	dest	char*	src
+F	strcspn	unsigned long		char*	s	char*	reject
+F	strdup	char*		char*	s
+F	strerror	char*		int	errnum
+F	strerror_l	char*		int	errnum	locale_t	l
+F	strerror_r	char*		int	errnum	char*	buf	size_t	buflen
+F	strerrordesc_np	char*		int	err
+F	strerrorname_np	char*		int	err
+F	strfmon	ssize_t	v	char*	s	size_t	maxsize	char*	format
+F	strfmon_l	ssize_t	v	char*	s	size_t	maxsize	locale_t	loc	char*	format
+F	strfromd	int		char*	dest	size_t	size	char*	format	double	f
+F	strfromf	int		char*	dest	size_t	size	char*	format	float	f
+F	strfromf128	int		char*	dest	size_t	size	char*	format	_Float128	f
+F	strfromf32	int		char*	dest	size_t	size	char*	format	_Float32	f
+F	strfromf32x	int		char*	dest	size_t	size	char*	format	_Float32x	f
+F	strfromf64	int		char*	dest	size_t	size	char*	format	_Float64	f
+F	strfromf64x	int		char*	dest	size_t	size	char*	format	_Float64x	f
+F	strfroml	int		char*	dest	size_t	size	char*	format	long double	f
+F	strfry	char*		char*	string
+F	strftime	size_t		char*	s	size_t	maxsize	char*	format	tm*	tp
+F	strftime_l	size_t		char*	s	size_t	maxsize	char*	format	tm*	tp	locale_t	loc
+F	strlcat	unsigned long		char*	dest	char*	src	size_t	n
+F	strlcpy	unsigned long		char*	dest	char*	src	size_t	n
+F	strlen	unsigned long		char*	s
+F	strncasecmp	int		char*	s1	char*	s2	size_t	n
+F	strncasecmp_l	int		char*	s1	char*	s2	size_t	n	locale_t	loc
+F	strncat	char*		char*	dest	char*	src	size_t	n
+F	strncmp	int		char*	s1	char*	s2	size_t	n
+F	strncpy	char*		char*	dest	char*	src	size_t	n
+F	strndup	char*		char*	string	size_t	n
+F	strnlen	size_t		char*	string	size_t	maxlen
+F	strpbrk	char*		char*	s	char*	accept
+F	strptime	char*		char*	s	char*	fmt	tm*	tp
+F	strptime_l	char*		char*	s	char*	fmt	tm*	tp	locale_t	loc
+F	strrchr	char*		char*	s	int	c
+F	strsep	char*		char**	stringp	char*	delim
+F	strsignal	char*		int	sig
+F	strspn	unsigned long		char*	s	char*	accept
+F	strstr	char*		char*	haystack	char*	needle
+F	strtod	double		char*	nptr	char**	endptr
+F	strtod_l	double		char*	nptr	char**	endptr	locale_t	loc
+F	strtof	float		char*	nptr	char**	endptr
+F	strtof128	_Float128		char*	nptr	char**	endptr
+F	strtof128_l	_Float128		char*	nptr	char**	endptr	locale_t	loc
+F	strtof32	_Float32		char*	nptr	char**	endptr
+F	strtof32_l	_Float32		char*	nptr	char**	endptr	locale_t	loc
+F	strtof32x	_Float32x		char*	nptr	char**	endptr
+F	strtof32x_l	_Float32x		char*	nptr	char**	endptr	locale_t	loc
+F	strtof64	_Float64		char*	nptr	char**	endptr
+F	strtof64_l	_Float64		char*	nptr	char**	endptr	locale_t	loc
+F	strtof64x	_Float64x		char*	nptr	char**	endptr
+F	strtof64x_l	_Float64x		char*	nptr	char**	endptr	locale_t	loc
+F	strtof_l	float		char*	nptr	char**	endptr	locale_t	loc
+F	strtoimax	intmax_t		char*	nptr	char**	endptr	int	base
+F	strtok	char*		char*	s	char*	delim
+F	strtok_r	char*		char*	s	char*	delim	char**	save_ptr
+F	strtol	long		char*	nptr	char**	endptr	int	base
+F	strtol_l	long		char*	nptr	char**	endptr	int	base	locale_t	loc
+F	strtold	long double		char*	nptr	char**	endptr
+F	strtold_l	long double		char*	nptr	char**	endptr	locale_t	loc
+F	strtoll	long long		char*	nptr	char**	endptr	int	base
+F	strtoll_l	long long		char*	nptr	char**	endptr	int	base	locale_t	loc
+F	strtoq	long long		char*	nptr	char**	endptr	int	base
+F	strtoul	unsigned long		char*	nptr	char**	endptr	int	base
+F	strtoul_l	unsigned long		char*	nptr	char**	endptr	int	base	locale_t	loc
+F	strtoull	unsigned long long		char*	nptr	char**	endptr	int	base
+F	strtoull_l	unsigned long long		char*	nptr	char**	endptr	int	base	locale_t	loc
+F	strtoumax	uintmax_t		char*	nptr	char**	endptr	int	base
+F	strtouq	unsigned long long		char*	nptr	char**	endptr	int	base
+F	strverscmp	int		char*	s1	char*	s2
+F	strxfrm	unsigned long		char*	dest	char*	src	size_t	n
+F	strxfrm_l	size_t		char*	dest	char*	src	size_t	n	locale_t	l
+F	swab	void		void*	from	void*	to	ssize_t	n
+F	swapcontext	int		ucontext_t*	oucp	ucontext_t*	ucp
+F	swprintf	int	v	wchar_t*	s	size_t	n	wchar_t*	format
+F	swscanf	int	v	wchar_t*	s	wchar_t*	format
+F	symlink	int		char*	from	char*	to
+F	symlinkat	int		char*	from	int	tofd	char*	to
+F	sync	void	
+F	sync_file_range	int		int	fd	__off64_t	offset	__off64_t	count	unsigned int	flags
+F	syncfs	int		int	fd
+F	syscall	long	v	long	sysno
+F	sysconf	long		int	name
+F	sysinfo	int		sysinfo*	info
+F	syslog	void	v	int	pri	char*	fmt
+F	system	int		char*	command
+F	sysv_signal	__sighandler_t		int	sig	__sighandler_t	handler
+F	tan	double		double	x
+F	tanf	float		float	x
+F	tanf128	_Float128		_Float128	x
+F	tanf32	_Float32		_Float32	x
+F	tanf32x	_Float32x		_Float32x	x
+F	tanf64	_Float64		_Float64	x
+F	tanf64x	_Float64x		_Float64x	x
+F	tanh	double		double	x
+F	tanhf	float		float	x
+F	tanhf128	_Float128		_Float128	x
+F	tanhf32	_Float32		_Float32	x
+F	tanhf32x	_Float32x		_Float32x	x
+F	tanhf64	_Float64		_Float64	x
+F	tanhf64x	_Float64x		_Float64x	x
+F	tanhl	long double		long double	x
+F	tanl	long double		long double	x
+F	tanpi	double		double	x
+F	tanpif	float		float	x
+F	tanpif128	_Float128		_Float128	x
+F	tanpif32	_Float32		_Float32	x
+F	tanpif32x	_Float32x		_Float32x	x
+F	tanpif64	_Float64		_Float64	x
+F	tanpif64x	_Float64x		_Float64x	x
+F	tanpil	long double		long double	x
+F	tcdrain	int		int	fd
+F	tcflow	int		int	fd	int	action
+F	tcflush	int		int	fd	int	queue_selector
+F	tcgetattr	int		int	fd	termios*	termios_p
+F	tcgetpgrp	__pid_t		int	fd
+F	tcgetsid	__pid_t		int	fd
+F	tcsendbreak	int		int	fd	int	duration
+F	tcsetattr	int		int	fd	int	optional_actions	termios*	termios_p
+F	tcsetpgrp	int		int	fd	__pid_t	pgrp_id
+F	tdelete	void*		void*	key	void**	rootp	__compar_fn_t	compar
+F	tdestroy	void		void*	root	__free_fn_t	freefct
+F	tee	__ssize_t		int	fdin	int	fdout	size_t	len	unsigned int	flags
+F	telldir	long		DIR*	dirp
+F	tempnam	char*		char*	dir	char*	pfx
+F	tfind	void*		void*	key	void**	rootp	__compar_fn_t	compar
+F	tgamma	double		double	param_1
+F	tgammaf	float		float	param_1
+F	tgammaf128	_Float128		_Float128	param_1
+F	tgammaf32	_Float32		_Float32	param_1
+F	tgammaf32x	_Float32x		_Float32x	param_1
+F	tgammaf64	_Float64		_Float64	param_1
+F	tgammaf64x	_Float64x		_Float64x	param_1
+F	tgammal	long double		long double	param_1
+F	tgkill	int		__pid_t	tgid	__pid_t	tid	int	signal
+F	thrd_create	int		thrd_t*	thr	thrd_start_t	func	void*	arg
+F	thrd_current	thrd_t	
+F	thrd_detach	int		thrd_t	thr
+F	thrd_equal	int		thrd_t	lhs	thrd_t	rhs
+F	thrd_exit	void		int	res
+F	thrd_join	int		thrd_t	thr	int*	res
+F	thrd_sleep	int		timespec*	time_point	timespec*	remaining
+F	thrd_yield	void	
+F	time	time_t		time_t*	timer
+F	timegm	time_t		tm*	tp
+F	timelocal	time_t		tm*	tp
+F	timer_create	int		clockid_t	clock_id	sigevent*	evp	timer_t*	timerid
+F	timer_delete	int		timer_t	timerid
+F	timer_getoverrun	int		timer_t	timerid
+F	timer_gettime	int		timer_t	timerid	itimerspec*	value
+F	timer_settime	int		timer_t	timerid	int	flags	itimerspec*	value	itimerspec*	ovalue
+F	timerfd_create	int		__clockid_t	clock_id	int	flags
+F	timerfd_gettime	int		int	ufd	itimerspec*	otmr
+F	timerfd_settime	int		int	ufd	int	flags	itimerspec*	utmr	itimerspec*	otmr
+F	times	clock_t		tms*	buffer
+F	timespec_get	int		timespec*	ts	int	base
+F	timespec_getres	int		timespec*	ts	int	base
+F	tmpfile	FILE*	
+F	tmpfile64	FILE*	
+F	tmpnam	char*		char[20]	param_1
+F	tmpnam_r	char*		char[20]	s
+F	toascii	int		int	c
+F	tolower	int		int	c
+F	tolower_l	int		int	c	locale_t	l
+F	totalorder	int		double*	x	double*	y
+F	totalorderf	int		float*	x	float*	y
+F	totalorderf128	int		_Float128*	x	_Float128*	y
+F	totalorderf32	int		_Float32*	x	_Float32*	y
+F	totalorderf32x	int		_Float32x*	x	_Float32x*	y
+F	totalorderf64	int		_Float64*	x	_Float64*	y
+F	totalorderf64x	int		_Float64x*	x	_Float64x*	y
+F	totalorderl	int		long double*	x	long double*	y
+F	totalordermag	int		double*	x	double*	y
+F	totalordermagf	int		float*	x	float*	y
+F	totalordermagf128	int		_Float128*	x	_Float128*	y
+F	totalordermagf32	int		_Float32*	x	_Float32*	y
+F	totalordermagf32x	int		_Float32x*	x	_Float32x*	y
+F	totalordermagf64	int		_Float64*	x	_Float64*	y
+F	totalordermagf64x	int		_Float64x*	x	_Float64x*	y
+F	totalordermagl	int		long double*	x	long double*	y
+F	toupper	int		int	c
+F	toupper_l	int		int	c	locale_t	l
+F	towctrans	wint_t		wint_t	wc	wctrans_t	desc
+F	towctrans_l	wint_t		wint_t	wc	wctrans_t	desc	locale_t	locale
+F	towlower	wint_t		wint_t	wc
+F	towlower_l	wint_t		wint_t	wc	locale_t	locale
+F	towupper	wint_t		wint_t	wc
+F	towupper_l	wint_t		wint_t	wc	locale_t	locale
+F	trunc	double		double	x
+F	truncate	int		char*	file	__off_t	length
+F	truncate64	int		char*	file	__off64_t	length
+F	truncf	float		float	x
+F	truncf128	_Float128		_Float128	x
+F	truncf32	_Float32		_Float32	x
+F	truncf32x	_Float32x		_Float32x	x
+F	truncf64	_Float64		_Float64	x
+F	truncf64x	_Float64x		_Float64x	x
+F	truncl	long double		long double	x
+F	tsearch	void*		void*	key	void**	rootp	__compar_fn_t	compar
+F	tss_create	int		tss_t*	tss_id	tss_dtor_t	destructor
+F	tss_delete	void		tss_t	tss_id
+F	tss_get	void*		tss_t	tss_id
+F	tss_set	int		tss_t	tss_id	void*	val
+F	ttyname	char*		int	fd
+F	ttyname_r	int		int	fd	char*	buf	size_t	buflen
+F	ttyslot	int	
+F	twalk	void		void*	root	__action_fn_t	action
+F	twalk_r	void		void*	root	code*	param_2	void*	closure
+F	tzset	void	
+F	uabs	unsigned int		int	x
+F	ualarm	__useconds_t		__useconds_t	value	__useconds_t	interval
+F	ufromfp	double		double	x	int	round	unsigned int	width
+F	ufromfpf	float		float	x	int	round	unsigned int	width
+F	ufromfpf128	_Float128		_Float128	x	int	round	unsigned int	width
+F	ufromfpf32	_Float32		_Float32	x	int	round	unsigned int	width
+F	ufromfpf32x	_Float32x		_Float32x	x	int	round	unsigned int	width
+F	ufromfpf64	_Float64		_Float64	x	int	round	unsigned int	width
+F	ufromfpf64x	_Float64x		_Float64x	x	int	round	unsigned int	width
+F	ufromfpl	long double		long double	x	int	round	unsigned int	width
+F	ufromfpx	double		double	x	int	round	unsigned int	width
+F	ufromfpxf	float		float	x	int	round	unsigned int	width
+F	ufromfpxf128	_Float128		_Float128	x	int	round	unsigned int	width
+F	ufromfpxf32	_Float32		_Float32	x	int	round	unsigned int	width
+F	ufromfpxf32x	_Float32x		_Float32x	x	int	round	unsigned int	width
+F	ufromfpxf64	_Float64		_Float64	x	int	round	unsigned int	width
+F	ufromfpxf64x	_Float64x		_Float64x	x	int	round	unsigned int	width
+F	ufromfpxl	long double		long double	x	int	round	unsigned int	width
+F	ulabs	unsigned long		long	x
+F	ulckpwdf	int	
+F	ullabs	unsigned long long		long long	x
+F	umask	__mode_t		__mode_t	mask
+F	umaxabs	uintmax_t		intmax_t	n
+F	umount	int		char*	special_file
+F	umount2	int		char*	special_file	int	flags
+F	uname	int		utsname*	name
+F	ungetc	int		int	c	FILE*	stream
+F	ungetwc	wint_t		wint_t	wc	__FILE*	stream
+F	unlink	int		char*	name
+F	unlinkat	int		int	fd	char*	name	int	flag
+F	unlockpt	int		int	fd
+F	unsetenv	int		char*	name
+F	unshare	int		int	flags
+F	uselocale	locale_t		locale_t	dataset
+F	usleep	int		__useconds_t	useconds
+F	utime	int		char*	file	utimbuf*	file_times
+F	utimensat	int		int	fd	char*	path	timespec[2]	times	int	flags
+F	utimes	int		char*	file	timeval[2]	tvp
+F	valloc	void*		size_t	size
+F	vasprintf	int		char**	ptr	char*	f	void*	arg
+F	vdprintf	int		int	fd	char*	fmt	void*	arg
+F	versionsort	int		dirent**	e1	dirent**	e2
+F	versionsort64	int		dirent64**	e1	dirent64**	e2
+F	vfork	int	
+F	vfprintf	int		FILE*	s	char*	format	void*	arg
+F	vfscanf	int		FILE*	s	char*	format	void*	arg
+F	vfwprintf	int		__FILE*	s	wchar_t*	format	void*	arg
+F	vfwscanf	int		__FILE*	s	wchar_t*	format	void*	arg
+F	vhangup	int	
+F	vmsplice	__ssize_t		int	fdout	iovec*	iov	size_t	count	unsigned int	flags
+F	vprintf	int		char*	format	void*	arg
+F	vscanf	int		char*	format	void*	arg
+F	vsnprintf	int		char*	s	size_t	maxlen	char*	format	void*	arg
+F	vsprintf	int		char*	s	char*	format	void*	arg
+F	vsscanf	int		char*	s	char*	format	void*	arg
+F	vswprintf	int		wchar_t*	s	size_t	n	wchar_t*	format	void*	arg
+F	vswscanf	int		wchar_t*	s	wchar_t*	format	void*	arg
+F	vsyslog	void		int	pri	char*	fmt	void*	ap
+F	vwprintf	int		wchar_t*	format	void*	arg
+F	vwscanf	int		wchar_t*	format	void*	arg
+F	wait	__pid_t		int*	stat_loc
+F	wait3	__pid_t		int*	stat_loc	int	options	rusage*	usage
+F	wait4	__pid_t		__pid_t	pid	int*	stat_loc	int	options	rusage*	usage
+F	waitid	int		idtype_t	idtype	__id_t	id	siginfo_t*	infop	int	options
+F	waitpid	__pid_t		__pid_t	pid	int*	stat_loc	int	options
+F	wcpcpy	wchar_t*		wchar_t*	dest	wchar_t*	src
+F	wcpncpy	wchar_t*		wchar_t*	dest	wchar_t*	src	size_t	n
+F	wcrtomb	size_t		char*	s	wchar_t	wc	mbstate_t*	ps
+F	wcscasecmp	int		wchar_t*	s1	wchar_t*	s2
+F	wcscasecmp_l	int		wchar_t*	s1	wchar_t*	s2	locale_t	loc
+F	wcscat	wchar_t*		wchar_t*	dest	wchar_t*	src
+F	wcschr	int*		wchar_t*	wcs	wchar_t	wc
+F	wcschrnul	wchar_t*		wchar_t*	s	wchar_t	wc
+F	wcscmp	int		wchar_t*	s1	wchar_t*	s2
+F	wcscoll	int		wchar_t*	s1	wchar_t*	s2
+F	wcscoll_l	int		wchar_t*	s1	wchar_t*	s2	locale_t	loc
+F	wcscpy	wchar_t*		wchar_t*	dest	wchar_t*	src
+F	wcscspn	size_t		wchar_t*	wcs	wchar_t*	reject
+F	wcsdup	wchar_t*		wchar_t*	s
+F	wcsftime	size_t		wchar_t*	s	size_t	maxsize	wchar_t*	format	tm*	tp
+F	wcsftime_l	size_t		wchar_t*	s	size_t	maxsize	wchar_t*	format	tm*	tp	locale_t	loc
+F	wcslcat	size_t		wchar_t*	dest	wchar_t*	src	size_t	n
+F	wcslcpy	size_t		wchar_t*	dest	wchar_t*	src	size_t	n
+F	wcslen	unsigned long		wchar_t*	s
+F	wcsncasecmp	int		wchar_t*	s1	wchar_t*	s2	size_t	n
+F	wcsncasecmp_l	int		wchar_t*	s1	wchar_t*	s2	size_t	n	locale_t	loc
+F	wcsncat	wchar_t*		wchar_t*	dest	wchar_t*	src	size_t	n
+F	wcsncmp	int		wchar_t*	s1	wchar_t*	s2	size_t	n
+F	wcsncpy	wchar_t*		wchar_t*	dest	wchar_t*	src	size_t	n
+F	wcsnlen	size_t		wchar_t*	s	size_t	maxlen
+F	wcsnrtombs	size_t		char*	dst	wchar_t**	src	size_t	nwc	size_t	len	mbstate_t*	ps
+F	wcspbrk	wchar_t*		wchar_t*	wcs	wchar_t*	accept
+F	wcsrchr	wchar_t*		wchar_t*	wcs	wchar_t	wc
+F	wcsrtombs	size_t		char*	dst	wchar_t**	src	size_t	len	mbstate_t*	ps
+F	wcsspn	size_t		wchar_t*	wcs	wchar_t*	accept
+F	wcsstr	wchar_t*		wchar_t*	haystack	wchar_t*	needle
+F	wcstod	double		wchar_t*	nptr	wchar_t**	endptr
+F	wcstod_l	double		wchar_t*	nptr	wchar_t**	endptr	locale_t	loc
+F	wcstof	float		wchar_t*	nptr	wchar_t**	endptr
+F	wcstof128	_Float128		wchar_t*	nptr	wchar_t**	endptr
+F	wcstof128_l	_Float128		wchar_t*	nptr	wchar_t**	endptr	locale_t	loc
+F	wcstof32	_Float32		wchar_t*	nptr	wchar_t**	endptr
+F	wcstof32_l	_Float32		wchar_t*	nptr	wchar_t**	endptr	locale_t	loc
+F	wcstof32x	_Float32x		wchar_t*	nptr	wchar_t**	endptr
+F	wcstof32x_l	_Float32x		wchar_t*	nptr	wchar_t**	endptr	locale_t	loc
+F	wcstof64	_Float64		wchar_t*	nptr	wchar_t**	endptr
+F	wcstof64_l	_Float64		wchar_t*	nptr	wchar_t**	endptr	locale_t	loc
+F	wcstof64x	_Float64x		wchar_t*	nptr	wchar_t**	endptr
+F	wcstof64x_l	_Float64x		wchar_t*	nptr	wchar_t**	endptr	locale_t	loc
+F	wcstof_l	float		wchar_t*	nptr	wchar_t**	endptr	locale_t	loc
+F	wcstoimax	intmax_t		__gwchar_t*	nptr	__gwchar_t**	endptr	int	base
+F	wcstok	wchar_t*		wchar_t*	s	wchar_t*	delim	wchar_t**	ptr
+F	wcstol	long		wchar_t*	nptr	wchar_t**	endptr	int	base
+F	wcstol_l	long		wchar_t*	nptr	wchar_t**	endptr	int	base	locale_t	loc
+F	wcstold	long double		wchar_t*	nptr	wchar_t**	endptr
+F	wcstold_l	long double		wchar_t*	nptr	wchar_t**	endptr	locale_t	loc
+F	wcstoll	long long		wchar_t*	nptr	wchar_t**	endptr	int	base
+F	wcstoll_l	long long		wchar_t*	nptr	wchar_t**	endptr	int	base	locale_t	loc
+F	wcstombs	size_t		char*	s	wchar_t*	pwcs	size_t	n
+F	wcstoq	long long		wchar_t*	nptr	wchar_t**	endptr	int	base
+F	wcstoul	unsigned long		wchar_t*	nptr	wchar_t**	endptr	int	base
+F	wcstoul_l	unsigned long		wchar_t*	nptr	wchar_t**	endptr	int	base	locale_t	loc
+F	wcstoull	unsigned long long		wchar_t*	nptr	wchar_t**	endptr	int	base
+F	wcstoull_l	unsigned long long		wchar_t*	nptr	wchar_t**	endptr	int	base	locale_t	loc
+F	wcstoumax	uintmax_t		__gwchar_t*	nptr	__gwchar_t**	endptr	int	base
+F	wcstouq	unsigned long long		wchar_t*	nptr	wchar_t**	endptr	int	base
+F	wcswcs	wchar_t*		wchar_t*	haystack	wchar_t*	needle
+F	wcswidth	int		wchar_t*	s	size_t	n
+F	wcsxfrm	size_t		wchar_t*	s1	wchar_t*	s2	size_t	n
+F	wcsxfrm_l	size_t		wchar_t*	s1	wchar_t*	s2	size_t	n	locale_t	loc
+F	wctob	int		wint_t	c
+F	wctomb	int		char*	s	wchar_t	wchar
+F	wctrans	wctrans_t		char*	property
+F	wctrans_l	wctrans_t		char*	property	locale_t	locale
+F	wctype	wctype_t		char*	property
+F	wctype_l	wctype_t		char*	property	locale_t	locale
+F	wcwidth	int		wchar_t	c
+F	wmemchr	int*		wchar_t*	s	wchar_t	c	size_t	n
+F	wmemcmp	int		wchar_t*	s1	wchar_t*	s2	size_t	n
+F	wmemcpy	int*		wchar_t*	s1	wchar_t*	s2	size_t	n
+F	wmemmove	int*		wchar_t*	s1	wchar_t*	s2	size_t	n
+F	wmempcpy	wchar_t*		wchar_t*	s1	wchar_t*	s2	size_t	n
+F	wmemset	wchar_t*		wchar_t*	s	wchar_t	c	size_t	n
+F	wordexp	int		char*	words	wordexp_t*	pwordexp	int	flags
+F	wordfree	void		wordexp_t*	wordexp
+F	wprintf	int	v	wchar_t*	format
+F	write	ssize_t		int	fd	void*	buf	size_t	n
+F	writev	ssize_t		int	fd	iovec*	iovec	int	count
+F	wscanf	int	v	wchar_t*	format
+F	y0	double		double	param_1
+F	y0f	float		float	param_1
+F	y0f128	_Float128		_Float128	param_1
+F	y0f32	_Float32		_Float32	param_1
+F	y0f32x	_Float32x		_Float32x	param_1
+F	y0f64	_Float64		_Float64	param_1
+F	y0f64x	_Float64x		_Float64x	param_1
+F	y0l	long double		long double	param_1
+F	y1	double		double	param_1
+F	y1f	float		float	param_1
+F	y1f128	_Float128		_Float128	param_1
+F	y1f32	_Float32		_Float32	param_1
+F	y1f32x	_Float32x		_Float32x	param_1
+F	y1f64	_Float64		_Float64	param_1
+F	y1f64x	_Float64x		_Float64x	param_1
+F	y1l	long double		long double	param_1
+F	yn	double		int	param_1	double	param_2
+F	ynf	float		int	param_1	float	param_2
+F	ynf128	_Float128		int	param_1	_Float128	param_2
+F	ynf32	_Float32		int	param_1	_Float32	param_2
+F	ynf32x	_Float32x		int	param_1	_Float32x	param_2
+F	ynf64	_Float64		int	param_1	_Float64	param_2
+F	ynf64x	_Float64x		int	param_1	_Float64x	param_2
+F	ynl	long double		int	param_1	long double	param_2
+T	FILE	_IO_FILE
+S	La_x86_64_regs	768	0	8	uint64_t	lr_rdx	8	8	uint64_t	lr_r8	16	8	uint64_t	lr_r9	24	8	uint64_t	lr_rcx	32	8	uint64_t	lr_rsi	40	8	uint64_t	lr_rdi	48	8	uint64_t	lr_rbp	56	8	uint64_t	lr_rsp	64	128	La_x86_64_xmm[8]	lr_xmm	192	512	La_x86_64_vector[8]	lr_vector	704	64	__int128_t[4]	__glibc_unused1
+S	La_x86_64_retval	240	0	8	uint64_t	lrv_rax	8	8	uint64_t	lrv_rdx	16	16	La_x86_64_xmm	lrv_xmm0	32	16	La_x86_64_xmm	lrv_xmm1	48	16	long double	lrv_st0	64	16	long double	lrv_st1	80	64	La_x86_64_vector	lrv_vector0	144	64	La_x86_64_vector	lrv_vector1	208	16	__int128_t	__glibc_unused1	224	16	__int128_t	__glibc_unused2
+U	La_x86_64_vector	64	0	64	La_x86_64_ymm[2]	ymm	0	64	La_x86_64_zmm[1]	zmm	0	64	La_x86_64_xmm[4]	xmm
+T	La_x86_64_xmm	__attribute__((__vector_size__(4 * sizeof(float)))) float
+T	La_x86_64_ymm	__attribute__((__vector_size__(8 * sizeof(float)))) float
+T	La_x86_64_zmm	__attribute__((__vector_size__(8 * sizeof(double)))) double
+T	Lmid_t	long
+T	_Float128	__float128
+T	_Float32	float
+T	_Float32x	double
+T	_Float64	double
+T	_Float64x	long double
+S	_G_fpos64_t	16	0	8	__off64_t	__pos	8	8	__mbstate_t	__state
+S	_G_fpos_t	16	0	8	__off_t	__pos	8	8	__mbstate_t	__state
+S	_IO_FILE	216	0	4	int	_flags	8	8	char*	_IO_read_ptr	16	8	char*	_IO_read_end	24	8	char*	_IO_read_base	32	8	char*	_IO_write_base	40	8	char*	_IO_write_ptr	48	8	char*	_IO_write_end	56	8	char*	_IO_buf_base	64	8	char*	_IO_buf_end	72	8	char*	_IO_save_base	80	8	char*	_IO_backup_base	88	8	char*	_IO_save_end	96	8	_IO_marker*	_markers	104	8	_IO_FILE*	_chain	112	4	int	_fileno	119	1	char[1]	_short_backupbuf	120	8	__off_t	_old_offset	128	2	unsigned short	_cur_column	130	1	signed char	_vtable_offset	131	1	char[1]	_shortbuf	136	8	_IO_lock_t*	_lock	144	8	__off64_t	_offset	152	8	_IO_codecvt*	_codecvt	160	8	_IO_wide_data*	_wide_data	168	8	_IO_FILE*	_freeres_list	176	8	void*	_freeres_buf	184	8	_IO_FILE**	_prevchain	192	4	int	_mode	196	4	int	_unused3	200	8	__uint64_t	_total_written	208	8	char[8]	_unused2
+S	_IO_cookie_io_functions_t	32	0	8	cookie_read_function_t*	read	8	8	cookie_write_function_t*	write	16	8	cookie_seek_function_t*	seek	24	8	cookie_close_function_t*	close
+T	_IO_lock_t	void
+U	__CONST_SOCKADDR_ARG	8	0	8	sockaddr*	__sockaddr__	0	8	sockaddr_at*	__sockaddr_at__	0	8	sockaddr_ax25*	__sockaddr_ax25__	0	8	sockaddr_dl*	__sockaddr_dl__	0	8	sockaddr_eon*	__sockaddr_eon__	0	8	sockaddr_in*	__sockaddr_in__	0	8	sockaddr_in6*	__sockaddr_in6__	0	8	sockaddr_inarp*	__sockaddr_inarp__	0	8	sockaddr_ipx*	__sockaddr_ipx__	0	8	sockaddr_iso*	__sockaddr_iso__	0	8	sockaddr_ns*	__sockaddr_ns__	0	8	sockaddr_un*	__sockaddr_un__	0	8	sockaddr_x25*	__sockaddr_x25__
+T	__FILE	_IO_FILE
+U	__SOCKADDR_ARG	8	0	8	sockaddr*	__sockaddr__	0	8	sockaddr_at*	__sockaddr_at__	0	8	sockaddr_ax25*	__sockaddr_ax25__	0	8	sockaddr_dl*	__sockaddr_dl__	0	8	sockaddr_eon*	__sockaddr_eon__	0	8	sockaddr_in*	__sockaddr_in__	0	8	sockaddr_in6*	__sockaddr_in6__	0	8	sockaddr_inarp*	__sockaddr_inarp__	0	8	sockaddr_ipx*	__sockaddr_ipx__	0	8	sockaddr_iso*	__sockaddr_iso__	0	8	sockaddr_ns*	__sockaddr_ns__	0	8	sockaddr_un*	__sockaddr_un__	0	8	sockaddr_x25*	__sockaddr_x25__
+T	__action_fn_t	code*
+U	__atomic_wide_counter	8	0	8	unsigned long long	__value64	0	8	__atomic_wide_counter___value32	__value32
+S	__atomic_wide_counter___value32	8	0	4	unsigned int	__low	4	4	unsigned int	__high
+T	__blkcnt64_t	long
+T	__blkcnt_t	long
+T	__blksize_t	long
+S	__cancel_jmp_buf_tag	72	0	64	__jmp_buf	__cancel_jmp_buf	64	4	int	__mask_was_saved
+T	__cfloat128	_Complex __float128
+T	__clock_t	long
+T	__clockid_t	int
+T	__compar_d_fn_t	code*
+T	__compar_fn_t	code*
+T	__cpu_mask	unsigned long
+T	__dev_t	unsigned long
+T	__fd_mask	long
+T	__fpos64_t	_G_fpos64_t
+T	__fpos_t	_G_fpos_t
+T	__free_fn_t	code*
+T	__fsblkcnt64_t	unsigned long
+T	__fsblkcnt_t	unsigned long
+T	__fsfilcnt64_t	unsigned long
+T	__fsfilcnt_t	unsigned long
+S	__fsid_t	8	0	8	int[2]	__val
+T	__fsword_t	long
+T	__ftw64_func_t	code*
+T	__ftw_func_t	code*
+T	__gid_t	unsigned int
+T	__gwchar_t	int
+T	__id_t	unsigned int
+T	__ino64_t	unsigned long
+T	__ino_t	unsigned long
+T	__int128_t	__int128
+T	__int32_t	int
+T	__intmax_t	long
+E	__itimer_which	4	0	ITIMER_REAL	1	ITIMER_VIRTUAL	2	ITIMER_PROF
+T	__itimer_which_t	__itimer_which
+T	__jmp_buf	long[8]
+S	__jmp_buf_tag	200	0	64	__jmp_buf	__jmpbuf	64	4	int	__mask_was_saved	72	128	__sigset_t	__saved_mask
+T	__kernel_long_t	long
+T	__kernel_ulong_t	unsigned long
+T	__key_t	int
+S	__locale_struct	232	0	104	__locale_data*[13]	__locales	104	8	unsigned short*	__ctype_b	112	8	int*	__ctype_tolower	120	8	int*	__ctype_toupper	128	104	char*[13]	__names
+T	__locale_t	__locale_struct*
+S	__mbstate_t	8	0	4	int	__count	4	4	__mbstate_t___value	__value
+U	__mbstate_t___value	4	0	4	unsigned int	__wch	0	4	char[4]	__wchb
+T	__mode_t	unsigned int
+T	__nftw64_func_t	code*
+T	__nftw_func_t	code*
+T	__nlink_t	unsigned long
+T	__off64_t	long
+T	__off_t	long
+S	__once_flag	4	0	4	int	__data
+T	__pid_t	int
+E	__priority_which	4	0	PRIO_PROCESS	1	PRIO_PGRP	2	PRIO_USER
+T	__priority_which_t	__priority_which
+S	__pthread_cond_s	48	0	8	__atomic_wide_counter	__wseq	8	8	__atomic_wide_counter	__g1_start	16	8	unsigned int[2]	__g_size	24	4	unsigned int	__g1_orig_size	28	4	unsigned int	__wrefs	32	8	unsigned int[2]	__g_signals	40	4	unsigned int	__unused_initialized_1	44	4	unsigned int	__unused_initialized_2
+S	__pthread_internal_list	16	0	8	__pthread_internal_list*	__prev	8	8	__pthread_internal_list*	__next
+T	__pthread_list_t	__pthread_internal_list
+S	__pthread_mutex_s	40	0	4	int	__lock	4	4	unsigned int	__count	8	4	int	__owner	12	4	unsigned int	__nusers	16	4	int	__kind	20	2	short	__spins	22	2	short	__glibc_reserved	24	16	__pthread_list_t	__list
+S	__pthread_rwlock_arch_t	56	0	4	unsigned int	__readers	4	4	unsigned int	__writers	8	4	unsigned int	__wrphase_futex	12	4	unsigned int	__writers_futex	16	4	unsigned int	__pad3	20	4	unsigned int	__pad4	24	4	int	__cur_writer	28	4	int	__shared	32	8	unsigned long	__pad1	40	8	unsigned long	__pad2	48	4	unsigned int	__flags
+S	__pthread_unwind_buf_t	104	0	72	__cancel_jmp_buf_tag[1]	__cancel_jmp_buf	72	32	void*[4]	__pad
+E	__ptrace_request	4	0	PTRACE_TRACEME	1	PTRACE_PEEKTEXT	2	PTRACE_PEEKDATA	3	PTRACE_PEEKUSER	4	PTRACE_POKETEXT	5	PTRACE_POKEDATA	6	PTRACE_POKEUSER	7	PTRACE_CONT	8	PTRACE_KILL	9	PTRACE_SINGLESTEP	12	PTRACE_GETREGS	13	PTRACE_SETREGS	14	PTRACE_GETFPREGS	15	PTRACE_SETFPREGS	16	PTRACE_ATTACH	17	PTRACE_DETACH	18	PTRACE_GETFPXREGS	19	PTRACE_SETFPXREGS	24	PTRACE_SYSCALL	25	PTRACE_GET_THREAD_AREA	26	PTRACE_SET_THREAD_AREA	30	PTRACE_ARCH_PRCTL	31	PTRACE_SYSEMU	32	PTRACE_SYSEMU_SINGLESTEP	33	PTRACE_SINGLEBLOCK	16896	PTRACE_SETOPTIONS	16897	PTRACE_GETEVENTMSG	16898	PTRACE_GETSIGINFO	16899	PTRACE_SETSIGINFO	16900	PTRACE_GETREGSET	16901	PTRACE_SETREGSET	16902	PTRACE_SEIZE	16903	PTRACE_INTERRUPT	16904	PTRACE_LISTEN	16905	PTRACE_PEEKSIGINFO	16906	PTRACE_GETSIGMASK	16907	PTRACE_SETSIGMASK	16908	PTRACE_SECCOMP_GET_FILTER	16909	PTRACE_SECCOMP_GET_METADATA	16910	PTRACE_GET_SYSCALL_INFO	16911	PTRACE_GET_RSEQ_CONFIGURATION	16912	PTRACE_SET_SYSCALL_USER_DISPATCH_CONFIG	16913	PTRACE_GET_SYSCALL_USER_DISPATCH_CONFIG
+T	__re_long_size_t	unsigned long
+T	__re_size_t	unsigned int
+T	__rlim64_t	unsigned long
+T	__rlim_t	unsigned long
+E	__rlimit_resource	4	0	RLIMIT_CPU	1	RLIMIT_FSIZE	2	RLIMIT_DATA	3	RLIMIT_STACK	4	RLIMIT_CORE	5	__RLIMIT_RSS	7	RLIMIT_NOFILE	7	__RLIMIT_OFILE	9	RLIMIT_AS	6	__RLIMIT_NPROC	8	__RLIMIT_MEMLOCK	10	__RLIMIT_LOCKS	11	__RLIMIT_SIGPENDING	12	__RLIMIT_MSGQUEUE	13	__RLIMIT_NICE	14	__RLIMIT_RTPRIO	15	__RLIMIT_RTTIME	16	__RLIMIT_NLIMITS	16	__RLIM_NLIMITS
+T	__rlimit_resource_t	__rlimit_resource
+E	__rusage_who	4	0	RUSAGE_SELF	-1	RUSAGE_CHILDREN	1	RUSAGE_THREAD
+T	__rusage_who_t	__rusage_who
+T	__s32	int
+T	__s64	long long
+T	__sighandler_t	code*
+S	__sigset_t	128	0	128	unsigned long[16]	__val
+T	__sigval_t	sigval
+T	__size_t	unsigned long
+T	__socklen_t	unsigned int
+T	__ssize_t	long
+T	__suseconds_t	long
+T	__syscall_slong_t	long
+T	__syscall_ulong_t	unsigned long
+T	__thrd_t	unsigned long
+T	__time_t	long
+T	__timer_t	void*
+T	__tss_t	unsigned int
+T	__u16	unsigned short
+T	__u32	unsigned int
+T	__u64	unsigned long long
+T	__uid_t	unsigned int
+T	__uint16_t	unsigned short
+T	__uint32_t	unsigned int
+T	__uint64_t	unsigned long
+T	__uint_least16_t	__uint16_t
+T	__uint_least32_t	__uint32_t
+T	__uintmax_t	unsigned long
+T	__useconds_t	unsigned int
+S	_fpstate	512	0	2	__uint16_t	cwd	2	2	__uint16_t	swd	4	2	__uint16_t	ftw	6	2	__uint16_t	fop	8	8	__uint64_t	rip	16	8	__uint64_t	rdp	24	4	__uint32_t	mxcsr	28	4	__uint32_t	mxcr_mask	32	128	_fpxreg[8]	_st	160	256	_xmmreg[16]	_xmm	416	96	__uint32_t[24]	__glibc_reserved1
+S	_fpxreg	16	0	8	unsigned short[4]	significand	8	2	unsigned short	exponent	10	6	unsigned short[3]	__glibc_reserved1
+S	_libc_fpstate	512	0	2	__uint16_t	cwd	2	2	__uint16_t	swd	4	2	__uint16_t	ftw	6	2	__uint16_t	fop	8	8	__uint64_t	rip	16	8	__uint64_t	rdp	24	4	__uint32_t	mxcsr	28	4	__uint32_t	mxcr_mask	32	128	_libc_fpxreg[8]	_st	160	256	_libc_xmmreg[16]	_xmm	416	96	__uint32_t[24]	__glibc_reserved1
+S	_libc_fpxreg	16	0	8	unsigned short[4]	significand	8	2	unsigned short	exponent	10	6	unsigned short[3]	__glibc_reserved1
+S	_libc_xmmreg	16	0	16	__uint32_t[4]	element
+S	_xmmreg	16	0	16	__uint32_t[4]	element
+S	addrinfo	48	0	4	int	ai_flags	4	4	int	ai_family	8	4	int	ai_socktype	12	4	int	ai_protocol	16	4	socklen_t	ai_addrlen	24	8	sockaddr*	ai_addr	32	8	char*	ai_canonname	40	8	addrinfo*	ai_next
+S	aiocb	168	0	4	int	aio_fildes	4	4	int	aio_lio_opcode	8	4	int	aio_reqprio	16	8	void*	aio_buf	24	8	size_t	aio_nbytes	32	64	sigevent	aio_sigevent	96	8	aiocb*	__next_prio	104	4	int	__abs_prio	108	4	int	__policy	112	4	int	__error_code	120	8	__ssize_t	__return_value	128	8	__off_t	aio_offset	136	32	char[32]	__glibc_reserved
+S	aiocb64	168	0	4	int	aio_fildes	4	4	int	aio_lio_opcode	8	4	int	aio_reqprio	16	8	void*	aio_buf	24	8	size_t	aio_nbytes	32	64	sigevent	aio_sigevent	96	8	aiocb*	__next_prio	104	4	int	__abs_prio	108	4	int	__policy	112	4	int	__error_code	120	8	__ssize_t	__return_value	128	8	__off64_t	aio_offset	136	32	char[32]	__glibc_reserved
+S	aioinit	32	0	4	int	aio_threads	4	4	int	aio_num	8	4	int	aio_locks	12	4	int	aio_usedba	16	4	int	aio_debug	20	4	int	aio_numusers	24	4	int	aio_idle_time	28	4	int	aio_reserved
+T	baud_t	speed_t
+T	cc_t	unsigned char
+T	char16_t	__uint_least16_t
+T	char32_t	__uint_least32_t
+T	char8_t	unsigned char
+T	clock_t	__clock_t
+T	clockid_t	__clockid_t
+S	cmsghdr	16	0	8	size_t	cmsg_len	8	4	int	cmsg_level	12	4	int	cmsg_type
+U	cnd_t	48	0	48	char[48]	__size	0	8	long long	__align
+T	cookie_close_function_t	code
+T	cookie_io_functions_t	_IO_cookie_io_functions_t
+T	cookie_read_function_t	code
+T	cookie_seek_function_t	code
+T	cookie_write_function_t	code
+S	cpu_set_t	128	0	128	__cpu_mask[16]	__bits
+S	dirent	280	0	8	__ino_t	d_ino	8	8	__off_t	d_off	16	2	unsigned short	d_reclen	18	1	unsigned char	d_type	19	256	char[256]	d_name
+S	dirent64	280	0	8	__ino64_t	d_ino	8	8	__off64_t	d_off	16	2	unsigned short	d_reclen	18	1	unsigned char	d_type	19	256	char[256]	d_name
+S	div_t	8	0	4	int	quot	4	4	int	rem
+S	dl_find_object	96	0	8	unsigned long long	dlfo_flags	8	8	void*	dlfo_map_start	16	8	void*	dlfo_map_end	24	8	link_map*	dlfo_link_map	32	8	void*	dlfo_eh_frame	40	8	void*	dlfo_sframe	48	48	unsigned long long[6]	__dlfo_reserved
+S	drand48_data	24	0	6	unsigned short[3]	__x	6	6	unsigned short[3]	__old_x	12	2	unsigned short	__c	14	2	unsigned short	__init	16	8	unsigned long long	__a
+S	entry	16	0	8	char*	key	8	8	void*	data
+U	epoll_data	8	0	8	void*	ptr	0	4	int	fd	0	4	uint32_t	u32	0	8	uint64_t	u64
+T	epoll_data_t	epoll_data
+S	epoll_event	12	0	4	uint32_t	events	4	8	epoll_data_t	data
+T	eventfd_t	uint64_t
+S	fd_set	128	0	128	__fd_mask[16]	fds_bits
+S	femode_t	8	0	2	unsigned short	__control_word	2	2	unsigned short	__glibc_reserved	4	4	unsigned int	__mxcsr
+S	fenv_t	32	0	2	unsigned short	__control_word	2	2	unsigned short	__glibc_reserved1	4	2	unsigned short	__status_word	6	2	unsigned short	__glibc_reserved2	8	2	unsigned short	__tags	10	2	unsigned short	__glibc_reserved3	12	4	unsigned int	__eip	16	2	unsigned short	__cs_selector	20	4	unsigned int	__data_offset	24	2	unsigned short	__data_selector	26	2	unsigned short	__glibc_reserved5	28	4	unsigned int	__mxcsr
+T	fexcept_t	unsigned short
+S	file_handle	8	0	4	unsigned int	handle_bytes	4	4	int	handle_type
+T	fpos64_t	__fpos64_t
+T	fpos_t	__fpos_t
+T	fpregset_t	_libc_fpstate*
+S	gaicb	56	0	8	char*	ar_name	8	8	char*	ar_service	16	8	addrinfo*	ar_request	24	8	addrinfo*	ar_result	32	4	int	__return	36	20	int[5]	__glibc_reserved
+S	glob64_t	72	0	8	__size_t	gl_pathc	8	8	char**	gl_pathv	16	8	__size_t	gl_offs	24	4	int	gl_flags	32	8	code*	gl_closedir	40	8	code*	gl_readdir	48	8	code*	gl_opendir	56	8	code*	gl_lstat	64	8	code*	gl_stat
+S	glob_t	72	0	8	__size_t	gl_pathc	8	8	char**	gl_pathv	16	8	__size_t	gl_offs	24	4	int	gl_flags	32	8	code*	gl_closedir	40	8	code*	gl_readdir	48	8	code*	gl_opendir	56	8	code*	gl_lstat	64	8	code*	gl_stat
+T	greg_t	long long
+T	gregset_t	greg_t[23]
+S	group	32	0	8	char*	gr_name	8	8	char*	gr_passwd	16	4	__gid_t	gr_gid	24	8	char**	gr_mem
+S	hostent	32	0	8	char*	h_name	8	8	char**	h_aliases	16	4	int	h_addrtype	20	4	int	h_length	24	8	char**	h_addr_list
+S	hsearch_data	16	0	8	_ENTRY*	table	8	4	unsigned int	size	12	4	unsigned int	filled
+T	iconv_t	void*
+T	id_t	__id_t
+E	idtype_t	4	0	P_ALL	1	P_PID	2	P_PGID	3	P_PIDFD
+S	if_nameindex	16	0	4	unsigned int	if_index	8	8	char*	if_name
+S	ifaddrs	56	0	8	ifaddrs*	ifa_next	8	8	char*	ifa_name	16	4	unsigned int	ifa_flags	24	8	sockaddr*	ifa_addr	32	8	sockaddr*	ifa_netmask	40	8	ifaddrs_ifa_ifu	ifa_ifu	48	8	void*	ifa_data
+U	ifaddrs_ifa_ifu	8	0	8	sockaddr*	ifu_broadaddr	0	8	sockaddr*	ifu_dstaddr
+S	imaxdiv_t	16	0	8	long	quot	8	8	long	rem
+S	in6_addr	16	0	16	in6_addr___in6_u	__in6_u
+U	in6_addr___in6_u	16	0	16	uint8_t[16]	__u6_addr8	0	16	uint16_t[8]	__u6_addr16	0	16	uint32_t[4]	__u6_addr32
+S	in_addr	4	0	4	in_addr_t	s_addr
+T	in_addr_t	uint32_t
+T	in_port_t	uint16_t
+T	intmax_t	__intmax_t
+S	iovec	16	0	8	void*	iov_base	8	8	size_t	iov_len
+S	ipc_perm	48	0	4	__key_t	__key	4	4	__uid_t	uid	8	4	__gid_t	gid	12	4	__uid_t	cuid	16	4	__gid_t	cgid	20	4	__mode_t	mode	24	2	unsigned short	__seq	26	2	unsigned short	__pad2	32	8	__syscall_ulong_t	__glibc_reserved1	40	8	__syscall_ulong_t	__glibc_reserved2
+S	itimerspec	32	0	16	timespec	it_interval	16	16	timespec	it_value
+S	itimerval	32	0	16	timeval	it_interval	16	16	timeval	it_value
+T	jmp_buf	__jmp_buf_tag[1]
+T	key_t	__key_t
+S	lconv	96	0	8	char*	decimal_point	8	8	char*	thousands_sep	16	8	char*	grouping	24	8	char*	int_curr_symbol	32	8	char*	currency_symbol	40	8	char*	mon_decimal_point	48	8	char*	mon_thousands_sep	56	8	char*	mon_grouping	64	8	char*	positive_sign	72	8	char*	negative_sign	80	1	char	int_frac_digits	81	1	char	frac_digits	82	1	char	p_cs_precedes	83	1	char	p_sep_by_space	84	1	char	n_cs_precedes	85	1	char	n_sep_by_space	86	1	char	p_sign_posn	87	1	char	n_sign_posn	88	1	char	int_p_cs_precedes	89	1	char	int_p_sep_by_space	90	1	char	int_n_cs_precedes	91	1	char	int_n_sep_by_space	92	1	char	int_p_sign_posn	93	1	char	int_n_sign_posn
+S	ldiv_t	16	0	8	long	quot	8	8	long	rem
+S	link_map	40	0	8	Elf64_Addr	l_addr	8	8	char*	l_name	16	8	Elf64_Dyn*	l_ld	24	8	link_map*	l_next	32	8	link_map*	l_prev
+S	lldiv_t	16	0	8	long long	quot	8	8	long long	rem
+T	locale_t	__locale_t
+S	mallinfo	40	0	4	int	arena	4	4	int	ordblks	8	4	int	smblks	12	4	int	hblks	16	4	int	hblkhd	20	4	int	usmblks	24	4	int	fsmblks	28	4	int	uordblks	32	4	int	fordblks	36	4	int	keepcost
+S	mallinfo2	80	0	8	size_t	arena	8	8	size_t	ordblks	16	8	size_t	smblks	24	8	size_t	hblks	32	8	size_t	hblkhd	40	8	size_t	usmblks	48	8	size_t	fsmblks	56	8	size_t	uordblks	64	8	size_t	fordblks	72	8	size_t	keepcost
+T	mbstate_t	__mbstate_t
+S	mcontext_t	256	0	184	gregset_t	gregs	184	8	fpregset_t	fpregs	192	64	unsigned long long[8]	__reserved1
+S	mmsghdr	64	0	56	msghdr	msg_hdr	56	4	unsigned int	msg_len
+S	mntent	40	0	8	char*	mnt_fsname	8	8	char*	mnt_dir	16	8	char*	mnt_type	24	8	char*	mnt_opts	32	4	int	mnt_freq	36	4	int	mnt_passno
+T	mode_t	__mode_t
+S	mount_attr	32	0	8	__u64	attr_set	8	8	__u64	attr_clr	16	8	__u64	propagation	24	8	__u64	userns_fd
+S	mq_attr	64	0	8	__syscall_slong_t	mq_flags	8	8	__syscall_slong_t	mq_maxmsg	16	8	__syscall_slong_t	mq_msgsize	24	8	__syscall_slong_t	mq_curmsgs	32	32	__syscall_slong_t[4]	__pad
+T	mqd_t	int
+S	msghdr	56	0	8	void*	msg_name	8	4	socklen_t	msg_namelen	16	8	iovec*	msg_iov	24	8	size_t	msg_iovlen	32	8	void*	msg_control	40	8	size_t	msg_controllen	48	4	int	msg_flags
+T	msglen_t	__syscall_ulong_t
+T	msgqnum_t	__syscall_ulong_t
+S	msqid_ds	120	0	48	ipc_perm	msg_perm	48	8	__time_t	msg_stime	56	8	__time_t	msg_rtime	64	8	__time_t	msg_ctime	72	8	__syscall_ulong_t	__msg_cbytes	80	8	msgqnum_t	msg_qnum	88	8	msglen_t	msg_qbytes	96	4	__pid_t	msg_lspid	100	4	__pid_t	msg_lrpid	104	8	__syscall_ulong_t	__glibc_reserved4	112	8	__syscall_ulong_t	__glibc_reserved5
+U	mtx_t	40	0	40	char[40]	__size	0	8	long	__align
+S	netent	24	0	8	char*	n_name	8	8	char**	n_aliases	16	4	int	n_addrtype	20	4	uint32_t	n_net
+T	nfds_t	unsigned long
+T	nl_catd	void*
+T	nl_item	int
+T	off64_t	__off64_t
+T	off_t	__off_t
+T	once_flag	__once_flag
+S	open_how	24	0	8	__u64	flags	8	8	__u64	mode	16	8	__u64	resolve
+S	option	32	0	8	char*	name	8	4	int	has_arg	16	8	int*	flag	24	4	int	val
+S	passwd	48	0	8	char*	pw_name	8	8	char*	pw_passwd	16	4	__uid_t	pw_uid	20	4	__gid_t	pw_gid	24	8	char*	pw_gecos	32	8	char*	pw_dir	40	8	char*	pw_shell
+T	pid_t	__pid_t
+S	pollfd	8	0	4	int	fd	4	2	short	events	6	2	short	revents
+S	posix_spawn_file_actions_t	80	0	4	int	__allocated	4	4	int	__used	8	8	__spawn_action*	__actions	16	64	int[16]	__pad
+S	posix_spawnattr_t	336	0	2	short	__flags	4	4	pid_t	__pgrp	8	128	sigset_t	__sd	136	128	sigset_t	__ss	264	4	sched_param	__sp	268	4	int	__policy	272	4	int	__cgroup	276	60	int[15]	__pad
+S	protoent	24	0	8	char*	p_name	8	8	char**	p_aliases	16	4	int	p_proto
+U	pthread_attr_t	56	0	56	char[56]	__size	0	8	long	__align
+U	pthread_barrier_t	32	0	32	char[32]	__size	0	8	long	__align
+U	pthread_barrierattr_t	4	0	4	char[4]	__size	0	4	int	__align
+U	pthread_cond_t	48	0	48	__pthread_cond_s	__data	0	48	char[48]	__size	0	8	long long	__align
+U	pthread_condattr_t	4	0	4	char[4]	__size	0	4	int	__align
+T	pthread_key_t	unsigned int
+U	pthread_mutex_t	40	0	40	__pthread_mutex_s	__data	0	40	char[40]	__size	0	8	long	__align
+U	pthread_mutexattr_t	4	0	4	char[4]	__size	0	4	int	__align
+T	pthread_once_t	int
+U	pthread_rwlock_t	56	0	56	__pthread_rwlock_arch_t	__data	0	56	char[56]	__size	0	8	long	__align
+U	pthread_rwlockattr_t	8	0	8	char[8]	__size	0	8	long	__align
+T	pthread_spinlock_t	int
+T	pthread_t	unsigned long
+S	random_data	48	0	8	int32_t*	fptr	8	8	int32_t*	rptr	16	8	int32_t*	state	24	4	int	rand_type	28	4	int	rand_deg	32	4	int	rand_sep	40	8	int32_t*	end_ptr
+S	re_pattern_buffer	64	0	8	re_dfa_t*	buffer	8	8	__re_long_size_t	allocated	16	8	__re_long_size_t	used	24	8	reg_syntax_t	syntax	32	8	char*	fastmap	40	8	unsigned char*	translate	48	8	size_t	re_nsub
+S	re_registers	24	0	4	__re_size_t	num_regs	8	8	regoff_t*	start	16	8	regoff_t*	end
+T	reg_syntax_t	unsigned long
+T	regex_t	re_pattern_buffer
+S	regmatch_t	8	0	4	regoff_t	rm_so	4	4	regoff_t	rm_eo
+T	regoff_t	int
+T	rlim64_t	__rlim64_t
+T	rlim_t	__rlim_t
+S	rlimit	16	0	8	rlim_t	rlim_cur	8	8	rlim_t	rlim_max
+S	rlimit64	16	0	8	rlim64_t	rlim_cur	8	8	rlim64_t	rlim_max
+S	rpcent	24	0	8	char*	r_name	8	8	char**	r_aliases	16	4	int	r_number
+S	rusage	144	0	16	timeval	ru_utime	16	16	timeval	ru_stime	32	8	rusage_field_20	field_20	40	8	rusage_field_20	field_28	48	8	rusage_field_20	field_30	56	8	rusage_field_20	field_38	64	8	rusage_field_20	field_40	72	8	rusage_field_20	field_48	80	8	rusage_field_20	field_50	88	8	rusage_field_20	field_58	96	8	rusage_field_20	field_60	104	8	rusage_field_20	field_68	112	8	rusage_field_20	field_70	120	8	rusage_field_20	field_78	128	8	rusage_field_20	field_80	136	8	rusage_field_20	field_88
+U	rusage_field_20	8	0	8	long	ru_maxrss	0	8	__syscall_slong_t	__ru_maxrss_word
+T	sa_family_t	unsigned short
+S	sched_attr	56	0	4	__u32	size	4	4	__u32	sched_policy	8	8	__u64	sched_flags	16	4	__s32	sched_nice	20	4	__u32	sched_priority	24	8	__u64	sched_runtime	32	8	__u64	sched_deadline	40	8	__u64	sched_period	48	4	__u32	sched_util_min	52	4	__u32	sched_util_max
+S	sched_param	4	0	4	int	sched_priority
+U	sem_t	32	0	32	char[32]	__size	0	8	long	__align
+S	sembuf	6	0	2	unsigned short	sem_num	2	2	short	sem_op	4	2	short	sem_flg
+S	servent	32	0	8	char*	s_name	8	8	char**	s_aliases	16	4	int	s_port	24	8	char*	s_proto
+T	shmatt_t	__syscall_ulong_t
+S	shmid_ds	112	0	48	ipc_perm	shm_perm	48	8	size_t	shm_segsz	56	8	__time_t	shm_atime	64	8	__time_t	shm_dtime	72	8	__time_t	shm_ctime	80	4	__pid_t	shm_cpid	84	4	__pid_t	shm_lpid	88	8	shmatt_t	shm_nattch	96	8	__syscall_ulong_t	__glibc_reserved5	104	8	__syscall_ulong_t	__glibc_reserved6
+S	sigaction	152	0	8	sigaction___sigaction_handler	__sigaction_handler	8	128	__sigset_t	sa_mask	136	4	int	sa_flags	144	8	code*	sa_restorer
+U	sigaction___sigaction_handler	8	0	8	__sighandler_t	sa_handler	0	8	code*	sa_sigaction
+S	sigcontext	256	0	8	__uint64_t	r8	8	8	__uint64_t	r9	16	8	__uint64_t	r10	24	8	__uint64_t	r11	32	8	__uint64_t	r12	40	8	__uint64_t	r13	48	8	__uint64_t	r14	56	8	__uint64_t	r15	64	8	__uint64_t	rdi	72	8	__uint64_t	rsi	80	8	__uint64_t	rbp	88	8	__uint64_t	rbx	96	8	__uint64_t	rdx	104	8	__uint64_t	rax	112	8	__uint64_t	rcx	120	8	__uint64_t	rsp	128	8	__uint64_t	rip	136	8	__uint64_t	eflags	144	2	unsigned short	cs	146	2	unsigned short	gs	148	2	unsigned short	fs	150	2	unsigned short	__pad0	152	8	__uint64_t	err	160	8	__uint64_t	trapno	168	8	__uint64_t	oldmask	176	8	__uint64_t	cr2	184	8	sigcontext_field_b8	field_b8	192	64	__uint64_t[8]	__reserved1
+U	sigcontext_field_b8	8	0	8	_fpstate*	fpstate	0	8	__uint64_t	__fpstate_word
+S	sigevent	64	0	8	__sigval_t	sigev_value	8	4	int	sigev_signo	12	4	int	sigev_notify	16	48	sigevent__sigev_un	_sigev_un
+U	sigevent__sigev_un	48	0	48	int[12]	_pad	0	4	__pid_t	_tid	0	16	sigevent__sigev_un__sigev_thread	_sigev_thread
+S	sigevent__sigev_un__sigev_thread	16	0	8	code*	_function	8	8	pthread_attr_t*	_attribute
+S	siginfo_t	128	0	4	int	si_signo	4	4	int	si_errno	8	4	int	si_code	12	4	int	__pad0	16	112	siginfo_t__sifields	_sifields
+U	siginfo_t__sifields	112	0	112	int[28]	_pad	0	8	siginfo_t__sifields__kill	_kill	0	16	siginfo_t__sifields__timer	_timer	0	16	siginfo_t__sifields__rt	_rt	0	32	siginfo_t__sifields__sigchld	_sigchld	0	32	siginfo_t__sifields__sigfault	_sigfault	0	16	siginfo_t__sifields__sigpoll	_sigpoll	0	16	siginfo_t__sifields__sigsys	_sigsys
+S	siginfo_t__sifields__kill	8	0	4	__pid_t	si_pid	4	4	__uid_t	si_uid
+S	siginfo_t__sifields__rt	16	0	4	__pid_t	si_pid	4	4	__uid_t	si_uid	8	8	__sigval_t	si_sigval
+S	siginfo_t__sifields__sigchld	32	0	4	__pid_t	si_pid	4	4	__uid_t	si_uid	8	4	int	si_status	16	8	__clock_t	si_utime	24	8	__clock_t	si_stime
+S	siginfo_t__sifields__sigfault	32	0	8	void*	si_addr	8	2	short	si_addr_lsb	16	16	siginfo_t__sifields__sigfault__bounds	_bounds
+U	siginfo_t__sifields__sigfault__bounds	16	0	16	siginfo_t__sifields__sigfault__bounds__addr_bnd	_addr_bnd	0	4	__uint32_t	_pkey
+S	siginfo_t__sifields__sigfault__bounds__addr_bnd	16	0	8	void*	_lower	8	8	void*	_upper
+S	siginfo_t__sifields__sigpoll	16	0	8	long	si_band	8	4	int	si_fd
+S	siginfo_t__sifields__sigsys	16	0	8	void*	_call_addr	8	4	int	_syscall	12	4	unsigned int	_arch
+S	siginfo_t__sifields__timer	16	0	4	int	si_tid	4	4	int	si_overrun	8	8	__sigval_t	si_sigval
+T	sigjmp_buf	__jmp_buf_tag[1]
+T	sigset_t	__sigset_t
+S	sigstack	16	0	8	void*	ss_sp	8	4	int	ss_onstack
+U	sigval	8	0	4	int	sival_int	0	8	void*	sival_ptr
+S	sockaddr	16	0	2	sa_family_t	sa_family	2	14	char[14]	sa_data
+S	sockaddr_in	16	0	2	sa_family_t	sin_family	2	2	in_port_t	sin_port	4	4	in_addr	sin_addr	8	8	unsigned char[8]	sin_zero
+S	sockaddr_in6	28	0	2	sa_family_t	sin6_family	2	2	in_port_t	sin6_port	4	4	uint32_t	sin6_flowinfo	8	16	in6_addr	sin6_addr	24	4	uint32_t	sin6_scope_id
+S	sockaddr_storage	128	0	2	sa_family_t	ss_family	2	118	char[118]	__ss_padding	120	8	unsigned long	__ss_align
+S	sockaddr_un	110	0	2	sa_family_t	sun_family	2	108	char[108]	sun_path
+T	socklen_t	__socklen_t
+T	speed_t	unsigned int
+S	spwd	72	0	8	char*	sp_namp	8	8	char*	sp_pwdp	16	8	long	sp_lstchg	24	8	long	sp_min	32	8	long	sp_max	40	8	long	sp_warn	48	8	long	sp_inact	56	8	long	sp_expire	64	8	unsigned long	sp_flag
+S	stack_t	24	0	8	void*	ss_sp	8	4	int	ss_flags	16	8	size_t	ss_size
+S	stat	144	0	8	__dev_t	st_dev	8	8	__ino_t	st_ino	16	8	__nlink_t	st_nlink	24	4	__mode_t	st_mode	28	4	__uid_t	st_uid	32	4	__gid_t	st_gid	36	4	int	__pad0	40	8	__dev_t	st_rdev	48	8	__off_t	st_size	56	8	__blksize_t	st_blksize	64	8	__blkcnt_t	st_blocks	72	16	timespec	st_atim	88	16	timespec	st_mtim	104	16	timespec	st_ctim	120	24	__syscall_slong_t[3]	__glibc_reserved
+S	stat64	144	0	8	__dev_t	st_dev	8	8	__ino64_t	st_ino	16	8	__nlink_t	st_nlink	24	4	__mode_t	st_mode	28	4	__uid_t	st_uid	32	4	__gid_t	st_gid	36	4	int	__pad0	40	8	__dev_t	st_rdev	48	8	__off_t	st_size	56	8	__blksize_t	st_blksize	64	8	__blkcnt64_t	st_blocks	72	16	timespec	st_atim	88	16	timespec	st_mtim	104	16	timespec	st_ctim	120	24	__syscall_slong_t[3]	__glibc_reserved
+S	statfs	120	0	8	__fsword_t	f_type	8	8	__fsword_t	f_bsize	16	8	__fsblkcnt_t	f_blocks	24	8	__fsblkcnt_t	f_bfree	32	8	__fsblkcnt_t	f_bavail	40	8	__fsfilcnt_t	f_files	48	8	__fsfilcnt_t	f_ffree	56	8	__fsid_t	f_fsid	64	8	__fsword_t	f_namelen	72	8	__fsword_t	f_frsize	80	8	__fsword_t	f_flags	88	32	__fsword_t[4]	f_spare
+S	statfs64	120	0	8	__fsword_t	f_type	8	8	__fsword_t	f_bsize	16	8	__fsblkcnt64_t	f_blocks	24	8	__fsblkcnt64_t	f_bfree	32	8	__fsblkcnt64_t	f_bavail	40	8	__fsfilcnt64_t	f_files	48	8	__fsfilcnt64_t	f_ffree	56	8	__fsid_t	f_fsid	64	8	__fsword_t	f_namelen	72	8	__fsword_t	f_frsize	80	8	__fsword_t	f_flags	88	32	__fsword_t[4]	f_spare
+S	statvfs	112	0	8	unsigned long	f_bsize	8	8	unsigned long	f_frsize	16	8	__fsblkcnt_t	f_blocks	24	8	__fsblkcnt_t	f_bfree	32	8	__fsblkcnt_t	f_bavail	40	8	__fsfilcnt_t	f_files	48	8	__fsfilcnt_t	f_ffree	56	8	__fsfilcnt_t	f_favail	64	8	unsigned long	f_fsid	72	8	unsigned long	f_flag	80	8	unsigned long	f_namemax	88	4	unsigned int	f_type	92	20	int[5]	__f_spare
+S	statvfs64	112	0	8	unsigned long	f_bsize	8	8	unsigned long	f_frsize	16	8	__fsblkcnt64_t	f_blocks	24	8	__fsblkcnt64_t	f_bfree	32	8	__fsblkcnt64_t	f_bavail	40	8	__fsfilcnt64_t	f_files	48	8	__fsfilcnt64_t	f_ffree	56	8	__fsfilcnt64_t	f_favail	64	8	unsigned long	f_fsid	72	8	unsigned long	f_flag	80	8	unsigned long	f_namemax	88	4	unsigned int	f_type	92	20	int[5]	__f_spare
+S	statx	256	0	4	__u32	stx_mask	4	4	__u32	stx_blksize	8	8	__u64	stx_attributes	16	4	__u32	stx_nlink	20	4	__u32	stx_uid	24	4	__u32	stx_gid	28	2	__u16	stx_mode	30	2	__u16[1]	__spare0	32	8	__u64	stx_ino	40	8	__u64	stx_size	48	8	__u64	stx_blocks	56	8	__u64	stx_attributes_mask	64	16	statx_timestamp	stx_atime	80	16	statx_timestamp	stx_btime	96	16	statx_timestamp	stx_ctime	112	16	statx_timestamp	stx_mtime	128	4	__u32	stx_rdev_major	132	4	__u32	stx_rdev_minor	136	4	__u32	stx_dev_major	140	4	__u32	stx_dev_minor	144	8	__u64	stx_mnt_id	152	4	__u32	stx_dio_mem_align	156	4	__u32	stx_dio_offset_align	160	8	__u64	stx_subvol	168	4	__u32	stx_atomic_write_unit_min	172	4	__u32	stx_atomic_write_unit_max	176	4	__u32	stx_atomic_write_segments_max	180	4	__u32	stx_dio_read_offset_align	184	4	__u32	stx_atomic_write_unit_max_opt	188	4	__u32[1]	__spare2	192	64	__u64[8]	__spare3
+S	statx_timestamp	16	0	8	__s64	tv_sec	8	4	__u32	tv_nsec	12	4	__s32	__reserved
+S	sysinfo	112	0	8	__kernel_long_t	uptime	8	24	__kernel_ulong_t[3]	loads	32	8	__kernel_ulong_t	totalram	40	8	__kernel_ulong_t	freeram	48	8	__kernel_ulong_t	sharedram	56	8	__kernel_ulong_t	bufferram	64	8	__kernel_ulong_t	totalswap	72	8	__kernel_ulong_t	freeswap	80	2	__u16	procs	82	2	__u16	pad	88	8	__kernel_ulong_t	totalhigh	96	8	__kernel_ulong_t	freehigh	104	4	__u32	mem_unit
+T	tcflag_t	unsigned int
+S	termios	60	0	4	tcflag_t	c_iflag	4	4	tcflag_t	c_oflag	8	4	tcflag_t	c_cflag	12	4	tcflag_t	c_lflag	16	1	cc_t	c_line	17	32	cc_t[32]	c_cc	52	4	termios_field_34	field_34	56	4	termios_field_34	field_38
+U	termios_field_34	4	0	4	speed_t	__ispeed	0	4	speed_t	c_ispeed
+T	thrd_start_t	code*
+T	thrd_t	__thrd_t
+T	time_t	__time_t
+T	timer_t	__timer_t
+S	timespec	16	0	8	__time_t	tv_sec	8	8	__syscall_slong_t	tv_nsec
+S	timeval	16	0	8	__time_t	tv_sec	8	8	__suseconds_t	tv_usec
+S	timex	208	0	4	unsigned int	modes	8	8	__syscall_slong_t	offset	16	8	__syscall_slong_t	freq	24	8	__syscall_slong_t	maxerror	32	8	__syscall_slong_t	esterror	40	4	int	status	48	8	__syscall_slong_t	constant	56	8	__syscall_slong_t	precision	64	8	__syscall_slong_t	tolerance	72	16	timeval	time	88	8	__syscall_slong_t	tick	96	8	__syscall_slong_t	ppsfreq	104	8	__syscall_slong_t	jitter	112	4	int	shift	120	8	__syscall_slong_t	stabil	128	8	__syscall_slong_t	jitcnt	136	8	__syscall_slong_t	calcnt	144	8	__syscall_slong_t	errcnt	152	8	__syscall_slong_t	stbcnt	160	4	int	tai
+S	timezone	8	0	4	int	tz_minuteswest	4	4	int	tz_dsttime
+S	tm	56	0	4	int	tm_sec	4	4	int	tm_min	8	4	int	tm_hour	12	4	int	tm_mday	16	4	int	tm_mon	20	4	int	tm_year	24	4	int	tm_wday	28	4	int	tm_yday	32	4	int	tm_isdst	40	8	long	tm_gmtoff	48	8	char*	tm_zone
+S	tms	32	0	8	clock_t	tms_utime	8	8	clock_t	tms_stime	16	8	clock_t	tms_cutime	24	8	clock_t	tms_cstime
+T	tss_dtor_t	code*
+T	tss_t	__tss_t
+S	ucontext_t	968	0	8	unsigned long	uc_flags	8	8	ucontext_t*	uc_link	16	24	stack_t	uc_stack	40	256	mcontext_t	uc_mcontext	296	128	sigset_t	uc_sigmask	424	512	_libc_fpstate	__fpregs_mem	936	32	unsigned long long[4]	__ssp
+T	uintmax_t	__uintmax_t
+S	utimbuf	16	0	8	__time_t	actime	8	8	__time_t	modtime
+S	utsname	390	0	65	char[65]	sysname	65	65	char[65]	nodename	130	65	char[65]	release	195	65	char[65]	version	260	65	char[65]	machine	325	65	char[65]	domainname
+T	wctrans_t	__int32_t*
+T	wctype_t	unsigned long
+S	winsize	8	0	2	unsigned short	ws_row	2	2	unsigned short	ws_col	4	2	unsigned short	ws_xpixel	6	2	unsigned short	ws_ypixel
+T	wint_t	unsigned int
+S	wordexp_t	24	0	8	size_t	we_wordc	8	8	char**	we_wordv	16	8	size_t	we_offs

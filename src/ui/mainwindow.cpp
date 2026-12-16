@@ -581,7 +581,7 @@ void MainWindow::createActions()
         else showDock("graph");
     });
     auto* decompile = anMenu->addAction(theme::icon("decompiler"), tr("Décompiler la fonction"), QKeySequence(Qt::Key_F6), this, [this] { showDock("decompiler"); });
-    decompile->setStatusTip(tr("La fonction montrée par le CPU, traduite en C par Ghidra ; les deux vues se suivent."));
+    decompile->setStatusTip(tr("La fonction montrée par le CPU, traduite en C ; les deux vues se suivent."));
     decompile->setToolTip(decompile->statusTip());
     anMenu->addAction(theme::icon("string"), tr("Chaînes"), this, [this] { showDock("strings"); });
     anMenu->addAction(theme::icon("results"), tr("Résultats"), this, [this] { showDock("results"); });
@@ -843,7 +843,7 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event)
         }
         static const QSet<QString> documented = {QStringLiteral("cpu"), QStringLiteral("breakpoints"), QStringLiteral("hexsearch"),
                                                  QStringLiteral("hexcompare"), QStringLiteral("templates"), QStringLiteral("graph"),
-                                                 QStringLiteral("log"), QStringLiteral("calltrace")};
+                                                 QStringLiteral("log"), QStringLiteral("calltrace"), QStringLiteral("decompiler")};
         openGuide(documented.contains(id) ? QStringLiteral("outil-%1").arg(id) : QStringLiteral("outils"));
         return true;
     }

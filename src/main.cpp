@@ -1,4 +1,5 @@
 #include "accessibility.h"
+#include "decompilerprocess.h"
 #include "i18n.hpp"
 #include "luaengine.h"
 #include "mainwindow.h"
@@ -23,6 +24,13 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 #ifdef DOLLYDBG_UI_TESTS
 int runUiAppearanceTest(QApplication& app, const QString& elfPath);
@@ -113,6 +121,7 @@ void migrateOldName()
 
 int main(int argc, char** argv)
 {
+    if (argc == 2 && std::strcmp(argv[1], kDecompilerEngineOption) == 0) return runDecompilerProcess();
     // Sans interface : la fenêtre est construite hors écran, les scripts pilotent tout et finissent par quit().
     bool headless = false, clean = false;
     for (int i = 1; i < argc; ++i) {
@@ -263,6 +272,10 @@ int main(int argc, char** argv)
         // HTTP/2 de l'assistant, analyses), d'où des abandons « corrupted double-linked list » et l'assertion HPack de Qt.
         scratch.reset(); // réglages et sessions temporaires
         std::fflush(nullptr);
+#ifdef _WIN32
+        // _Exit y décharge encore les DLL après avoir tué les autres fils : un verrou tenu par l'un d'eux figeait la sortie.
+        TerminateProcess(GetCurrentProcess(), static_cast<UINT>(code));
+#endif
         std::_Exit(code);
     }
     return code;

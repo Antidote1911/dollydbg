@@ -69,7 +69,7 @@ if(DOLLYDBG_BUILD_GUI OR DOLLYDBG_BUILD_TESTS)
     endif()
     target_compile_definitions(cmdisasm PRIVATE CM_HAVE_CAPSTONE)
     # Lignes de code source (DWARF) : libdw d'elfutils, facultative.
-    target_sources(cmdisasm PRIVATE ${ENGINE_DIR}/sourcelines.cpp)
+    target_sources(cmdisasm PRIVATE ${ENGINE_DIR}/sourcelines.cpp ${ENGINE_DIR}/dwarftypes.cpp)
     if(UNIX AND NOT APPLE AND NOT CMAKE_CROSSCOMPILING)
         find_package(PkgConfig QUIET)
         if(PkgConfig_FOUND)

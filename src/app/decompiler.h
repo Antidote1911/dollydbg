@@ -11,6 +11,7 @@
 #include <optional>
 #include <utility>
 
+class QJsonObject;
 class QLocalServer;
 class QLocalSocket;
 class QLockFile;
@@ -27,6 +28,8 @@ struct DecompiledToken {
     bool function = false;           // nom de fonction
     bool local = false;              // variable locale ou paramètre
     QString type;
+    QString place;                   // variable locale : stockage, qui la désigne d'une décompilation à l'autre (moteur intégré)
+    int argument = -1;               // rang d'un paramètre
 };
 
 struct DecompiledLine {
@@ -37,10 +40,15 @@ struct DecompiledLine {
 struct DecompiledFunction {
     uint64_t start = 0;
     QString name, error;
+    QString prototype; // « int f(char *s) »
     QList<std::pair<uint64_t, uint64_t>> ranges; // [premier, dernier] octet
     QList<DecompiledLine> lines;
     bool contains(uint64_t offset) const;
+    QString text() const;
 };
+
+// Fonction rendue par un moteur, adresses comptées depuis 'base'.
+DecompiledFunction decompiledFunction(const QJsonObject& answer, uint64_t base = 0);
 
 class Decompiler : public QObject {
     Q_OBJECT

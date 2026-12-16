@@ -191,6 +191,7 @@ std::shared_ptr<const PdbData> loadPdb(const std::string& path, const CodeViewIn
     const PDB::DBIStream dbi = PDB::CreateDBIStream(raw);
     if (isError(dbi.HasValidImageSectionStream(raw))) return fail("table des sections absente");
 
+    const bool i386 = dbi.GetHeader().machine == 0x14C;
     auto out = std::make_shared<PdbData>();
     out->path = path;
     const PDB::ImageSectionStream sections = dbi.CreateImageSectionStream(raw);
@@ -237,7 +238,10 @@ std::shared_ptr<const PdbData> loadPdb(const std::string& path, const CodeViewIn
                 continue;
             const uint32_t rva = sections.ConvertSectionOffsetToRVA(r->data.S_PUB32.section, r->data.S_PUB32.offset);
             if (!rva || !seen.insert(rva).second) continue;
-            out->functions.push_back({rva, 0, r->data.S_PUB32.name, UINT32_MAX});
+            // En 32 bits, le compilateur ajoute un « _ » devant chaque nom C ; « _f@8 » est décodé avec les autres.
+            std::string_view name = r->data.S_PUB32.name;
+            if (i386 && name.size() > 1 && name[0] == '_' && name.find('@') == name.npos) name.remove_prefix(1);
+            out->functions.push_back({rva, 0, std::string(name), UINT32_MAX});
         }
     }
     std::sort(out->functions.begin(), out->functions.end(),

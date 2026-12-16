@@ -53,20 +53,29 @@ Toutes les fonctions de DollyDbg en détail. Pour le compiler, voir [building.fr
 
 ### Décompilateur
 
-**Analyse › Décompiler la fonction** (F6) ouvre, à côté du CPU, la fonction en C reconstruit par
-[Ghidra](https://ghidra-sre.org), à installer à part (Linux seulement ; programmes Linux et Windows sous Wine). DollyDbg le
-cherche dans `GHIDRA_INSTALL_DIR`, le `PATH` et `/opt/ghidra` ; sinon le panneau demande son dossier.
+**Analyse › Décompiler la fonction** (F6) ouvre, à côté du CPU, la fonction reconstruite en C. Le moteur est celui de
+[Ghidra](https://ghidra-sre.org), intégré à DollyDbg sous Linux comme sous Windows : il n'y a rien à installer. Il lit la
+mémoire du programme ; vos patchs et le code d'un programme décompressé en mémoire y figurent donc.
 
-- La première fois, Ghidra analyse le fichier : quelques secondes pour un petit programme, des minutes pour un gros. Le
-  résultat est gardé (`~/.cache`), les fonctions s'affichent ensuite aussitôt. Pour un gros fichier ou une bibliothèque,
-  l'analyse n'est lancée qu'à la demande.
 - Les deux vues se suivent : un clic dans le C sélectionne l'instruction, et l'inverse. La ligne de l'instruction courante
   est surlignée, celles des points d'arrêt sont en rouge ; F5 et « Exécuter jusqu'ici » s'utilisent depuis le C.
-- **N** renomme une fonction, une variable globale (c'est une étiquette, visible partout) ou locale ; les noms sont
-  enregistrés dans la session. Double-clic : aller à la fonction, ou à la variable dans l'hexa.
-- Ce C est une reconstruction : noms et types sont devinés quand le programme n'a pas d'informations de débogage, et le
-  compilateur a pu réarranger le code. Ghidra lit le fichier du disque : vos patchs en mémoire n'y figurent pas, et un
-  programme compressé montre son décompresseur.
+- Les noms, les structures et les prototypes viennent des informations de débogage (DWARF, PDB) quand elles existent, et
+  d'une base des fonctions de la libc et de Windows.
+- **N** renomme une fonction, une variable globale (c'est une étiquette, visible partout) ou locale. Double-clic : aller à
+  la fonction, ou à la variable dans l'hexa.
+- **Y** change le type d'une variable ou le prototype d'une fonction, écrit en C : `Joueur *`, `int[8]`,
+  `int lire(char *nom, int taille)`. Un texte vide rend le type d'origine.
+- **Types…** contient les structures, unions, énumérations, `typedef` et prototypes du programme. Les erreurs sont
+  signalées pendant la frappe, avec leur ligne ; la taille de chaque type s'affiche dessous.
+- **Créer une structure d'après l'usage de…** (clic droit sur un pointeur) déduit les champs des accès faits par la
+  fonction. La structure rejoint **Types…**, où ses champs se renomment et se complètent.
+- Noms et types sont enregistrés dans la session. En Lua, `decompile(adresse)` rend le texte C.
+- **Ghidra complet** (Linux) confie l'analyse de tout le fichier au Ghidra installé sur la machine, cherché dans
+  `GHIDRA_INSTALL_DIR`, le `PATH` et `/opt/ghidra`. C'est plus long (des minutes pour un gros fichier), avec ses bases de
+  signatures ; il lit le fichier du disque, sans vos patchs. Le résultat est gardé dans `~/.cache`.
+
+Ce C est une reconstruction : noms et types sont devinés quand le programme n'a pas d'informations de débogage, et le
+compilateur a pu réarranger le code.
 
 ## Triche
 

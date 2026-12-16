@@ -148,6 +148,16 @@ public:
     // Variables locales renommées dans le décompilateur : nom donné par Ghidra -> nom choisi, par fonction.
     QString localName(uint64_t function, const QString& original) const;
     void setLocalName(uint64_t function, const QString& original, const QString& name); // vide : reprend l'original
+    // Types donnés par l'utilisateur au décompilateur, écrits en C et enregistrés dans la session : déclarations du
+    // programme (structures, énumérations, prototypes), prototype d'une fonction ou type d'une donnée à son adresse, type
+    // d'une variable locale (désignée par sa place, DecompiledToken::place).
+    const QString& programTypes() const { return programTypes_; }
+    void setProgramTypes(const QString& declarations);
+    QString typeAt(uint64_t address) const;
+    const QMap<QString, QString>& addressTypes() const { return addressTypes_; } // par expression
+    void setTypeAt(uint64_t address, const QString& text); // vide : oublie
+    QMap<QString, QString> localTypes(uint64_t function) const;
+    void setLocalType(uint64_t function, const QString& place, const QString& type);
 
     // Blocs du graphe de fonction déplacés à la main : décalage par rapport à la place calculée, par fonction
     // (adresse d'entrée) et par bloc (adresse de début). Enregistrés dans la session.
@@ -295,7 +305,9 @@ private:
     QList<SavedPatch> savedPatches_;
     QMap<QString, QString> labels_; // expression -> nom
     QMap<QString, QMap<qulonglong, QPointF>> graphLayouts_; // fonction (expression) -> décalage dans la fonction -> déplacement
-    QMap<QString, QMap<QString, QString>> localNames_;
+    QMap<QString, QMap<QString, QString>> localNames_, localTypes_;
+    QString programTypes_;
+    QMap<QString, QString> addressTypes_; // expression -> prototype ou type
     QList<SavedBreakpoint> breakpoints_; // points d'arrêt de la session (dernier relevé)
     QList<SavedBreakpoint> pendingBreakpoints_; // à poser quand le débogueur est attaché / le module chargé
     QStringList eventHistory_;

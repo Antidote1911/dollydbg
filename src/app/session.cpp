@@ -112,6 +112,35 @@ void Workspace::setLocalName(uint64_t function, const QString& original, const Q
     emit labelsChanged();
 }
 
+void Workspace::setProgramTypes(const QString& declarations)
+{
+    if (declarations == programTypes_) return;
+    programTypes_ = declarations;
+    emit labelsChanged();
+}
+
+QString Workspace::typeAt(uint64_t address) const { return addressTypes_.isEmpty() ? QString() : addressTypes_.value(addressExpression(address)); }
+
+void Workspace::setTypeAt(uint64_t address, const QString& text)
+{
+    const QString key = addressExpression(address);
+    if (text.trimmed().isEmpty()) addressTypes_.remove(key);
+    else addressTypes_[key] = text.trimmed();
+    emit labelsChanged();
+}
+
+QMap<QString, QString> Workspace::localTypes(uint64_t function) const { return localTypes_.value(addressExpression(function)); }
+
+void Workspace::setLocalType(uint64_t function, const QString& place, const QString& type)
+{
+    const QString key = addressExpression(function);
+    auto& types = localTypes_[key];
+    if (type.trimmed().isEmpty()) types.remove(place);
+    else types[place] = type.trimmed();
+    if (types.isEmpty()) localTypes_.remove(key);
+    emit labelsChanged();
+}
+
 QPointF Workspace::graphBlockOffset(uint64_t entry, uint64_t block) const
 {
     if (block < entry) return {};
@@ -543,6 +572,9 @@ void Workspace::loadSession()
     labels_.clear();
     graphLayouts_.clear();
     localNames_.clear();
+    localTypes_.clear();
+    programTypes_.clear();
+    addressTypes_.clear();
     breakpoints_.clear();
     pendingBreakpoints_.clear();
     snapshotModules();
@@ -623,9 +655,13 @@ void Workspace::loadSession()
         if (!blocks.isEmpty()) graphLayouts_[o.value("function").toString()] = blocks;
     }
     for (const QJsonValue& v : root.value("localNames").toArray()) {
-        const QJsonObject o = v.toObject(), names = o.value("names").toObject();
+        const QJsonObject o = v.toObject(), names = o.value("names").toObject(), types = o.value("types").toObject();
         for (auto it = names.begin(); it != names.end(); ++it) localNames_[o.value("function").toString()][it.key()] = it.value().toString();
+        for (auto it = types.begin(); it != types.end(); ++it) localTypes_[o.value("function").toString()][it.key()] = it.value().toString();
     }
+    const QJsonObject types = root.value("types").toObject(), typed = types.value("addresses").toObject();
+    programTypes_ = types.value("declarations").toString();
+    for (auto it = typed.begin(); it != typed.end(); ++it) addressTypes_[it.key()] = it.value().toString();
     for (const QJsonValue& v : root.value("patches").toArray()) {
         const QJsonObject o = v.toObject();
         SavedPatch p{o.value("address").toString(), fromHex(o.value("original").toString()), fromHex(o.value("patched").toString())};
@@ -691,15 +727,24 @@ bool Workspace::saveSession(QString* error)
         patches.append(QJsonObject{{"address", p.address}, {"original", hexBytes(p.original)}, {"patched", hexBytes(p.patched)}});
 
     QJsonArray locals;
-    for (auto it = localNames_.cbegin(); it != localNames_.cend(); ++it) {
-        if (!it.key().startsWith('"')) continue;
-        QJsonObject names;
-        for (auto n = it.value().cbegin(); n != it.value().cend(); ++n) names[n.key()] = n.value();
-        locals.append(QJsonObject{{"function", it.key()}, {"names", names}});
-    }
+    const auto object = [](const QMap<QString, QString>& map) {
+        QJsonObject o;
+        for (auto it = map.cbegin(); it != map.cend(); ++it) o[it.key()] = it.value();
+        return o;
+    };
+    QSet<QString> functions;
+    for (auto it = localNames_.cbegin(); it != localNames_.cend(); ++it) functions << it.key();
+    for (auto it = localTypes_.cbegin(); it != localTypes_.cend(); ++it) functions << it.key();
+    QStringList ordered(functions.cbegin(), functions.cend());
+    ordered.sort();
+    for (const QString& f : std::as_const(ordered))
+        if (f.startsWith('"')) locals.append(QJsonObject{{"function", f}, {"names", object(localNames_.value(f))}, {"types", object(localTypes_.value(f))}});
+    QMap<QString, QString> typed = addressTypes_;
+    typed.removeIf([](const auto& it) { return !it.key().startsWith('"'); });
+    const bool noTypes = programTypes_.isEmpty() && typed.isEmpty();
 
     const bool empty = comments.isEmpty() && bookmarks.isEmpty() && labels.isEmpty() && bps.isEmpty() && patches.isEmpty() &&
-                       layouts.isEmpty() && locals.isEmpty();
+                       layouts.isEmpty() && locals.isEmpty() && noTypes;
     if (empty && !QFile::exists(sessionPath_)) return true; // rien à retenir
     root["comments"] = comments;
     root["bookmarks"] = bookmarks;
@@ -708,6 +753,7 @@ bool Workspace::saveSession(QString* error)
     root["patches"] = patches;
     root["graphLayouts"] = layouts;
     root["localNames"] = locals;
+    if (!noTypes) root["types"] = QJsonObject{{"declarations", programTypes_}, {"addresses", object(typed)}};
 
     // Enregistrée au fil des modifications : le fichier n'est réécrit que si son contenu change.
     const QByteArray json = QJsonDocument(root).toJson();
