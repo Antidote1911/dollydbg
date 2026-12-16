@@ -234,8 +234,11 @@ const Builtin* builtinNamed(std::string_view name)
             return &b;
         if (known == "basic_string::_M_dispose" && name.find("basic_string") != name.npos && name.ends_with("::_M_dispose")) return &b;
         if (name == known || (known.starts_with("operator") && name.starts_with(known) && (name.size() == known.size() || name[known.size()] == '[' || name[known.size()] == '('))) return &b;
-        if (name.ends_with("_chk") && name.substr(0, name.size() - 4) == known && known.size() > 3) return &b;
     }
+    // Variante renforcée (_FORTIFY_SOURCE) sans entrée à elle : mêmes premiers arguments. __printf_chk a la sienne (le
+    // texte y est le deuxième argument) : elle a été trouvée ci-dessus.
+    for (const Builtin& b : kBuiltins)
+        if (const std::string_view known = b.name; name.ends_with("_chk") && name.substr(0, name.size() - 4) == known && known.size() > 3) return &b;
     return nullptr;
 }
 
