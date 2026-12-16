@@ -65,6 +65,10 @@ QToolButton:focus, QPushButton:focus { border: 1px solid @accent; }
 QToolButton:hover { background: @raised; }
 QToolButton:pressed { background: @border; }
 QToolButton:checked { background: @accentSoft; border-color: @accent; }
+QToolButton[choice="true"] { background: @raised; border: 1px solid @border; text-align: left; padding: 3px 8px; }
+QToolButton[choice="true"]:hover { border-color: @textDim; }
+QToolButton[choice="true"]:checked { background: @accentSoft; border-color: @accent; }
+QToolButton[choice="true"]:focus { border-color: @accent; }
 QPushButton { background: @raised; border: 1px solid @border; border-radius: 4px; padding: 5px 14px; }
 QPushButton:hover { background: #3d3d43; }
 QPushButton:pressed { background: @header; }
@@ -105,9 +109,11 @@ QTableView, QTreeView, QListView { background: @panel; alternate-background-colo
 QTableView::item { padding: 0 8px; border: none; }
 QAbstractItemView { selection-background-color: transparent; selection-color: @accent; }
 QTableView::item:selected, QTreeView::item:selected, QListView::item:selected { background: transparent; color: @accent; }
-QHeaderView { background: @header; }
+QHeaderView { background: @header; qproperty-defaultAlignment: "AlignLeft|AlignVCenter"; }
 QHeaderView::section { background: @header; color: @textDim; border: none; border-right: 1px solid @border; border-bottom: 1px solid @border; padding: 5px 8px; font-weight: 600; }
 QHeaderView::section:hover { color: @text; }
+QTabBar::close-button { image: url(:/style/tab-close.svg); border-radius: 3px; padding: 1px; }
+QTabBar::close-button:hover { image: url(:/style/tab-close-hover.svg); background: @border; }
 QTableCornerButton::section { background: @header; border: none; }
 
 QTextBrowser, QPlainTextEdit, QTextEdit { background: @panel; border: none; }

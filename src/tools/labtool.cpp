@@ -90,6 +90,7 @@ LabTool::LabTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws)
         b->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
         b->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
         b->setMinimumHeight(34);
+        b->setProperty("choice", true);
         b->setProperty("intro", questions[i].intro);
         questions_->addButton(b, i);
         grid->addWidget(b, i / 2, i % 2);
@@ -280,6 +281,7 @@ LabTool::LabTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws)
     table_->setAlternatingRowColors(true);
     table_->setShowGrid(false);
     table_->verticalHeader()->hide();
+    table_->verticalHeader()->setDefaultSectionSize(22);
     table_->horizontalHeader()->setStretchLastSection(true);
     table_->setFont(theme::monospaceFont());
     table_->setContextMenuPolicy(Qt::CustomContextMenu);
@@ -318,7 +320,12 @@ LabTool::LabTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws)
         state_->setText(tr("%L1 expériences…").arg(qulonglong(runs_.load())));
     });
     connect(&ws, &Workspace::debugStateChanged, this, &LabTool::refreshState);
+    // Après le CPU, qui choisit sa ligne au même signal.
+    connect(&ws, &Workspace::debugStateChanged, this, &LabTool::proposeFunction, Qt::QueuedConnection);
+    connect(&ws, &Workspace::analysisFinished, this, &LabTool::proposeFunction, Qt::QueuedConnection);
     connect(&ws, &Workspace::processChanged, this, [this] {
+        if (function_->text() == proposed_) function_->clear();
+        proposed_.clear();
         refreshModules();
         refreshState();
     });
@@ -334,6 +341,20 @@ LabTool::LabTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws)
 }
 
 LabTool::~LabTool() { stop(); }
+
+void LabTool::showEvent(QShowEvent* event)
+{
+    QWidget::showEvent(event);
+    QTimer::singleShot(0, this, &LabTool::proposeFunction);
+}
+
+void LabTool::proposeFunction()
+{
+    if (running_ || !isVisible() || !ws_.stopped() || !ws_.codeCursor()) return;
+    if (!function_->text().isEmpty() && function_->text() != proposed_) return; // choisie par l'utilisateur
+    setFunction(ws_.codeCursor());
+    proposed_ = function_->text();
+}
 
 void LabTool::stop()
 {
@@ -372,6 +393,7 @@ void LabTool::setFunction(uint64_t address)
     QString text = ws_.addressExpression(start);
     if (auto* sym = ws_.symbols())
         if (auto hit = sym->lookup(start); hit && hit->start == start && sym->addressOf(hit->shortName) == start) text = QString::fromStdString(hit->shortName);
+    proposed_.clear();
     function_->setText(text);
 }
 
@@ -495,7 +517,8 @@ void LabTool::finished()
     }
     refreshState();
     if (r.show && !cancel_ && run_->isEnabled())
-        state_->setText(tr("%L1 expériences en %L2 s. Le programme n'a pas bougé.").arg(qulonglong(runs_.load())).arg(double(ms) / 1000, 0, 'f', 1));
+        state_->setText((runs_ == 1 ? tr("%L1 expérience en %L2 s. Le programme n'a pas bougé.") : tr("%L1 expériences en %L2 s. Le programme n'a pas bougé."))
+                            .arg(qulonglong(runs_.load())).arg(double(ms) / 1000, 0, 'f', 1));
 }
 
 // Réglage propre aux programmes 32 bits, sans objet quand aucune fonction n'est appelée (départ de l'arrêt actuel).
@@ -812,7 +835,7 @@ LabTool::Job LabTool::findJob()
                           "ou fait un appel système.").arg(qulonglong(total)), false);
                 return;
             }
-            setColumns({tr("Adresse"), tr("Fonction"), tr("Appel"), tr("Où est le résultat")});
+            setColumns({tr("Fonction"), tr("Appel"), tr("Où est le résultat"), tr("Adresse")});
             for (const LabMatch& m : found) {
                 QStringList args;
                 for (const auto& [kind, v] : m.args)
@@ -822,7 +845,7 @@ LabTool::Job LabTool::findJob()
                                       : m.where == LabMatch::Where::Output        ? tr("tampon de sortie")
                                       : m.where == LabMatch::Where::InPlace       ? tr("entrée, modifiée sur place")
                                                                                   : tr("mémoire désignée par la valeur renvoyée");
-                addRow({hexa(m.function), place(m.function), QStringLiteral("f(%1)").arg(args.join(QStringLiteral(", "))), where},
+                addRow({place(m.function), QStringLiteral("f(%1)").arg(args.join(QStringLiteral(", "))), where, hexa(m.function)},
                        {m.function, m.function, m.function, m.function});
             }
             table_->resizeColumnsToContents();

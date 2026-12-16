@@ -84,6 +84,7 @@ signals:
 
 protected:
     void paintEvent(QPaintEvent*) override;
+    bool viewportEvent(QEvent* event) override; // infobulle des lignes coupées
     void keyPressEvent(QKeyEvent*) override;
     void mousePressEvent(QMouseEvent*) override;
     void mouseDoubleClickEvent(QMouseEvent*) override;
@@ -140,6 +141,7 @@ private:
     CheatTableModel* table_ = nullptr;
     uint64_t top_ = 0, sel_ = 0;
     std::vector<cm::Instruction> lines_;
+    std::vector<QString> clipped_; // texte entier des lignes coupées par le bord droit (vide sinon)
     std::vector<uint64_t> history_;
     PatchMap ownPatches_;
     PatchMap* patched_ = &ownPatches_; // octets d'origine des zones modifiées à la main

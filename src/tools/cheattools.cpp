@@ -8,6 +8,7 @@
 #include "scripteditor.h"
 #include "speedhack.hpp"
 #include "theme.h"
+#include "emptyhint.h"
 #include "types.hpp"
 #include "workspace.h"
 
@@ -33,6 +34,7 @@
 #include <QProgressBar>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QSplitter>
@@ -86,6 +88,7 @@ ScannerTool::ScannerTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(
     progress_->setMaximumWidth(200);
     progress_->setMaximumHeight(10);
     progress_->setTextVisible(false);
+    progress_->hide(); // montrée pendant un scan
     bar->addWidget(progress_);
 
     auto* split = new QSplitter(Qt::Horizontal);
@@ -95,17 +98,27 @@ ScannerTool::ScannerTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(
     resultsView_->setContextMenuPolicy(Qt::CustomContextMenu);
     resultsView_->verticalHeader()->hide();
     resultsView_->verticalHeader()->setDefaultSectionSize(20);
-    resultsView_->horizontalHeader()->setStretchLastSection(true);
-    resultsView_->setColumnWidth(0, 200);
-    resultsView_->setColumnWidth(1, 120);
+    resultsView_->setWordWrap(false);
+    resultsView_->setTextElideMode(Qt::ElideMiddle); // « libstdc++.so…+2734A0 » : module et décalage restent lisibles
+    resultsView_->horizontalHeader()->setSectionResizeMode(ScanResultsModel::ColAddress, QHeaderView::Stretch);
+    resultsView_->setColumnWidth(ScanResultsModel::ColValue, 110);
+    resultsView_->setColumnWidth(ScanResultsModel::ColPrevious, 110);
+    resultsView_->viewport()->installEventFilter(this);
+    hint_ = new EmptyHint(resultsView_, [this] {
+        if (!ws_.isOpen() || scanning_) return QString();
+        if (scanner_ && scanner_->hasResults()) return tr("Aucune adresse ne correspond.\nAnnulez ce scan, ou recommencez avec « Nouveau scan ».");
+        return tr("Saisissez une valeur affichée par le programme (vie, score…), puis « Premier scan ».\n"
+                  "Quand elle a changé, saisissez la nouvelle et « Scan suivant ».");
+    });
     resultsView_->setShowGrid(false);
     resultsView_->setAlternatingRowColors(true);
     split->addWidget(resultsView_);
     auto* scroll = new QScrollArea;
-    scroll->setWidget(buildScanPanel());
+    QWidget* panel = buildScanPanel();
+    scroll->setWidget(panel);
     scroll->setWidgetResizable(true);
     scroll->setFrameShape(QFrame::NoFrame);
-    scroll->setMinimumWidth(330);
+    scroll->setMinimumWidth(panel->minimumSizeHint().width() + scroll->verticalScrollBar()->sizeHint().width());
     split->addWidget(scroll);
     split->setStretchFactor(0, 3);
     split->setStretchFactor(1, 2);
@@ -157,6 +170,17 @@ ScannerTool::ScannerTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(
         updateScanTypes();
         updateScanUi();
     };
+}
+
+bool ScannerTool::eventFilter(QObject* watched, QEvent* event)
+{
+    // Trop étroit pour trois colonnes : la valeur précédente reste dans l'infobulle de la valeur.
+    if (event->type() == QEvent::Resize && watched == resultsView_->viewport()) {
+        const bool narrow = resultsView_->viewport()->width() < 420;
+        if (resultsView_->isColumnHidden(ScanResultsModel::ColPrevious) != narrow)
+            resultsView_->setColumnHidden(ScanResultsModel::ColPrevious, narrow);
+    }
+    return QWidget::eventFilter(watched, event);
 }
 
 ScannerTool::~ScannerTool()
@@ -266,7 +290,11 @@ QWidget* ScannerTool::buildScanPanel()
     firstBtn_ = new QPushButton(tr("Premier scan"));
     firstBtn_->setObjectName("Primary");
     nextBtn_ = new QPushButton(tr("Scan suivant"));
-    undoBtn_ = new QPushButton(tr("Annuler le scan"));
+    undoBtn_ = new QPushButton(theme::icon("undo"), QString());
+    undoBtn_->setObjectName("ScanUndo");
+    undoBtn_->setToolTip(tr("Annuler le scan"));
+    undoBtn_->setAccessibleName(tr("Annuler le scan"));
+    undoBtn_->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     cancelBtn_ = new QPushButton(tr("Stop"));
     cancelBtn_->setVisible(false);
     btnRow->addWidget(firstBtn_);
@@ -306,7 +334,8 @@ QWidget* ScannerTool::buildScanPanel()
     valueType_->setCurrentIndex(2);
     signed_->setChecked(isSignedType(ValueType::Int32, Sign::Default));
     grid->addWidget(valueType_, 4, 1, 1, 2);
-    grid->addWidget(new QLabel(tr("Flottants :")), 5, 0);
+    roundingLabel_ = new QLabel(tr("Flottants :"));
+    grid->addWidget(roundingLabel_, 5, 0);
     rounding_ = new QComboBox;
     rounding_->addItem(tr("Arrondi (par défaut)"), static_cast<int>(FloatRounding::Rounded));
     rounding_->addItem(tr("Tronqué"), static_cast<int>(FloatRounding::Truncated));
@@ -325,6 +354,8 @@ QWidget* ScannerTool::buildScanPanel()
     end_ = new QLineEdit("00007FFFFFFFFFFF");
     start_->setFont(theme::monospaceFont());
     end_->setFont(theme::monospaceFont());
+    for (QLineEdit* e : {start_, end_}) // 16 chiffres entiers
+        e->setMinimumWidth(QFontMetrics(theme::monospaceFont()).horizontalAdvance(QString(16, QLatin1Char('0'))) + 26);
     range->addWidget(start_);
     range->addWidget(new QLabel("→"));
     range->addWidget(end_);
@@ -422,8 +453,9 @@ void ScannerTool::updateScanUi()
     andLabel_->setVisible(two);
     hex_->setEnabled(isInteger(vt));
     signed_->setEnabled(isInteger(vt));
-    rounding_->setEnabled(isFloating(vt));
-    caseSensitive_->setEnabled(vt == ValueType::String || vt == ValueType::String16);
+    rounding_->setVisible(isFloating(vt));
+    roundingLabel_->setVisible(isFloating(vt));
+    caseSensitive_->setVisible(vt == ValueType::String || vt == ValueType::String16);
     invert_->setEnabled(st != ScanType::Unknown && !scanning_);
     alignment_->setEnabled(isNumeric(vt));
     fastScan_->setEnabled(isNumeric(vt));
@@ -434,6 +466,7 @@ void ScannerTool::updateScanUi()
     valueType_->setEnabled(!has && !scanning_);
     cancelBtn_->setVisible(scanning_);
     module_->setEnabled(!has && !scanning_);
+    if (hint_) hint_->refresh();
     if (!has) foundLabel_->setText(open ? tr("Trouvés : 0") : tr("Ouvrez un processus pour rechercher des valeurs."));
 }
 
@@ -490,6 +523,7 @@ void ScannerTool::startScan(bool first)
     }
     scanning_ = true;
     progress_->setValue(0);
+    progress_->show();
     progressTimer_.start();
     updateScanUi();
     ws_.log(first ? tr("Premier scan en cours…") : tr("Scan suivant en cours…"));
@@ -510,7 +544,7 @@ void ScannerTool::scanFinished()
 {
     scanning_ = false;
     progressTimer_.stop();
-    progress_->setValue(1000);
+    progress_->hide();
     if (!scanner_) { // processus fermé pendant le scan
         updateScanUi();
         return;
@@ -620,12 +654,18 @@ CheatTableTool::CheatTableTool(Workspace& ws, QWidget* parent) : QWidget(parent)
     view_->setEditTriggers(QAbstractItemView::EditKeyPressed | QAbstractItemView::SelectedClicked);
     view_->verticalHeader()->hide();
     view_->verticalHeader()->setDefaultSectionSize(22);
-    view_->horizontalHeader()->setStretchLastSection(true);
+    // La description prend la place que laissent les autres colonnes : la valeur reste toujours visible.
+    view_->horizontalHeader()->setSectionResizeMode(CheatTableModel::ColDescription, QHeaderView::Stretch);
     view_->setColumnWidth(CheatTableModel::ColActive, 50);
-    view_->setColumnWidth(CheatTableModel::ColDescription, 300);
-    view_->setColumnWidth(CheatTableModel::ColAddress, 260);
-    view_->setColumnWidth(CheatTableModel::ColType, 120);
+    view_->setColumnWidth(CheatTableModel::ColAddress, 190);
+    view_->setColumnWidth(CheatTableModel::ColType, 100);
+    view_->setColumnWidth(CheatTableModel::ColValue, 150);
     view_->setAlternatingRowColors(true);
+    view_->setWordWrap(false);
+    new EmptyHint(view_, [] {
+        return tr("Table vide.\nDouble-cliquez sur un résultat de la recherche, ou utilisez « Ajouter une adresse… ».\n"
+                  "Menu Triche › Tables › Ouvrir une table… pour reprendre une table enregistrée.");
+    });
     lay->addWidget(view_, 1);
 
     connect(table, &CheatTableModel::structureChanged, this, &CheatTableTool::applyCollapsedRows);

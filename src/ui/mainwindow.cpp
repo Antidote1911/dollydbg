@@ -1081,7 +1081,9 @@ QWidget* MainWindow::createPageBar()
 void MainWindow::setPage(Page page)
 {
     flushFloatingContainers();
-    if (pageShown_ && page != page_) pageStates_[page_] = dm_->saveState(LayoutVersion);
+    // Page quittée avant que ses proportions soient posées : rien à retenir, elles le seront à son retour.
+    if (pageShown_ && page != page_) pageStates_[page_] = layoutPending_ ? QByteArray() : dm_->saveState(LayoutVersion);
+    layoutPending_ = false;
     page_ = page;
     pageShown_ = true;
     if (pageButtons_ && pageButtons_->button(page)) pageButtons_->button(page)->setChecked(true);
@@ -1206,8 +1208,10 @@ void MainWindow::applyDefaultLayout(Page page)
 
     // Proportions posées une fois la géométrie calculée ; les zones sont relues à ce moment.
     const int generation = ++layoutGeneration_;
+    layoutPending_ = true;
     QTimer::singleShot(0, this, [this, page, generation] {
         if (generation != layoutGeneration_ || page != page_) return;
+        layoutPending_ = false;
         const int w = dm_->width(), h = dm_->height();
         ads::CDockAreaWidget* center = center_->dockAreaWidget();
         if (page == PageDebug) {
@@ -1218,23 +1222,23 @@ void MainWindow::applyDefaultLayout(Page page)
             setSplitSizes(dock("registers")->dockAreaWidget(), Qt::Vertical, {int(h * 0.5), h - int(h * 0.5)});
             setSplitSizes(dock("hex")->dockAreaWidget(), Qt::Horizontal, {hexWidth, (w - right) - hexWidth});
         } else if (page == PageMemory) {
-            const int left = std::max(420, int(w * 0.36));
+            const int left = std::max(560, int(w * 0.36)); // carte : noms de fichiers entiers
             setSplitSizes(dock("memorymap")->dockAreaWidget(), Qt::Horizontal, {left, w - left});
             setSplitSizes(dock("memorymap")->dockAreaWidget(), Qt::Vertical, {int(h * 0.7), h - int(h * 0.7)});
             setSplitSizes(center, Qt::Vertical, {int(h * 0.6), h - int(h * 0.6)});
         } else if (page == PageAnalysis) {
-            const int left = std::max(320, int(w * 0.22)), right = std::max(420, int(w * 0.3));
+            const int left = std::max(356, int(w * 0.24)), right = std::max(420, int(w * 0.3));
             setSplitSizes(center, Qt::Horizontal, {left, std::max(320, w - left - right), right});
             setSplitSizes(center, Qt::Vertical, {int(h * 0.66), h - int(h * 0.66)});
         } else if (page == PageLab) {
-            const int left = std::max(320, int(w * 0.2)), right = std::max(420, int(w * 0.3));
+            const int left = std::max(356, int(w * 0.22)), right = std::max(420, int(w * 0.3));
             setSplitSizes(center, Qt::Horizontal, {left, std::max(420, w - left - right), right});
             setSplitSizes(dock("cpu")->dockAreaWidget(), Qt::Vertical, {int(h * 0.64), h - int(h * 0.64)});
         } else if (page == PageHex) {
             // L'éditeur est l'outil principal de cette page : les panneaux
             // auxiliaires restent accessibles, mais ne doivent pas lui voler
             // la moitié de la surface utile.
-            const int right = std::max(320, int(w * 0.22));
+            const int right = std::max(380, int(w * 0.26));
             setSplitSizes(center, Qt::Horizontal, {w - right, right});
             // La recherche (champ, remplacement, options, boutons) et ses résultats ont besoin d'environ
             // 260 px : en dessous, les champs sont écrasés et une saisie au clavier part dans l'éditeur.

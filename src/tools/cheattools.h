@@ -23,10 +23,15 @@ class QTableView;
 class ScanResultsModel;
 class Workspace;
 
+class EmptyHint;
+
 class ScannerTool : public QWidget {
 public:
     explicit ScannerTool(Workspace& ws, QWidget* parent = nullptr);
     ~ScannerTool() override;
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override; // largeur des résultats
 
 private:
     struct ScanOutcome {
@@ -57,10 +62,11 @@ private:
     std::unique_ptr<cm::Scanner> scanner_;
     ScanResultsModel* results_;
     QTableView* resultsView_ = nullptr;
+    EmptyHint* hint_ = nullptr;
     QLabel* foundLabel_ = nullptr;
     QProgressBar* progress_ = nullptr;
     QLineEdit *value1_ = nullptr, *value2_ = nullptr, *start_ = nullptr, *end_ = nullptr;
-    QLabel* andLabel_ = nullptr;
+    QLabel *andLabel_ = nullptr, *roundingLabel_ = nullptr;
     QCheckBox *hex_ = nullptr, *invert_ = nullptr, *signed_ = nullptr, *caseSensitive_ = nullptr, *writable_ = nullptr,
               *executable_ = nullptr, *fastScan_ = nullptr, *pauseScan_ = nullptr;
     QComboBox *scanType_ = nullptr, *valueType_ = nullptr, *rounding_ = nullptr, *module_ = nullptr;

@@ -43,8 +43,9 @@ QVariant ScanResultsModel::data(const QModelIndex& index, int role) const
     }
     if (role == Qt::FontRole) return monospaceFont();
     if (role == Qt::ToolTipRole && index.column() == ColAddress)
-        return isStatic_[r] ? tr("Adresse statique (dans un module) : idéale pour une table")
+        return isStatic_[r] ? addrText_[r] + QLatin1Char('\n') + tr("Adresse statique (dans un module) : idéale pour une table")
                             : QString::fromStdString(hexAddress(hits_[r].address));
+    if (role == Qt::ToolTipRole && index.column() == ColValue) return tr("Précédente : %1").arg(previous_[r]);
     return {};
 }
 

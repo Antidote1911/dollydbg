@@ -24,6 +24,7 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QScrollBar>
+#include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
 #include <QWheelEvent>
@@ -31,6 +32,7 @@
 #include <algorithm>
 #include <map>
 #include <set>
+#include <utility>
 
 using namespace cm;
 
@@ -249,8 +251,17 @@ class GraphView : public QGraphicsView {
 public:
     using QGraphicsView::QGraphicsView;
     std::function<bool(QKeyEvent*)> keys; // vrai si la touche est traitée
+    std::function<QString()> emptyText;   // aucun graphe : pourquoi, et comment en afficher un
 
 protected:
+    void paintEvent(QPaintEvent* e) override
+    {
+        QGraphicsView::paintEvent(e);
+        if (!scene() || !scene()->items().isEmpty() || !emptyText) return;
+        QPainter p(viewport());
+        p.setPen(theme::surfaces().TextDim);
+        p.drawText(viewport()->rect().adjusted(24, 24, -24, -24), Qt::AlignCenter | Qt::TextWordWrap, emptyText());
+    }
     void keyPressEvent(QKeyEvent* e) override
     {
         if (keys && keys(e)) return;
@@ -327,6 +338,7 @@ GraphTool::GraphTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws),
     follow_->setToolTip(tr("À chaque arrêt, afficher la fonction de l'instruction courante"));
     info_ = new QLabel;
     info_->setObjectName("Dim");
+    address_->setMinimumWidth(140);
     bar->addWidget(address_, 1);
     bar->addWidget(fromCpu);
     bar->addWidget(fitBtn);
@@ -353,6 +365,12 @@ GraphTool::GraphTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws),
         default: return false;
         }
     };
+    gv->emptyText = [this] {
+        if (!ws_.isOpen()) return tr("Aucun processus ouvert");
+        if (entry_) return info_->text(); // graphe impossible : la raison
+        return tr("Aucune fonction affichée.\nChoisissez-en une dans la liste des fonctions puis appuyez sur G dans le CPU, ou tapez son nom ci-dessus.");
+    };
+    gv->setResizeAnchor(QGraphicsView::AnchorViewCenter);
     view_ = gv;
     view_->setFocusPolicy(Qt::StrongFocus);
     view_->setBackgroundBrush(theme::surfaces().Window);
@@ -378,6 +396,7 @@ GraphTool::GraphTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws),
         clearScene();
         entry_ = 0;
         lastIp_ = 0;
+        missed_ = false;
         info_->clear();
     });
     connect(&ws_, &Workspace::debugStateChanged, this, [this] {
@@ -385,14 +404,11 @@ GraphTool::GraphTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws),
         const uint64_t ip = marks_->ip;
         if (!ip || ip == lastIp_) return;
         lastIp_ = ip;
-        if (!follow_->isChecked() || !isVisible()) return;
-        if (!containsAddress(ip)) {
-            showFunction(ip);
-            return;
-        }
-        for (QGraphicsItem* it : scene_->items())
-            if (auto* b = dynamic_cast<BlockItem*>(it); b && b->contains(ip))
-                view_->ensureVisible(b->mapRectToScene(QRectF(0, b->lineY(ip), b->size().width(), 20)), 40, 60);
+        missed_ = !isVisible();
+        if (!missed_) followIp();
+    });
+    connect(follow_, &QToolButton::toggled, this, [this](bool on) {
+        if (on) followIp();
     });
     connect(&ws_, &Workspace::breakpointsChanged, this, &GraphTool::updateMarks);
     connect(&ws_, &Workspace::patchesChanged, this, [this] {
@@ -413,9 +429,41 @@ void GraphTool::changeEvent(QEvent* event)
         view_->setBackgroundBrush(theme::surfaces().Window);
 }
 
+void GraphTool::followIp()
+{
+    const uint64_t ip = marks_->ip;
+    if (!ip || !follow_->isChecked()) return;
+    if (!containsAddress(ip)) {
+        showFunction(ip);
+        return;
+    }
+    for (QGraphicsItem* it : scene_->items())
+        if (auto* b = dynamic_cast<BlockItem*>(it); b && b->contains(ip))
+            view_->ensureVisible(b->mapRectToScene(QRectF(0, b->lineY(ip), b->size().width(), 20)), 40, 60);
+}
+
+void GraphTool::resizeEvent(QResizeEvent* event)
+{
+    QWidget::resizeEvent(event);
+    info_->setVisible(width() >= 640); // étroit : le nom de la fonction et les boutons d'abord
+}
+
+void GraphTool::showEvent(QShowEvent* event)
+{
+    QWidget::showEvent(event);
+    // Programme arrêté ailleurs pendant que la page était cachée. Une fonction demandée entre-temps (G) garde la main.
+    if (missed_)
+        QTimer::singleShot(0, this, [this] {
+            if (!std::exchange(missed_, false)) return;
+            updateMarks();
+            followIp();
+        });
+}
+
 void GraphTool::showFunction(uint64_t address)
 {
     if (!ws_.isOpen() || !address) return;
+    missed_ = false;
     focus_ = address;
     marks_->selected = address;
     updateMarks();

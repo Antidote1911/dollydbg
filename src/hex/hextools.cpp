@@ -594,10 +594,30 @@ public:
         tabs_->setTabsClosable(true);
         tabs_->setMovable(true);
         tabs_->setDocumentMode(true);
+        tabs_->tabBar()->setDrawBase(false);
         lay->addWidget(tabs_, 1);
-        empty_ = new QLabel(tr("Aucun fichier ouvert.\n\nFichier › Ouvrir dans l'éditeur hexa… (Ctrl+Maj+H), ou déposez un fichier ici."));
-        empty_->setAlignment(Qt::AlignCenter);
-        empty_->setObjectName("Dim");
+        empty_ = new QWidget;
+        auto* emptyLay = new QVBoxLayout(empty_);
+        auto* emptyText = new QLabel(tr("Aucun fichier ouvert.\nDéposez un fichier ici, ou :"));
+        emptyText->setAlignment(Qt::AlignCenter);
+        emptyText->setObjectName("Dim");
+        auto* emptyOpen = new QPushButton(icon("open"), tr("Ouvrir un fichier…"));
+        emptyOpen->setObjectName("HexOpenFile");
+        emptyOpen->setToolTip(tr("Ouvrir un fichier… (Ctrl+Maj+H)"));
+        auto* emptyNew = new QPushButton(icon("new"), tr("Nouveau document"));
+        auto* emptyButtons = new QHBoxLayout;
+        emptyButtons->setSpacing(8);
+        emptyButtons->addStretch(1);
+        emptyButtons->addWidget(emptyOpen);
+        emptyButtons->addWidget(emptyNew);
+        emptyButtons->addStretch(1);
+        emptyLay->addStretch(1);
+        emptyLay->addWidget(emptyText);
+        emptyLay->addSpacing(8);
+        emptyLay->addLayout(emptyButtons);
+        emptyLay->addStretch(1);
+        connect(emptyOpen, &QPushButton::clicked, this, &FilesTool::openDialog);
+        connect(emptyNew, &QPushButton::clicked, this, [this] { hub_->newDocument({}, {}); });
         lay->addWidget(empty_, 1);
 
         connect(newB, &QToolButton::clicked, this, [this] { hub_->newDocument({}, {}); });
@@ -699,7 +719,7 @@ private:
     Workspace& ws_;
     HexHub* hub_;
     QTabWidget* tabs_;
-    QLabel* empty_;
+    QWidget* empty_;
     QToolButton* saveB_;
     QToolButton* saveAsB_;
 };
@@ -806,6 +826,7 @@ private:
                 name = new QTableWidgetItem;
                 table_->setItem(r, 0, name);
                 table_->setItem(r, 1, new QTableWidgetItem);
+                table_->item(r, 1)->setFont(theme::monospaceFont());
             }
             name->setText(inspectorLabel(row.id));
             name->setData(Qt::UserRole, QString::fromStdString(row.id));

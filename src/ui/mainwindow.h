@@ -121,6 +121,7 @@ private:
     bool pageShown_ = false;
     QByteArray pageStates_[PageCount];
     int layoutGeneration_ = 0;
+    bool layoutPending_ = false; // proportions par défaut de la page pas encore posées
 
     QAction *openAct_ = nullptr, *launchAct_ = nullptr, *attachAct_ = nullptr, *closeAct_ = nullptr;
     QAction* passSigAct_ = nullptr;

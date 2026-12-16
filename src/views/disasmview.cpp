@@ -23,7 +23,9 @@
 #include <QLineEdit>
 #include <QMenu>
 #include <QMessageBox>
+#include <QHelpEvent>
 #include <QPainter>
+#include <QToolTip>
 #include <QPolygon>
 #include <QPushButton>
 #include <QScrollBar>
@@ -343,6 +345,19 @@ int DisasmView::operandX(const Instruction& ins) const
     return std::max(opX_, mnemX_ + (static_cast<int>(ins.mnemonic.size()) + 1) * charW_);
 }
 
+bool DisasmView::viewportEvent(QEvent* event)
+{
+    if (event->type() == QEvent::ToolTip) {
+        const auto* help = static_cast<QHelpEvent*>(event);
+        const int row = help->pos().y() / std::max(1, lineH_);
+        const QString text = row >= 0 && row < static_cast<int>(clipped_.size()) ? clipped_[static_cast<size_t>(row)] : QString();
+        if (text.isEmpty()) QToolTip::hideText();
+        else QToolTip::showText(help->globalPos(), text.toHtmlEscaped().replace(QLatin1Char('\n'), QLatin1String("<br>")), viewport());
+        return true;
+    }
+    return QAbstractScrollArea::viewportEvent(event);
+}
+
 void DisasmView::layoutColumns()
 {
     // En caractères. Place souhaitée : flèches et pastilles, adresse, octets, instruction, commentaire.
@@ -504,6 +519,8 @@ void DisasmView::paintEvent(QPaintEvent*)
         return;
     }
     layoutColumns();
+    clipped_.assign(lines_.size(), {});
+    const int rightEdge = viewport()->width() - charW_;
     const auto comments = resolveNotes(false), bookmarks = resolveNotes(true);
     // Destination du saut sélectionné : surlignée.
     std::optional<uint64_t> selTarget;
@@ -615,41 +632,54 @@ void DisasmView::paintEvent(QPaintEvent*)
                                lineH_ - 2, regHl);
             });
         p.setPen(named ? Colors::Static : palette().text().color());
-        p.drawText(opX, y, operands);
+        const QString shownOperands = fm.elidedText(operands, Qt::ElideRight, rightEdge - opX);
+        p.drawText(opX, y, shownOperands);
+        bool cut = shownOperands != operands;
         // Commentaire : celui de l'utilisateur, sinon les informations calculées.
         const int commentX = std::max(commentX_, opX + (static_cast<int>(operands.size()) + 3) * charW_);
         auto user = comments.find(ins.address);
         QString note = user != comments.end() ? user->second : autoComment(ins);
         int noteX = commentX;
+        QString tags; // marques devant le commentaire, pour l'infobulle
+        auto drawTag = [&](const QString& tag, const QColor& color) {
+            const QString shown = noteX + 6 * charW_ < rightEdge ? fm.elidedText(tag, Qt::ElideRight, rightEdge - noteX) : QString();
+            p.setPen(color);
+            p.drawText(noteX, y, shown);
+            cut |= shown != tag;
+            tags += tag;
+            noteX += fm.horizontalAdvance(tag);
+        };
         if (redirectFrom_ && *redirectFrom_ == ins.address) {
             const QString tag = tr("↷ destination : clic droit sur la ligne voulue (Échap pour annuler)  ");
-            p.setPen(Colors::Accent);
-            p.drawText(noteX, y, tag);
-            noteX += fm.horizontalAdvance(tag);
+            drawTag(tag, Colors::Accent);
         }
         if (ipBranch_ && ipBranch_->first == ins.address) {
             const QString tag = ipBranch_->second ? tr("▶ saut pris  ") : tr("✕ saut non pris  ");
-            p.setPen(ipBranch_->second ? theme::Good : theme::Bad);
-            p.drawText(noteX, y, tag);
-            noteX += fm.horizontalAdvance(tag);
+            drawTag(tag, ipBranch_->second ? theme::Good : theme::Bad);
         }
         if (labBytes) {
             const QString tag = (labBytes->size() > 1 ? tr("◆ octets %1  ") : tr("◆ octet %1  ")).arg(ranges(*labBytes));
-            p.setPen(Colors::Call);
-            p.drawText(noteX, y, tag);
-            noteX += fm.horizontalAdvance(tag);
+            drawTag(tag, Colors::Call);
         }
         if (patched) {
             // Origine du patch, avant le commentaire.
             const QString tag = QStringLiteral("; [%1] ").arg(scriptRow >= 0 ? table_->entry(scriptRow).description : tr("modifié"));
-            p.setPen(patchColor);
-            p.drawText(noteX, y, fm.elidedText(tag, Qt::ElideRight, viewport()->width() - noteX - charW_));
-            noteX += fm.horizontalAdvance(tag);
+            drawTag(tag, patchColor);
         }
-        if (!note.isEmpty() && noteX < viewport()->width() - charW_) {
+        if (!note.isEmpty()) {
+            // Entier, ou coupé s'il en reste assez pour le comprendre ; sinon rien, l'infobulle de la ligne le donne.
+            const QString text = (patched ? QString() : QStringLiteral("; ")) + note;
+            const int room = rightEdge - noteX;
+            const bool fits = fm.horizontalAdvance(text) <= room;
             p.setPen(user != comments.end() ? Colors::Accent : Colors::Dim);
-            p.drawText(noteX, y, fm.elidedText((patched ? QString() : QStringLiteral("; ")) + note, Qt::ElideRight,
-                                               viewport()->width() - noteX - charW_));
+            if (fits || room >= 12 * charW_) p.drawText(noteX, y, fm.elidedText(text, Qt::ElideRight, room));
+            cut |= !fits;
+        }
+        if (cut) {
+            QStringList full{QString::fromStdString(ins.mnemonic) + QLatin1Char(' ') + operands};
+            if (!tags.isEmpty()) full << tags.trimmed();
+            if (!note.isEmpty()) full << note;
+            clipped_[static_cast<size_t>(r)] = full.join(QLatin1Char('\n'));
         }
     }
     drawArrows(p, 2, arrowsW_ - 2);

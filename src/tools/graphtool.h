@@ -45,10 +45,13 @@ public:
 
 protected:
     void changeEvent(QEvent* event) override;
+    void showEvent(QShowEvent* event) override;
+    void resizeEvent(QResizeEvent* event) override;
 
 private:
     struct Edge;
     void clearScene();
+    void followIp();
     void rebuild();
     void routeEdge(Edge& e);
     void blockMoved(size_t index, bool finished);
@@ -74,6 +77,7 @@ private:
     std::vector<QPointF> autoPos_;       // place calculée de chaque bloc
     std::vector<Edge> edges_;
     uint64_t entry_ = 0, focus_ = 0, lastIp_ = 0;
+    bool missed_ = false; // arrêt survenu pendant que le graphe était caché
     std::shared_ptr<GraphMarks> marks_;
     GraphCallbacks actions_;
 };

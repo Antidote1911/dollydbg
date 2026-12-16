@@ -6,6 +6,7 @@
 #include "symbols.hpp"
 #include "style.h"
 #include "theme.h"
+#include "emptyhint.h"
 #include "types.hpp"
 
 #include <QAction>
@@ -150,8 +151,15 @@ public:
         const int c = index.column();
         const AnalysisRow& r = rows_[static_cast<size_t>(index.row())];
         switch (role) {
-        case Qt::DisplayRole: return text(index.row(), c);
-        case Qt::ToolTipRole: return r.tip[static_cast<size_t>(c)].isEmpty() ? QVariant() : QVariant(r.tip[static_cast<size_t>(c)]);
+        case Qt::DisplayRole: {
+            // Le module est déjà nommé au-dessus de la liste : « +1450 » laisse la place aux autres colonnes.
+            const QString& full = text(index.row(), c);
+            const qsizetype plus = c == 0 ? full.lastIndexOf(QLatin1Char('+')) : -1;
+            return plus > 0 ? full.mid(plus) : full;
+        }
+        case Qt::ToolTipRole:
+            if (c == 0) return text(index.row(), c);
+            return r.tip[static_cast<size_t>(c)].isEmpty() ? QVariant() : QVariant(r.tip[static_cast<size_t>(c)]);
         case Qt::ForegroundRole: return c == r.dimColumn ? QVariant(QColor(Colors::Dim)) : QVariant();
         case AddressRole: return QVariant::fromValue<qulonglong>(r.address);
         case SortRole: return (r.keyed >> c) & 1 ? QVariant::fromValue<qulonglong>(r.key[static_cast<size_t>(c)]) : QVariant();
@@ -344,8 +352,14 @@ FunctionsTool::FunctionsTool(Workspace& ws, QWidget* parent) : AnalysisListTool(
 {
     // Nom ajusté à son contenu (48 caractères au plus) : un panneau étroit défile au lieu de couper les noms,
     // la dernière colonne prend la place restante.
-    maxChars_.insert(1, 48);
     setupList({tr("Adresse"), tr("Fonction"), tr("Taille"), tr("Appels")}, 0);
+    // Le nom prend la place que laissent les autres colonnes : toutes se voient sans défiler.
+    list_->header()->setStretchLastSection(false);
+    list_->header()->setSectionResizeMode(1, QHeaderView::Stretch);
+    new EmptyHint(list_, [this] {
+        if (!filter_->text().isEmpty() && model_->rowCount()) return tr("Aucune fonction ne correspond au filtre.");
+        return ws_.isOpen() ? tr("Module pas encore analysé : bouton loupe ci-dessus.") : QString();
+    });
     connect(list_, &QTreeView::activated, this, [this](const QModelIndex& i) {
         if (const uint64_t a = addressAt(i)) emit ws_.codeRequested(a);
     });

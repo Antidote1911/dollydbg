@@ -15,9 +15,12 @@
 #include <QScrollBar>
 #include <QRegularExpression>
 #include <QTableWidget>
+#include <QStyledItemDelegate>
+#include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
 
+#include <functional>
 #include <map>
 #include <memory>
 
@@ -34,18 +37,99 @@ QTableWidget* makeTable(const QStringList& headers)
     t->setSelectionBehavior(QAbstractItemView::SelectRows);
     t->setEditTriggers(QAbstractItemView::NoEditTriggers);
     t->setAlternatingRowColors(true);
+    t->setWordWrap(false);
     t->setSortingEnabled(true);
+    t->sortByColumn(0, Qt::AscendingOrder);
     t->setContextMenuPolicy(Qt::CustomContextMenu);
     return t;
 }
 
-QTableWidgetItem* addrItem(uint64_t a)
+// Cellule triée sur sa valeur, pas sur son texte (« 4 Kio » avant « 136 Kio »).
+class NumberItem : public QTableWidgetItem {
+public:
+    NumberItem(const QString& text, uint64_t value) : QTableWidgetItem(text)
+    {
+        setData(Qt::UserRole, QVariant::fromValue<qulonglong>(value));
+        setFont(theme::monospaceFont());
+    }
+    bool operator<(const QTableWidgetItem& other) const override
+    {
+        return data(Qt::UserRole).toULongLong() < other.data(Qt::UserRole).toULongLong();
+    }
+};
+
+QTableWidgetItem* textItem(const QString& text)
 {
-    auto* it = new QTableWidgetItem(QString::fromStdString(hexAddress(a)).rightJustified(12, '0'));
-    it->setData(Qt::UserRole, QVariant::fromValue<qulonglong>(a));
+    auto* it = new QTableWidgetItem(text);
     it->setFont(theme::monospaceFont());
+    it->setToolTip(text);
     return it;
 }
+
+QTableWidgetItem* addrItem(uint64_t a) { return new NumberItem(QString::fromStdString(hexAddress(a)).rightJustified(12, '0'), a); }
+
+// Chemin trop long : la fin reste lisible, c'est là qu'est le nom du fichier.
+class PathDelegate : public QStyledItemDelegate {
+public:
+    using QStyledItemDelegate::QStyledItemDelegate;
+
+protected:
+    void initStyleOption(QStyleOptionViewItem* option, const QModelIndex& index) const override
+    {
+        QStyledItemDelegate::initStyleOption(option, index);
+        option->textElideMode = Qt::ElideLeft;
+    }
+};
+
+// Liste tirée du processus, tenue à jour : à chaque arrêt, quand elle devient visible, et de temps en temps
+// pendant l'exécution (bibliothèques chargées, mémoire allouée). 'signature' : contenu actuel, pour ne refaire
+// les lignes que s'il a changé ; la ligne choisie et le défilement sont gardés.
+class LiveList : public QObject {
+public:
+    LiveList(Workspace& ws, QTableWidget* table, std::function<QByteArray()> signature, std::function<void()> fill)
+        : QObject(table), table_(table), signature_(std::move(signature)), fill_(std::move(fill))
+    {
+        connect(&ws, &Workspace::processChanged, this, [this] { update(true); });
+        connect(&ws, &Workspace::stopStateChanged, this, [this] { update(); });
+        auto* timer = new QTimer(this);
+        connect(timer, &QTimer::timeout, this, [this] { update(); });
+        timer->start(2000);
+        table->installEventFilter(this);
+    }
+    void update(bool always = false)
+    {
+        if (!always && !table_->isVisible()) return;
+        const QByteArray now = signature_();
+        if (now == shown_) return;
+        shown_ = now;
+        const auto* current = table_->item(table_->currentRow(), 0);
+        const QVariant key = current ? current->data(Qt::UserRole) : QVariant();
+        const int scroll = table_->verticalScrollBar()->value();
+        table_->setSortingEnabled(false);
+        table_->setRowCount(0);
+        fill_();
+        table_->setSortingEnabled(true);
+        if (key.isValid())
+            for (int r = 0; r < table_->rowCount(); ++r)
+                if (table_->item(r, 0)->data(Qt::UserRole) == key) table_->setCurrentCell(r, 0);
+        table_->verticalScrollBar()->setValue(scroll);
+        if (filter) filter();
+    }
+    std::function<void()> filter; // lignes nouvelles : le filtre s'y applique aussi
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override
+    {
+        if (event->type() == QEvent::Show) QTimer::singleShot(0, this, [this] { update(); });
+        return QObject::eventFilter(watched, event);
+    }
+
+private:
+    QTableWidget* table_;
+    std::function<QByteArray()> signature_;
+    std::function<void()> fill_;
+    QByteArray shown_;
+};
 
 QString sizeText(uint64_t size)
 {
@@ -54,7 +138,7 @@ QString sizeText(uint64_t size)
 }
 
 // Filtre au-dessus d'une table : masque les lignes qui ne contiennent pas le texte.
-QWidget* withFilter(QTableWidget* t, const QString& placeholder)
+QWidget* withFilter(QTableWidget* t, const QString& placeholder, LiveList* live)
 {
     auto* w = new QWidget;
     auto* l = new QVBoxLayout(w);
@@ -71,14 +155,17 @@ QWidget* withFilter(QTableWidget* t, const QString& placeholder)
     bl->addWidget(f);
     l->addWidget(bar);
     l->addWidget(t, 1);
-    QObject::connect(f, &QLineEdit::textChanged, t, [t](const QString& text) {
+    auto apply = [t, f] {
+        const QString text = f->text();
         for (int r = 0; r < t->rowCount(); ++r) {
             bool match = text.isEmpty();
             for (int c = 0; c < t->columnCount() && !match; ++c)
                 if (auto* it = t->item(r, c)) match = it->text().contains(text, Qt::CaseInsensitive);
             t->setRowHidden(r, !match);
         }
-    });
+    };
+    QObject::connect(f, &QLineEdit::textChanged, t, apply);
+    live->filter = apply;
     return w;
 }
 } // namespace
@@ -86,28 +173,33 @@ QWidget* withFilter(QTableWidget* t, const QString& placeholder)
 QWidget* createModulesTool(Workspace& ws)
 {
     auto* t = makeTable({QObject::tr("Base"), QObject::tr("Fin"), QObject::tr("Taille"), QObject::tr("Nom"), QObject::tr("Chemin")});
-    t->horizontalHeader()->resizeSection(0, 130);
-    t->horizontalHeader()->resizeSection(1, 130);
+    t->horizontalHeader()->resizeSection(0, 120);
+    t->horizontalHeader()->resizeSection(1, 120);
+    t->horizontalHeader()->resizeSection(2, 80);
     t->horizontalHeader()->resizeSection(3, 200);
+    t->setItemDelegateForColumn(4, new PathDelegate(t));
+    auto signature = [&ws] {
+        QByteArray s;
+        if (ws.isOpen())
+            for (auto& m : ws.process().modules(true)) s += QByteArray::number(qulonglong(m.base), 16) + ' ' + QByteArray::number(qulonglong(m.size), 16) + ' ' + QByteArray::fromStdString(m.name) + '\n';
+        return s;
+    };
     auto fill = [t, &ws] {
-        t->setSortingEnabled(false);
-        t->setRowCount(0);
         if (ws.isOpen())
             for (auto& m : ws.process().modules(true)) {
                 const int row = t->rowCount();
                 t->insertRow(row);
                 t->setItem(row, 0, addrItem(m.base));
                 t->setItem(row, 1, addrItem(m.end()));
-                t->setItem(row, 2, new QTableWidgetItem(sizeText(m.size)));
-                t->setItem(row, 3, new QTableWidgetItem(QString::fromStdString(m.name)));
-                t->setItem(row, 4, new QTableWidgetItem(QString::fromStdString(m.path)));
+                t->setItem(row, 2, new NumberItem(sizeText(m.size), m.size));
+                t->setItem(row, 3, textItem(QString::fromStdString(m.name)));
+                t->setItem(row, 4, textItem(QString::fromStdString(m.path)));
             }
-        t->setSortingEnabled(true);
     };
-    QObject::connect(&ws, &Workspace::processChanged, t, fill);
+    auto* live = new LiveList(ws, t, signature, fill);
     auto base = [t](int row) { return t->item(row, 0)->data(Qt::UserRole).toULongLong(); };
     QObject::connect(t, &QTableWidget::cellDoubleClicked, t, [&ws, base](int row, int) { emit ws.codeRequested(base(row)); });
-    QObject::connect(t, &QTableWidget::customContextMenuRequested, t, [t, &ws, base, fill](const QPoint& pos) {
+    QObject::connect(t, &QTableWidget::customContextMenuRequested, t, [t, &ws, base, live](const QPoint& pos) {
         QMenu m;
         const int row = t->rowAt(pos.y());
         if (row >= 0) {
@@ -116,42 +208,49 @@ QWidget* createModulesTool(Workspace& ws)
             m.addAction(theme::icon("hex"), QObject::tr("Afficher en hexa"), &ws, [&ws, a] { emit ws.dataRequested(a); });
             m.addSeparator();
         }
-        m.addAction(theme::icon("refresh"), QObject::tr("Rafraîchir"), t, fill);
+        m.addAction(theme::icon("refresh"), QObject::tr("Rafraîchir"), t, [live] { live->update(); });
         m.exec(t->viewport()->mapToGlobal(pos));
     });
-    return withFilter(t, QObject::tr("Filtrer les modules…"));
+    return withFilter(t, QObject::tr("Filtrer les modules…"), live);
 }
 
 QWidget* createMemoryMapTool(Workspace& ws)
 {
     auto* t = makeTable({QObject::tr("Début"), QObject::tr("Fin"), QObject::tr("Taille"), QObject::tr("Droits"), QObject::tr("Contenu")});
-    t->horizontalHeader()->resizeSection(0, 130);
-    t->horizontalHeader()->resizeSection(1, 130);
-    t->horizontalHeader()->resizeSection(3, 70);
+    t->horizontalHeader()->resizeSection(0, 120);
+    t->horizontalHeader()->resizeSection(1, 120);
+    t->horizontalHeader()->resizeSection(2, 80);
+    t->horizontalHeader()->resizeSection(3, 64);
+    t->setItemDelegateForColumn(4, new PathDelegate(t));
+    auto signature = [&ws] {
+        QByteArray s;
+        if (ws.isOpen())
+            for (auto& r : ws.process().regions())
+                s += QByteArray::number(qulonglong(r.base), 16) + ' ' + QByteArray::number(qulonglong(r.size), 16) + ' ' +
+                     char('0' + (r.readable | r.writable << 1 | r.executable << 2 | r.shared << 3)) + QByteArray::fromStdString(r.file) + '\n';
+        return s;
+    };
     auto fill = [t, &ws] {
-        t->setSortingEnabled(false);
-        t->setRowCount(0);
         if (ws.isOpen())
             for (auto& r : ws.process().regions()) {
                 const int row = t->rowCount();
                 t->insertRow(row);
                 t->setItem(row, 0, addrItem(r.base));
                 t->setItem(row, 1, addrItem(r.end()));
-                t->setItem(row, 2, new QTableWidgetItem(sizeText(r.size)));
+                t->setItem(row, 2, new NumberItem(sizeText(r.size), r.size));
                 auto* rights = new QTableWidgetItem(QStringLiteral("%1%2%3%4")
                                                         .arg(r.readable ? "r" : "-", r.writable ? "w" : "-", r.executable ? "x" : "-",
                                                              r.shared ? "s" : "p"));
                 rights->setFont(theme::monospaceFont());
                 if (r.executable) rights->setForeground(theme::code::Jump);
                 t->setItem(row, 3, rights);
-                t->setItem(row, 4, new QTableWidgetItem(QString::fromStdString(r.file)));
+                t->setItem(row, 4, textItem(QString::fromStdString(r.file)));
             }
-        t->setSortingEnabled(true);
     };
-    QObject::connect(&ws, &Workspace::processChanged, t, fill);
+    auto* live = new LiveList(ws, t, signature, fill);
     auto base = [t](int row) { return t->item(row, 0)->data(Qt::UserRole).toULongLong(); };
     QObject::connect(t, &QTableWidget::cellDoubleClicked, t, [&ws, base](int row, int) { emit ws.dataRequested(base(row)); });
-    QObject::connect(t, &QTableWidget::customContextMenuRequested, t, [t, &ws, base, fill](const QPoint& pos) {
+    QObject::connect(t, &QTableWidget::customContextMenuRequested, t, [t, &ws, base, live](const QPoint& pos) {
         QMenu m;
         const int row = t->rowAt(pos.y());
         if (row >= 0) {
@@ -160,10 +259,10 @@ QWidget* createMemoryMapTool(Workspace& ws)
             m.addAction(theme::icon("cpu"), QObject::tr("Désassembler"), &ws, [&ws, a] { emit ws.codeRequested(a); });
             m.addSeparator();
         }
-        m.addAction(theme::icon("refresh"), QObject::tr("Rafraîchir"), t, fill);
+        m.addAction(theme::icon("refresh"), QObject::tr("Rafraîchir"), t, [live] { live->update(); });
         m.exec(t->viewport()->mapToGlobal(pos));
     });
-    return withFilter(t, QObject::tr("Filtrer : adresse, droits (rwx), fichier…"));
+    return withFilter(t, QObject::tr("Filtrer : adresse, droits (rwx), fichier…"), live);
 }
 
 // Lignes du journal identiques une fois l'heure retirée, comptées (points d'arrêt journal : « cas 3 » passé

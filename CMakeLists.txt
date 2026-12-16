@@ -140,7 +140,7 @@ qt_add_executable(dollydbg WIN32
     src/tools/cheattools.cpp src/tools/cheattools.h
     src/ui/theme.cpp src/ui/theme.h
     src/ui/accessibility.cpp src/ui/accessibility.h
-    src/ui/mainwindow.cpp src/ui/mainwindow.h src/ui/tabfit.cpp src/ui/tabfit.h
+    src/ui/mainwindow.cpp src/ui/mainwindow.h src/ui/tabfit.cpp src/ui/tabfit.h src/ui/emptyhint.h
     src/ui/titlebar.cpp src/ui/titlebar.h
     src/ui/updater.cpp src/ui/updater.h
     src/ui/processdialog.cpp src/ui/processdialog.h
@@ -201,7 +201,8 @@ endif()
 # Icônes du thème (coche, chevrons) lues par la feuille de style.
 qt_add_resources(dollydbg style PREFIX /style BASE resources/style FILES
     resources/style/check.svg resources/style/check-disabled.svg resources/style/partial.svg resources/style/chevron-down.svg
-    resources/style/chevron-down-hover.svg resources/style/chevron-down-disabled.svg)
+    resources/style/chevron-down-hover.svg resources/style/chevron-down-disabled.svg
+    resources/style/tab-close.svg resources/style/tab-close-hover.svg)
 target_include_directories(dollydbg PRIVATE src/app src/ui src/views src/tools src/plugin src/hex)
 target_link_libraries(dollydbg PRIVATE Qt6::Widgets Qt6::Svg Qt6::Concurrent Qt6::Network ads::qtadvanceddocking-qt6 cmcore cmdisasm hexcore dd_lua)
 target_compile_definitions(dollydbg PRIVATE DOLLYDBG_VERSION="${PROJECT_VERSION}")

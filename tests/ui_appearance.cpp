@@ -59,6 +59,10 @@
 #include <QComboBox>
 #include <QCompleter>
 #include <QTreeView>
+#include <QGraphicsView>
+#include <QHeaderView>
+#include <QProgressBar>
+#include <QScrollArea>
 #include <QPlainTextEdit>
 #include <QProcess>
 #include <QScopeGuard>
@@ -1483,6 +1487,127 @@ static bool testLab(MainWindow& window)
 }
 
 // Page Débogage : accueil sans programme, onglets lisibles, indicateurs, points d'arrêt nommés, bandeau d'erreur.
+// Pages Mémoire, Triche, Analyse, Hexa et Labo : listes tenues à jour, graphe et fonction proposés à l'arrivée,
+// panneaux vides qui disent comment les remplir.
+static bool testOtherPages(MainWindow& window)
+{
+    auto* ws = window.findChild<Workspace*>();
+    const QString game = qEnvironmentVariable("TESTGAME");
+    if (!ws || game.isEmpty()) return true;
+    auto fail = [](const QString& what) {
+        std::fprintf(stderr, "\nAutres pages : %s\n", qPrintable(what));
+        return false;
+    };
+    auto waitFor = [](const std::function<bool()>& ok) {
+        QElapsedTimer t;
+        t.start();
+        while (!ok() && t.elapsed() < 6000) QApplication::processEvents(QEventLoop::AllEvents, 20);
+        return ok();
+    };
+    auto* pages = window.findChild<QButtonGroup*>();
+    auto show = [&](int page) {
+        pages->button(page)->click();
+        QApplication::processEvents();
+    };
+    window.resize(1280, 760);
+    ws->table()->clear();
+
+    show(MainWindow::PageCheat);
+    auto* scanner = window.toolWidget("scanner");
+    auto* cheat = window.toolWidget("cheattable")->findChild<QTableView*>();
+    if (!scanner || !cheat) return fail("recherche ou table absente");
+    auto hint = [](QAbstractItemView* view) {
+        auto* label = view->viewport()->findChild<QLabel*>();
+        return label && label->isVisible() ? label->text() : QString();
+    };
+    if (!waitFor([&] { return !hint(cheat).isEmpty(); })) return fail("table vide sans explication");
+    if (scanner->findChild<QProgressBar*>()->isVisible()) return fail("barre de progression montrée sans scan");
+    auto* area = scanner->findChild<QScrollArea*>();
+    if (area->widget()->width() > area->viewport()->width()) return fail("formulaire de recherche coupé");
+
+    show(MainWindow::PageHex);
+    auto* openFile = window.toolWidget("hexfiles")->findChild<QPushButton*>("HexOpenFile");
+    if (!openFile) return fail("pas de bouton pour ouvrir un fichier");
+
+    show(MainWindow::PageMemory);
+    QString err;
+    if (!ws->launch(game, &err) || !waitFor([&] { return ws->stopped(); })) return fail("lancement : " + err);
+    const auto closeGame = qScopeGuard([ws] {
+        ws->closeProcess();
+        ws->table()->clear();
+    });
+    const auto tally = [&] { return ws->resolve(QStringLiteral("tally")); };
+    if (!waitFor([&] { return tally().has_value(); })) return fail("tally introuvable");
+    auto* registers = window.toolWidget("registers")->findChild<QTableWidget*>();
+    if (!waitFor([&] { return ws->stopped() && registers->rowCount() >= 18; })) return fail("pas d'arrêt au point d'entrée");
+    if (!ws->addBreakpoint(*tally(), cm::WatchKind::Execute, 1, false)) return fail("point d'arrêt sur tally");
+    auto* dbg = ws->debugger();
+    dbg->resume();
+    auto inTally = [&] {
+        if (!ws->stopped()) return false;
+        const auto r = dbg->registers(dbg->currentThread());
+        if (r && r->rip == *tally()) return true;
+        dbg->resume(); // arrêt au point d'entrée
+        return false;
+    };
+    if (!waitFor(inTally)) return fail("pas d'arrêt dans tally");
+    dbg->removeBreakpoint(dbg->breakpointAt(*tally())); // sinon reposé au prochain lancement, dans un autre test
+
+    auto* map = window.toolWidget("memorymap")->findChild<QTableWidget*>();
+    auto mapHas = [&](const char* name) {
+        for (int r = 0; r < map->rowCount(); ++r)
+            if (map->item(r, 4)->text().contains(QLatin1String(name))) return true;
+        return false;
+    };
+    if (!waitFor([&] { return mapHas("libc.so"); })) return fail("la carte mémoire ignore les bibliothèques chargées après l'ouverture");
+    for (int r = 1; r < map->rowCount(); ++r)
+        if (map->item(r - 1, 0)->data(Qt::UserRole).toULongLong() > map->item(r, 0)->data(Qt::UserRole).toULongLong())
+            return fail("carte mémoire dans le désordre");
+    map->sortByColumn(2, Qt::AscendingOrder);
+    for (int r = 1; r < map->rowCount(); ++r)
+        if (map->item(r - 1, 2)->data(Qt::UserRole).toULongLong() > map->item(r, 2)->data(Qt::UserRole).toULongLong())
+            return fail("tailles triées comme du texte");
+    map->sortByColumn(0, Qt::AscendingOrder);
+
+    show(MainWindow::PageAnalysis);
+    auto* graph = window.toolWidget("graph")->findChild<QGraphicsView*>();
+    if (!graph || !waitFor([&] { return !graph->scene()->items().isEmpty(); })) return fail("graphe vide en arrivant sur la page, programme arrêté");
+    auto* functions = window.toolWidget("functions")->findChild<QTreeView*>();
+    if (!waitFor([&] { return functions->model()->rowCount() > 0; })) return fail("liste des fonctions vide");
+    const QModelIndex first = functions->model()->index(0, 0);
+    if (!first.data().toString().startsWith('+') || !first.data(Qt::ToolTipRole).toString().startsWith(QLatin1String("testgame+")))
+        return fail("adresse de fonction : " + first.data().toString() + " / " + first.data(Qt::ToolTipRole).toString());
+    auto columnsFit = [&] {
+        auto* h = functions->header();
+        return h->length() <= functions->viewport()->width();
+    };
+    if (!waitFor(columnsFit)) return fail(QStringLiteral("colonnes Taille et Appels hors du cadre : %1 sur %2").arg(functions->header()->length()).arg(functions->viewport()->width()));
+
+    show(MainWindow::PageLab);
+    auto* function = window.toolWidget("lab")->findChild<QLineEdit*>("LabFunction");
+    if (!waitFor([&] { return !function->text().isEmpty(); })) return fail("Labo : fonction du CPU non proposée");
+    function->setText("main");
+    show(MainWindow::PageCheat);
+    show(MainWindow::PageLab);
+    for (int i = 0; i < 10; ++i) QApplication::processEvents(QEventLoop::AllEvents, 10);
+    if (function->text() != QLatin1String("main")) return fail("Labo : fonction choisie remplacée");
+    function->clear();
+
+    // Table d'exemple : ses adresses doivent suivre le programme livré avec elle.
+    show(MainWindow::PageCheat);
+    if (!ws->table()->load(QFileInfo(QStringLiteral(__FILE__)).path() + "/../examples/testgame.cmt", &err)) return fail("table d'exemple : " + err);
+    auto valueOf = [&](int row) { return ws->table()->index(row, CheatTableModel::ColValue).data().toString(); };
+    if (!waitFor([&] { return valueOf(4).contains(QLatin1String("Heros")); })) return fail("table d'exemple : nom du héros = " + valueOf(4));
+    bool number = false;
+    const int health = valueOf(0).toInt(&number);
+    if (!number || health < 0 || health > 100) return fail("table d'exemple : vie = " + valueOf(0));
+    auto* cheatHeader = cheat->horizontalHeader();
+    if (cheatHeader->length() > cheat->viewport()->width()) return fail("colonne Valeur de la table hors du cadre");
+    if (!hint(cheat).isEmpty()) return fail("explication gardée sur une table remplie");
+    std::printf("Autres pages : listes à jour, graphe et Labo prêts à l'arrivée, table d'exemple juste.\n");
+    return true;
+}
+
 static bool testDebugPage(MainWindow& window)
 {
     auto* ws = window.findChild<Workspace*>();
@@ -3481,6 +3606,7 @@ int runUiAppearanceTest(QApplication& app, const QString& elfPath)
             {"testAssistantLoop", [&] { return testAssistantLoop(window); }},
             {"testScriptAssistant", [&] { return testScriptAssistant(window); }},
             {"testDebugPage", [&] { return testDebugPage(window); }},
+            {"testOtherPages", [&] { return testOtherPages(window); }},
             {"testRestartAndClose", [&] { return testRestartAndClose(window); }},
             {"testLab", [&] { return testLab(window); }},
             {"testAssistantMarkdown", [&] { return testAssistantMarkdown(); }},

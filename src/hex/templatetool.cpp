@@ -493,15 +493,22 @@ public:
         openB->setAutoRaise(true);
         auto* saveB = theme::iconButton("save", tr("Enregistrer le modèle…"));
         saveB->setAutoRaise(true);
-        auto* jsonB = theme::iconButton("copy", tr("Exporter l'arbre en JSON…"));
-        jsonB->setAutoRaise(true);
-        auto* csvB = theme::iconButton("copy", tr("Exporter l'arbre en CSV…"));
-        csvB->setAutoRaise(true);
+        auto exportButton = [](const QString& format, const QString& label) {
+            auto* b = new QToolButton;
+            b->setText(format);
+            b->setToolTip(label);
+            b->setAccessibleName(label);
+            b->setFocusPolicy(Qt::StrongFocus);
+            b->setAutoRaise(true);
+            return b;
+        };
+        auto* jsonB = exportButton(QStringLiteral("JSON"), tr("Exporter l'arbre en JSON…"));
+        auto* csvB = exportButton(QStringLiteral("CSV"), tr("Exporter l'arbre en CSV…"));
         base_ = new QLineEdit;
         base_->setAccessibleName(tr("Position de départ du modèle"));
         base_->setClearButtonEnabled(true);
-        base_->setPlaceholderText(tr("Appliquer à : vide = début du fichier / curseur en mémoire"));
-        base_->setToolTip(tr("Position de départ du modèle : décalage hexa (fichier) ou expression d'adresse (mémoire)."));
+        base_->setPlaceholderText(tr("Position (facultatif)"));
+        base_->setToolTip(tr("Position de départ du modèle : décalage hexa (fichier) ou expression d'adresse (mémoire).\nVide : début du fichier, ou curseur en mémoire."));
         auto_ = new QCheckBox(tr("Auto"));
         auto_->setToolTip(tr("Relancer le modèle à chaque modification du texte ou des octets."));
         auto* runB = new QPushButton(icon("run"), tr("Exécuter"));
@@ -513,17 +520,18 @@ public:
         bar->addWidget(saveB);
         bar->addWidget(jsonB);
         bar->addWidget(csvB);
-        bar->addWidget(auto_);
-        bar->addWidget(runB);
-        bar->addWidget(clearB);
         lay->addWidget(stripW);
-        // Deuxième ligne : position de départ.
+        // Deuxième ligne : position de départ et exécution.
         auto* baseW = new QWidget;
         baseW->setObjectName("ToolBarStrip");
         baseW->setAttribute(Qt::WA_StyledBackground);
         auto* baseRow = new QHBoxLayout(baseW);
         baseRow->setContentsMargins(6, 0, 6, 4);
+        baseRow->setSpacing(4);
         baseRow->addWidget(base_, 1);
+        baseRow->addWidget(auto_);
+        baseRow->addWidget(runB);
+        baseRow->addWidget(clearB);
         lay->addWidget(baseW);
 
         auto* split = new QSplitter(Qt::Vertical);

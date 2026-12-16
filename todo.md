@@ -19,6 +19,10 @@ défis de rétro-ingénierie, séances de l'assistant, tutoriels).
       et lancés par DollyDbg (llama-server b13338, Vulkan, CUDA ou processeur), reprise, empreintes, conseil selon la machine.
 - [ ] **Modèles gratuits sous Windows** : à essayer sur un vrai Windows (extraction des zip, carte reconnue, arrêt du serveur).
 
+- [x] **Pages Mémoire, Triche, Analyse, Hexa et Labo plus lisibles** : carte mémoire et modules tenus à jour (bibliothèques
+      chargées après l'ouverture) et triés par valeur, graphe et fonction du Labo proposés dès l'arrivée sur la page,
+      colonnes qui tiennent dans le cadre à 1280 px, opérandes et commentaires coupés proprement (texte entier en
+      infobulle), panneaux vides qui disent comment les remplir (`EmptyHint`), table d'exemple par symbole (`g_world`).
 - [x] **Page Débogage plus lisible** : bandeau d'erreur (cause, adresse fautive, bouton vers l'appel dans le programme),
       rip en tête et indicateurs toujours visibles, sauts nommés (`ja tally+30`), points d'arrêt nommés, onglets réduits
       à leur icône plutôt que coupés, colonnes du CPU et octets par ligne de l'hexa adaptés à la largeur, accueil sans

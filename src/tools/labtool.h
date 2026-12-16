@@ -42,6 +42,9 @@ public:
     void stop(); // attend la fin de l'expérience en cours
     bool running() const { return running_; }
 
+protected:
+    void showEvent(QShowEvent* event) override;
+
 private:
     // Travail mené hors du fil de l'interface ; il renvoie de quoi afficher la réponse.
     using Answer = std::function<void()>;
@@ -56,6 +59,7 @@ private:
     void launch(Job job);
     void finished();
     void refreshState();
+    void proposeFunction(); // champ vide ou jamais touché : la fonction montrée par le CPU
     void refreshStackOnly();
     void refreshModules();
     void clearAnswer();
@@ -71,6 +75,7 @@ private:
     QLabel* state_;
     QWidget* functionRow_;
     QLineEdit* function_;
+    QString proposed_; // dernière fonction remplie d'office
     QStackedWidget* forms_;
     QCheckBox* stackOnly_; // programme 32 bits
     // Que calcule… ?
