@@ -242,6 +242,18 @@ target_link_libraries(dollydbg PRIVATE ghidra_decompiler Qt6::Widgets Qt6::Svg Q
 target_compile_definitions(dollydbg PRIVATE DOLLYDBG_VERSION="${PROJECT_VERSION}")
 # Solveur : Z3 (licence MIT), facultatif. Sans lui, lab.solve() dit pourquoi il ne peut rien.
 find_package(Z3 CONFIG QUIET)
+if(NOT Z3_FOUND)
+    # Paquets sans fichier CMake (Ubuntu) : la bibliothèque et l'en-tête C++ suffisent.
+    find_path(DD_Z3_INCLUDE z3++.h PATH_SUFFIXES z3)
+    find_library(DD_Z3_LIBRARY z3)
+    if(DD_Z3_INCLUDE AND DD_Z3_LIBRARY)
+        add_library(z3::libz3 UNKNOWN IMPORTED)
+        set_target_properties(z3::libz3 PROPERTIES IMPORTED_LOCATION "${DD_Z3_LIBRARY}"
+                              INTERFACE_INCLUDE_DIRECTORIES "${DD_Z3_INCLUDE}")
+        set(Z3_FOUND TRUE)
+        set(Z3_VERSION_STRING "(${DD_Z3_LIBRARY})")
+    endif()
+endif()
 if(Z3_FOUND)
     target_link_libraries(dollydbg PRIVATE z3::libz3)
     target_compile_definitions(dollydbg PRIVATE DOLLYDBG_SOLVER)
