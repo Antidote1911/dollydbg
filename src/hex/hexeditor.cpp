@@ -443,11 +443,32 @@ void HexEditor::selectRange(uint64_t begin, uint64_t end)
 
 void HexEditor::setBytesPerRow(int n)
 {
-    bpr_ = std::clamp(n, 1, 64);
+    wanted_ = bpr_ = std::clamp(n, 1, 64);
+    fitWidth();
     top_ = rowOf(top_);
     updateScrollBar();
     ensureCursorVisible();
     viewport()->update();
+}
+
+void HexEditor::setFitWidth(bool on)
+{
+    fitWidth_ = on;
+    setBytesPerRow(wanted_);
+}
+
+int HexEditor::textX() const { return byteX(bpr_) + charW_; }
+
+void HexEditor::fitWidth()
+{
+    if (!fitWidth_) return;
+    const int before = bpr_;
+    bpr_ = wanted_;
+    for (int n : {48, 32, 24, 16, 8}) {
+        if (textX() + bpr_ * charW_ <= viewport()->width()) break;
+        if (n < bpr_) bpr_ = n;
+    }
+    if (bpr_ != before) top_ = rowOf(top_);
 }
 
 void HexEditor::setGroupSize(int n)
@@ -500,8 +521,14 @@ void HexEditor::paintEvent(QPaintEvent*)
     lineH_ = fm.height();
     p.fillRect(viewport()->rect(), theme::surfaces().Panel);
 
+    if (auto* memory = dynamic_cast<const ProcessSource*>(&doc_->source()); memory && !memory->process().isOpen()) {
+        p.setPen(theme::surfaces().TextDim);
+        p.drawText(viewport()->rect(), Qt::AlignCenter, tr("Aucun processus ouvert"));
+        return;
+    }
+
     const int digits = doc_->source().addressDigits();
-    const int textX = byteX(bpr_) + 2 * charW_;
+    const int textX = this->textX();
     const int rows = visibleRows() + 1;
     const ByteSource& src = doc_->source();
     const bool files = fileMode();
@@ -620,7 +647,7 @@ void HexEditor::paintEvent(QPaintEvent*)
     }
     // Séparateurs de colonnes.
     p.setPen(theme::surfaces().BorderSoft);
-    const int sepA = byteX(0) - charW_, sepT = textX - charW_;
+    const int sepA = byteX(0) - charW_, sepT = textX - charW_ / 2;
     p.drawLine(sepA, 0, sepA, viewport()->height());
     p.drawLine(sepT, 0, sepT, viewport()->height());
     if (readOnly_) {
@@ -636,7 +663,7 @@ HexEditor::Hit HexEditor::hitTest(QPoint pt) const
     const int y0 = lineH_ + kHeaderGap;
     if (pt.y() < y0) return h;
     const int row = (pt.y() - y0) / std::max(1, lineH_);
-    const int textX = byteX(bpr_) + 2 * charW_;
+    const int textX = this->textX();
     const uint64_t rowAddr = top_ + static_cast<uint64_t>(row) * static_cast<uint64_t>(bpr_);
     if (pt.x() >= textX - charW_ / 2) {
         const int c = std::clamp((pt.x() - textX) / std::max(1, charW_), 0, bpr_ - 1);
@@ -701,6 +728,7 @@ void HexEditor::wheelEvent(QWheelEvent* e)
 void HexEditor::resizeEvent(QResizeEvent* e)
 {
     QAbstractScrollArea::resizeEvent(e);
+    fitWidth();
     updateScrollBar();
 }
 
@@ -715,6 +743,7 @@ bool HexEditor::event(QEvent* e)
     if (e->type() == QEvent::FontChange) {
         charW_ = fontMetrics().horizontalAdvance(QLatin1Char('0'));
         lineH_ = fontMetrics().height();
+        fitWidth();
         updateScrollBar();
     }
     if (e->type() == QEvent::ToolTip) {

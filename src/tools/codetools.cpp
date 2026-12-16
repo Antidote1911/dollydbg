@@ -1,6 +1,8 @@
 #include "codetools.h"
 
+#include "analysis.hpp"
 #include "analysistools.h"
+#include "callstack.hpp"
 
 #include "debugger.hpp"
 #include "debuggerpanels.h"
@@ -8,15 +10,20 @@
 #include "disasmview.h"
 #include "expression.hpp"
 #include "process.hpp"
+#include "symbols.hpp"
 #include "theme.h"
 #include "types.hpp"
 #include "workspace.h"
 
+#include <QFontInfo>
+#include <QFrame>
 #include <QHBoxLayout>
 #include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
+#include <QPushButton>
+#include <QStackedWidget>
 #include <QToolButton>
 #include <QVBoxLayout>
 
@@ -85,7 +92,73 @@ CpuTool::CpuTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws)
         if (text.size() > 60) text = text.left(59) + QChar(0x2026);
         return QStringLiteral("%1:%2%3").arg(file).arg(line->line).arg(text.isEmpty() ? QString() : QStringLiteral("  ") + text);
     });
-    lay->addWidget(view_, 1);
+
+    // Bandeau d'erreur.
+    fault_ = new QFrame;
+    fault_->setObjectName(QStringLiteral("faultBanner"));
+    fault_->setStyleSheet(QStringLiteral("#faultBanner { background: %1; border: none; border-left: 4px solid %2; border-bottom: 1px solid %3; }")
+                              .arg(theme::surfaces().Raised.name(), theme::Bad.name(), theme::surfaces().Border.name()));
+    auto* faultLay = new QHBoxLayout(fault_);
+    faultLay->setContentsMargins(10, 6, 8, 6);
+    faultLay->setSpacing(8);
+    faultText_ = new QLabel;
+    faultText_->setObjectName(QStringLiteral("faultText"));
+    faultText_->setTextFormat(Qt::RichText);
+    faultText_->setWordWrap(true);
+    faultText_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    faultLay->addWidget(faultText_, 1);
+    faultGoto_ = new QPushButton;
+    faultGoto_->setObjectName(QStringLiteral("faultGoto"));
+    faultLay->addWidget(faultGoto_);
+    auto* faultStack = new QPushButton(tr("Pile d'appels"));
+    faultLay->addWidget(faultStack);
+    fault_->hide();
+    lay->addWidget(fault_);
+    connect(faultGoto_, &QPushButton::clicked, this, [this] { emit ws_.codeRequested(faultOrigin_); });
+    connect(faultStack, &QPushButton::clicked, this, [this] { emit ws_.toolRequested(QStringLiteral("callstack")); });
+    connect(&ws, &Workspace::debugEvent, this, [this](const StopEvent& e) { stop_ = e; });
+    connect(&ws, &Workspace::stopStateChanged, this, [this] { updateFault(); });
+    connect(&ws, &Workspace::debugStateChanged, this, [this] {
+        if (!ws_.stopped()) updateFault();
+    });
+    connect(&ws, &Workspace::analysisFinished, this, [this] { updateFault(); }); // nom de la fonction trouvée
+
+    // Accueil : rien d'ouvert.
+    auto* welcome = new QWidget;
+    welcome->setObjectName(QStringLiteral("cpuWelcome"));
+    auto* welcomeLay = new QVBoxLayout(welcome);
+    welcomeLay->setSpacing(12);
+    auto* title = new QLabel(tr("Aucun processus ouvert"));
+    title->setAlignment(Qt::AlignCenter);
+    title->setStyleSheet(QStringLiteral("font-size: %1px; font-weight: 600;").arg(QFontInfo(title->font()).pixelSize() * 3 / 2));
+    auto* hint = new QLabel(tr("Le code, les registres et la pile s'affichent ici dès qu'un programme est ouvert."));
+    hint->setAlignment(Qt::AlignCenter);
+    hint->setWordWrap(true);
+    hint->setStyleSheet(QStringLiteral("color: %1;").arg(theme::surfaces().TextDim.name()));
+    auto* launch = new QPushButton(theme::icon("launch"), tr("Lancer un programme…"));
+    launch->setObjectName(QStringLiteral("welcomeLaunch"));
+    launch->setToolTip(tr("Démarre un programme et s'arrête à son point d'entrée."));
+    auto* open = new QPushButton(theme::icon("process"), tr("Ouvrir un processus…"));
+    open->setObjectName(QStringLiteral("welcomeOpen"));
+    open->setToolTip(tr("S'attache à un programme déjà en cours d'exécution."));
+    auto* buttons = new QHBoxLayout;
+    buttons->addStretch();
+    buttons->addWidget(launch);
+    buttons->addWidget(open);
+    buttons->addStretch();
+    welcomeLay->addStretch();
+    welcomeLay->addWidget(title);
+    welcomeLay->addWidget(hint);
+    welcomeLay->addLayout(buttons);
+    welcomeLay->addStretch();
+    connect(launch, &QPushButton::clicked, &ws, &Workspace::launchProgramRequested);
+    connect(open, &QPushButton::clicked, &ws, &Workspace::openProcessRequested);
+
+    pages_ = new QStackedWidget;
+    pages_->addWidget(view_);
+    pages_->addWidget(welcome);
+    lay->addWidget(pages_, 1);
+    updateWelcome();
     connect(&ws, &Workspace::analysisFinished, view_->viewport(), qOverload<>(&QWidget::update));
     connect(view_, &DisasmView::analyzeRequested, &ws, [&ws](uint64_t a) { ws.analyze(a); });
     connect(view_, &DisasmView::graphRequested, &ws, &Workspace::graphRequested);
@@ -130,6 +203,8 @@ CpuTool::CpuTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws)
         view_->setFocus();
     });
     connect(&ws, &Workspace::processChanged, this, [this] {
+        updateWelcome();
+        updateFault();
         if (ws_.isOpen()) view_->setAddress(ws_.defaultCodeAddress());
         else view_->viewport()->update();
     });
@@ -266,6 +341,56 @@ void CpuTool::needAnalysis(uint64_t address)
 void CpuTool::gotoExpression()
 {
     if (auto a = evaluate(this, ws_, goto_->text(), view_->selection())) view_->setAddress(*a);
+}
+
+void CpuTool::updateWelcome() { pages_->setCurrentIndex(ws_.isOpen() ? 0 : 1); }
+
+QString CpuTool::functionAt(uint64_t address) const
+{
+    if (auto s = ws_.symbols()->lookup(address)) return QString::fromStdString(s->shortName);
+    if (auto an = ws_.analysis(address))
+        if (auto* f = an->functionAt(address)) return QString::fromStdString(f->displayName());
+    return QString::fromStdString(ws_.process().describeAddress(address));
+}
+
+void CpuTool::updateFault()
+{
+    const bool show = stop_ && stop_->reason == StopReason::Signal && ws_.isOpen() && ws_.stopped();
+    fault_->setVisible(show);
+    if (!show) return;
+
+    QString detail;
+    if (stop_->hasMemoryFaultAddress()) {
+        detail = tr("Adresse fautive : %1").arg(QString::fromStdString(hexAddress(stop_->faultAddress)));
+        if (stop_->faultAddress < 0x10000) detail += tr(" (pointeur nul)");
+        detail += QStringLiteral(" · ");
+    }
+    const auto main = ws_.process().mainModule();
+    const auto at = ws_.process().moduleAt(stop_->address);
+    QString place = functionAt(stop_->address);
+    if (at && !place.startsWith(QString::fromStdString(at->name))) place += QStringLiteral(" (%1)").arg(QString::fromStdString(at->name));
+    detail += tr("dans %1").arg(place);
+
+    // Faute dans une bibliothèque : la cause est presque toujours chez l'appelant, dans le programme lui-même.
+    faultOrigin_ = 0;
+    if (main && !(at && at->base == main->base))
+        if (auto r = ws_.debugger()->registers(stop_->threadId))
+            for (const CallFrame& f : callStack(ws_.process(), ws_.symbols(), *r)) {
+                const auto m = ws_.process().moduleAt(f.address);
+                if (!m || m->base != main->base) continue;
+                faultOrigin_ = f.callSite ? f.callSite : f.address;
+                break;
+            }
+    faultGoto_->setVisible(faultOrigin_ != 0);
+    if (faultOrigin_) {
+        const QString name = functionAt(faultOrigin_);
+        detail += tr(", appelée depuis %1").arg(name);
+        faultGoto_->setText(tr("Aller à %1").arg(name.size() > 32 ? name.left(31) + QChar(0x2026) : name));
+        faultGoto_->setToolTip(tr("Montre l'appel fautif dans le code du programme."));
+    }
+    const QString cause = stop_->message.empty() ? tr("Signal reçu") : QString::fromStdString(stop_->message);
+    faultText_->setText(QStringLiteral("<b>%1</b><br><span style=\"color:%2\">%3</span>")
+                            .arg(cause.toHtmlEscaped(), theme::surfaces().TextDim.name(), detail.toHtmlEscaped()));
 }
 
 void CpuTool::onDebugEvent(bool followIp)

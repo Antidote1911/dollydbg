@@ -141,6 +141,7 @@ ads--CDockContainerWidget ads--CDockSplitter::handle:hover { background: @accent
 ads--CDockAreaWidget { background: @panel; border: none; }
 ads--CDockAreaTitleBar { background: @header; border: none; border-bottom: 1px solid @border; min-height: @titleHeight; }
 ads--CDockWidgetTab { background: @header; border: none; border-right: 1px solid @border; padding: 0 10px 0 8px; }
+ads--CDockWidgetTab[compact="true"] { padding: 0 3px 0 1px; }
 ads--CDockWidgetTab[activeTab="true"] { background: @panel; }
 ads--CDockWidgetTab QLabel { color: @textFaint; font-size: @tabFont; font-weight: 600; }
 ads--CDockWidgetTab[activeTab="true"] QLabel { color: @textDim; }
@@ -239,6 +240,9 @@ const QHash<QString, QString>& iconPaths()
         {"group", R"(<path d="M3.5 7a1.5 1.5 0 0 1 1.5-1.5h4l2 2h8a1.5 1.5 0 0 1 1.5 1.5v8a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 17z"/>)"},
         {"pointer", R"(<circle cx="6" cy="6" r="2"/><circle cx="18" cy="18" r="2"/><path d="M7.5 7.5l9 9M12 18h4.5v-4.5"/>)"},
         {"trainer", R"(<rect x="3.5" y="7" width="17" height="10" rx="5"/><path d="M8 10v4M6 12h4"/><circle cx="15.5" cy="11" r=".8" fill="currentColor"/><circle cx="17" cy="13.5" r=".8" fill="currentColor"/>)"},
+        {"locals", R"(<path d="M8.5 4H7a2 2 0 0 0-2 2v3.5L3 12l2 2.5V18a2 2 0 0 0 2 2h1.5M15.5 4H17a2 2 0 0 1 2 2v3.5l2 2.5-2 2.5V18a2 2 0 0 1-2 2h-1.5M9.5 9.5l5 5M14.5 9.5l-5 5"/>)"},
+        {"output", R"(<path d="M12 4H5.5a1.5 1.5 0 0 0-1.5 1.5v13A1.5 1.5 0 0 0 5.5 20H12"/><path d="M9 12h11M16.5 8.5L20 12l-3.5 3.5"/>)"},
+        {"assistant", R"(<path d="M11 4l1.9 5.1L18 11l-5.1 1.9L11 18l-1.9-5.1L4 11l5.1-1.9z"/><path d="M18.5 15.5v5M16 18h5"/>)"},
         {"callstack", R"(<rect x="4" y="4" width="16" height="4.5" rx="1"/><rect x="4" y="10" width="16" height="4.5" rx="1"/><path d="M8 18.5h8M10 21h4"/>)"},
         {"patch", R"(<path d="M7 17l10-10M9.5 4.5l10 10-5 5-10-10z"/><path d="M12 9.5h.01M14.5 12h.01M9.5 12h.01M12 14.5h.01"/>)"},
         {"note", R"(<path d="M5 4.5h14v11l-4.5 4H5z"/><path d="M14.5 19.5v-4H19M8.5 9h7M8.5 12.5h5"/>)"},

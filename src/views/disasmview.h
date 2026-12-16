@@ -120,6 +120,12 @@ private:
         bool start = false;
         return addressLabel(address, &start);
     }
+    // Opérandes affichés : « tally+30 » au lieu de l'adresse brute d'un saut ou d'un appel direct.
+    QString operandText(const cm::Instruction& ins, bool* named = nullptr) const;
+    // Début des opérandes : repoussé pour un mnémonique long (vpcmpeqb), qui les toucherait sinon.
+    int operandX(const cm::Instruction& ins) const;
+    // Largeurs des colonnes selon la place : les octets et l'adresse cèdent avant le commentaire.
+    void layoutColumns();
     QString autoComment(const cm::Instruction& ins) const;
     QString targetName(uint64_t target) const;
     QString addressExpression(uint64_t address) const;
@@ -143,5 +149,6 @@ private:
     std::optional<std::pair<uint64_t, bool>> ipBranch_; // saut conditionnel courant : adresse, pris
     int highlightReg_ = -1; // famille de registre surlignée (clic sur un registre)
     int charW_ = 8, lineH_ = 16;
-    int arrowsW_ = 0, addrX_ = 0, bytesX_ = 0, mnemX_ = 0, opX_ = 0;
+    int arrowsW_ = 0, addrX_ = 0, bytesX_ = 0, mnemX_ = 0, opX_ = 0, commentX_ = 0;
+    int shownBytes_ = 6; // octets affichés par instruction (0 : colonne masquée)
 };

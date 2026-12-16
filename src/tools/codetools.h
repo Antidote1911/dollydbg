@@ -1,11 +1,18 @@
 // Outil « code » : désassembleur (CPU) avec sa barre « Aller à ».
 #pragma once
 
+#include "debugger.hpp"
+
 #include <QWidget>
 
 #include <cstdint>
+#include <optional>
 
 class DisasmView;
+class QFrame;
+class QLabel;
+class QPushButton;
+class QStackedWidget;
 class QLineEdit;
 class Workspace;
 
@@ -18,7 +25,17 @@ private:
     void gotoExpression();
     void onDebugEvent(bool followIp = true);
     void needAnalysis(uint64_t address);
+    // Bandeau d'erreur au-dessus du code (signal reçu) : cause, adresse fautive, fonction du programme en cause.
+    void updateFault();
+    void updateWelcome(); // rien d'ouvert : de quoi commencer, à la place du code
+    QString functionAt(uint64_t address) const;
     Workspace& ws_;
     DisasmView* view_;
     QLineEdit* goto_;
+    QStackedWidget* pages_;
+    QFrame* fault_;
+    QLabel* faultText_;
+    QPushButton* faultGoto_;
+    uint64_t faultOrigin_ = 0;
+    std::optional<cm::StopEvent> stop_; // dernier arrêt
 };

@@ -25,7 +25,7 @@ void registerBuiltins()
     add({"stack", tr("Pile"), "stack", debug, createStackTool});
     add({"breakpoints", tr("Points d'arrêt"), "breakpoints", debug, createBreakpointsTool});
     add({"callstack", tr("Pile d'appels"), "callstack", debug, createCallStackTool});
-    add({"locals", tr("Variables locales"), "callstack", debug, createLocalsTool});
+    add({"locals", tr("Variables locales"), "locals", debug, createLocalsTool});
     add({"threads", tr("Threads"), "threads", debug, createThreadsTool});
     add({"functions", tr("Fonctions"), "function", analysis, [](Workspace& ws) { return new FunctionsTool(ws); }});
     add({"strings", tr("Chaînes"), "string", analysis, [](Workspace& ws) { return new StringsTool(ws); }});
@@ -38,9 +38,9 @@ void registerBuiltins()
     add({"patches", tr("Patchs"), "patch", memory, createPatchesTool});
     add({"notes", tr("Notes"), "note", process, createNotesTool});
     add({"log", tr("Journal"), "log", process, createLogTool});
-    add({"output", tr("Sortie du programme"), "log", process, createOutputTool});
+    add({"output", tr("Sortie du programme"), "output", process, createOutputTool});
     add({"console", tr("Console Lua"), "console", process, createConsoleTool});
-    add({"assistant", tr("Assistant"), "console", process, createAssistantTool});
+    add({"assistant", tr("Assistant"), "assistant", process, createAssistantTool});
     add({"scanner", tr("Recherche de valeurs"), "search", cheat, [](Workspace& ws) { return new ScannerTool(ws); }});
     add({"cheattable", tr("Table de triche"), "table", cheat, [](Workspace& ws) { return new CheatTableTool(ws); }});
     add({"speedhack", tr("Speedhack"), "speed", cheat, createSpeedhackTool});

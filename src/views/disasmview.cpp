@@ -279,7 +279,9 @@ QString DisasmView::autoComment(const Instruction& ins) const
         QString name = targetName(*ins.target);
         auto here = symbols_->lookup(ins.address), there = symbols_->lookup(*ins.target);
         const bool sameFunction = here && there && here->start == there->start;
-        if (!name.isEmpty() && (ins.isCall || !sameFunction)) parts << QStringLiteral("→ ") + name;
+        bool named = false; // déjà écrit à la place de l'adresse
+        operandText(ins, &named);
+        if (!named && !name.isEmpty() && (ins.isCall || !sameFunction)) parts << QStringLiteral("→ ") + name;
     }
     if (auto t = ins.ripTarget()) {
         if (auto imp = symbols_->importAt(*t); imp && (ins.isCall || ins.isJump)) {
@@ -322,6 +324,52 @@ QString DisasmView::autoComment(const Instruction& ins) const
     if (an)
         if (size_t n = an->refCount(ins.address)) parts << tr("← %n réf.", nullptr, static_cast<int>(n));
     return parts.join(QStringLiteral("   "));
+}
+
+QString DisasmView::operandText(const Instruction& ins, bool* named) const
+{
+    const QString raw = QString::fromStdString(ins.operands);
+    if (named) *named = false;
+    if (!ins.target || !(ins.isCall || ins.isJump) || !ins.operands.starts_with("0x")) return raw;
+    QString name = targetName(*ins.target);
+    if (name.isEmpty() && proc_.moduleAt(*ins.target)) name = addressLabelText(*ins.target);
+    if (name.isEmpty()) return raw;
+    if (named) *named = true;
+    return name.size() > 60 ? name.left(40) + QChar(0x2026) + name.right(19) : name;
+}
+
+int DisasmView::operandX(const Instruction& ins) const
+{
+    return std::max(opX_, mnemX_ + (static_cast<int>(ins.mnemonic.size()) + 1) * charW_);
+}
+
+void DisasmView::layoutColumns()
+{
+    // En caractères. Place souhaitée : flèches et pastilles, adresse, octets, instruction, commentaire.
+    int address = 30, bytes = 22, operands = 36;
+    const int comment = 28, fixed = 10 + 8;
+    int missing = fixed + address + bytes + operands + comment - viewport()->width() / std::max(1, charW_);
+    auto give = [&missing](int& column, int least) {
+        const int n = std::clamp(missing, 0, column - least);
+        column -= n;
+        missing -= n;
+    };
+    give(address, 22);
+    give(bytes, 13);
+    give(operands, 26);
+    if (missing > 0) { // trop étroit pour des octets utiles
+        missing -= bytes;
+        bytes = 0;
+    }
+    give(address, 16);
+    shownBytes_ = std::min(6, (bytes - 2) / 3);
+    if (bytes == 0) shownBytes_ = 0;
+    arrowsW_ = 7 * charW_;
+    addrX_ = arrowsW_ + 2 * charW_ + charW_ / 2; // colonne des pastilles de points d'arrêt entre les deux
+    bytesX_ = addrX_ + address * charW_;
+    mnemX_ = bytesX_ + bytes * charW_;
+    opX_ = mnemX_ + 8 * charW_;
+    commentX_ = opX_ + operands * charW_;
 }
 
 QString DisasmView::addressExpression(uint64_t address) const
@@ -455,11 +503,7 @@ void DisasmView::paintEvent(QPaintEvent*)
                    tr("Mémoire illisible en %1").arg(QString::fromStdString(hexAddress(top_))));
         return;
     }
-    arrowsW_ = 7 * charW_;
-    addrX_ = arrowsW_ + 2 * charW_ + charW_ / 2; // colonne des pastilles de points d'arrêt entre les deux
-    bytesX_ = addrX_ + 30 * charW_;
-    mnemX_ = bytesX_ + 22 * charW_;
-    opX_ = mnemX_ + 8 * charW_;
+    layoutColumns();
     const auto comments = resolveNotes(false), bookmarks = resolveNotes(true);
     // Destination du saut sélectionné : surlignée.
     std::optional<uint64_t> selTarget;
@@ -548,9 +592,12 @@ void DisasmView::paintEvent(QPaintEvent*)
         p.setPen(proc_.moduleAt(ins.address) ? Colors::Static : Colors::Dim);
         p.drawText(addrX_, y, fm.elidedText(at, Qt::ElideMiddle, bytesX_ - addrX_ - charW_));
         p.setPen(patched ? patchColor : Colors::Dim);
-        QString bytes = QString::fromStdString(toHex(ins.bytes.data(), std::min<size_t>(ins.bytes.size(), 6)));
-        if (ins.bytes.size() > 6) bytes += "…";
-        p.drawText(bytesX_, y, bytes);
+        if (shownBytes_ > 0) {
+            const size_t shown = static_cast<size_t>(shownBytes_);
+            QString bytes = QString::fromStdString(toHex(ins.bytes.data(), std::min(ins.bytes.size(), shown)));
+            if (ins.bytes.size() > shown) bytes += "…";
+            p.drawText(bytesX_, y, bytes);
+        }
         QColor c = palette().text().color();
         if (ins.mnemonic.rfind('j', 0) == 0) c = Colors::Jump;
         else if (ins.mnemonic.rfind("call", 0) == 0) c = Colors::Call;
@@ -558,16 +605,19 @@ void DisasmView::paintEvent(QPaintEvent*)
         else if (ins.mnemonic == "nop" || ins.mnemonic == "int3" || ins.mnemonic == "db") c = Colors::Dim;
         p.setPen(c);
         p.drawText(mnemX_, y, QString::fromStdString(ins.mnemonic));
+        const int opX = operandX(ins);
+        bool named = false;
+        const QString operands = operandText(ins, &named);
         if (highlightReg_ >= 0)
             forEachWord(ins.operands, [&](std::string_view w, size_t pos) {
                 if (registerFamily(w) == highlightReg_)
-                    p.fillRect(opX_ + static_cast<int>(pos) * charW_ - 1, top + 1, static_cast<int>(w.size()) * charW_ + 2,
+                    p.fillRect(opX + static_cast<int>(pos) * charW_ - 1, top + 1, static_cast<int>(w.size()) * charW_ + 2,
                                lineH_ - 2, regHl);
             });
-        p.setPen(palette().text().color());
-        p.drawText(opX_, y, QString::fromStdString(ins.operands));
+        p.setPen(named ? Colors::Static : palette().text().color());
+        p.drawText(opX, y, operands);
         // Commentaire : celui de l'utilisateur, sinon les informations calculées.
-        const int commentX = std::max(opX_ + 36 * charW_, opX_ + (static_cast<int>(ins.operands.size()) + 3) * charW_);
+        const int commentX = std::max(commentX_, opX + (static_cast<int>(operands.size()) + 3) * charW_);
         auto user = comments.find(ins.address);
         QString note = user != comments.end() ? user->second : autoComment(ins);
         int noteX = commentX;
@@ -664,9 +714,9 @@ void DisasmView::mousePressEvent(QMouseEvent* e)
         return;
     }
     // Clic sur un registre des opérandes : toutes ses occurrences sont surlignées.
-    const int col = (static_cast<int>(e->position().x()) - opX_) / std::max(1, charW_);
+    const int col = (static_cast<int>(e->position().x()) - operandX(ins)) / std::max(1, charW_);
     int family = -1;
-    if (e->position().x() >= opX_)
+    if (e->position().x() >= operandX(ins))
         forEachWord(ins.operands, [&](std::string_view w, size_t pos) {
             if (col >= static_cast<int>(pos) && col < static_cast<int>(pos + w.size())) family = registerFamily(w);
         });

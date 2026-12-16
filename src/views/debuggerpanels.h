@@ -9,6 +9,8 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
+#include <vector>
 
 namespace cm {
 class ModuleAnalysis;
@@ -57,6 +59,11 @@ private:
     QTableWidget* table_;
     std::map<uint32_t, cm::CpuRegisters> previous_; // registres à l'arrêt précédent (modifications en rouge)
     std::map<uint32_t, cm::CpuRegisters> shown_;
+    // Bandeau des indicateurs (ZF, CF…) : allumés en couleur, 'changed' = ceux qui ont changé.
+    void showFlags(std::optional<uint64_t> value, uint64_t changed);
+    std::vector<QLabel*> flags_;
+    uint64_t shownStop_ = 0; // numéro du dernier arrêt montré
+    int valueDigits_ = 0; // largeur choisie pour la colonne « Valeur »
 };
 
 class StackPanel : public QWidget {
@@ -81,7 +88,8 @@ private:
 class BreakpointsPanel : public QWidget {
     Q_OBJECT
 public:
-    BreakpointsPanel(cm::Process& proc, QWidget* parent = nullptr);
+    BreakpointsPanel(cm::Process& proc, cm::SymbolTable* symbols, QWidget* parent = nullptr);
+    void setAnalysisLookup(AnalysisLookup lookup) { analysis_ = std::move(lookup); }
     void setSession(cm::DebugSession* session) { session_ = session; }
     void refresh();
     void editCondition(int id);
@@ -97,6 +105,8 @@ signals:
 
 private:
     cm::Process& proc_;
+    cm::SymbolTable* symbols_;
+    AnalysisLookup analysis_;
     cm::DebugSession* session_ = nullptr;
     QTableWidget* table_;
     std::vector<cm::Breakpoint> rows_;

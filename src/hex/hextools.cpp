@@ -115,6 +115,7 @@ public:
         editor_ = new HexEditor(doc);
         editor_->setAccessibleName(doc->isMemory() ? tr("Éditeur de mémoire") : tr("Éditeur de fichier hexadécimal"));
         applyViewSettings(editor_);
+        if (doc->isMemory()) editor_->setFitWidth(true); // pas les fichiers : la comparaison aligne deux vues
         if (withGoto) {
             QHBoxLayout* bar = nullptr;
             lay->addWidget(stripWidget(bar));
@@ -186,7 +187,7 @@ private:
                 QSettings().setValue("hex/bytesPerRow", n);
             });
             a->setCheckable(true);
-            connect(rows, &QMenu::aboutToShow, a, [this, a, n] { a->setChecked(editor_->bytesPerRow() == n); });
+            connect(rows, &QMenu::aboutToShow, a, [this, a, n] { a->setChecked(editor_->wantedBytesPerRow() == n); });
         }
         auto* groups = m->addMenu(tr("Groupement des octets"));
         for (int n : {1, 2, 4, 8}) {

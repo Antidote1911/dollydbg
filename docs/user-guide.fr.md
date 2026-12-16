@@ -19,6 +19,7 @@ Toutes les fonctions de DollyDbg en détail. Pour le compiler, voir [building.fr
 - Lancer un programme sous le débogueur (arrêt au point d'entrée) ou s'attacher à un processus en cours,
   sans l'arrêter.
 - Continuer, pause, pas à pas détaillé, principal et sortant, exécuter jusqu'au curseur.
+- Bandeau d'erreur quand le programme plante : cause, adresse fautive, bouton vers l'appel fautif dans votre code.
 - Points d'arrêt logiciels, matériels, conditionnels, sur les données, « modifier les registres ici », trace.
 - Signaux et exceptions (SIGSEGV, violation d'accès…) avec l'adresse fautive, réglables un par un.
 - Registres, pile, pile d'appels reconstruite sans informations de débogage, threads, modules, carte mémoire.

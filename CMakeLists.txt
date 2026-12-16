@@ -140,7 +140,7 @@ qt_add_executable(dollydbg WIN32
     src/tools/cheattools.cpp src/tools/cheattools.h
     src/ui/theme.cpp src/ui/theme.h
     src/ui/accessibility.cpp src/ui/accessibility.h
-    src/ui/mainwindow.cpp src/ui/mainwindow.h
+    src/ui/mainwindow.cpp src/ui/mainwindow.h src/ui/tabfit.cpp src/ui/tabfit.h
     src/ui/titlebar.cpp src/ui/titlebar.h
     src/ui/updater.cpp src/ui/updater.h
     src/ui/processdialog.cpp src/ui/processdialog.h

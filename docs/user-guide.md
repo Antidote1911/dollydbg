@@ -19,6 +19,7 @@ Every feature of DollyDbg in detail. To build it from source, see [building.md](
 - Launch a program under the debugger (stops at its entry point) or attach to a running process without
   stopping it.
 - Continue, pause, step into, step over, step out, run to cursor.
+- Crash banner: cause, faulting address, button to the faulting call in your own code.
 - Software, hardware, conditional and data breakpoints, "set registers here" breakpoints, tracing.
 - Signals and exceptions (SIGSEGV, access violation…) with the faulting address, configurable one by one.
 - Registers, stack, call stack rebuilt without debug information, threads, modules, memory map.

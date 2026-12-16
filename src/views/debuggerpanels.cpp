@@ -26,6 +26,7 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSplitter>
+#include <QStyledItemDelegate>
 #include <QTabWidget>
 #include <QAbstractTableModel>
 #include <QTableView>
@@ -48,16 +49,42 @@ struct RegDef {
     const char* n32; // nullptr : n'existe pas en 32 bits
     uint64_t CpuRegisters::*field;
 };
+// L'instruction courante d'abord : c'est ce qu'on cherche en premier.
 const RegDef kRegs[] = {
+    {"RIP", "EIP", &CpuRegisters::rip},
     {"RAX", "EAX", &CpuRegisters::rax}, {"RBX", "EBX", &CpuRegisters::rbx}, {"RCX", "ECX", &CpuRegisters::rcx},
     {"RDX", "EDX", &CpuRegisters::rdx}, {"RSI", "ESI", &CpuRegisters::rsi}, {"RDI", "EDI", &CpuRegisters::rdi},
     {"RBP", "EBP", &CpuRegisters::rbp}, {"RSP", "ESP", &CpuRegisters::rsp}, {"R8", nullptr, &CpuRegisters::r8},
     {"R9", nullptr, &CpuRegisters::r9},  {"R10", nullptr, &CpuRegisters::r10}, {"R11", nullptr, &CpuRegisters::r11},
     {"R12", nullptr, &CpuRegisters::r12}, {"R13", nullptr, &CpuRegisters::r13}, {"R14", nullptr, &CpuRegisters::r14},
-    {"R15", nullptr, &CpuRegisters::r15}, {"RIP", "EIP", &CpuRegisters::rip}, {"RFLAGS", "EFLAGS", &CpuRegisters::rflags},
+    {"R15", nullptr, &CpuRegisters::r15}, {"RFLAGS", "EFLAGS", &CpuRegisters::rflags},
 };
 
 QString hex(uint64_t v, int width) { return QStringLiteral("%1").arg(v, width, 16, QLatin1Char('0')).toUpper(); }
+
+// Indicateurs toujours visibles au-dessus du tableau, les plus consultés d'abord.
+constexpr const char* kShownFlags[] = {"ZF", "CF", "SF", "OF", "PF", "AF", "DF"};
+
+QString flagMeaning(const QString& name)
+{
+    if (name == QLatin1String("ZF")) return QObject::tr("ZF : le dernier résultat est nul (ou les deux valeurs comparées sont égales)");
+    if (name == QLatin1String("CF")) return QObject::tr("CF : retenue (comparaison non signée : plus petit)");
+    if (name == QLatin1String("SF")) return QObject::tr("SF : le dernier résultat est négatif");
+    if (name == QLatin1String("OF")) return QObject::tr("OF : dépassement en calcul signé");
+    if (name == QLatin1String("PF")) return QObject::tr("PF : nombre pair de bits à 1 dans l'octet bas");
+    if (name == QLatin1String("AF")) return QObject::tr("AF : retenue entre les deux moitiés de l'octet bas");
+    return QObject::tr("DF : les copies de chaînes vont vers les adresses basses");
+}
+
+// Place à droite du texte : sans elle, une case à cocher et sa bordure rognent les derniers caractères.
+class RoomyDelegate : public QStyledItemDelegate {
+public:
+    using QStyledItemDelegate::QStyledItemDelegate;
+    QSize sizeHint(const QStyleOptionViewItem& option, const QModelIndex& index) const override
+    {
+        return QStyledItemDelegate::sizeHint(option, index) + QSize(16, 0);
+    }
+};
 
 QString flagsText(uint64_t f)
 {
@@ -73,7 +100,9 @@ QTableWidget* makeTable(const QStringList& headers)
     t->setHorizontalHeaderLabels(headers);
     t->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
     t->horizontalHeader()->setStretchLastSection(true);
+    t->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     t->verticalHeader()->hide();
+    t->setWordWrap(false); // sinon un nom trop long disparaît en entier (« retour vers … »)
     t->setSelectionBehavior(QAbstractItemView::SelectRows);
     t->setSelectionMode(QAbstractItemView::SingleSelection);
     t->setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -87,6 +116,7 @@ void setCell(QTableWidget* t, int r, int c, const QString& text, const QColor& c
     auto* item = t->item(r, c);
     if (!item) t->setItem(r, c, item = new QTableWidgetItem);
     item->setText(text);
+    item->setFont(monospaceFont()); // la feuille de style l'emporte sur la police du tableau
     item->setForeground(color.isValid() ? QBrush(color) : t->palette().text());
 }
 
@@ -127,9 +157,25 @@ RegistersPanel::RegistersPanel(Process& proc, SymbolTable* symbols, QWidget* par
     threads_ = new QComboBox;
     top->addWidget(threads_, 1);
     lay->addLayout(top);
+    auto* flags = new QHBoxLayout;
+    flags->setContentsMargins(4, 0, 4, 0);
+    flags->setSpacing(4);
+    for (const char* name : kShownFlags) {
+        auto* l = new QLabel(QString::fromLatin1(name));
+        l->setObjectName(QStringLiteral("flag%1").arg(QString::fromLatin1(name)));
+        l->setAlignment(Qt::AlignCenter);
+        l->setToolTip(flagMeaning(QString::fromLatin1(name)));
+        flags->addWidget(l, 1);
+        flags_.push_back(l);
+    }
+    lay->addLayout(flags);
+    showFlags(std::nullopt, 0);
     table_ = makeTable({tr("Registre"), tr("Valeur"), tr("Info")});
+    // « Valeur » suit les registres généraux : les xmm, deux fois plus longs, débordent sur « Info ».
+    table_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Interactive);
     table_->setContextMenuPolicy(Qt::CustomContextMenu);
-    table_->setToolTip(tr("Double-clic : modifier la valeur (jeu arrêté). En rouge : modifié depuis l'arrêt précédent."));
+    table_->setToolTip(tr("Double-clic : modifier la valeur (jeu arrêté). En rouge : modifié depuis l'arrêt précédent "
+                          "(rien n'est coloré quand plus de la moitié des registres ont changé)."));
     lay->addWidget(table_, 1);
     connect(table_, &QTableWidget::cellDoubleClicked, this, [this](int r, int) { edit(r); });
     connect(table_, &QWidget::customContextMenuRequested, this, &RegistersPanel::contextMenu);
@@ -142,11 +188,28 @@ RegistersPanel::RegistersPanel(Process& proc, SymbolTable* symbols, QWidget* par
     });
 }
 
+void RegistersPanel::showFlags(std::optional<uint64_t> value, uint64_t changed)
+{
+    for (QLabel* l : flags_) {
+        const QString name = l->text();
+        uint64_t bit = 0;
+        for (const auto& f : x86FlagBits)
+            if (name == QLatin1String(f.name)) bit = 1ull << f.bit;
+        const bool on = value && (*value & bit);
+        const QColor color = !value ? theme::surfaces().Border : (changed & bit) ? Colors::Changed : on ? Colors::Accent : Colors::Dim;
+        l->setProperty("on", on);
+        l->setStyleSheet(QStringLiteral("QLabel { color: %1; border: 1px solid %2; border-radius: 3px; padding: 1px; font-weight: %3; }")
+                             .arg(color.name(), on ? color.name() : theme::surfaces().Border.name(), on ? QStringLiteral("700") : QStringLiteral("400")));
+    }
+}
+
 void RegistersPanel::clear()
 {
+    showFlags(std::nullopt, 0);
     threads_->clear();
     table_->setRowCount(0);
     previous_.clear();
+    shownStop_ = 0;
     shown_.clear();
 }
 
@@ -184,7 +247,11 @@ void RegistersPanel::refresh(bool newStop)
     threads_->setEnabled(true);
     const uint32_t cur = session_->currentThread();
     if (newStop) {
-        previous_ = shown_;
+        // Deux pas très rapprochés : le premier événement lit déjà les registres du second, qui n'est pas un nouvel état.
+        const auto stop = session_->lastStop();
+        const uint64_t sequence = stop ? stop->sequence : 0;
+        if (!sequence || sequence != shownStop_) previous_ = shown_;
+        shownStop_ = sequence;
         shown_.clear();
         for (uint32_t tid : session_->threads())
             if (auto r = session_->registers(tid)) shown_[tid] = *r;
@@ -202,13 +269,28 @@ void RegistersPanel::refresh(bool newStop)
     const CpuRegisters* prev = previous_.count(cur) ? &previous_[cur] : nullptr;
     const bool is64 = registersAre64(proc_, r); // programme 32 bits arrêté dans du code 64 bits (WoW64) : 64 bits
     const int width = is64 ? 16 : 8;
+    // Après un long trajet, presque tout a changé : tout colorer n'apprendrait plus rien.
+    int counted = 0, differ = 0;
+    for (auto& def : kRegs) {
+        if ((!is64 && !def.n32) || def.field == &CpuRegisters::rip || def.field == &CpuRegisters::rflags) continue;
+        ++counted;
+        differ += prev && prev->*def.field != r.*def.field;
+    }
+    if (differ * 2 > counted) prev = nullptr;
+    showFlags(r.rflags, prev ? prev->rflags ^ r.rflags : 0);
+    if (valueDigits_ != width) {
+        valueDigits_ = width;
+        table_->setColumnWidth(1, (width + 2) * QFontMetrics(monospaceFont()).horizontalAdvance(QLatin1Char('0')) + 14);
+    }
     int row = 0;
+    table_->clearSpans();
     table_->setRowCount(0);
     for (auto& def : kRegs) {
         if (!is64 && !def.n32) continue;
         table_->insertRow(row);
         const uint64_t v = r.*def.field;
-        const bool changed = prev && (prev->*def.field) != v;
+        // rip change à chaque pas : le colorer n'apprendrait rien.
+        const bool changed = prev && def.field != &CpuRegisters::rip && (prev->*def.field) != v;
         setCell(table_, row, 0, QString::fromLatin1(is64 ? def.n64 : def.n32));
         setCell(table_, row, 1, hex(v, width), changed ? Colors::Changed : QColor());
         setCell(table_, row, 2, def.field == &CpuRegisters::rflags ? flagsText(v) : describeValue(proc_, symbols_, analysis_, v), Colors::Dim);
@@ -229,9 +311,13 @@ void RegistersPanel::refresh(bool newStop)
         QStringList lanes;
         for (float v : f) lanes << QString::fromStdString(formatFloat(v));
         setCell(table_, row, 0, QStringLiteral("XMM%1").arg(i));
-        setCell(table_, row, 1, h);
-        setCell(table_, row, 2, lanes.join(QStringLiteral("  ")), Colors::Dim);
-        table_->item(row, 2)->setToolTip(tr("Flottants (4 × 32 bits) ; double bas : %1").arg(QString::fromStdString(formatDouble(dd))));
+        // Sur toute la largeur : les flottants d'abord (lisibles), puis les octets.
+        const bool zero = h.count(QLatin1Char('0')) == h.size();
+        setCell(table_, row, 1, zero ? QStringLiteral("0") : lanes.join(QStringLiteral("  ")) + QStringLiteral("   ") + h,
+                zero ? Colors::Dim : QColor());
+        table_->item(row, 1)->setData(Qt::UserRole, h);
+        table_->item(row, 1)->setToolTip(h + QLatin1Char('\n') + tr("Flottants (4 × 32 bits) ; double bas : %1").arg(QString::fromStdString(formatDouble(dd))));
+        table_->setSpan(row, 1, 1, 2);
         table_->item(row, 0)->setData(Qt::UserRole, -1);
         ++row;
     }
@@ -271,7 +357,8 @@ void RegistersPanel::contextMenu(const QPoint& pos)
 {
     const int row = table_->rowAt(pos.y());
     if (row < 0 || !table_->item(row, 1)) return;
-    const QString text = table_->item(row, 1)->text();
+    const QString bytes = table_->item(row, 1)->data(Qt::UserRole).toString(); // xmm : les octets seuls
+    const QString text = bytes.isEmpty() ? table_->item(row, 1)->text() : bytes;
     const uint64_t v = text.toULongLong(nullptr, 16);
     const bool gpr = table_->item(row, 0)->data(Qt::UserRole).toInt() >= 0;
     QMenu m(this);
@@ -333,13 +420,15 @@ void StackPanel::showStack(uint64_t rsp, bool is64)
 
 // ====================================================================== BreakpointsPanel
 
-BreakpointsPanel::BreakpointsPanel(Process& proc, QWidget* parent) : QWidget(parent), proc_(proc)
+BreakpointsPanel::BreakpointsPanel(Process& proc, SymbolTable* symbols, QWidget* parent)
+    : QWidget(parent), proc_(proc), symbols_(symbols)
 {
     auto* lay = new QVBoxLayout(this);
     lay->setContentsMargins(2, 2, 2, 2);
     // Colonne 0 : petite corbeille ; colonne 1 : case d'activation et adresse. Le reste des actions
     // (condition, registres, journal, import, export) passe par le clic droit : le panneau reste compact.
     table_ = makeTable({QString(), tr("Adresse"), tr("Type"), tr("Condition"), tr("Passages")});
+    table_->setItemDelegateForColumn(1, new RoomyDelegate(table_));
     table_->horizontalHeaderItem(0)->setToolTip(tr("Supprimer"));
     table_->horizontalHeader()->setToolTip(tr("Clic droit : condition, registres, journal, importer, exporter. Suppr : supprimer."));
     lay->addWidget(table_, 1);
@@ -438,7 +527,12 @@ void BreakpointsPanel::refresh()
         setCell(table_, r, 0, QString());
         table_->item(r, 0)->setIcon(icon("trash"));
         table_->item(r, 0)->setToolTip(tr("Supprimer"));
-        setCell(table_, r, 1, QString::fromStdString(proc_.describeAddress(b.address)));
+        // Nom de la fonction ou de la variable, comme dans le CPU ; l'adresse complète en infobulle.
+        const QString place = QString::fromStdString(proc_.describeAddress(b.address));
+        const auto an = analysis_ ? analysis_(b.address) : nullptr;
+        const QString name = QString::fromStdString(symbolicName(symbols_, an.get(), b.address));
+        setCell(table_, r, 1, name.isEmpty() ? place : name);
+        table_->item(r, 1)->setToolTip(place + QLatin1Char('\n') + QString::fromStdString(hexAddress(b.address)));
         table_->item(r, 1)->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsUserCheckable);
         table_->item(r, 1)->setCheckState(b.enabled ? Qt::Checked : Qt::Unchecked);
         QString type = b.kind == WatchKind::Execute ? (b.hardware ? tr("Exécution (matériel)") : tr("Exécution (int3)"))

@@ -1,6 +1,7 @@
 #include "analysis.hpp"
 #include "i18n.hpp"
 #include "mainwindow.h"
+#include "tabfit.h"
 
 #include "cheattable.h"
 #include "cheattools.h"
@@ -140,6 +141,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), ws_(new Workspace
     baseDockStyle_ = dm_->styleSheet();
     dm_->setStyleSheet(baseDockStyle_ + theme::dockStyleSheet());
 
+    connect(dm_, &ads::CDockManager::dockAreaCreated, this, [](ads::CDockAreaWidget* area) { new TabFit(area); });
     createDocks();
     createActions();
 
@@ -216,6 +218,8 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), ws_(new Workspace
     connect(ws_, &Workspace::graphRequested, this, [this] { showDock("graph"); });
     connect(ws_, &Workspace::labRequested, this, [this] { showDock("lab"); });
     connect(ws_, &Workspace::toolRequested, this, &MainWindow::showDock);
+    connect(ws_, &Workspace::openProcessRequested, this, &MainWindow::chooseProcess);
+    connect(ws_, &Workspace::launchProgramRequested, this, &MainWindow::launchProgram);
     installLuaUi();
     connect(ws_, &Workspace::analysisStarted, this, [this](const QString& m) { statusBar()->showMessage(tr("Analyse de %1…").arg(m)); });
     connect(ws_, &Workspace::logMessage, this, [this](const QString& m) { statusBar()->showMessage(m.section(QStringLiteral("  "), 1), 6000); });
@@ -318,6 +322,7 @@ void MainWindow::createDocks()
         auto* d = new ads::CDockWidget(dm_, t.title.toUpper());
         d->setObjectName(t.id);
         d->setIcon(theme::icon(t.icon));
+        d->setTabToolTip(t.title); // onglet réduit à son icône (TabFit)
         d->setWidget(content, ads::CDockWidget::ForceNoScrollArea);
         if (content->accessibleName().isEmpty()) content->setAccessibleName(t.title);
         d->setMinimumSizeHintMode(ads::CDockWidget::MinimumSizeHintFromContentMinimumSize);
@@ -1207,10 +1212,11 @@ void MainWindow::applyDefaultLayout(Page page)
         ads::CDockAreaWidget* center = center_->dockAreaWidget();
         if (page == PageDebug) {
             const int right = std::max(380, int(w * 0.28));
+            const int hexWidth = std::min((w - right) * 11 / 20, std::max(600, (w - right) / 2)); // 16 octets et leur texte
             setSplitSizes(center, Qt::Horizontal, {w - right, right});
             setSplitSizes(center, Qt::Vertical, {int(h * 0.64), h - int(h * 0.64)});
             setSplitSizes(dock("registers")->dockAreaWidget(), Qt::Vertical, {int(h * 0.5), h - int(h * 0.5)});
-            setSplitSizes(dock("hex")->dockAreaWidget(), Qt::Horizontal, {int((w - right) * 0.5), (w - right) - int((w - right) * 0.5)});
+            setSplitSizes(dock("hex")->dockAreaWidget(), Qt::Horizontal, {hexWidth, (w - right) - hexWidth});
         } else if (page == PageMemory) {
             const int left = std::max(420, int(w * 0.36));
             setSplitSizes(dock("memorymap")->dockAreaWidget(), Qt::Horizontal, {left, w - left});

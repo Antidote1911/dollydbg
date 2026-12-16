@@ -111,6 +111,9 @@ public:
     // Affichage.
     int bytesPerRow() const { return bpr_; }
     void setBytesPerRow(int n);
+    // Nombre demandé ; moins d'octets sont affichés si la largeur ne suffit pas (setFitWidth).
+    int wantedBytesPerRow() const { return wanted_; }
+    void setFitWidth(bool on);
     int groupSize() const { return group_; }
     void setGroupSize(int n);
     bool insertMode() const { return insert_; }
@@ -200,7 +203,11 @@ private:
     bool selecting_ = false, dragging_ = false;
     bool textColumn_ = false, lowNibble_ = false;
     bool insert_ = false, byteColors_ = true, readOnly_ = false;
+    void fitWidth();
+    int textX() const; // début de la colonne de texte
     int bpr_ = 16, group_ = 1;
+    int wanted_ = 16;
+    bool fitWidth_ = false;
     int charW_ = 8, lineH_ = 16;
     uint64_t rowsPerStep_ = 1;   // très gros fichier : la barre (32 bits) avance de plusieurs lignes par cran
     bool scrollVirtual_ = false; // mémoire : barre centrée (espace d'adressage trop grand)

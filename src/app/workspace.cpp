@@ -605,8 +605,11 @@ void Workspace::onEvent(StopEvent e, uint64_t session)
         log(tr("Débogueur détaché."));
         break;
     case StopReason::Breakpoint:
-        log(tr("Arrêt sur point d'arrêt en %1 (thread %2).").arg(QString::fromStdString(proc_->describeAddress(e.address))).arg(e.threadId));
-        if (debugger_) log(tr("Threads actifs : %1.").arg(debugger_->threads().size()));
+        // Une seule ligne : la barre d'état ne montre que la dernière.
+        log(tr("Arrêt sur point d'arrêt en %1 (thread %2, %3 en tout).")
+                .arg(QString::fromStdString(proc_->describeAddress(e.address)))
+                .arg(e.threadId)
+                .arg(debugger_ ? debugger_->threads().size() : 1));
         break;
     case StopReason::Trace: log(tr("Trace terminée.")); break;
     case StopReason::Signal:

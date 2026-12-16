@@ -19,6 +19,11 @@ défis de rétro-ingénierie, séances de l'assistant, tutoriels).
       et lancés par DollyDbg (llama-server b13338, Vulkan, CUDA ou processeur), reprise, empreintes, conseil selon la machine.
 - [ ] **Modèles gratuits sous Windows** : à essayer sur un vrai Windows (extraction des zip, carte reconnue, arrêt du serveur).
 
+- [x] **Page Débogage plus lisible** : bandeau d'erreur (cause, adresse fautive, bouton vers l'appel dans le programme),
+      rip en tête et indicateurs toujours visibles, sauts nommés (`ja tally+30`), points d'arrêt nommés, onglets réduits
+      à leur icône plutôt que coupés, colonnes du CPU et octets par ligne de l'hexa adaptés à la largeur, accueil sans
+      programme, registres colorés seulement quand c'est instructif. Test : `testDebugPage`.
+
 ## Labo : expérimenter sur le programme
 
 Nouvelle page (Maj+6). À l'arrêt, le processus est cloné ; chaque clone reçoit une modification, tourne isolé et son

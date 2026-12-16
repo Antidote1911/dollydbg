@@ -31,6 +31,7 @@
 
 #include <DockManager.h>
 #include <DockWidget.h>
+#include <DockWidgetTab.h>
 
 #include <QAccessible>
 #include <QDir>
@@ -698,9 +699,9 @@ static bool testCenterTools(MainWindow& window)
     return true;
 }
 
-static bool testKeyboardAccess(MainWindow& window)
+// Ctrl+Tab quitte le centre de la page Débogage pour un autre panneau, Ctrl+Maj+Tab y revient sur 'start'.
+static bool checkPanelCycle(QWidget* cpuPanel, QWidget* start)
 {
-    QWidget* cpuPanel = window.toolWidget("cpu"); // au centre de la page Débogage
     auto cycle = [](bool reverse) {
         const auto modifiers = reverse ? Qt::ControlModifier | Qt::ShiftModifier : Qt::ControlModifier;
         QWidget* focus = QApplication::focusWidget();
@@ -711,23 +712,31 @@ static bool testKeyboardAccess(MainWindow& window)
         QApplication::sendEvent(focus, &release);
         QApplication::processEvents();
     };
-    auto* cpu = cpuPanel ? cpuPanel->findChild<DisasmView*>() : nullptr;
-    if (!cpu || !cpu->isVisible()) {
-        qCritical("CPU view missing or hidden");
+    if (!start || !start->isVisible()) {
+        std::fprintf(stderr, "\nCPU control missing or hidden\n");
         return false;
     }
-    cpu->setFocus();
+    start->setFocus();
     cycle(false);
     QWidget* next = QApplication::focusWidget();
     if (!next || cpuPanel->isAncestorOf(next) || !(next->focusPolicy() & Qt::TabFocus)) {
-        qCritical("Ctrl+Tab did not focus a control in another panel");
+        std::fprintf(stderr, "\nCtrl+Tab did not focus a control in another panel (%s, window active: %d)\n",
+                     next ? next->metaObject()->className() : "no focus", start->isActiveWindow());
         return false;
     }
     cycle(true);
-    if (QApplication::focusWidget() != cpu) {
-        qCritical("Ctrl+Shift+Tab did not return to the CPU view");
+    if (QApplication::focusWidget() != start) {
+        std::fprintf(stderr, "\nCtrl+Shift+Tab did not return to the CPU panel\n");
         return false;
     }
+    return true;
+}
+
+static bool testKeyboardAccess(MainWindow& window)
+{
+    // Aucun programme : le centre montre l'accueil (la vue du code est vérifiée par testDebugPage).
+    QWidget* cpuPanel = window.toolWidget("cpu"); // au centre de la page Débogage
+    if (!cpuPanel || !checkPanelCycle(cpuPanel, cpuPanel->findChild<QPushButton*>("welcomeLaunch"))) return false;
     auto* pages = window.findChild<QWidget*>("PageBar");
     auto* button = pages ? pages->findChild<QToolButton*>() : nullptr;
     auto* hexPage = button && button->group() ? button->group()->button(MainWindow::PageHex) : nullptr;
@@ -1470,6 +1479,119 @@ static bool testLab(MainWindow& window)
     stackOnly->setChecked(false);
     ws->terminateProgram();
     if (!waitFor([&] { return !ws->isOpen() && !lab->running(); }) || !stackOnly->isHidden()) return fail("fermeture 32 bits");
+    return true;
+}
+
+// Page Débogage : accueil sans programme, onglets lisibles, indicateurs, points d'arrêt nommés, bandeau d'erreur.
+static bool testDebugPage(MainWindow& window)
+{
+    auto* ws = window.findChild<Workspace*>();
+    const QString game = qEnvironmentVariable("TESTGAME");
+    if (!ws || game.isEmpty()) return true;
+    auto fail = [](const QString& what) {
+        std::fprintf(stderr, "\nPage Débogage : %s\n", qPrintable(what));
+        return false;
+    };
+    auto waitFor = [](const std::function<bool()>& ok) {
+        QElapsedTimer t;
+        t.start();
+        while (!ok() && t.elapsed() < 5000) QApplication::processEvents(QEventLoop::AllEvents, 20);
+        return ok();
+    };
+    auto* pages = window.findChild<QButtonGroup*>();
+    if (!pages) return fail("pages introuvables");
+    pages->button(MainWindow::PageDebug)->click();
+    window.resize(1280, 760);
+
+    QWidget* cpu = window.toolWidget("cpu");
+    auto* welcome = cpu->findChild<QWidget*>("cpuWelcome");
+    auto* fault = cpu->findChild<QWidget*>("faultBanner");
+    auto* go = cpu->findChild<QPushButton*>("faultGoto");
+    if (!welcome || !fault || !go) return fail("accueil ou bandeau absent");
+    if (!waitFor([&] { return welcome->isVisible(); })) return fail("accueil caché sans programme");
+
+    // Un onglet a son titre entier, ou son icône seule ; le courant garde son titre, tous ont leur nom en infobulle.
+    auto* docks = window.findChild<ads::CDockManager*>(); // les panneaux cachés ne sont pas des enfants de la fenêtre
+    auto tabsReadable = [&](QString* why) {
+        for (const char* id : {"breakpoints", "threads", "log", "console", "assistant", "output", "stack", "callstack", "locals", "notes"}) {
+            auto* dock = docks->findDockWidget(QString::fromLatin1(id));
+            auto* title = dock ? dock->tabWidget()->findChild<QLabel*>("dockWidgetTabLabel") : nullptr;
+            *why = QString::fromLatin1(id);
+            if (title)
+                *why += QStringLiteral(" (courant %1, titre %2, %3 px sur %4)").arg(dock->isCurrentTab()).arg(title->isHidden() ? "caché" : "montré").arg(title->width()).arg(title->sizeHint().width());
+            if (!title) *why += dock ? " (sans titre)" : " (panneau absent)";
+            if (!title || title->toolTip().isEmpty()) return false;
+            if (title->isHidden() ? dock->isCurrentTab() : title->width() < title->sizeHint().width()) return false;
+        }
+        return true;
+    };
+    QString why;
+    if (!waitFor([&] { return tabsReadable(&why); })) return fail("onglet illisible : " + why);
+    auto* threads = docks->findDockWidget("threads");
+    threads->setAsCurrentTab();
+    if (!waitFor([&] { return tabsReadable(&why); })) return fail("onglet illisible après un changement : " + why);
+
+    QString err;
+    if (!ws->launch(game, &err) || !waitFor([&] { return ws->stopped(); })) return fail("lancement : " + err);
+    const auto closeGame = qScopeGuard([ws] { ws->closeProcess(); });
+    // Le programme est d'abord arrêté sans événement, puis repart vers son point d'entrée : c'est ce second arrêt qui compte.
+    auto* registers = window.toolWidget("registers");
+    auto* table = registers->findChild<QTableWidget*>();
+    if (!waitFor([&] { return ws->stopped() && table->rowCount() >= 18; })) return fail("registres vides au point d'entrée");
+    if (welcome->isVisible() || fault->isVisible()) return fail("accueil ou bandeau montré à tort");
+    window.activateWindow(); // un dialogue d'un test précédent a pu la laisser inactive
+    if (!waitFor([&] { return window.isActiveWindow(); })) return fail("fenêtre inactive");
+    if (!checkPanelCycle(cpu, cpu->findChild<DisasmView*>())) return fail("Ctrl+Tab depuis le code");
+
+    auto* dbg = ws->debugger();
+    const auto main = ws->resolve(QStringLiteral("main"));
+    if (!main || !ws->addBreakpoint(*main, cm::WatchKind::Execute, 1, false)) return fail("point d'arrêt sur main");
+    auto* points = window.toolWidget("breakpoints")->findChild<QTableWidget*>();
+    if (!points || points->rowCount() != 1 || points->item(0, 1)->text() != QLatin1String("main"))
+        return fail("le point d'arrêt ne porte pas le nom de la fonction");
+
+    if (table->item(0, 0)->text() != QLatin1String("RIP")) return fail("rip n'est pas en tête des registres");
+    if (table->item(0, 1)->font().family() != theme::monospaceFont().family()) return fail("registres sans chasse fixe");
+    const uint32_t tid = dbg->currentThread();
+    auto setFlags = [&](uint64_t value) {
+        auto r = dbg->registers(tid);
+        r->rflags = value;
+        const bool ok = dbg->setRegisters(tid, *r, nullptr);
+        ws->refreshStopState();
+        return ok;
+    };
+    auto lit = [&](const char* name) { return registers->findChild<QLabel*>(QStringLiteral("flag%1").arg(name))->property("on").toBool(); };
+    if (!setFlags(0x246) || !lit("ZF") || lit("CF")) return fail("indicateurs : ZF allumé, CF éteint attendus");
+    if (!setFlags(0x203) || lit("ZF") || !lit("CF")) return fail("indicateurs : CF allumé, ZF éteint attendus");
+
+    // Saut dans le vide depuis main, comme un pointeur de fonction nul.
+    const auto before = dbg->lastStop();
+    dbg->resume();
+    if (!waitFor([&] { return ws->stopped() && dbg->lastStop()->sequence != before->sequence; })) return fail("arrêt sur main");
+    auto r = dbg->registers(dbg->currentThread());
+    uint64_t call = 0;
+    uint64_t at = *main;
+    for (int i = 0; i < 400 && !call; ++i) {
+        const auto ins = cm::disassembleOne(ws->process(), at);
+        if (!ins) break;
+        if (ins->isCall && ins->target) call = at;
+        at = ins->end();
+    }
+    if (!r || !call) return fail("aucun appel dans main");
+    const uint64_t slot = r->rsp - 64; // adresse de retour posée par l'appel
+    r->rsp = slot;
+    r->rip = 0;
+    if (!ws->process().write(slot, &at, sizeof at) || !dbg->setRegisters(dbg->currentThread(), *r, nullptr)) return fail("préparation de la faute");
+    dbg->resume();
+    if (!waitFor([&] { return fault->isVisible(); })) return fail("pas de bandeau après la faute");
+    if (!cpu->findChild<QLabel*>("faultText")->text().contains(QLatin1String("SIGSEGV")) || !go->isVisible() ||
+        !go->text().endsWith(QLatin1String(" main")))
+        return fail("bandeau : " + cpu->findChild<QLabel*>("faultText")->text() + " / " + go->text());
+    go->click();
+    if (cpu->findChild<DisasmView*>()->selection() != call) return fail("« Aller à main » ne montre pas l'appel");
+    ws->closeProcess();
+    if (!waitFor([&] { return welcome->isVisible() && !fault->isVisible(); })) return fail("retour à l'accueil");
+    std::printf("Page Débogage : accueil, onglets, indicateurs, noms des points d'arrêt et bandeau d'erreur.\n");
     return true;
 }
 
@@ -3358,6 +3480,7 @@ int runUiAppearanceTest(QApplication& app, const QString& elfPath)
             {"testAssistantPanel", [&] { return testAssistantPanel(window); }},
             {"testAssistantLoop", [&] { return testAssistantLoop(window); }},
             {"testScriptAssistant", [&] { return testScriptAssistant(window); }},
+            {"testDebugPage", [&] { return testDebugPage(window); }},
             {"testRestartAndClose", [&] { return testRestartAndClose(window); }},
             {"testLab", [&] { return testLab(window); }},
             {"testAssistantMarkdown", [&] { return testAssistantMarkdown(); }},

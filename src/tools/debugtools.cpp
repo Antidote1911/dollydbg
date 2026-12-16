@@ -45,8 +45,10 @@ QTableWidget* makeTable(const QStringList& headers)
     auto* t = new QTableWidget(0, headers.size());
     t->setHorizontalHeaderLabels(headers);
     t->verticalHeader()->hide();
+    t->setWordWrap(false); // sinon un nom trop long disparaît en entier
     t->verticalHeader()->setDefaultSectionSize(20);
     t->horizontalHeader()->setStretchLastSection(true);
+    t->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     t->setSelectionBehavior(QAbstractItemView::SelectRows);
     t->setEditTriggers(QAbstractItemView::NoEditTriggers);
     t->setAlternatingRowColors(true);
@@ -66,6 +68,7 @@ QWidget* strip(QHBoxLayout*& l)
 QTableWidgetItem* item(const QString& text, const QColor& color = {})
 {
     auto* i = new QTableWidgetItem(text);
+    i->setFont(theme::monospaceFont());
     if (color.isValid()) i->setForeground(color);
     return i;
 }
@@ -179,7 +182,10 @@ QWidget* createStackTool(Workspace& ws)
 
 QWidget* createBreakpointsTool(Workspace& ws)
 {
-    auto* p = new BreakpointsPanel(ws.process());
+    auto* p = new BreakpointsPanel(ws.process(), ws.symbols());
+    p->setAnalysisLookup([&ws](uint64_t a) { return ws.analysis(a); });
+    QObject::connect(&ws, &Workspace::analysisFinished, p, &BreakpointsPanel::refresh); // noms des fonctions trouvées
+    QObject::connect(&ws, &Workspace::labelsChanged, p, &BreakpointsPanel::refresh);
     p->setSession(ws.debugger());
     QObject::connect(p, &BreakpointsPanel::showDisassembly, &ws, &Workspace::codeRequested);
     QObject::connect(p, &BreakpointsPanel::showHex, &ws, &Workspace::dataRequested);
@@ -224,12 +230,12 @@ QWidget* createThreadsTool(Workspace& ws)
         for (uint32_t tid : dbg->threads()) {
             const int row = t->rowCount();
             t->insertRow(row);
-            auto* id = new QTableWidgetItem(QString::number(tid) + (tid == cur ? QStringLiteral("  ●") : QString()));
+            auto* id = item(QString::number(tid) + (tid == cur ? QStringLiteral("  ●") : QString()));
             id->setData(Qt::UserRole, tid);
             t->setItem(row, 0, id);
             if (auto r = dbg->registers(tid)) {
-                t->setItem(row, 1, new QTableWidgetItem(QString::fromStdString(hexAddress(r->rip))));
-                t->setItem(row, 2, new QTableWidgetItem(codeName(ws, r->rip)));
+                t->setItem(row, 1, item(QString::fromStdString(hexAddress(r->rip)), theme::code::Address));
+                t->setItem(row, 2, item(codeName(ws, r->rip)));
             }
         }
     };

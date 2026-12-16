@@ -245,6 +245,8 @@ signals:
     void analysisFinished(uint64_t moduleBase); // prête (ou abandonnée) : les vues se redessinent
     void resultsReady(const QString& title, const QList<Workspace::ResultRow>& rows);
     void toolRequested(const QString& id); // montrer ce panneau (et sa page)
+    void openProcessRequested();   // dialogue « Ouvrir un processus »
+    void launchProgramRequested(); // dialogue « Lancer un programme »
 
 private:
     void announceSyscallCatches(); // rappel au journal des appels système surveillés
