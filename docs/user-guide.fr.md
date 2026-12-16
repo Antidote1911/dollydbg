@@ -255,7 +255,10 @@ Un programme compilé sans ces informations (`-fno-rtti`, `/GR-`) ne montre rien
 Beaucoup de programmes gardent leurs textes chiffrés et ne les déchiffrent qu'au moment de s'en servir : le panneau
 Chaînes ne les montre pas. **Analyse › Textes cachés** simule les fonctions du programme, avec les arguments que le code
 leur donne, et liste dans **Résultats** les textes obtenus, avec l'appel qui produit chacun. Les appels jamais exécutés
-sont traités aussi. Clic droit › « Textes déchiffrés par cette fonction » se limite à une fonction.
+sont traités aussi. Quand le compilateur a recopié le déchiffrement dans la fonction qui utilise le texte, il n'y a pas
+d'appel à rejouer : le corps de la fonction est alors simulé, chemin par chemin, et le résultat mène à la boucle de
+déchiffrement. Clic droit › « Textes déchiffrés par cette fonction » se limite à une fonction. Les registres AVX de
+32 octets ne sont pas encore simulés.
 
 Le code est interprété par DollyDbg d'après la description des instructions de Ghidra : le programme n'avance pas, sa
 mémoire ne change pas et aucun appel du système n'est fait. Cela fonctionne sous Linux et Windows, en 64 et 32 bits, même

@@ -443,7 +443,8 @@ QJsonArray LabExperiment::toolSchemas()
                {"address"}),
         schema("hidden_strings",
                "Texts that the program stores encrypted or builds in code, which list_strings cannot show: every call of the decoding functions is simulated with its "
-               "own arguments, even in code that never ran. Without 'address', searches the whole main module. With 'address', only the calls of that function.",
+               "own arguments, and loops that decode a text in place are simulated too, even in code that never ran. Without 'address', searches the whole main module. "
+               "With 'address', only the calls and the body of that function.",
                {{"address", param("string", "Optional: the decoding function (address or name).")}}, {}),
         schema("lab_call",
                "Experiment: call one function of the stopped program in a disposable copy, with the arguments you choose, and see what it returns, "
@@ -566,7 +567,8 @@ QString LabExperiment::prepareEmulation(Workspace& ws, const QString& name, cons
                 if (found.isEmpty()) return QStringLiteral("no decoded text found. A function may still decode texts from data read at run time (file, network, user input).");
                 QStringList out;
                 for (const HiddenText& t : found.first(std::min<qsizetype>(found.size(), 200)))
-                    out << QStringLiteral("%1 (%2) calls %3: \"%4\"").arg(hexa(t.call), place(ws, t.call), place(ws, t.function), t.text.left(300));
+                    out << (t.inlined ? QStringLiteral("%1 (%2) decoded in place in %3: \"%4\"") : QStringLiteral("%1 (%2) calls %3: \"%4\""))
+                               .arg(hexa(t.call), place(ws, t.call), place(ws, t.function), t.text.left(300));
                 if (found.size() > 200) out << QStringLiteral("… %1 more; pass 'address' to narrow").arg(found.size() - 200);
                 return out.join(QLatin1Char('\n'));
             };

@@ -248,8 +248,10 @@ A program compiled without this information (`-fno-rtti`, `/GR-`) shows nothing,
 
 Many programs keep their texts encrypted and only decode them when needed: the Strings panel does not show them.
 **Analysis › Hidden texts** simulates the program's functions, with the arguments the code gives them, and lists the
-resulting texts in **Results**, with the call that produces each one. Calls that never ran are covered too. Right-click ›
-"Texts decoded by this function" is limited to one function.
+resulting texts in **Results**, with the call that produces each one. Calls that never ran are covered too. When the
+compiler has copied the decoding into the function that uses the text, there is no call to replay: the body of the function
+is then simulated, path by path, and the result leads to the decoding loop. Right-click › "Texts decoded by this function"
+is limited to one function. 32-byte AVX registers are not simulated yet.
 
 DollyDbg interprets the code from Ghidra's description of the instructions: the program does not move, its memory does not
 change and no system call is made. This works on Linux and Windows, 64-bit and 32-bit, even when the program is not stopped.

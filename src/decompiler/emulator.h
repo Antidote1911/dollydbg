@@ -8,6 +8,7 @@
 // Question : {"emulate": [essai…], "bits", "windows", "arena": zone libre de emulation::kArena octets, "steps", "ms"}.
 // Essai : {"function", "args": [nombre…], "buffers": [[adresse, base64]…], "registers": [[nom, valeur]…]}, ou
 // {"before": [[début, fin]…], "call", "function"} : les instructions de ces zones préparent les arguments, puis l'appel est exécuté.
+// {"walk": [début, fin]} : le corps de cette fonction, ses boucles exécutées pour de vrai ; textes [adresse, texte, place, où].
 // Le moteur demande {"need": "bytes", "at", "size"} et {"need": "name", "at"} (nom de la fonction appelée).
 // Réponse : {"runs": [{"status", "result", "steps", "pc", "at", "what", "text", "texts": [[adresse, texte, place]…],
 // "changes": [[adresse, base64]…]}…]} ; moins d'essais que demandé si le temps est écoulé.

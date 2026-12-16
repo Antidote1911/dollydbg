@@ -101,12 +101,10 @@ Ordre conseillé ; les deux premiers sont faits.
 - [x] **4. Émulateur** : `lab.emulate()`, et **Analyse › Textes cachés**, qui rejoue les appels du programme pour lister les
       textes qu'il ne contient que chiffrés (`src/decompiler/emulator`, `emulation`). Outils `emulate` et `hidden_strings` de
       l'assistant. Tests : `hidden_texts*`.
-- [ ] **Textes cachés : décodage recopié dans la fonction** (inliné). Seuls les appels sont rejoués (`Emulation::hiddenTexts`,
-      `RefKind::Call`) : une boucle de déchiffrement que le compilateur a fondue dans la fonction appelante ne donne rien, cas
-      courant en `-O2`. Piste : repérer les boucles qui écrivent des octets calculés (XOR, addition…), rejouer le code depuis
-      ce qui prépare leurs données jusqu'à leur sortie, puis lire les octets écrits. Test : une variante inlinée dans
-      `tests/hidden_texts.c`.
-- [ ] Émulateur, suite possible : instructions AVX, page dans l'interface.
+- [x] **Textes cachés : décodage recopié dans la fonction** (inliné) : corps des fonctions qui transforment des octets
+      simulé chemin par chemin, boucles exécutées pour de vrai (`walk` dans `src/decompiler/emulator.cpp`). Formes AVX sur
+      16 octets comprises. Tests : `hidden_inline*`.
+- [ ] Émulateur, suite possible : registres AVX de 32 octets, page dans l'interface.
 - [x] **5. Classes C++** : classes, héritage, méthodes virtuelles et taille des objets d'après le RTTI, formats Itanium et Visual
       C++ (`src/engine/cppclasses`, réécrit) ; panneau Classes, `this` typé dans le décompilateur, objets en mémoire, outil
       `cpp_classes` de l'assistant. Tests : `classes_*`.

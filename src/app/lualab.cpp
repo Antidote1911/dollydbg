@@ -716,7 +716,8 @@ int emulateCall(lua_State* L, Workspace& ws, std::string& error)
     return 1;
 }
 
-// lab.hiddenTexts([f]) → {{address, function, text}…} : textes produits par les appels de f, ou de tout le programme.
+// lab.hiddenTexts([f]) → {{address, function, text, inlined}…} : textes produits par les appels de f et par son
+// corps, ou par tout le programme. inlined : déchiffré sur place, 'address' est la fin de la boucle.
 int hiddenTexts(lua_State* L, Workspace& ws, std::string& error)
 {
     uint64_t function = 0;
@@ -735,7 +736,9 @@ int hiddenTexts(lua_State* L, Workspace& ws, std::string& error)
     if (!why.isEmpty()) return error = why.toStdString(), 0;
     lua_createtable(L, int(found.size()), 0);
     for (qsizetype i = 0; i < found.size(); ++i) {
-        lua_createtable(L, 0, 3);
+        lua_createtable(L, 0, 4);
+        lua_pushboolean(L, found[i].inlined);
+        lua_setfield(L, -2, "inlined");
         setInteger(L, "address", found[i].call);
         setInteger(L, "function", found[i].function);
         lua_pushstring(L, found[i].text.toUtf8().constData());

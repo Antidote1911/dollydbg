@@ -14,9 +14,11 @@
 #include <array>
 #include <bitset>
 #include <cstring>
+#include <deque>
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -56,9 +58,28 @@ public:
     };
 
     void restart() { copies_.clear(); }
+    uint64_t writes() const { return writes_; } // augmente à chaque écriture du programme
+    // Copie des pages écrites, pour reprendre plus tard au même point.
+    using Saved = std::map<uint64_t, Copy>;
+    Saved save() const
+    {
+        Saved out;
+        for (const auto& [index, c] : copies_) out.emplace(index, *c);
+        return out;
+    }
+    void restore(const Saved& saved)
+    {
+        copies_.clear();
+        for (const auto& [index, c] : saved) copies_.emplace(index, std::make_unique<Copy>(c));
+    }
     void forgetWrites()
     {
         for (auto& [index, c] : copies_) c->written.reset();
+    }
+    void unmark(uint64_t at, size_t size)
+    {
+        for (size_t i = 0; i < size; ++i)
+            if (const auto c = copies_.find(((at + i) & mask_) / kPage); c != copies_.end()) c->second->written.reset((at + i) % kPage);
     }
     const std::map<uint64_t, std::unique_ptr<Copy>>& copies() const { return copies_; }
     bool own(uint64_t a) const { return a >= arena_ && a < arena_ + kArena; }
@@ -89,6 +110,7 @@ public:
     }
     void write(uint64_t at, const uint8_t* in, size_t size, bool mark = true)
     {
+        writes_ += mark;
         for (size_t done = 0; done < size;) {
             const uint64_t a = (at + done) & mask_, index = a / kPage;
             auto& copy = copies_[index];
@@ -135,7 +157,7 @@ private:
         }
         return it->second.isEmpty() ? nullptr : reinterpret_cast<const uint8_t*>(it->second.constData());
     }
-    uint64_t arena_, mask_;
+    uint64_t arena_, mask_, writes_ = 0;
     std::unordered_map<uint64_t, QByteArray> pages_;
     std::map<uint64_t, std::unique_ptr<Copy>> copies_;
 };
@@ -225,6 +247,18 @@ public:
 
     QJsonObject run(const QJsonObject& job, uint64_t limit, const QElapsedTimer& clock, qint64 ms)
     {
+        if (job.contains("walk")) {
+            QJsonArray kept;
+            std::array<std::vector<Found>, 2> found;
+            for (variant_ = 0; variant_ < 2; ++variant_) {
+                found[variant_] = walk(jsonUnsigned(job.value("walk").toArray().at(0)), jsonUnsigned(job.value("walk").toArray().at(1)), limit, clock, ms);
+                if (found[variant_].empty()) break;
+            }
+            for (const Found& f : found[0])
+                if (std::any_of(found[1].begin(), found[1].end(), [&](const Found& g) { return g.text == f.text; }))
+                    kept.append(QJsonArray{jsonNumber(f.at), f.text, f.place, jsonNumber(f.where)});
+            return {{"status", "walked"}, {"steps", jsonNumber(steps_)}, {"texts", kept}};
+        }
         variant_ = 0;
         QJsonObject o = attempt(job, limit, clock, ms);
         if (!job.contains("call") || (o.value("text").toString().isEmpty() && o.value("texts").toArray().isEmpty())) return o;
@@ -318,11 +352,10 @@ private:
         set(sp_, sp);
         return arena_;
     }
-    // Instructions qui précèdent un appel : on en retient les arguments. Ce qui dépend d'une valeur inconnue est passé.
-    uint64_t prepare(const QJsonObject& job)
+    // Registres et pile d'une fonction dont on ne connaît pas l'appelant ; renvoie le numéro de la prochaine valeur inconnue.
+    unsigned strangers()
     {
         initial();
-        const uint64_t call = jsonUnsigned(job.value("call"));
         unsigned n = 0;
         for (const char* r : is64_ ? std::vector<const char*>{"RAX", "RBX", "RCX", "RDX", "RSI", "RDI", "R8", "R9", "R10", "R11", "R12", "R13", "R14", "R15"}
                                    : std::vector<const char*>{"EAX", "EBX", "ECX", "EDX", "ESI", "EDI"})
@@ -333,6 +366,13 @@ private:
             const uint64_t v = unknown(n++);
             memory_.write(at, reinterpret_cast<const uint8_t*>(&v), word_, false);
         }
+        return n;
+    }
+    // Instructions qui précèdent un appel : on en retient les arguments. Ce qui dépend d'une valeur inconnue est passé.
+    uint64_t prepare(const QJsonObject& job)
+    {
+        unsigned n = strangers();
+        const uint64_t call = jsonUnsigned(job.value("call"));
         for (const QJsonValue& zone : job.value("before").toArray()) sweep(jsonUnsigned(zone.toArray().at(0)), jsonUnsigned(zone.toArray().at(1)), n);
         const uint64_t back = call + decoded(call).length;
         pc_ = call;
@@ -361,6 +401,160 @@ private:
                 }
             }
             at += d.length;
+        }
+    }
+    struct Found {
+        uint64_t at;
+        QString text, place;
+        uint64_t where; // instruction après laquelle le texte est complet
+    };
+    // Déchiffrement fondu dans une fonction : on ne sait ni d'où elle est appelée ni quelles conditions sont vraies. Chaque
+    // saut vers l'avant ouvre donc un second chemin, avec sa copie de la mémoire ; un saut vers l'arrière ferme une boucle,
+    // exécutée pour de vrai. Les textes sont relevés avant chaque boucle, avant chaque appel et à la fin de chaque chemin.
+    struct Path {
+        uint64_t at;
+        std::array<uint8_t, 0x8000> registers;
+        Memory::Saved memory;
+        uint64_t heap;
+    };
+    std::vector<Found> walk(uint64_t start, uint64_t end, uint64_t limit, const QElapsedTimer& clock, qint64 ms)
+    {
+        constexpr uint64_t kLoopSteps = 20000, kNear = 12;
+        constexpr size_t kMostReports = 200, kMostPaths = 64, kMostPages = 64, kOldCode = 60;
+        memory_.restart();
+        registers_.fill(0);
+        heap_ = arena_ + kHeap;
+        steps_ = 0;
+        function_ = 0;
+        unsigned n = strangers();
+        std::vector<Found> out;
+        size_t reports = 0;
+        uint64_t seen = 0, where = start; // écritures déjà relevées ; dernière boucle
+        auto collect = [&](uint64_t at) {
+            const uint64_t place = where ? where : at;
+            where = 0;
+            if (memory_.writes() == seen || reports >= kMostReports) return;
+            seen = memory_.writes();
+            ++reports;
+            QJsonObject o;
+            report(o);
+            for (const QJsonValue& t : o.value("texts").toArray()) {
+                Found f{jsonUnsigned(t.toArray().at(0)), t.toArray().at(1).toString(), t.toArray().at(2).toString(), place};
+                if (std::any_of(out.begin(), out.end(), [&](const Found& g) { return g.text.contains(f.text); })) continue;
+                std::erase_if(out, [&](const Found& g) { return f.text.contains(g.text); }); // il n'était pas fini
+                out.push_back(std::move(f));
+            }
+        };
+        auto inside = [&](uint64_t a) { return a >= start && a < end; };
+        std::deque<Path> paths;
+        std::set<uint64_t> visited, opened; // instructions parcourues ; débuts de chemins déjà prévus
+        paths.push_back({start, registers_, memory_.save(), heap_});
+        while (!paths.empty() && steps_ < limit && clock.elapsed() <= ms) {
+            uint64_t at = paths.front().at;
+            registers_ = paths.front().registers;
+            memory_.restore(paths.front().memory);
+            heap_ = paths.front().heap;
+            paths.pop_front();
+            seen = memory_.writes();
+            where = 0;
+            uint64_t known = 0, last = at; // jusqu'à ce nombre d'instructions, les sauts dépendent de la boucle qui précède : ils sont suivis
+            size_t old = 0;                // instructions de suite déjà parcourues par un autre chemin
+            while (inside(at) && steps_ < limit && clock.elapsed() <= ms) {
+                old = visited.insert(at).second ? 0 : old + 1;
+                if (old > kOldCode) break;
+                last = at;
+                const Decoded* d = nullptr;
+                try {
+                    d = &decoded(at);
+                } catch (const UnimplError& e) {
+                    if (e.instruction_length <= 0) break;
+                    at += static_cast<uint64_t>(e.instruction_length);
+                    continue;
+                } catch (const Stop&) {
+                    break;
+                } catch (const LowlevelError&) {
+                    break;
+                }
+                uint64_t next = at + d->length;
+                const Operation* call = nullptr;
+                bool leaves = false, unconditional = false;
+                std::optional<uint64_t> target;
+                for (const Operation& o : d->operations) {
+                    if (o.code == CPUI_CALL || o.code == CPUI_CALLIND) call = &o;
+                    leaves |= o.code == CPUI_RETURN || o.code == CPUI_BRANCHIND;
+                    if ((o.code != CPUI_BRANCH && o.code != CPUI_CBRANCH) || o.in.at(0).kind == Place::Constant || o.in[0].offset == next) continue; // cmov : vers la suivante
+                    if (target && *target <= at) continue;
+                    target = o.in[0].offset;
+                    unconditional = o.code == CPUI_BRANCH;
+                }
+                ++steps_;
+                pc_ = at;
+                if (leaves) break;
+                try {
+                    if (call) {
+                        known = 0;
+                        collect(at);
+                        if (givesAddress(*d)) {
+                            for (int i = 0; i < 3; ++i) step();
+                        } else {
+                            const auto saved = registers_;
+                            bool done = false;
+                            if (call->code == CPUI_CALL && builtin(call->in[0].offset)) try {
+                                    step();
+                                    done = true;
+                                } catch (const Stop&) {
+                                    registers_ = saved;
+                                }
+                            if (!done) set(result_, unknown(n++));
+                        }
+                    } else if (target && *target > at) {
+                        if (unconditional) next = *target;
+                        else if (steps_ <= known) {
+                            step();
+                            next = pc_;
+                        } else if (inside(*target) && paths.size() < kMostPaths && memory_.copies().size() <= kMostPages && opened.insert(*target).second) {
+                            paths.push_back({*target, registers_, memory_.save(), heap_});
+                        }
+                    } else if (target) {
+                        collect(at);
+                        const auto saved = registers_;
+                        const auto sp = static_cast<uint64_t>(value(sp_));
+                        const uint64_t most = steps_ + kLoopSteps;
+                        try {
+                            do {
+                                if (++steps_ > most || (!(steps_ & 1023) && clock.elapsed() > ms)) throw Stop{"limit", 0, {}};
+                                if (inside(pc_)) visited.insert(pc_);
+                                step();
+                                if (!inside(pc_) && static_cast<uint64_t>(value(sp_)) > sp) throw Stop{"returned", 0, {}};
+                            } while (!inside(pc_) || pc_ <= at);
+                            next = pc_;
+                            known = steps_ + kNear;
+                        } catch (const Stop&) {
+                            if (unconditional) break; // rien ne suit
+                            registers_ = saved;
+                        }
+                        where = at;
+                    } else {
+                        step();
+                    }
+                } catch (const Stop&) { // adresse inconnue, instruction non prise en charge : le résultat est inconnu
+                    forget(*d);
+                } catch (const LowlevelError&) {
+                    forget(*d);
+                }
+                at = next;
+            }
+            collect(last);
+        }
+        return out;
+    }
+    void forget(const Decoded& d)
+    {
+        uint8_t b[64];
+        for (const Operation& o : d.operations) {
+            if (o.out.kind != Place::Register || o.out.size > sizeof b || (o.out.offset < sp_.offset + sp_.size && o.out.offset + o.out.size > sp_.offset)) continue;
+            for (size_t i = 0; i < o.out.size; ++i) b[i] = static_cast<uint8_t>(0x81 + i * 7 + variant_ * 0x15);
+            setBytes(o.out, b);
         }
     }
     // « mov registre, [esp] ; ret » : le code 32 bits y lit sa propre adresse pour trouver ses données.
@@ -493,7 +687,10 @@ private:
             case CPUI_CALL: return arrive(o.in[0].offset, true);
             case CPUI_BRANCHIND:
             case CPUI_CALLIND: return arrive(static_cast<uint64_t>(value(o.in[0])), true);
-            case CPUI_RETURN: return arrive(static_cast<uint64_t>(value(o.in[0])), false);
+            case CPUI_RETURN:
+                // L'adresse de retour ne sert plus : elle ne doit pas se lire avec un texte voisin.
+                memory_.unmark(static_cast<uint64_t>(value(sp_)) - word_, word_);
+                return arrive(static_cast<uint64_t>(value(o.in[0])), false);
             default: execute(o);
             }
             ++i;
@@ -583,7 +780,9 @@ private:
     // Instructions que Ghidra nomme sans les décrire.
     void special(const Operation& o)
     {
-        const std::string name = o.in[0].offset < userOps_.size() ? userOps_[o.in[0].offset] : std::string();
+        std::string name = o.in[0].offset < userOps_.size() ? userOps_[o.in[0].offset] : std::string();
+        // Forme AVX d'une instruction SSE, sur 16 octets : même calcul.
+        if (const auto suffix = name.find("_avx"); suffix != name.npos && name.starts_with('v')) name = name.substr(1, suffix - 1);
         auto starts = [&](const char* s) { return name.starts_with(s); };
         if (name == "LOCK" || name == "UNLOCK" || starts("XACQUIRE") || starts("XRELEASE") || starts("Prefetch") || name == "endbr64" || name == "pause") return;
         if (name == "syscall" || name == "sysenter" || name == "swi") throw Stop{name == "swi" && value(o.in.at(1)) == 3 ? "trap" : "syscall", pc_, name};
@@ -613,6 +812,9 @@ private:
                 if (name[4] == 's') v = static_cast<uint64_t>(static_cast<int64_t>(extended(v, from)));
                 std::memcpy(r.data() + i * to, &v, to);
             }
+        } else if (name.size() == 11 && starts("pbroadcast")) {
+            const size_t unit = name.back() == 'b' ? 1 : name.back() == 'w' ? 2 : name.back() == 'd' ? 4 : 8;
+            for (size_t i = 0; i < n; ++i) r[i] = x[i % unit];
         } else if (name == "pblendw" && n == 16) {
             const auto choice = static_cast<unsigned>(value(o.in.back()));
             for (size_t i = 0; i < 8; ++i) std::memcpy(r.data() + 2 * i, (choice >> i & 1 ? y : x).data() + 2 * i, 2);
@@ -825,11 +1027,11 @@ private:
             auto b = r.bytes;
             // Une adresse du programme peut ressembler à du texte : @6s\xC6\x93U.
             if (is64_)
-                for (size_t i = (8 - r.at % 8) % 8; i + 8 <= b.size(); i += 8) {
+                for (size_t i = (8 - r.at % 8) % 8; i < b.size(); i += 8) { // ses zéros de tête manquent parfois à la suite
                     uint64_t v = 0;
                     uint8_t there = 0;
-                    std::memcpy(&v, &b[i], 8);
-                    if (v > 0xffffffff && !(v >> 47) && memory_.read(v, &there, 1)) std::memset(&b[i], 0, 8);
+                    if (memory_.read(r.at + i, reinterpret_cast<uint8_t*>(&v), 8) == 8 && v > 0xffffffff && !(v >> 47) && memory_.read(v, &there, 1))
+                        std::memset(&b[i], 0, std::min<size_t>(8, b.size() - i));
                 }
             for (size_t i = 0; i < b.size();) {
                 size_t end = i; // UTF-16

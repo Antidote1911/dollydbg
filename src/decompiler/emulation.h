@@ -21,6 +21,7 @@ class SymbolTable;
 struct EmulatedText {
     uint64_t address = 0;
     QString text, place; // « stack », « heap », « program »
+    uint64_t where = 0;  // fonction parcourue : instruction après laquelle il est complet
 };
 
 struct EmulatedRun {
@@ -44,8 +45,9 @@ struct EmulatedArgument {
 };
 
 struct HiddenText {
-    uint64_t call = 0, function = 0; // l'appel qui le produit, et la fonction appelée
+    uint64_t call = 0, function = 0; // l'appel qui le produit, et la fonction appelée ; ou la fin de la boucle, et la fonction qui la contient
     QString text;
+    bool inlined = false;
 };
 
 class Emulation {
@@ -53,7 +55,8 @@ public:
     Emulation(const cm::Process& process, cm::SymbolTable* symbols, uint64_t place);
     EmulatedRun call(uint64_t function, const QList<EmulatedArgument>& args, const QList<std::pair<QString, uint64_t>>& registers = {}, uint64_t steps = 20000000,
                      const std::atomic<bool>* cancel = nullptr);
-    // Textes produits par les appels de 'function' dans le module, chacun rejoué avec ses arguments. 'function' 0 : par
+    // Textes produits par les appels de 'function' dans le module, chacun rejoué avec ses arguments, et par
+    // son propre corps (déchiffrement recopié par le compilateur). 'function' 0 : par
     // toutes les fonctions du programme, sans les textes déjà lisibles dans le module.
     QList<HiddenText> hiddenTexts(const cm::ModuleAnalysis& analysis, uint64_t function, const std::atomic<bool>& cancel, QString& error,
                                   const std::function<void(int percent)>& progress = {});

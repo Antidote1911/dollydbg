@@ -29,7 +29,7 @@ EmulatedRun runOf(const QJsonObject& o)
     r.what = o.value("what").toString();
     r.text = o.value("text").toString();
     r.fresh = o.value("fresh").toBool();
-    for (const QJsonValue& t : o.value("texts").toArray()) r.texts.append({number(t.toArray().at(0)), t.toArray().at(1).toString(), t.toArray().at(2).toString()});
+    for (const QJsonValue& t : o.value("texts").toArray()) r.texts.append({number(t.toArray().at(0)), t.toArray().at(1).toString(), t.toArray().at(2).toString(), number(t.toArray().at(3))});
     for (const QJsonValue& c : o.value("changes").toArray()) r.changes.append({number(c.toArray().at(0)), QByteArray::fromBase64(c.toArray().at(1).toString().toLatin1())});
     return r;
 }
@@ -40,6 +40,28 @@ bool looksWritten(const QString& s)
     const auto usual = std::count_if(s.begin(), s.end(), [](QChar c) { return c.isLetterOrNumber() || c == u' ' || c == u'_' || c == u'.' || c == u'-' || c == u'/'; });
     const auto letters = std::count_if(s.begin(), s.end(), [](QChar c) { return c.isLetter(); });
     return s.size() >= 5 && usual * 10 >= s.size() * 8 && letters * 2 >= s.size() && QSet<QChar>(s.begin(), s.end()).size() >= 4;
+}
+
+// La fonction transforme des octets dans une boucle, par blocs, ou directement en mémoire : elle en déchiffre peut-être.
+bool mayDecode(const std::vector<Instruction>& code)
+{
+    static const QSet<QString> bytes{"al", "bl", "cl", "dl", "ah", "bh", "ch", "dh", "sil", "dil", "bpl", "r8b", "r9b", "r10b", "r11b", "r12b", "r13b", "r14b", "r15b"};
+    std::vector<uint64_t> places;
+    for (const Instruction& i : code) {
+        std::string_view m = i.mnemonic;
+        if (m.starts_with('v')) m.remove_prefix(1);
+        const bool wide = m.starts_with("pxor") || m.starts_with("xorp") || m.starts_with("padd") || m.starts_with("psub");
+        if (!wide && m != "xor" && m != "not" && m != "rol" && m != "ror" && m != "add" && m != "sub") continue;
+        const QStringList operands = QString::fromStdString(i.operands).split(QStringLiteral(", "));
+        if (i.mem.segment || (operands.size() > 1 && operands.last() == operands.at(operands.size() - 2))) continue; // témoin de pile, mise à zéro
+        const bool memory = operands.first().contains(u'[');
+        if ((m == "add" || m == "sub") && !bytes.contains(operands.first()) && !operands.first().startsWith(QLatin1String("byte"))) continue;
+        if (wide || (memory && m == "xor")) return true;
+        places.push_back(i.address);
+    }
+    return std::any_of(code.begin(), code.end(), [&](const Instruction& i) {
+        return i.isJump && i.target && *i.target <= i.address && std::any_of(places.begin(), places.end(), [&](uint64_t p) { return p >= *i.target && p < i.address; });
+    });
 }
 } // namespace
 
@@ -178,22 +200,20 @@ QList<HiddenText> Emulation::hiddenTexts(const ModuleAnalysis& analysis, uint64_
     constexpr qsizetype kPiece = 8;
     QSet<size_t> known;
     QSet<QString> brief;
-    if (!function)
-        for (const FoundString& s : analysis.strings) {
-            const QString text = QString::fromStdString(s.text);
-            if (text.size() < kPiece) brief.insert(text);
-            for (qsizetype i = 0; i + kPiece <= text.size(); ++i) known.insert(qHash(QStringView(text).sliced(i, kPiece)));
-        }
+    for (const FoundString& s : analysis.strings) {
+        const QString text = QString::fromStdString(s.text);
+        if (text.size() < kPiece) brief.insert(text);
+        for (qsizetype i = 0; i + kPiece <= text.size(); ++i) known.insert(qHash(QStringView(text).sliced(i, kPiece)));
+    }
     // Données que le programme ne peut pas modifier : un texte qui s'y trouve tel quel n'est pas caché non plus (un
     // programme Rust colle ses textes les uns aux autres, l'analyse n'en connaît que des morceaux).
     std::vector<QByteArray> constants;
-    if (!function)
-        for (const MemoryRegion& m : process_.regions()) {
-            if (m.writable || !m.readable || m.base < analysis.module.base || m.base >= analysis.module.end() || m.size > (256u << 20)) continue;
-            QByteArray bytes(static_cast<qsizetype>(m.size), '\0');
-            bytes.truncate(static_cast<qsizetype>(process_.read(m.base, bytes.data(), static_cast<size_t>(bytes.size()))));
-            constants.push_back(std::move(bytes));
-        }
+    for (const MemoryRegion& m : process_.regions()) {
+        if (m.writable || !m.readable || m.base < analysis.module.base || m.base >= analysis.module.end() || m.size > (256u << 20)) continue;
+        QByteArray bytes(static_cast<qsizetype>(m.size), '\0');
+        bytes.truncate(static_cast<qsizetype>(process_.read(m.base, bytes.data(), static_cast<size_t>(bytes.size()))));
+        constants.push_back(std::move(bytes));
+    }
     auto constant = [&](const QString& t) {
         const QByteArray narrow = t.toUtf8(), wide(reinterpret_cast<const char*>(t.utf16()), t.size() * 2);
         return std::any_of(constants.begin(), constants.end(), [&](const QByteArray& b) { return b.contains(narrow) || b.contains(wide); });
@@ -219,8 +239,16 @@ QList<HiddenText> Emulation::hiddenTexts(const ModuleAnalysis& analysis, uint64_
     QList<HiddenText> out;
     QHash<QString, std::pair<qsizetype, uint64_t>> shortest; // texte → place dans 'out', instructions
     QSet<uint64_t> useful;
+    // Fonctions dont le corps déchiffre peut-être lui-même un texte.
+    constexpr uint64_t kLongestBody = 20000;
+    std::vector<const AnalyzedFunction*> bodies;
+    for (const AnalyzedFunction& f : analysis.functions) {
+        if (cancel) return out;
+        if (function ? f.start != function : !f.library.empty() || f.name.ends_with("@plt")) continue;
+        if (f.size >= 16 && f.size <= kLongestBody && mayDecode(disassemble(process_, f.start, f.size))) bodies.push_back(&f);
+    }
     size_t done = 0;
-    const size_t total = std::max<size_t>(calls.size(), 1);
+    const size_t total = std::max<size_t>(calls.size() + bodies.size(), 1);
     auto replay = [&](const std::vector<Call>& part) {
         for (size_t i = 0; i < part.size() && !cancel;) {
             const size_t n = std::min<size_t>(kBatch, part.size() - i);
@@ -248,7 +276,7 @@ QList<HiddenText> Emulation::hiddenTexts(const ModuleAnalysis& analysis, uint64_
                         // Le même texte remonte par les fonctions appelantes : l'appel le plus court est le bon.
                         if (const auto s = shortest.constFind(t); s != shortest.cend()) {
                             if (r.steps < s->second) {
-                                out[s->first] = {c.at, c.function, t};
+                                out[s->first] = {c.at, c.function, t, false};
                                 shortest[t].second = r.steps;
                                 useful.insert(c.function);
                             }
@@ -258,7 +286,7 @@ QList<HiddenText> Emulation::hiddenTexts(const ModuleAnalysis& analysis, uint64_
                         shortest.insert(t, {out.size(), r.steps});
                         useful.insert(c.function);
                     }
-                    out.append({c.at, c.function, t});
+                    out.append({c.at, c.function, t, false});
                 }
             }
             i += static_cast<size_t>(runs.size());
@@ -272,6 +300,26 @@ QList<HiddenText> Emulation::hiddenTexts(const ModuleAnalysis& analysis, uint64_
     replay(first);
     std::erase_if(rest, [&](const Call& c) { return !useful.contains(c.function); });
     replay(rest);
+    for (size_t i = 0; i < bodies.size() && !cancel;) {
+        const size_t n = std::min<size_t>(kBatch, bodies.size() - i);
+        QJsonArray jobs;
+        for (size_t k = 0; k < n; ++k)
+            jobs.append(QJsonObject{{"walk", QJsonArray{static_cast<qint64>(bodies[i + k]->start), static_cast<qint64>(bodies[i + k]->start + bodies[i + k]->size)}}});
+        const QJsonObject answer = ask(jobs, 100000, 15000, &cancel);
+        const QJsonArray runs = answer.value("runs").toArray();
+        if (cancel) break;
+        if (runs.isEmpty()) error = answer.value("error").toString();
+        for (qsizetype k = 0; k < runs.size(); ++k)
+            for (const EmulatedText& t : runOf(runs[k].toObject()).texts) {
+                // Déjà obtenu par un appel, peut-être avec ce qui l'entoure.
+                if (std::any_of(out.begin(), out.end(), [&](const HiddenText& h) { return h.text.contains(t.text); })) continue;
+                if (!looksWritten(t.text) || address(t.text) || visible(t.text) || constant(t.text)) continue;
+                out.append({t.where, bodies[i + static_cast<size_t>(k)]->start, t.text, true});
+            }
+        i += runs.isEmpty() ? n : static_cast<size_t>(runs.size());
+        done += runs.isEmpty() ? n : static_cast<size_t>(runs.size());
+        if (progress) progress(static_cast<int>(std::min<size_t>(99, done * 100 / total)));
+    }
     std::stable_sort(out.begin(), out.end(), [](const HiddenText& a, const HiddenText& b) { return a.call < b.call; });
     if (!out.isEmpty()) error.clear();
     return out;
