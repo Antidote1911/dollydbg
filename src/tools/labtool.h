@@ -2,6 +2,7 @@
 // (lab.hpp). Le programme lui-même n'avance pas.
 #pragma once
 
+#include "debugger.hpp"
 #include "lab.hpp"
 #include "labquery.h"
 
@@ -83,7 +84,9 @@ private:
         int order = 0; // des arguments
         Target target;
         Stop stop;
-        uint64_t prepare(cm::Lab& lab, cm::LabRun& run) const; // adresse des octets étudiés
+        // Écrit l'entrée et prépare l'essai ; les octets étudiés sont [setup.address, + setup.input.size()).
+        void prepare(const cm::Lab& lab, cm::LabCompareSetup& setup) const;
+        cm::CpuRegisters registers{}; // à l'arrêt
     };
     std::optional<Entry> entry();
     static int formOf(Question question) { return question == Compare ? Influence : question; }

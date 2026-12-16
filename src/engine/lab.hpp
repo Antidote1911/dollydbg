@@ -259,17 +259,55 @@ struct LabComparisons {
     // L'entrée, où chaque valeur attendue a remplacé les octets comparés : elle passe les contrôles un à un.
     std::vector<uint8_t> input;
     std::vector<bool> decided;
+    size_t unit = 1; // octets par caractère : 2 pour un texte UTF-16
     LabOutcome before, after;
     bool resultChanged = false;
 };
-// Appels de fonctions de comparaison dans la fonction étudiée, par adresse d'instruction : Memory (memcmp), Text (strcmp),
-// Bounded (strncmp).
-enum class LabCompareCall : uint8_t { Memory, Text, Bounded };
+
+// Fonction qui compare deux textes ou deux blocs : la nature de ses deux premiers paramètres.
+enum class LabCompareSide : uint8_t {
+    Bytes,    // pointeur ; la taille est le troisième argument (memcmp)
+    Bounded,  // texte C, limité par le troisième argument (strncmp)
+    Text,     // texte C (strcmp)
+    View8,    // pointeur et taille, dans l'ordre que l'on trouve : QLatin1String, QByteArrayView
+    View16,   // QStringView
+    QtString, // QString de Qt 6, par référence
+    StdString // std::string de libstdc++, par référence
+};
+struct LabCompareCall {
+    LabCompareSide a = LabCompareSide::Text, b = LabCompareSide::Text;
+};
+// Par adresse de la fonction, de sa souche PLT, ou de la case (GOT, IAT) qui mène à elle.
 using LabCompareCalls = std::map<uint64_t, LabCompareCall>;
-// 'run' : un appel dont un argument est 'address' (et un autre, peut-être, la taille : 'lengthArgument'), ou la suite de
-// l'arrêt. [begin, end) : la fonction dont les comparaisons sont relevées. Seul un appel permet de changer la longueur.
-std::optional<LabComparisons> labCompare(Lab& lab, const LabRun& run, uint64_t address, const std::vector<uint8_t>& input,
-                                         std::optional<size_t> lengthArgument, uint64_t begin, uint64_t end, const LabCompareCalls& calls,
-                                         LabAbi abi, const LabProgress& progress = {});
+
+// Texte rangé dans un objet : QString (Qt 6) ou std::string (libstdc++). Changer sa longueur demande de changer l'objet.
+struct LabStringRef {
+    uint64_t pointer = 0, size = 0; // adresses des deux champs
+    size_t room = 0;                // caractères qui tiennent sur place
+};
+struct LabString {
+    uint64_t data = 0;
+    std::vector<uint8_t> bytes; // sans le zéro final
+    size_t unit = 1;
+    std::vector<LabStringRef> refs; // l'objet, et ses copies visibles depuis la pile et les registres
+};
+// 'address' : l'objet lui-même, ou ses caractères. Vide si rien n'y ressemble.
+std::optional<LabString> labFindString(const Lab& lab, const CpuRegisters& registers, uint64_t address);
+
+struct LabCompareSetup {
+    LabRun run;           // un appel, ou la suite de l'arrêt ; sans l'entrée, que labCompare écrit
+    uint64_t address = 0; // de l'entrée
+    std::vector<uint8_t> input;
+    size_t unit = 1;
+    std::optional<size_t> lengthArgument; // rang de l'argument qui donne la longueur
+    std::vector<LabStringRef> refs;
+    uint64_t begin = 0, end = 0;             // la fonction dont les comparaisons sont relevées
+    uint64_t moduleBegin = 0, moduleEnd = 0; // si elle ne suffit pas : le code du module, fonctions appelées comprises
+    LabCompareCalls calls;
+    LabAbi abi = LabAbi::SystemV;
+};
+std::optional<LabComparisons> labCompare(Lab& lab, const LabCompareSetup& setup, const LabProgress& progress = {});
+// Octets d'un texte UTF-16 en UTF-8 ; inchangés si 'unit' vaut 1 ou si ce n'est pas du texte.
+std::vector<uint8_t> labNarrow(const std::vector<uint8_t>& bytes, size_t unit);
 
 } // namespace cm

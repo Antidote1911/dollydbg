@@ -476,20 +476,78 @@ int climb(lua_State* L, Workspace& ws, std::string& error)
     return 2;
 }
 
-// lab.compare(f[, entrée[, {timeout = s}]]) → {{address, value, expected, offset, length, solved}…}, entrée qui passe, change
+// lab.compare(f[, entrée[, {as = "QString" | "std::string", timeout = s}]])
+// lab.compare({address = a, size = n, stop = a, timeout = s}) : depuis l'arrêt ; a : des octets, ou un QString, un std::string.
+// → {{address, value, expected, offset, length, solved}…}, entrée qui passe, change
 int compare(lua_State* L, Workspace& ws, std::string& error)
 {
-    const auto a = addressAt(L, 1, ws, error);
-    if (!a) return 0;
-    auto input = lua_isnoneornil(L, 2) ? std::optional(std::vector<uint8_t>{'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'}) : bytesAt(L, 2);
-    if (!input || input->empty() || input->size() > 1024) return error = T("lab.compare : entrée de 1 à 1024 octets attendue"), 0;
-    Limit limit(L, 3);
-    const auto lab = open(L, 3, ws, error);
+    const bool here = lua_istable(L, 1);
+    const int options = here ? 1 : 3;
+    Limit limit(L, options);
+    LabCompareSetup setup;
+    std::vector<uint8_t> input{'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'};
+    labquery::InputForm form = labquery::InputForm::Buffer;
+    labquery::Target t;
+    std::optional<CpuRegisters> regs;
+    if (here) {
+        regs = ws.debugger() && ws.stopped() ? ws.debugger()->registers(ws.debugger()->currentThread()) : std::nullopt;
+        if (!regs) return error = T("lab : le programme doit être arrêté"), 0;
+        lua_getfield(L, 1, "address");
+        const auto a = addressAt(L, -1, ws, error);
+        if (!a) return 0;
+        setup.address = *a;
+        input.resize(size_t(std::clamp(numberField(L, 1, "size", 16), 1.0, 1024.0)));
+        const auto back = labquery::returnAddress(ws);
+        lua_getfield(L, 1, "stop");
+        const auto stop = lua_isnil(L, -1) ? back : addressAt(L, -1, ws, error);
+        if (!stop) {
+            if (error.empty()) error = T("La pile d'appels ne donne pas l'adresse où la fonction revient.");
+            return 0;
+        }
+        setup.run.until = *stop;
+        setup.run.orUntil = back.value_or(0);
+        lua_pop(L, 2);
+        t = labquery::target(ws, regs->rip);
+    } else {
+        const auto a = addressAt(L, 1, ws, error);
+        if (!a) return 0;
+        if (!lua_isnoneornil(L, 2)) {
+            const auto b = bytesAt(L, 2);
+            if (!b || b->empty() || b->size() > 1024) return error = T("lab.compare : entrée de 1 à 1024 octets attendue"), 0;
+            input = *b;
+        }
+        if (lua_istable(L, 3)) {
+            lua_getfield(L, 3, "as");
+            const std::string as = lua_type(L, -1) == LUA_TSTRING ? lua_tostring(L, -1) : "";
+            if (as == "QString") form = labquery::InputForm::QtString;
+            else if (as == "std::string") form = labquery::InputForm::StdString;
+            else if (!as.empty() || !lua_isnil(L, -1)) return error = T("lab.compare : as attend \"QString\" ou \"std::string\""), 0;
+            lua_pop(L, 1);
+        }
+        t = labquery::target(ws, *a);
+    }
+    labquery::comparisonScope(ws, t, setup);
+    const auto lab = open(L, options, ws, error);
     if (!lab) return 0;
-    const auto t = labquery::target(ws, *a);
-    LabRun run;
-    run.call = LabCall{t.start, {lab->input(), input->size(), lab->output()}, t.abi};
-    const auto c = labCompare(*lab, run, lab->input(), *input, 1, t.start, t.end, labquery::comparisonCalls(ws, t), t.abi, limit.progress());
+    if (here) {
+        if (auto s = labFindString(*lab, *regs, setup.address)) {
+            setup.address = s->data;
+            setup.unit = s->unit;
+            setup.refs = std::move(s->refs);
+            input = std::move(s->bytes);
+        } else if (!lab->read(setup.address, input.data(), input.size())) {
+            return error = T("lab : adresse illisible"), 0;
+        }
+        setup.input = input;
+    } else if (form != labquery::InputForm::Buffer) {
+        labquery::buildString(*lab, setup, t.start, t.abi, input, form);
+    } else {
+        setup.address = lab->input();
+        setup.input = input;
+        setup.lengthArgument = 1;
+        setup.run.call = LabCall{t.start, {lab->input(), input.size(), lab->output()}, t.abi};
+    }
+    const auto c = labCompare(*lab, setup, limit.progress());
     if (!c) return error = limit.late() ? T("lab : expérience interrompue (timeout)") : T("La fonction n'a pas pu être exécutée dans un double."), 0;
     lua_createtable(L, int(c->list.size()), 0);
     for (size_t i = 0; i < c->list.size(); ++i) {
@@ -499,14 +557,15 @@ int compare(lua_State* L, Workspace& ws, std::string& error)
         if (x.length) {
             setInteger(L, "length", uint64_t(x.expected[0]) | uint64_t(x.expected[1]) << 8);
         } else {
-            setBytes(L, "value", x.value);
-            setBytes(L, "expected", x.expected);
+            setBytes(L, "value", labNarrow(x.value, c->unit));
+            setBytes(L, "expected", labNarrow(x.expected, c->unit));
             if (x.offset) setInteger(L, "offset", *x.offset);
             setBoolean(L, "solved", x.offset || x.solved);
         }
         lua_rawseti(L, -2, lua_Integer(i + 1));
     }
-    lua_pushlstring(L, reinterpret_cast<const char*>(c->input.data()), c->input.size());
+    const auto shown = labquery::shownInput(*c);
+    lua_pushlstring(L, reinterpret_cast<const char*>(shown.data()), shown.size());
     lua_pushboolean(L, c->resultChanged);
     return 3;
 }

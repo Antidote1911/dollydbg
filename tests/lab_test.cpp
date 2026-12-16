@@ -315,7 +315,15 @@ int main(int argc, char** argv)
         LabRun r;
         r.call = LabCall{at(name), {lab->input(), std::strlen(input)}, LabAbi::SystemV};
         const size_t count = lab->runs();
-        const auto c = labCompare(*lab, r, lab->input(), text(input), 1, at(name), at(name) + 0x100, calls, LabAbi::SystemV);
+        LabCompareSetup setup;
+        setup.run = r;
+        setup.address = lab->input();
+        setup.input = text(input);
+        setup.lengthArgument = 1;
+        setup.begin = at(name);
+        setup.end = at(name) + 0x100;
+        setup.calls = std::move(calls);
+        const auto c = labCompare(*lab, setup);
         std::printf("   %s : %zu expériences, « %s », %zu comparaison(s)\n", name, lab->runs() - count, c ? std::string(c->input.begin(), c->input.end()).c_str() : "?",
                     c ? c->list.size() : 0);
         return c;
@@ -339,7 +347,7 @@ int main(int argc, char** argv)
     std::vector<uint8_t> code(0x40);
     CHECK(proc.read(at("password"), code.data(), code.size()) == code.size());
     for (const auto& ins : disassemble(code.data(), code.size(), at("password"), true, 30)) {
-        if (ins.isCall && calls.empty()) calls[ins.address] = LabCompareCall::Text;
+        if (ins.isCall && calls.empty()) calls[ins.target.value_or(0)] = LabCompareCall{};
         if (ins.isRet) break;
     }
     CHECK(!calls.empty());

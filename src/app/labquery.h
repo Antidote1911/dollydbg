@@ -42,8 +42,18 @@ QString signalName(int signal);
 // Instructions touchées par chaque octet, pour les marques du CPU.
 Workspace::LabMarks marks(const cm::LabInfluenceMap& map);
 
-// Appels de memcmp, strcmp et autres dans la fonction, reconnus par leur nom.
-cm::LabCompareCalls comparisonCalls(Workspace& ws, const Target& target);
+// Fonctions de comparaison que le module de 'address' appelle : C, std::string, QString. Reconnues par leur nom.
+cm::LabCompareCalls comparisonCalls(Workspace& ws, uint64_t address);
+// Code du module, sans les souches : de sa première à sa dernière fonction. {0, 0} s'il n'est pas analysé.
+std::pair<uint64_t, uint64_t> moduleCode(Workspace& ws, uint64_t address);
+// Ce que la fonction attend comme entrée.
+enum class InputForm : uint8_t { Buffer, QtString, StdString };
+// Prépare un appel dont l'entrée est un texte rangé dans un objet construit pour l'occasion.
+void buildString(const cm::Lab& lab, cm::LabCompareSetup& setup, uint64_t function, cm::LabAbi abi, const std::vector<uint8_t>& utf8, InputForm form);
+// Fonction suivie, appels reconnus, convention : tout sauf l'entrée.
+void comparisonScope(Workspace& ws, const Target& target, cm::LabCompareSetup& setup);
+// L'entrée et les valeurs comparées, en clair.
+std::vector<uint8_t> shownInput(const cm::LabComparisons& found);
 
 // Registres généraux entiers du programme : rax…r15 (familles 0 à 15), ou eax…esp en 32 bits (0 à 7).
 QString registerName(Workspace& ws, int family);

@@ -17,6 +17,8 @@
 
 #include <algorithm>
 #include <csignal>
+#include <cstring>
+#include <tuple>
 
 using namespace cm;
 
@@ -144,32 +146,118 @@ Workspace::LabMarks marks(const LabInfluenceMap& map)
     return out;
 }
 
-LabCompareCalls comparisonCalls(Workspace& ws, const Target& t)
+namespace {
+// « QtPrivate::equalStrings(QStringView, QLatin1String) », « strcmp », « _stricmp »…
+std::optional<LabCompareCall> comparisonNamed(QString name)
 {
-    static const QHash<QString, LabCompareCall> known{
-        {"memcmp", LabCompareCall::Memory},       {"bcmp", LabCompareCall::Memory},          {"CRYPTO_memcmp", LabCompareCall::Memory},
-        {"strcmp", LabCompareCall::Text},         {"strcasecmp", LabCompareCall::Text},      {"strcoll", LabCompareCall::Text},
-        {"stricmp", LabCompareCall::Text},        {"lstrcmpA", LabCompareCall::Text},        {"lstrcmpiA", LabCompareCall::Text},
-        {"strncmp", LabCompareCall::Bounded},     {"strncasecmp", LabCompareCall::Bounded},  {"strnicmp", LabCompareCall::Bounded},
+    using Side = LabCompareSide;
+    static const QHash<QString, Side> plain{
+        {"memcmp", Side::Bytes},   {"bcmp", Side::Bytes},       {"CRYPTO_memcmp", Side::Bytes}, {"strcmp", Side::Text},
+        {"strcasecmp", Side::Text}, {"strcoll", Side::Text},    {"stricmp", Side::Text},        {"lstrcmpA", Side::Text},
+        {"lstrcmpiA", Side::Text}, {"strncmp", Side::Bounded},  {"strncasecmp", Side::Bounded}, {"strnicmp", Side::Bounded},
     };
-    LabCompareCalls out;
-    const bool is64 = ws.process().is64Bit();
-    std::vector<uint8_t> code(size_t(std::clamp<uint64_t>(t.end - t.start, 1, 1 << 18)));
-    code.resize(ws.process().read(t.start, code.data(), code.size()));
-    const auto analysis = ws.analysis(t.start);
-    for (const Instruction& ins : disassemble(code.data(), code.size(), t.start, is64, code.size())) {
-        if (!ins.isCall && !(ins.isJump && !ins.conditional)) continue;
-        uint64_t to = ins.target.value_or(0);
-        if (!to)
-            if (const auto slot = ins.fixedAddress(is64)) ws.process().readExact(*slot, &to, is64 ? 8 : 4);
-        if (!to || (ins.isJump && to >= t.start && to < t.end)) continue; // saut dans la fonction
-        QString name = functionNameAt(ws.process(), ws.symbols(), analysis.get(), to, is64);
-        name = name.section(QLatin1Char('.'), -1).section(QLatin1Char('!'), -1);
+    // Version du symbole : « memcmp@GLIBC_2.2.5 », « …@plt ».
+    name = name.section(QLatin1Char('@'), 0, 0).trimmed();
+    if (!name.contains(QLatin1Char('('))) {
         while (name.startsWith(QLatin1Char('_'))) name.remove(0, 1);
-        if (const auto k = known.constFind(name); k != known.constEnd()) out[ins.address] = *k;
+        const auto k = plain.constFind(name);
+        return k == plain.constEnd() ? std::nullopt : std::optional(LabCompareCall{*k, *k});
     }
+    name.remove(QStringLiteral("[abi:cxx11]"));
+    const qsizetype close = name.lastIndexOf(QLatin1Char(')')), open = name.lastIndexOf(QLatin1Char('('), close);
+    const QString function = name.left(open);
+    const QStringList types = name.mid(open + 1, close - open - 1).split(QStringLiteral(", "));
+    auto view = [](const QString& type) -> std::optional<Side> {
+        if (type == QLatin1String("QStringView")) return Side::View16;
+        if (type == QLatin1String("QByteArrayView") || type.startsWith(QLatin1String("QLatin1String")) || type.startsWith(QLatin1String("QBasicUtf8StringView"))) return Side::View8;
+        return std::nullopt;
+    };
+    if (function == QLatin1String("QtPrivate::equalStrings") || function == QLatin1String("QtPrivate::compareStrings") || function == QLatin1String("QtPrivate::compareMemory")) {
+        const auto a = types.size() > 1 ? view(types[0]) : std::nullopt, b = types.size() > 1 ? view(types[1]) : std::nullopt;
+        return a && b ? std::optional(LabCompareCall{*a, *b}) : std::nullopt;
+    }
+    if (function == QLatin1String("operator==") && types.size() == 2 && types[0] == QLatin1String("QString const&") && types[1] == types[0])
+        return LabCompareCall{Side::QtString, Side::QtString};
+    if (function == QLatin1String("QString::compare")) {
+        if (types[0] == QLatin1String("QString const&")) return LabCompareCall{Side::QtString, Side::QtString};
+        if (const auto b = view(types[0])) return LabCompareCall{Side::QtString, *b};
+    }
+    if (function == QLatin1String("QString::compare_helper") && types.size() >= 4)
+        return LabCompareCall{Side::View16, types[2] == QLatin1String("QChar const*") ? Side::View16 : Side::View8};
+    if (function.startsWith(QLatin1String("std::")) && function.contains(QLatin1String("basic_string<char")) && function.endsWith(QLatin1String("::compare"))) {
+        // compare(position, longueur, …) : pas reconnue.
+        const QString parameters = name.mid(open + 1, close - open - 1);
+        if (parameters == QLatin1String("char const*")) return LabCompareCall{Side::StdString, Side::Text};
+        if (parameters.startsWith(QLatin1String("std::")) && parameters.endsWith(QLatin1String("const&"))) return LabCompareCall{Side::StdString, Side::StdString};
+    }
+    return std::nullopt;
+}
+} // namespace
+
+LabCompareCalls comparisonCalls(Workspace& ws, uint64_t address)
+{
+    LabCompareCalls out;
+    auto* symbols = ws.symbols();
+    if (!symbols) return out;
+    for (const ImportedSymbol& import : symbols->moduleImports(address))
+        if (const auto call = comparisonNamed(QString::fromStdString(import.name))) {
+            if (import.slot) out[import.slot] = *call;
+            if (import.stub) out[import.stub] = *call;
+        }
+    // Bibliothèque C liée au programme.
+    if (const auto analysis = ws.analysis(address))
+        for (const AnalyzedFunction& f : analysis->functions)
+            if (f.named() && f.name.find('(') == std::string::npos)
+                if (const auto call = comparisonNamed(QString::fromStdString(f.name))) out[f.start] = *call;
     return out;
 }
+
+std::pair<uint64_t, uint64_t> moduleCode(Workspace& ws, uint64_t address)
+{
+    const auto analysis = ws.analysis(address);
+    std::pair<uint64_t, uint64_t> range{0, 0};
+    if (!analysis) return range;
+    for (const AnalyzedFunction& f : analysis->functions) {
+        if (f.name.ends_with("@plt")) continue;
+        if (!range.first) range.first = f.start;
+        range.first = std::min(range.first, f.start);
+        range.second = std::max(range.second, f.start + std::max<uint64_t>(f.size, 1));
+    }
+    return range;
+}
+
+void comparisonScope(Workspace& ws, const Target& t, LabCompareSetup& setup)
+{
+    setup.begin = t.start;
+    setup.end = t.end;
+    std::tie(setup.moduleBegin, setup.moduleEnd) = moduleCode(ws, t.start);
+    setup.calls = comparisonCalls(ws, t.start);
+    setup.abi = t.abi;
+}
+
+void buildString(const Lab& lab, LabCompareSetup& setup, uint64_t function, LabAbi abi, const std::vector<uint8_t>& utf8, InputForm form)
+{
+    const size_t word = lab.is64() ? 8 : 4;
+    setup.address = lab.input();
+    setup.input = utf8;
+    setup.unit = form == InputForm::QtString ? 2 : 1;
+    if (setup.unit == 2) {
+        const QString s = QString::fromUtf8(reinterpret_cast<const char*>(utf8.data()), qsizetype(utf8.size()));
+        const auto* raw = reinterpret_cast<const uint8_t*>(s.utf16());
+        setup.input.assign(raw, raw + s.size() * 2);
+    }
+    // {pointeur, taille}, précédés d'un bloc de partage nul pour QString : un texte qui n'appartient à personne.
+    const uint64_t object = lab.input() + Lab::kBuffer - 0x1000, field = object + (setup.unit == 2 ? word : 0);
+    setup.refs = {{field, field + word, Lab::kBuffer / 4}};
+    setup.run.call = LabCall{function, {object, lab.output()}, abi};
+    std::vector<uint8_t> head(2 * word);
+    const uint64_t size = setup.input.size() / setup.unit;
+    std::memcpy(head.data(), &setup.address, word);
+    std::memcpy(head.data() + word, &size, word);
+    setup.run.writes.push_back({field, head});
+}
+
+std::vector<uint8_t> shownInput(const LabComparisons& found) { return labNarrow(found.input, found.unit); }
 
 } // namespace labquery
 
@@ -393,10 +481,11 @@ QJsonArray LabExperiment::toolSchemas()
         schema("lab_compare",
                "Experiment: find what a function compares its input buffer with. It is called with the input and slightly different ones in disposable copies; "
                "every equality test that depends on the input is listed with the expected value, whether made byte by byte, 8 or 16 bytes at once, or by "
-               "memcmp or strcmp. The expected length is found too.",
+               "memcmp, strcmp, QString or std::string comparison, also in the functions of the same module it calls. The expected length is found too.",
                {{"address", function},
                 {"input", param("string", "Optional: the starting input: \"text\" or hex: and bytes (64 bytes at most).")},
                 {"args", param("string", "Optional: order of the arguments, among input, length, out. Default: input, length, out (a function taking fewer ignores the rest).")},
+                {"as", param("string", "Optional: how the function takes the input: buffer (default), qstring (const QString&, Qt 6) or std::string (const std::string&).")},
                 {"stack", stack}},
                {"address"}),
         schema("lab_find_function",
@@ -767,35 +856,46 @@ QString LabExperiment::prepareCompare(Workspace& ws, const QJsonObject& args)
         if (a != QLatin1String("input") && a != QLatin1String("length") && a != QLatin1String("out") && !number(a))
             return QStringLiteral("error: in 'args', '%1' is none of input, length, out or a number").arg(a);
     if (!order.contains(QStringLiteral("input"))) return QStringLiteral("error: 'args' must contain input");
+    const QString as = textArgument(args, "as").toLower();
+    if (!as.isEmpty() && as != QLatin1String("buffer") && as != QLatin1String("qstring") && as != QLatin1String("std::string"))
+        return QStringLiteral("error: 'as' is buffer, qstring or std::string");
+    const InputForm form = as == QLatin1String("qstring") ? InputForm::QtString : as == QLatin1String("std::string") ? InputForm::StdString : InputForm::Buffer;
     const Target t = target(ws, function);
-    const auto calls = comparisonCalls(ws, t);
-    job_ = [&ws, t, calls, input = *input, order](Lab& lab, const LabProgress& progress) -> Report {
-        LabRun run;
-        run.call = LabCall{t.start, {}, t.abi};
-        for (const QString& a : order)
-            run.call->args.push_back(a == QLatin1String("input") ? lab.input() : a == QLatin1String("length") ? input.size()
-                                     : a == QLatin1String("out") ? lab.output() : number(a).value_or(0));
-        const auto length = order.indexOf(QStringLiteral("length"));
-        const auto found = labCompare(lab, run, lab.input(), input, length < 0 ? std::nullopt : std::optional<size_t>(size_t(length)), t.start, t.end, calls, t.abi, progress);
+    LabCompareSetup scope;
+    comparisonScope(ws, t, scope);
+    job_ = [&ws, t, scope, form, input = *input, order](Lab& lab, const LabProgress& progress) -> Report {
+        LabCompareSetup setup = scope;
+        if (form != InputForm::Buffer) {
+            buildString(lab, setup, t.start, t.abi, input, form);
+        } else {
+            setup.address = lab.input();
+            setup.input = input;
+            setup.run.call = LabCall{t.start, {}, t.abi};
+            for (const QString& a : order)
+                setup.run.call->args.push_back(a == QLatin1String("input") ? lab.input() : a == QLatin1String("length") ? input.size()
+                                               : a == QLatin1String("out") ? lab.output() : number(a).value_or(0));
+            if (const auto length = order.indexOf(QStringLiteral("length")); length >= 0) setup.lengthArgument = size_t(length);
+        }
+        const auto found = labCompare(lab, setup, progress);
         return [&ws, t, found] {
             if (!found) return QStringLiteral("error: the function could not be followed, or the experiment was interrupted");
             if (found->list.empty())
-                return QStringLiteral("%1 makes no equality test that depends on this input. It may compare in a function it calls, or test ranges only.").arg(place(ws, t.start)) +
+                return QStringLiteral("%1 makes no equality test that depends on this input. It may compare in another module, or test ranges only.").arg(place(ws, t.start)) +
                        QLatin1String(kUntouched);
             QStringList out;
             for (const LabComparison& c : found->list) {
                 QString what;
                 if (c.length) {
-                    out << QStringLiteral("%1: expects an input of %2 bytes").arg(place(ws, c.at)).arg(c.expected[0] | c.expected[1] << 8);
-                    continue;
+                    out << QStringLiteral("%1: expects an input of %2 %3").arg(place(ws, c.at)).arg(c.expected[0] | c.expected[1] << 8).arg(found->unit == 2 ? QStringLiteral("characters") : QStringLiteral("bytes"));
+                    continue;;
                 }
                 if (c.offset) what = QStringLiteral("input bytes %1-%2").arg(*c.offset).arg(*c.offset + c.value.size() - 1);
                 else what = QStringLiteral("a value computed from %1 input byte(s)%2").arg(c.from.size()).arg(c.solved ? QStringLiteral(" (solved)") : QString());
-                out << QStringLiteral("%1: compares %2, here %3, with %4").arg(place(ws, c.at), what, quoted(c.value), quoted(c.expected));
+                out << QStringLiteral("%1: compares %2, here %3, with %4").arg(place(ws, c.at), what, quoted(labNarrow(c.value, found->unit)), quoted(labNarrow(c.expected, found->unit)));
             }
             if (std::count(found->decided.begin(), found->decided.end(), true))
                 out << QStringLiteral("input that passes the tests found: %1; with it the function %2 (with the first input it %3)")
-                           .arg(quoted(found->input), describe(ws, found->after), describe(ws, found->before));
+                           .arg(quoted(shownInput(*found)), describe(ws, found->after), describe(ws, found->before));
             return out.join(QLatin1Char('\n')) + QLatin1String(kUntouched);
         };
     };

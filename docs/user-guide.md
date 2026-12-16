@@ -142,10 +142,12 @@ function list.
   mistake: the expected text is discovered character by character, in any order. If the comparison is made in one block,
   the Lab moves on to the next question by itself.
 - **What is the input compared with?** Every equality test that depends on the input, with the expected value: byte by
-  byte, by blocks of 8 or 16 bytes, by `memcmp` or `strcmp`, and the expected length. The Lab puts the expected value in
+  byte, by blocks of 8 or 16 bytes, by `memcmp`, `strcmp`, `QString` (Qt 6) or `std::string`, and the expected length. The Lab puts the expected value in
   place of the compared bytes and starts again, to reach the next comparison. A value transformed byte by byte (XOR) is
-  solved; the one of a hash is shown, without searching for the input that gives it. Only the comparisons of the function
-  itself are listed: if it calls another one that compares, study that one.
+  solved; the one of a hash is shown, without searching for the input that gives it. If the function itself is not enough,
+  those of the same module it calls are followed too. From the stop, give the address of a `QString` or a `std::string`
+  (or of its characters): it is recognised, and its length can change. To call the function, choose `f(const QString&)`
+  or `f(const std::string&)`: the Lab builds the object.
 - **Which function turns this into that?** An input and the expected result (text, bytes or number): every function of
   the analysed module is tried with several argument orders. A second example rules out coincidences; a key or a seed goes
   into "Other arguments".
@@ -171,6 +173,7 @@ lab.formula("mba_add", 2)                         -- "x + y"
 lab.influence("check", "LabX!7", {mark = true})   -- mark: marks the instructions affected in the CPU
 lab.climb("check", {length = 6})
 lab.compare("licence", "abc")                     -- {{address, value, expected, offset…}…}, input that passes, result changed
+lab.compare("verify", "abc", {as = "QString"})    -- or "std::string"; from the stop: lab.compare({address = "rdi"})
 lab.find({{"hello", 0x4F9F2CAB}})[1].name         -- "fnv1a"
 ```
 

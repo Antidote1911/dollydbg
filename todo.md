@@ -148,8 +148,10 @@ résultat est comparé. Le programme d'origine n'est jamais touché. Linux, prog
       `memcmp`, `strcmp`, longueur), valeur attendue remise dans l'entrée pour atteindre la comparaison suivante ; XOR octet
       par octet résolu (`src/engine/labcompare.cpp`). Relais de « Quelle entrée va le plus loin ? ». Lua `lab.compare`,
       outil `lab_compare`.
-- [ ] Comparaisons, suite possible : chaînes Qt (`QtPrivate::equalStrings`, UTF-16) et `std::string::compare` ; suivre les
-      fonctions appelées du même module ; registres ymm en entier.
+- [x] **Textes Qt et `std::string`** : `QtPrivate::equalStrings` et autres reconnues par leur signature, objet retrouvé ou
+      construit (pointeur et taille modifiés ensemble), fonctions appelées du même module suivies en second passage. Tests :
+      `lab_text0`, `lab_text2`.
+- [ ] Comparaisons, suite possible : registres ymm en entier, `QString` de Qt 5, `std::string` de Visual C++, textes Rust.
 - [ ] **Windows** : pas d'équivalent simple du clonage ; essayer la restauration de la mémoire après chaque essai.
 
 ## Défauts connus

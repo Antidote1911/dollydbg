@@ -145,10 +145,12 @@ n'avance pas et sa mémoire ne change pas. Clic droit › « Étudier cette fonc
   première erreur : le texte attendu se découvre caractère par caractère, dans n'importe quel ordre. Si la comparaison
   se fait d'un bloc, le Labo passe de lui-même à la question suivante.
 - **À quoi l'entrée est-elle comparée ?** Chaque test d'égalité qui dépend de l'entrée, avec la valeur attendue : octet par
-  octet, par blocs de 8 ou 16 octets, par `memcmp` ou `strcmp`, et la longueur attendue. Le Labo met la valeur attendue
+  octet, par blocs de 8 ou 16 octets, par `memcmp`, `strcmp`, `QString` (Qt 6) ou `std::string`, et la longueur attendue. Le Labo met la valeur attendue
   à la place des octets comparés et recommence, pour atteindre la comparaison suivante. Une valeur transformée octet par
-  octet (XOR) est résolue ; celle d'un hachage est montrée, sans chercher l'entrée qui la donne. Seules les comparaisons
-  de la fonction elle-même sont relevées : si elle en appelle une autre qui compare, c'est celle-là qu'il faut étudier.
+  octet (XOR) est résolue ; celle d'un hachage est montrée, sans chercher l'entrée qui la donne. Si la fonction elle-même
+  ne suffit pas, celles du même module qu'elle appelle sont suivies aussi. Depuis l'arrêt, donnez l'adresse d'un
+  `QString` ou d'un `std::string` (ou de ses caractères) : il est reconnu, et sa longueur peut changer. Pour appeler la
+  fonction, choisissez `f(const QString&)` ou `f(const std::string&)` : le Labo construit l'objet.
 - **Quelle fonction transforme ceci en cela ?** Une entrée et le résultat attendu (texte, octets ou nombre) : toutes les
   fonctions du module analysé sont essayées avec plusieurs ordres d'arguments. Un deuxième exemple écarte les
   coïncidences ; une clé ou une graine se donne dans « Autres arguments ».
@@ -174,6 +176,7 @@ lab.formula("mba_add", 2)                         -- "x + y"
 lab.influence("check", "LabX!7", {mark = true})   -- mark : marque les instructions touchées dans le CPU
 lab.climb("check", {length = 6})
 lab.compare("licence", "abc")                     -- {{address, value, expected, offset…}…}, entrée qui passe, résultat changé
+lab.compare("verifie", "abc", {as = "QString"})   -- ou "std::string" ; depuis l'arrêt : lab.compare({address = "rdi"})
 lab.find({{"hello", 0x4F9F2CAB}})[1].name         -- "fnv1a"
 ```
 

@@ -764,6 +764,18 @@ if(DOLLYDBG_BUILD_TESTS)
                      COMMAND ${CMAKE_COMMAND} -E env QT_QPA_PLATFORM=offscreen TARGET=$<TARGET_FILE:labtarget>
                              $<TARGET_FILE:dollydbg> --headless --clean-settings --no-plugins --script ${CMAKE_SOURCE_DIR}/tests/lab.lua)
             set_tests_properties(lab_lua PROPERTIES TIMEOUT 60)
+            # Textes de Qt et de std::string, avec et sans optimisation : les comparaisons n'y ont pas la même forme.
+            foreach(level 0 2)
+                add_executable(labtext${level} tests/labtext.cpp)
+                target_compile_options(labtext${level} PRIVATE -O${level} -fno-sanitize=all)
+                target_link_options(labtext${level} PRIVATE -fno-sanitize=all)
+                target_link_libraries(labtext${level} PRIVATE Qt6::Core)
+                add_test(NAME lab_text${level}
+                         COMMAND ${CMAKE_COMMAND} -E env QT_QPA_PLATFORM=offscreen TARGET=$<TARGET_FILE:labtext${level}>
+                                 $<TARGET_FILE:dollydbg> --headless --clean-settings --no-plugins --script ${CMAKE_SOURCE_DIR}/tests/lab_text.lua)
+                set_tests_properties(lab_text${level} PROPERTIES TIMEOUT 60)
+            endforeach()
+            set_property(TEST ui_plugins APPEND PROPERTY ENVIRONMENT "LABTEXT=$<TARGET_FILE:labtext0>")
             # Le même en 32 bits, si la libc correspondante est installée, puis pour Windows.
             include(CheckCSourceCompiles)
             set(CMAKE_REQUIRED_FLAGS -m32)

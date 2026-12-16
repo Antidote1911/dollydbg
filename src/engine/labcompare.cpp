@@ -9,8 +9,10 @@
 
 #include "debugger.hpp"
 #include "disasm.hpp"
+#include "types.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <string_view>
 #include <unordered_map>
@@ -27,6 +29,7 @@ struct Event {
     size_t step = 0; // rang dans le chemin
     bool call = false, vector = false;
     Bytes a, b;
+    Bytes afterA, afterB; // memcmp : le texte qui suit, au-delà de la taille comparée
 };
 
 struct Trace {
@@ -73,23 +76,28 @@ uint8_t neighbour(uint8_t c)
 
 class Comparer {
 public:
-    Comparer(Lab& lab, const LabRun& run, uint64_t address, std::optional<size_t> lengthArgument, uint64_t begin, uint64_t end,
-             const LabCompareCalls& calls, LabAbi abi)
-        : lab_(lab), run_(run), address_(address), lengthArgument_(lengthArgument), calls_(calls), abi_(abi)
+    Comparer(Lab& lab, const LabCompareSetup& setup, uint64_t begin, uint64_t end)
+        : lab_(lab), run_(setup.run), setup_(setup), calls_(setup.calls), abi_(setup.abi)
     {
         run_.stepBegin = begin;
         run_.stepEnd = end;
         run_.changes = false;
     }
 
-    bool resizable() const { return run_.call.has_value(); }
+    bool resizable() const { return run_.call.has_value() || !setup_.refs.empty(); }
+
+    // Fonction de comparaison appelée par cette instruction, déjà décodée par un essai.
+    const LabCompareCall* callAt(uint64_t at) const
+    {
+        const auto it = known_.find(at);
+        return it == known_.end() ? nullptr : it->second;
+    }
 
     Trace trace(const Bytes& input)
     {
         Trace t;
         LabRun run = run_;
-        run.writes.push_back({address_, input});
-        if (run.call && lengthArgument_ && *lengthArgument_ < run.call->args.size()) run.call->args[*lengthArgument_] = input.size();
+        write(run, input);
         run.onStep = [&](const CpuRegisters& r) {
             t.path.push_back(r.rip);
             if (const auto& ins = decode(r.rip, r.cs != 0x23)) observe(*ins, r, t);
@@ -101,6 +109,134 @@ public:
     }
 
 private:
+    void write(LabRun& run, const Bytes& input) const
+    {
+        const size_t units = input.size() / setup_.unit;
+        if (run.call && setup_.lengthArgument && *setup_.lengthArgument < run.call->args.size()) run.call->args[*setup_.lengthArgument] = units;
+        uint64_t at = setup_.address;
+        Bytes bytes = input;
+        if (!setup_.refs.empty()) {
+            for (size_t i = 0; i < setup_.unit; ++i) bytes.push_back(0); // zéro final
+            // Trop long pour sa place : ailleurs, dans la mémoire propre aux doubles.
+            if (std::any_of(setup_.refs.begin(), setup_.refs.end(), [&](const LabStringRef& r) { return units > r.room; })) at = lab_.input() + Lab::kBuffer / 2;
+            const size_t word = lab_.is64() ? 8 : 4;
+            for (const LabStringRef& r : setup_.refs) {
+                run.writes.push_back({r.pointer, toBytes(at, word)});
+                run.writes.push_back({r.size, toBytes(units, word)});
+            }
+        }
+        run.writes.push_back({at, std::move(bytes)});
+    }
+
+    const LabCompareCall* compareCall(const Instruction& ins, const CpuRegisters& r, bool is64)
+    {
+        if (calls_.empty() || (!ins.isCall && !(ins.isJump && !ins.conditional))) return nullptr;
+        if (const auto it = known_.find(ins.address); it != known_.end() && ins.target) return it->second;
+        auto at = [&](uint64_t a) -> const LabCompareCall* {
+            const auto it = calls_.find(a);
+            return it == calls_.end() ? nullptr : &it->second;
+        };
+        uint64_t to = ins.target.value_or(0);
+        const LabCompareCall* found = nullptr;
+        if (!to && ins.mem.present) {
+            if (const auto slot = effectiveAddress(ins, r, is64)) {
+                found = at(*slot);
+                lab_.readStep(*slot, &to, is64 ? 8 : 4);
+            }
+        } else if (const int f = to ? -1 : registerFamily(ins.operands); f >= 0 && f < 16) {
+            to = registerValue(r, static_cast<uint8_t>(f));
+        }
+        if (!found && to) found = at(to);
+        for (int hop = 0; !found && to && hop < 2; ++hop) { // souche : endbr64, jmp [case]
+            const auto& stub = decode(to, is64);
+            if (!stub) break;
+            if (stub->mnemonic.starts_with("endbr")) {
+                to = stub->end();
+                continue;
+            }
+            if (stub->isJump)
+                if (const auto slot = stub->fixedAddress(is64)) found = at(*slot);
+            break;
+        }
+        known_[ins.address] = found;
+        return found;
+    }
+
+    // Les deux côtés d'un appel ; faux si un pointeur ne mène nulle part.
+    bool sides(const LabCompareCall& call, const CpuRegisters& r, bool is64, bool jumped, Event& e) const
+    {
+        const size_t word = is64 ? 8 : 4;
+        size_t next = 0;
+        auto argument = [&]() -> uint64_t {
+            static constexpr uint8_t sysv[] = {5, 4, 3, 2, 8, 9}, windows[] = {2, 3, 8, 9}; // rdi, rsi, rdx, rcx ; rcx, rdx, r8
+            const size_t i = next++;
+            if (is64) return i < 4 ? registerValue(r, (abi_ == LabAbi::Windows ? windows : sysv)[i]) : 0;
+            uint32_t v = 0;
+            lab_.readStep(r.rsp + 4 * i + (jumped ? 4 : 0), &v, 4);
+            return v;
+        };
+        auto pointer = [&](uint64_t a) {
+            uint64_t v = 0;
+            lab_.readStep(a, &v, word);
+            return v;
+        };
+        auto block = [&](uint64_t at, uint64_t n, Bytes& out) {
+            if (n > kLongest) return false;
+            out = memory(at, static_cast<size_t>(n));
+            return out.size() == n;
+        };
+        const bool bounded = call.a == LabCompareSide::Bytes || call.a == LabCompareSide::Bounded;
+        std::array<bool, 2> wide{};
+        std::array<uint64_t, 2> plain{};
+        for (int k = 0; k < 2; ++k) {
+            Bytes& out = k ? e.b : e.a;
+            const LabCompareSide side = k ? call.b : call.a;
+            switch (side) {
+            case LabCompareSide::Bytes:
+            case LabCompareSide::Bounded: plain[size_t(k)] = argument(); break;
+            case LabCompareSide::Text: out = text(argument(), kLongest); break;
+            case LabCompareSide::View8:
+            case LabCompareSide::View16: {
+                uint64_t x = argument(), y = 0;
+                if (is64 && abi_ == LabAbi::Windows) { // 16 octets : passés par adresse
+                    y = pointer(x + 8);
+                    x = pointer(x);
+                } else {
+                    y = argument();
+                }
+                if (x > y) std::swap(x, y); // la taille, plus petite que toute adresse, d'abord
+                wide[size_t(k)] = side == LabCompareSide::View16;
+                if (x > kLongest || !block(y, x * (wide[size_t(k)] ? 2 : 1), out)) return false;
+                break;
+            }
+            case LabCompareSide::QtString:
+            case LabCompareSide::StdString: {
+                const uint64_t object = argument() + (side == LabCompareSide::QtString ? word : 0);
+                wide[size_t(k)] = side == LabCompareSide::QtString;
+                const uint64_t n = pointer(object + word);
+                if (n > kLongest || !block(pointer(object), n * (wide[size_t(k)] ? 2 : 1), out)) return false;
+                break;
+            }
+            }
+        }
+        if (bounded) {
+            const auto most = static_cast<size_t>(std::min<uint64_t>(argument(), kLongest));
+            for (int k = 0; k < 2; ++k) (k ? e.b : e.a) = call.a == LabCompareSide::Bytes ? memory(plain[size_t(k)], most) : text(plain[size_t(k)], most);
+            if (call.a == LabCompareSide::Bytes) {
+                e.afterA = text(plain[0] + most, 256);
+                e.afterB = text(plain[1] + most, 256);
+            }
+        }
+        for (int k = 0; k < 2; ++k) // Latin-1 face à de l'UTF-16
+            if (!wide[size_t(k)] && wide[size_t(1 - k)]) {
+                Bytes& out = k ? e.b : e.a;
+                Bytes grown;
+                for (const uint8_t c : out) grown.insert(grown.end(), {c, 0});
+                out = std::move(grown);
+            }
+        return true;
+    }
+
     const std::optional<Instruction>& decode(uint64_t at, bool is64)
     {
         auto [it, fresh] = decoded_.try_emplace(at);
@@ -137,21 +273,9 @@ private:
     void observe(const Instruction& ins, const CpuRegisters& r, Trace& t)
     {
         const bool is64 = r.cs != 0x23;
-        if (const auto c = calls_.find(ins.address); c != calls_.end()) {
-            auto argument = [&](size_t i) -> uint64_t {
-                static constexpr uint8_t sysv[] = {5, 4, 3}, windows[] = {2, 3, 8}; // rdi, rsi, rdx ; rcx, rdx, r8
-                if (is64) return registerValue(r, (abi_ == LabAbi::Windows ? windows : sysv)[i]);
-                uint32_t v = 0;
-                lab_.readStep(r.rsp + 4 * i + (ins.isCall ? 0 : 4), &v, 4);
-                return v;
-            };
-            Event e{ins.address, t.path.size() - 1, true, false, {}, {}};
-            const size_t most = c->second == LabCompareCall::Text ? kLongest : static_cast<size_t>(std::min<uint64_t>(argument(2), kLongest));
-            for (Bytes* side : {&e.a, &e.b}) {
-                const uint64_t at = argument(side == &e.a ? 0 : 1);
-                *side = c->second == LabCompareCall::Memory ? memory(at, most) : text(at, most);
-            }
-            t.events.push_back(std::move(e));
+        if (const LabCompareCall* c = compareCall(ins, r, is64)) {
+            Event e{ins.address, t.path.size() - 1, true, false, {}, {}, {}, {}};
+            if (sides(*c, r, is64, !ins.isCall, e)) t.events.push_back(std::move(e));
             return;
         }
         std::string_view m = ins.mnemonic;
@@ -166,7 +290,7 @@ private:
         const std::string_view right = all.substr(comma + 2);
         if (const auto before = left.rfind(", "); before != std::string_view::npos) left = left.substr(before + 2);
         if (left == right) return; // mise à zéro
-        Event e{ins.address, t.path.size() - 1, false, vector, {}, {}};
+        Event e{ins.address, t.path.size() - 1, false, vector, {}, {}, {}, {}};
         size_t size = vector ? 16 : std::max(registerSize(left), registerSize(right));
         if (!size) size = ins.mem.size;
         if (!size || size > 16) return;
@@ -218,9 +342,9 @@ private:
 
     Lab& lab_;
     LabRun run_;
-    uint64_t address_;
-    std::optional<size_t> lengthArgument_;
+    const LabCompareSetup& setup_;
     const LabCompareCalls& calls_;
+    std::unordered_map<uint64_t, const LabCompareCall*> known_;
     LabAbi abi_;
     std::unordered_map<uint64_t, std::optional<Instruction>> decoded_;
 };
@@ -234,21 +358,26 @@ size_t commonEvents(const Trace& x, const Trace& y)
     return n;
 }
 
-size_t textLength(const Bytes& input) { return static_cast<size_t>(std::find(input.begin(), input.end(), uint8_t(0)) - input.begin()); }
-
 } // namespace
 
-std::optional<LabComparisons> labCompare(Lab& lab, const LabRun& run, uint64_t address, const std::vector<uint8_t>& start,
-                                         std::optional<size_t> lengthArgument, uint64_t begin, uint64_t end, const LabCompareCalls& calls,
-                                         LabAbi abi, const LabProgress& progress)
+static std::optional<LabComparisons> compareIn(Lab& lab, const LabCompareSetup& setup, uint64_t begin, uint64_t end, const LabProgress& progress)
 {
-    if (start.empty() || start.size() > kLongest) return std::nullopt;
-    Comparer comparer(lab, run, address, lengthArgument, begin, end, calls, abi);
+    const Bytes& start = setup.input;
+    const size_t unit = setup.unit;
+    if (start.empty() || start.size() > kLongest || !unit || start.size() % unit) return std::nullopt;
+    Comparer comparer(lab, setup, begin, end);
     const bool resizable = comparer.resizable();
+    // En caractères ; un texte C s'arrête au premier zéro.
+    auto lengthOf = [&](const Bytes& input) {
+        return !setup.refs.empty() || unit > 1 ? input.size() / unit : static_cast<size_t>(std::find(input.begin(), input.end(), uint8_t(0)) - input.begin());
+    };
     LabComparisons out;
     out.input = start;
+    out.unit = unit;
     out.decided.assign(start.size(), false);
     std::vector<size_t> lengths; // déjà essayées
+    Bytes tail;                  // suite du texte attendu, quand toute l'entrée vient d'être comparée à son début
+    uint64_t tailAt = 0;
 
     auto record = [&](LabComparison c) {
         for (const auto& k : out.list)
@@ -287,7 +416,7 @@ std::optional<LabComparisons> labCompare(Lab& lab, const LabRun& run, uint64_t a
 
                 // Où ces octets sont-ils dans l'entrée ? Un caractère élargi à 32 bits n'en occupe qu'un.
                 Bytes hay = out.input;
-                if (resizable) hay.resize(hay.size() + 16);
+                if (resizable) hay.resize(hay.size() + 16); // des zéros suivent
                 std::vector<size_t> widths{value.size()};
                 if (!e.call && !e.vector)
                     for (size_t w = value.size() / 2; w; w /= 2) {
@@ -383,21 +512,26 @@ std::optional<LabComparisons> labCompare(Lab& lab, const LabRun& run, uint64_t a
                     continue;
                 const size_t o = *c.offset, stop = o + c.expected.size();
                 // strcmp : le texte comparé va jusqu'au bout de l'entrée, qui prend la longueur attendue.
-                const auto call = calls.find(e.at);
-                const bool whole = e.call && call->second == LabCompareCall::Text;
+                const auto* call = e.call ? comparer.callAt(e.at) : nullptr;
+                const bool whole = call && call->a != LabCompareSide::Bytes && call->a != LabCompareSide::Bounded;
                 if (stop > out.input.size() && !resizable) continue;
-                if (stop > kLongest) continue;
+                if (stop > kLongest || stop % unit) continue;
                 if (stop > out.input.size() || (whole && resizable)) {
                     out.input.resize(stop);
                     out.decided.resize(stop);
                 }
                 std::copy(c.expected.begin(), c.expected.end(), out.input.begin() + long(o));
+                if (call && call->a == LabCompareSide::Bytes && unit == 1 && stop == out.input.size()) {
+                    tail = a ? e.afterB : e.afterA;
+                    tailAt = e.at;
+                }
                 std::fill(out.decided.begin() + long(o), out.decided.begin() + long(stop), true);
-                if (whole && stop < out.input.size()) out.input[stop] = 0;
+                if (whole && stop < out.input.size())
+                    for (size_t i = stop; i < std::min(stop + unit, out.input.size()); ++i) out.input[i] = 0;
                 if (resizable)
-                    while (out.input.size() > 1 && !out.input.back()) {
-                        out.input.pop_back();
-                        out.decided.pop_back();
+                    while (out.input.size() > unit && std::all_of(out.input.end() - long(unit), out.input.end(), [](uint8_t v) { return v == 0; })) {
+                        out.input.resize(out.input.size() - unit);
+                        out.decided.resize(out.input.size());
                     }
                 patched = true;
             }
@@ -406,11 +540,13 @@ std::optional<LabComparisons> labCompare(Lab& lab, const LabRun& run, uint64_t a
 
         // Plus rien à apprendre du contenu : la longueur, peut-être.
         Bytes longer = out.input;
-        const size_t length = textLength(out.input);
-        if (resizable) longer.push_back(longer.back() ? longer.back() : 'A');
-        else if (length) longer[length - 1] = 0;
+        const size_t length = lengthOf(out.input);
+        if (resizable) {
+            longer.push_back('A');
+            longer.resize(out.input.size() + unit);
+        } else if (length) longer[length - 1] = 0;
         else break;
-        const size_t changed = textLength(longer);
+        const size_t changed = lengthOf(longer);
         const Trace beside = comparer.trace(longer);
         size_t wanted = 0;
         const size_t n = commonEvents(now, beside);
@@ -420,10 +556,15 @@ std::optional<LabComparisons> labCompare(Lab& lab, const LabRun& run, uint64_t a
             const bool a = e.a != f.a, b = e.b != f.b;
             if (a == b) continue;
             const Bytes &x = a ? e.a : e.b, &y = a ? f.a : f.b, &expected = a ? e.b : e.a;
-            const uint64_t shift = number(x) - length; // longueur comptée avec son zéro, par exemple
-            if (number(toBytes(number(y) - number(x), x.size())) != number(toBytes(changed - length, x.size())) || shift > 8) continue;
-            const uint64_t l = number(expected) - shift;
-            if (!l || l > kLongest || l == length) continue;
+            // Comptée en caractères ou, pour un texte large, en octets.
+            size_t scale = 0;
+            for (const size_t factor : {size_t(1), unit})
+                if (!scale && number(toBytes(number(y) - number(x), x.size())) == number(toBytes((changed - length) * factor, x.size()))) scale = factor;
+            if (!scale) continue;
+            const uint64_t shift = number(x) - length * scale; // son zéro compris, par exemple
+            if (shift > 8 || number(expected) < shift || (number(expected) - shift) % scale) continue;
+            const uint64_t l = (number(expected) - shift) / scale;
+            if (!l || l * unit > kLongest || l == length) continue;
             wanted = static_cast<size_t>(l);
             LabComparison c;
             c.at = e.at;
@@ -432,15 +573,30 @@ std::optional<LabComparisons> labCompare(Lab& lab, const LabRun& run, uint64_t a
             c.length = true;
             record(std::move(c));
         }
+        // std::string::compare : seul le début commun est comparé, puis les longueurs sont soustraites. Le texte attendu
+        // continue peut-être ; on ne le croit que si le résultat change.
+        if (!wanted && resizable && !tail.empty() && out.input.size() + tail.size() <= kLongest) {
+            Bytes whole = out.input;
+            whole.insert(whole.end(), tail.begin(), tail.end());
+            const Trace t = comparer.trace(whole);
+            if (t.outcome.end != now.outcome.end || t.outcome.result != now.outcome.result) {
+                for (auto& c : out.list)
+                    if (c.at == tailAt && c.offset && *c.offset + c.expected.size() == out.input.size()) c.expected.insert(c.expected.end(), tail.begin(), tail.end());
+                out.input = std::move(whole);
+                out.decided.resize(out.input.size(), true);
+                out.after = t.outcome;
+            }
+            break;
+        }
         if (!wanted || !resizable || std::find(lengths.begin(), lengths.end(), wanted) != lengths.end()) break;
         lengths.push_back(wanted);
         // Octets ajoutés tous différents : ils se reconnaissent mieux dans une valeur comparée.
-        for (size_t i = out.input.size(); i < wanted; ++i) {
+        for (size_t i = out.input.size() / unit; i < wanted; ++i) {
             out.input.push_back(static_cast<uint8_t>('A' + i % 26));
-            out.decided.push_back(false);
+            out.input.resize((i + 1) * unit);
         }
-        out.input.resize(wanted);
-        out.decided.resize(wanted);
+        out.input.resize(wanted * unit);
+        out.decided.resize(wanted * unit);
     }
 
     // Boucle qui compare un caractère à la fois : une seule ligne.
@@ -457,6 +613,84 @@ std::optional<LabComparisons> labCompare(Lab& lab, const LabRun& run, uint64_t a
     out.list = std::move(merged);
     out.resultChanged = out.after.end != out.before.end || out.after.result != out.before.result || (out.after.end == LabEnd::Returned && out.after.pc != out.before.pc);
     return out;
+}
+
+std::optional<LabComparisons> labCompare(Lab& lab, const LabCompareSetup& setup, const LabProgress& progress)
+{
+    auto alone = compareIn(lab, setup, setup.begin, setup.end, progress);
+    const bool enough = alone && alone->resultChanged && std::count(alone->decided.begin(), alone->decided.end(), false) == 0;
+    if (enough || setup.moduleBegin >= setup.moduleEnd || (progress && !progress(0.5))) return alone;
+    // La comparaison se fait peut-être dans une fonction appelée : les suivre toutes, dans le même module.
+    auto deep = compareIn(lab, setup, setup.moduleBegin, setup.moduleEnd, progress);
+    if (!deep) return progress && !progress(0.9) ? std::nullopt : alone;
+    auto found = [](const LabComparisons& c) { return std::count(c.decided.begin(), c.decided.end(), true); };
+    return !alone || (deep->resultChanged && !alone->resultChanged) || found(*deep) > found(*alone) || (alone->list.empty() && !deep->list.empty()) ? deep : alone;
+}
+
+std::optional<LabString> labFindString(const Lab& lab, const CpuRegisters& r, uint64_t address)
+{
+    const size_t word = lab.is64() ? 8 : 4;
+    auto pointer = [&](uint64_t a) {
+        uint64_t v = 0;
+        return lab.read(a, &v, word) ? v : 0;
+    };
+    // 'n' caractères suivis d'un zéro, sans zéro parmi eux ni caractère de contrôle.
+    auto characters = [&](uint64_t data, uint64_t n, size_t unit) -> std::optional<Bytes> {
+        if (!data || !n || n * unit > kLongest) return std::nullopt;
+        Bytes b((static_cast<size_t>(n) + 1) * unit);
+        if (!lab.read(data, b.data(), b.size())) return std::nullopt;
+        for (size_t i = 0; i <= n; ++i) {
+            const unsigned c = b[i * unit] | (unit == 2 ? b[i * unit + 1] << 8 : 0);
+            if (i == n ? c != 0 : c < 0x20 && c != '\t' && c != '\n' && c != '\r') return std::nullopt;
+        }
+        b.resize(static_cast<size_t>(n) * unit);
+        return b;
+    };
+    LabString s;
+    auto add = [&](uint64_t field, size_t n) {
+        if (std::any_of(s.refs.begin(), s.refs.end(), [&](const LabStringRef& x) { return x.pointer == field; })) return;
+        s.refs.push_back({field, field + word, s.unit == 1 && s.data == field + 2 * word ? 15 : n});
+    };
+    // L'objet : {pointeur, taille} pour std::string, {partage, pointeur, taille} pour QString.
+    if (const uint64_t p = pointer(address), n = pointer(address + word); auto b = characters(p, n, 1)) {
+        s = {p, std::move(*b), 1, {}};
+        add(address, static_cast<size_t>(n));
+    } else if (const uint64_t q = pointer(address + word), m = pointer(address + 2 * word); auto w = characters(q, m, 2)) {
+        s = {q, std::move(*w), 2, {}};
+        add(address + word, static_cast<size_t>(m));
+    }
+    // Ses copies, ou l'objet si l'adresse est celle des caractères.
+    auto scan = [&](uint64_t from, size_t bytes) {
+        Bytes area(bytes);
+        while (area.size() >= 2 * word && !lab.read(from, area.data(), area.size())) area.resize(area.size() / 2);
+        for (size_t i = 0; i + 2 * word <= area.size(); i += word) {
+            uint64_t p = 0, n = 0;
+            std::memcpy(&p, area.data() + i, word);
+            std::memcpy(&n, area.data() + i + word, word);
+            if (p != (s.data ? s.data : address)) continue;
+            if (!s.data)
+                for (const size_t unit : {size_t(2), size_t(1)})
+                    if (auto b = s.data ? std::nullopt : characters(p, n, unit)) s = {p, std::move(*b), unit, {}};
+            if (s.data && n * s.unit == s.bytes.size()) add(from + i, static_cast<size_t>(n));
+        }
+    };
+    scan(r.rsp & ~static_cast<uint64_t>(word - 1), 0x2000);
+    for (uint8_t f = 0; f < (lab.is64() ? 16 : 8); ++f)
+        if (const uint64_t v = registerValue(r, f); f != 7 && v % word == 0) scan(v, 0x80);
+    if (s.refs.empty()) return std::nullopt;
+    return s;
+}
+
+std::vector<uint8_t> labNarrow(const std::vector<uint8_t>& bytes, size_t unit)
+{
+    if (unit != 2 || bytes.size() % 2) return bytes;
+    std::u16string s;
+    for (size_t i = 0; i < bytes.size(); i += 2) {
+        s += static_cast<char16_t>(bytes[i] | bytes[i + 1] << 8);
+        if (s.back() < 0x20) return bytes;
+    }
+    const std::string out = utf16ToUtf8(s.data(), s.size());
+    return {out.begin(), out.end()};
 }
 
 } // namespace cm

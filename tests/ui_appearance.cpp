@@ -1525,6 +1525,26 @@ static bool testLab(MainWindow& window)
     if (!waitFor([&] { return !ws->isOpen() && !lab->running(); }) || run->isEnabled()) return fail("fermeture pendant une expérience");
     if (!waitFor([&] { return ::kill(static_cast<pid_t>(pid), 0) != 0; })) return fail("programme encore là");
     if (!ws->labMarks().empty()) return fail("marques gardées après la fermeture");
+    // Textes de Qt et de std::string : objet reconnu à l'arrêt, ou construit pour l'appel ; comparaison dans une fonction appelée.
+    if (const QString text = qEnvironmentVariable("LABTEXT"); !text.isEmpty()) {
+        if (!ws->launch(text, &err) || !waitFor([&] { return ws->stopped(); })) return fail("lancement, textes : " + err);
+        if (!waitFor([&] { return ws->stopped() && !ws->analyzing() && !ws->analyses().isEmpty(); })) return fail("analyse, textes");
+        const auto start = ws->resolve("_start"), nested = ws->resolve("nested");
+        if (!start || !nested || !waitFor([&] { return rip() == *start; })) return fail("point d'entrée, textes");
+        ws->debugger()->runTo(*nested);
+        if (!waitFor([&] { return rip() == *nested; })) return fail("arrêt dans nested()");
+        emit ws->labBytesRequested(ws->debugger()->registers(ws->debugger()->currentThread())->rdi, 24);
+        if (!ask(LabTool::Compare, nullptr, "« tournesol »")) return fail("QString depuis l'arrêt");
+        lab->findChild<QComboBox*>("LabInfluenceFrom")->setCurrentIndex(0);
+        auto* order = lab->findChild<QComboBox*>("LabOrder");
+        order->setCurrentIndex(3);
+        if (!ask(LabTool::Compare, "qlatin", "« girouette »")) return fail("QString construit");
+        order->setCurrentIndex(4);
+        if (!ask(LabTool::Compare, "entered", "« un moulin sans ses ailes »")) return fail("std::string construit");
+        order->setCurrentIndex(0);
+        ws->terminateProgram();
+        if (!waitFor([&] { return !ws->isOpen() && !lab->running(); })) return fail("fermeture, textes");
+    }
     // Programme 32 bits : fonction fastcall, reconnue ; le réglage de la page force la pile.
     auto* stackOnly = lab->findChild<QCheckBox*>("LabStackOnly");
     if (!stackOnly || !stackOnly->isHidden()) return fail("réglage 32 bits affiché à tort");
