@@ -61,6 +61,7 @@ first.
 - **Visual C++**: the runtime library functions linked into the executable (`memcpy`, `_malloc_base`, `std::string`…)
   get their names back, from Visual Studio 1998 to 2019 (2005 to 2019 for 64-bit). `main` or `WinMain` is found from the
   startup code.
+- **MinGW-w64** (GCC on Windows): `main` is found, and the functions of its startup code are set aside.
 - **Rust**: for its error messages, a Rust program keeps the file and line of many instructions. A function without a
   name is then called after them: `app.rs:212` for the program, `egui/context.rs:2023` for a library. The real start of
   `main` is called `rust_main`. A function that cannot fail anywhere leaves no such trace and stays unnamed.
@@ -170,6 +171,26 @@ reads `ecx`, `edx` or `eax` before writing them (`thiscall`, `fastcall`): the fi
 object (`this`). This is deduced from the code; if it is wrong, tick "Pass every argument on the stack" on the page, or give
 the option `stack = true` in Lua.
 A 64-bit integer counts as two arguments, low half first.
+
+### Hidden texts and simulated execution
+
+Many programs keep their texts encrypted and only decode them when needed: the Strings panel does not show them.
+**Analysis › Hidden texts** simulates the program's functions, with the arguments the code gives them, and lists the
+resulting texts in **Results**, with the call that produces each one. Calls that never ran are covered too. Right-click ›
+"Texts decoded by this function" is limited to one function.
+
+DollyDbg interprets the code from Ghidra's description of the instructions: the program does not move, its memory does not
+change and no system call is made. This works on Linux and Windows, 64-bit and 32-bit, even when the program is not stopped.
+
+```lua
+lab.emulate("decode", {lab.output, "\x04\x15", 2, "key"}).output -- calls the function in simulation
+lab.emulate("build", {1}).text                                  -- text at the returned address
+lab.hiddenTexts("reveal")                                       -- texts produced by the calls of reveal
+```
+
+**Limits.** A text whose decoding depends on a value known only at run time (file, network, input) is not found. AVX
+instructions, self-modifying code and system calls stop the simulation; `status` and `error` say so. A message made mostly
+of already visible pieces is not listed.
 
 ## Hex editor
 

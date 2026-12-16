@@ -1262,7 +1262,7 @@ void Assistant::send()
         if (!stopped && (name == QLatin1String("thread_stacks") || name == QLatin1String("frame_variables"))) continue;
         if (!traced && name.startsWith(QLatin1String("trace_"))) continue;
         if (!actions && isAction(name)) continue;
-        if (LabExperiment::supports(name) && (!stopped || !LabExperiment::available(ws_))) continue;
+        if (LabExperiment::supports(name) && !LabExperiment::available(ws_, name)) continue;
         if (name == QLatin1String("open_folder") && !receivers(SIGNAL(actionRequested(QString)))) continue;
         if ((WorkFolder::isRead(name) || WorkFolder::isWrite(name)) && !folder_.isOpen()) continue;
         if (WorkFolder::isWrite(name) && !folderWrites_ && !receivers(SIGNAL(actionRequested(QString)))) continue;

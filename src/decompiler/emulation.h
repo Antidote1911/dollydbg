@@ -1,0 +1,67 @@
+// Exécution simulée (emulator.h), côté débogueur : appeler une fonction sans faire avancer le programme, et retrouver les
+// textes que le programme ne contient que chiffrés. Utilisable hors du fil de l'interface.
+#pragma once
+
+#include "analysis.hpp"
+
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QList>
+#include <QString>
+
+#include <atomic>
+#include <functional>
+#include <utility>
+#include <vector>
+
+namespace cm {
+class SymbolTable;
+}
+
+struct EmulatedText {
+    uint64_t address = 0;
+    QString text, place; // « stack », « heap », « program »
+};
+
+struct EmulatedRun {
+    QString status; // returned, memory, unsupported, syscall, trap, divide, limit, error
+    uint64_t result = 0, steps = 0;
+    uint64_t pc = 0, at = 0; // où elle s'est arrêtée ; adresse fautive
+    QString what;            // read, write, execute ; instruction non prise en charge ; erreur du moteur
+    QString text;            // texte à l'adresse rendue
+    bool fresh = false;      // cette adresse vient d'être écrite
+    QList<EmulatedText> texts; // écrits par la fonction
+    QList<std::pair<uint64_t, QByteArray>> changes; // mémoire changée, pile exceptée
+    QList<std::pair<uint64_t, QByteArray>> outputs; // tampons « out » : adresse et contenu final
+    bool returned() const { return status == QLatin1String("returned"); }
+    QString explanation() const; // pourquoi elle n'est pas revenue ; vide sinon
+};
+
+struct EmulatedArgument {
+    enum Kind { Number, Bytes, Output } kind = Number;
+    uint64_t value = 0;
+    QByteArray bytes;
+};
+
+struct HiddenText {
+    uint64_t call = 0, function = 0; // l'appel qui le produit, et la fonction appelée
+    QString text;
+};
+
+class Emulation {
+public:
+    Emulation(const cm::Process& process, cm::SymbolTable* symbols, uint64_t place);
+    EmulatedRun call(uint64_t function, const QList<EmulatedArgument>& args, const QList<std::pair<QString, uint64_t>>& registers = {}, uint64_t steps = 20000000,
+                     const std::atomic<bool>* cancel = nullptr);
+    // Textes produits par les appels de 'function' dans le module, chacun rejoué avec ses arguments. 'function' 0 : par
+    // toutes les fonctions du programme, sans les textes déjà lisibles dans le module.
+    QList<HiddenText> hiddenTexts(const cm::ModuleAnalysis& analysis, uint64_t function, const std::atomic<bool>& cancel, QString& error,
+                                  const std::function<void(int percent)>& progress = {});
+
+private:
+    QJsonObject ask(const QJsonArray& jobs, uint64_t steps, int ms, const std::atomic<bool>* cancel);
+    const cm::Process& process_;
+    cm::SymbolTable* symbols_;
+    uint64_t arena_ = 0;
+    bool is64_ = true, windows_ = false;
+};

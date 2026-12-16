@@ -1600,6 +1600,8 @@ int l_help(lua_State* L)
         "            argument : entier, texte (adresse d'une copie), lab.output (tampon de sortie) ; status : returned, crashed, blocked…",
         "            lab.whatIf({registers = {rax = 1}, memory = {[a] = octets}, stop = a, read = {{a, n}…}}) → {status, result, memory…}",
         "            lab.formula(f[, arguments]) → formule ou nil, détails ; lab.climb(f[, {length, alphabet}]) → texte ou nil, détails",
+        "            lab.emulate(f[, {arguments}[, {registers, steps}]]) → {status, result, text, texts, output, changes} : simulé, sans débogueur",
+        "            lab.hiddenTexts([f]) → {{address, function, text}…} : textes que le programme déchiffre, sans l'exécuter",
         "            lab.influence(f, entrée[, {args, mark}]) ou lab.influence({address, size}) → {{index, readAt, effectAt, branchAt, touched…}…}",
         "            lab.find({{entrée, résultat}…}[, {module, extra}]) → {{address, name, args, where}…} : fonction par l'exemple",
         "Assistant   ai.ask(question, function(réponse, erreur) … end[, options]) : question au modèle (serveur du panneau)",

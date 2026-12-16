@@ -2,6 +2,7 @@
 
 #include "analysis.hpp"
 #include "debugger.hpp"
+#include "emulation.h"
 #include "i18n.hpp"
 #include "labquery.h"
 #include "process.hpp"
@@ -9,6 +10,7 @@
 #include <QElapsedTimer>
 
 #include <algorithm>
+#include <atomic>
 #include <string>
 
 extern "C" {
@@ -525,6 +527,111 @@ int find(lua_State* L, Workspace& ws, std::string& error)
     return 2;
 }
 
+// lab.emulate(f[, {arguments}[, {registers = {ecx = 1}, steps = n}]]) → {status, result, text, texts, output, buffers…} :
+// sans débogueur ni système, d'après la description des instructions (emulation.h).
+int emulateCall(lua_State* L, Workspace& ws, std::string& error)
+{
+    const auto f = addressAt(L, 1, ws, error);
+    if (!f) return 0;
+    if (!ws.isOpen()) return error = T("aucun processus ouvert"), 0;
+    if (!lua_isnoneornil(L, 2) && !lua_istable(L, 2)) return error = T("lab.emulate : les arguments sont attendus dans une table"), 0;
+    QList<EmulatedArgument> args;
+    std::vector<lua_Integer> texts; // arguments passés par l'adresse d'une copie
+    for (lua_Integer i = 1, n = lua_istable(L, 2) ? lua_Integer(lua_rawlen(L, 2)) : 0; i <= n; ++i) {
+        lua_rawgeti(L, 2, i);
+        EmulatedArgument a;
+        bool ok = true;
+        if (lua_isinteger(L, -1)) a.value = uint64_t(lua_tointeger(L, -1));
+        else if (lua_isboolean(L, -1)) a.value = uint64_t(lua_toboolean(L, -1));
+        else if (isMark(L, -1, kOutput)) a.kind = EmulatedArgument::Output;
+        else if (const auto b = bytesAt(L, -1)) {
+            a.kind = EmulatedArgument::Bytes;
+            a.bytes = QByteArray(reinterpret_cast<const char*>(b->data()), qsizetype(b->size()));
+        } else ok = false;
+        lua_pop(L, 1);
+        if (!ok) return error = filled(T("lab.emulate : argument %s : entier, texte, table d'octets ou lab.output attendu"), std::to_string(i)), 0;
+        args.append(a);
+    }
+    QList<std::pair<QString, uint64_t>> registers;
+    if (lua_istable(L, 3)) {
+        lua_getfield(L, 3, "registers");
+        if (lua_istable(L, -1))
+            for (lua_pushnil(L); lua_next(L, -2); lua_pop(L, 1)) {
+                const std::string name = lua_type(L, -2) == LUA_TSTRING ? lua_tostring(L, -2) : "";
+                if (!labquery::generalRegister(ws, name) || !lua_isinteger(L, -1)) return error = filled(T("lab.emulate : registre « %s » : nom entier et valeur entière attendus"), name), 0;
+                registers.append({QString::fromStdString(name), uint64_t(lua_tointeger(L, -1))});
+            }
+        lua_pop(L, 1);
+    }
+    const EmulatedRun r = Emulation(ws.process(), ws.symbols(), *f).call(*f, args, registers, uint64_t(std::clamp(numberField(L, 3, "steps", 2e7), 1.0, 1e10)));
+    if (gExtend) gExtend();
+    auto text = [&](const char* key, const QString& s) {
+        lua_pushstring(L, s.toUtf8().constData());
+        lua_setfield(L, -2, key);
+    };
+    lua_createtable(L, 0, 10);
+    text("status", r.status);
+    setInteger(L, "steps", r.steps);
+    if (r.returned()) {
+        setInteger(L, "result", r.result);
+        if (!r.text.isEmpty()) text("text", r.text);
+    } else {
+        text("error", r.explanation());
+        if (r.pc) setInteger(L, "pc", r.pc);
+        if (r.at) setInteger(L, "fault", r.at);
+    }
+    lua_createtable(L, int(r.texts.size()), 0);
+    for (qsizetype i = 0; i < r.texts.size(); ++i) {
+        lua_createtable(L, 0, 3);
+        setInteger(L, "address", r.texts[i].address);
+        text("text", r.texts[i].text);
+        text("place", r.texts[i].place);
+        lua_rawseti(L, -2, lua_Integer(i + 1));
+    }
+    lua_setfield(L, -2, "texts");
+    if (!r.outputs.isEmpty()) {
+        const QByteArray& b = r.outputs.first().second;
+        lua_pushlstring(L, b.constData(), size_t(b.size()));
+        lua_setfield(L, -2, "output");
+    }
+    lua_createtable(L, int(r.changes.size()), 0); // mémoire que la fonction aurait changée : adresse → octets
+    for (const auto& [at, bytes] : r.changes) {
+        lua_pushlstring(L, bytes.constData(), size_t(bytes.size()));
+        lua_rawseti(L, -2, lua_Integer(at));
+    }
+    lua_setfield(L, -2, "changes");
+    return 1;
+}
+
+// lab.hiddenTexts([f]) → {{address, function, text}…} : textes produits par les appels de f, ou de tout le programme.
+int hiddenTexts(lua_State* L, Workspace& ws, std::string& error)
+{
+    uint64_t function = 0;
+    if (!lua_isnoneornil(L, 1)) {
+        const auto f = addressAt(L, 1, ws, error);
+        if (!f) return 0;
+        function = *f;
+    }
+    const uint64_t place = function ? function : ws.defaultCodeAddress();
+    const auto an = ws.analysis(place);
+    if (!an) return error = T("module non analysé (Analyse › Analyser le module du CPU)"), 0;
+    QString why;
+    const std::atomic<bool> cancel{false};
+    const auto found = Emulation(ws.process(), ws.symbols(), place).hiddenTexts(*an, function, cancel, why);
+    if (gExtend) gExtend();
+    if (!why.isEmpty()) return error = why.toStdString(), 0;
+    lua_createtable(L, int(found.size()), 0);
+    for (qsizetype i = 0; i < found.size(); ++i) {
+        lua_createtable(L, 0, 3);
+        setInteger(L, "address", found[i].call);
+        setInteger(L, "function", found[i].function);
+        lua_pushstring(L, found[i].text.toUtf8().constData());
+        lua_setfield(L, -2, "text");
+        lua_rawseti(L, -2, lua_Integer(i + 1));
+    }
+    return 1;
+}
+
 } // namespace
 
 void openLabLibrary(lua_State* L, Workspace& ws, void (*extendDeadline)())
@@ -533,6 +640,7 @@ void openLabLibrary(lua_State* L, Workspace& ws, void (*extendDeadline)())
     static const luaL_Reg lab[] = {
         {"call", guarded<call>},           {"whatIf", guarded<whatIf>}, {"formula", guarded<formula>},
         {"influence", guarded<influence>}, {"climb", guarded<climb>},   {"find", guarded<find>},
+        {"emulate", guarded<emulateCall>}, {"hiddenTexts", guarded<hiddenTexts>},
         {nullptr, nullptr},
     };
     luaL_newlibtable(L, lab);

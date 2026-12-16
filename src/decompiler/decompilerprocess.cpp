@@ -11,6 +11,7 @@
 #include "sleightable.h"
 
 #include "engineio.h"
+#include "emulator.h"
 #include "functionid.h"
 
 #include <QByteArray>
@@ -1514,7 +1515,7 @@ int runDecompilerProcess()
         ArchitectureCapability::sortCapabilities();
         for (;;) {
             const QJsonObject q = readEngineLine();
-            writeEngineLine(q.contains(QLatin1String("functions")) ? identifyFunctions(q) : decompile(q));
+            writeEngineLine(q.contains(QLatin1String("functions")) ? identifyFunctions(q) : q.contains(QLatin1String("emulate")) ? emulate(q) : decompile(q));
         }
     } catch (const EngineClosed&) {
         return 0;

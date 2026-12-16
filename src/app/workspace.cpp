@@ -6,6 +6,7 @@
 #include "analysis.hpp"
 #include "disasm.hpp"
 #include "cheattable.h"
+#include "emulation.h"
 #include "functionfinder.h"
 #include "learnedfunctions.h"
 #include "process.hpp"
@@ -797,6 +798,31 @@ void Workspace::analyze(uint64_t address, bool force)
     });
 }
 
+bool Workspace::findHiddenTexts(uint64_t place, uint64_t function)
+{
+    const auto a = analysis(place);
+    if (!a || hiddenTextsJob_.isRunning()) return false;
+    const QString where = function ? QString::fromStdString(proc_->describeAddress(function)) : QString::fromStdString(a->module.name);
+    log(tr("Recherche des textes cachés de %1…").arg(where));
+    auto cancel = analysisCancel_;
+    Process* proc = proc_.get();
+    SymbolTable* syms = symbols_.get();
+    QPointer<Workspace> self(this);
+    hiddenTextsJob_ = QtConcurrent::run([=] {
+        QString error;
+        const QList<HiddenText> found = Emulation(*proc, syms, place).hiddenTexts(*a, function, *cancel, error);
+        QMetaObject::invokeMethod(qApp, [=] {
+            if (!self || *cancel) return;
+            if (!error.isEmpty()) return self->log(tr("Textes cachés : %1").arg(error));
+            self->log(tr("Textes cachés de %1 : %2").arg(where).arg(found.size()));
+            QList<ResultRow> rows;
+            for (const HiddenText& t : found) rows.append({t.call, t.text});
+            self->showResults(tr("Textes cachés de %1").arg(where), rows);
+        }, Qt::QueuedConnection);
+    });
+    return true;
+}
+
 int Workspace::learnFunctions(uint64_t address, const QString& name, bool library, QString& error)
 {
     const auto a = analysis(address);
@@ -822,6 +848,7 @@ void Workspace::cancelAnalyses()
 {
     *analysisCancel_ = true;
     for (auto& f : analysisJobs_) f.waitForFinished();
+    hiddenTextsJob_.waitForFinished();
     analysisJobs_.clear();
     analyses_.clear();
     // Les résultats encore en file d'attente voient l'ancien drapeau ; les analyses suivantes un nouveau.

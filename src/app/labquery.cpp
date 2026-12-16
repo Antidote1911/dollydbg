@@ -4,6 +4,7 @@
 #include "callstack.hpp"
 #include "debugger.hpp"
 #include "disasm.hpp"
+#include "emulation.h"
 #include "process.hpp"
 #include "symbols.hpp"
 
@@ -289,7 +290,15 @@ QJsonObject schema(const char* name, const char* description, const QJsonObject&
 bool LabExperiment::supports(const QString& name)
 {
     static const QStringList names{"lab_call", "lab_what_if", "lab_formula", "lab_influence", "lab_find_function"};
-    return names.contains(name);
+    return names.contains(name) || emulates(name);
+}
+
+bool LabExperiment::emulates(const QString& name) { return name == QLatin1String("emulate") || name == QLatin1String("hidden_strings"); }
+
+bool LabExperiment::available(Workspace& ws, const QString& name)
+{
+    if (name == QLatin1String("emulate")) return ws.isOpen() && !available(ws); // sinon lab_call, qui exécute pour de vrai
+    return emulates(name) ? ws.isOpen() : available(ws);
 }
 
 bool LabExperiment::available(Workspace& ws)
@@ -308,6 +317,17 @@ QJsonArray LabExperiment::toolSchemas()
     const QJsonObject stack = param("boolean", "Optional, 32-bit programs only: pass every argument on the stack. By default, the registers the function "
                                                "reads before writing them (ecx, edx, eax) receive the first arguments.");
     return {
+        schema("emulate",
+               "Simulate one function of the open program with the arguments you choose, without running the program: what it returns, what it writes, or where it "
+               "stops. System calls are not executed. Use it to check what a function computes.",
+               {{"address", function},
+                {"args", param("string", "Arguments in order, separated by commas: numbers, \"text\" in double quotes (passed as a pointer), hex:48656C6C6F (pointer to "
+                                         "these bytes), out (pointer to a zeroed output buffer), or a symbol name. Example: \"hello\", 5, out")}},
+               {"address"}),
+        schema("hidden_strings",
+               "Texts that the program stores encrypted or builds in code, which list_strings cannot show: every call of the decoding functions is simulated with its "
+               "own arguments, even in code that never ran. Without 'address', searches the whole main module. With 'address', only the calls of that function.",
+               {{"address", param("string", "Optional: the decoding function (address or name).")}}, {}),
         schema("lab_call",
                "Experiment: call one function of the stopped program in a disposable copy, with the arguments you choose, and see what it returns, "
                "which buffers it changes, or where it crashes. The program itself does not move and no confirmation is needed. Use it to check "
@@ -356,9 +376,10 @@ QJsonArray LabExperiment::toolSchemas()
 
 QString LabExperiment::prepare(Workspace& ws, const QString& name, const QJsonObject& args)
 {
-    if (!available(ws)) return QStringLiteral("error: experiments need a program stopped under the debugger, on Linux");
+    if (!emulates(name) && !available(ws)) return QStringLiteral("error: experiments need a program stopped under the debugger, on Linux");
     session_ = ws.debugger();
     stackOnly_ = args.value(QLatin1String("stack")).toBool();
+    if (emulates(name)) return prepareEmulation(ws, name, args);
     if (name == QLatin1String("lab_call")) return prepareCall(ws, args);
     if (name == QLatin1String("lab_what_if")) return prepareWhatIf(ws, args);
     if (name == QLatin1String("lab_formula")) return prepareFormula(ws, args);
@@ -369,6 +390,7 @@ QString LabExperiment::prepare(Workspace& ws, const QString& name, const QJsonOb
 
 LabExperiment::Report LabExperiment::execute(const std::atomic<bool>& cancel, int seconds) const
 {
+    if (emulation_) return emulation_(cancel);
     std::string error;
     const auto lab = Lab::create(*session_, &error);
     if (!lab) return [text = QString::fromStdString(error)] { return QStringLiteral("error: the experiment could not start: %1").arg(text); };
@@ -396,6 +418,72 @@ QString functionArgument(Workspace& ws, const QJsonObject& args, uint64_t& addre
     return {};
 }
 } // namespace
+
+QString LabExperiment::prepareEmulation(Workspace& ws, const QString& name, const QJsonObject& args)
+{
+    if (!ws.isOpen()) return QStringLiteral("error: no program is open");
+    uint64_t function = 0;
+    const bool hidden = name == QLatin1String("hidden_strings");
+    if (!hidden || args.contains(QLatin1String("address")))
+        if (const QString e = functionArgument(ws, args, function); !e.isEmpty()) return e;
+    if (hidden) {
+        const uint64_t start = function ? function : ws.defaultCodeAddress();
+        const auto analysis = ws.analysis(start);
+        if (!analysis) return QStringLiteral("error: this module has not been analyzed yet");
+        emulation_ = [&ws, analysis, start, function](const std::atomic<bool>& cancel) -> Report {
+            QString error;
+            const auto found = Emulation(ws.process(), ws.symbols(), start).hiddenTexts(*analysis, function, cancel, error);
+            return [&ws, found, error] {
+                if (!error.isEmpty()) return QStringLiteral("error: %1").arg(error);
+                if (found.isEmpty()) return QStringLiteral("no decoded text found. A function may still decode texts from data read at run time (file, network, user input).");
+                QStringList out;
+                for (const HiddenText& t : found.first(std::min<qsizetype>(found.size(), 200)))
+                    out << QStringLiteral("%1 (%2) calls %3: \"%4\"").arg(hexa(t.call), place(ws, t.call), place(ws, t.function), t.text.left(300));
+                if (found.size() > 200) out << QStringLiteral("… %1 more; pass 'address' to narrow").arg(found.size() - 200);
+                return out.join(QLatin1Char('\n'));
+            };
+        };
+        return {};
+    }
+    QList<EmulatedArgument> list;
+    for (const QString& text : pieces(textArgument(args, "args"))) {
+        QString error;
+        EmulatedArgument a;
+        if (const auto n = number(text)) a.value = *n;
+        else if (text.compare(QLatin1String("out"), Qt::CaseInsensitive) == 0) a.kind = EmulatedArgument::Output;
+        else if (const auto b = bytesOf(text, error)) {
+            a.kind = EmulatedArgument::Bytes;
+            a.bytes = QByteArray(reinterpret_cast<const char*>(b->data()), qsizetype(b->size()));
+        } else if (!error.isEmpty()) return error;
+        else if (const auto s = resolve(ws, text)) a.value = *s;
+        else return QStringLiteral("error: argument '%1' is neither a number, a \"text\" in double quotes, hex: bytes, out, nor a known symbol").arg(text);
+        list.append(a);
+    }
+    if (list.size() > 12) return QStringLiteral("error: 12 arguments at most");
+    emulation_ = [&ws, function, list](const std::atomic<bool>& cancel) -> Report {
+        const EmulatedRun r = Emulation(ws.process(), ws.symbols(), function).call(function, list, {}, 20000000, &cancel);
+        return [&ws, function, r] {
+            QStringList out;
+            if (r.returned()) {
+                out << QStringLiteral("%1 returned %2 (low 32 bits as signed: %3) after %4 instructions").arg(place(ws, function), hexa(r.result)).arg(int32_t(uint32_t(r.result))).arg(r.steps);
+                if (!r.text.isEmpty()) out << QStringLiteral("text at the returned address: \"%1\"").arg(r.text);
+            } else if (r.status == QLatin1String("error")) {
+                return QStringLiteral("error: %1").arg(r.what);
+            } else {
+                out << QStringLiteral("%1 stopped at %2 (%3): %4 %5%6; the rest is unknown").arg(place(ws, function), hexa(r.pc), place(ws, r.pc), r.status, r.what, r.at ? QStringLiteral(" ") + hexa(r.at) : QString());
+            }
+            for (const auto& [at, bytes] : r.outputs) {
+                std::vector<uint8_t> now(bytes.begin(), bytes.end());
+                while (!now.empty() && !now.back()) now.pop_back();
+                out << QStringLiteral("output buffer: ") + (now.empty() ? QStringLiteral("still all zeros") : quoted(now));
+            }
+            for (const EmulatedText& t : r.texts.first(std::min<qsizetype>(r.texts.size(), 20)))
+                out << QStringLiteral("text written at %1 (%2): \"%3\"").arg(hexa(t.address), t.place, t.text.left(300));
+            return out.join(QLatin1Char('\n')) + QStringLiteral("\nSimulated by DollyDbg: the program did not run and its memory is unchanged.");
+        };
+    };
+    return {};
+}
 
 QString LabExperiment::prepareCall(Workspace& ws, const QJsonObject& args)
 {

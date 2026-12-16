@@ -195,6 +195,9 @@ public:
     // Lance l'analyse du module qui contient 'address' (sans effet si elle est faite ou en cours).
     // 'force' : la refait (code modifié, module rechargé).
     void analyze(uint64_t address, bool force = false);
+    // Textes que le programme ne contient que chiffrés (emulation.h) : 'function' 0 pour tout le module. Se termine dans
+    // le panneau Résultats ; faux si le module n'est pas analysé ou si une recherche est en cours.
+    bool findHiddenTexts(uint64_t place, uint64_t function);
     // Retient les noms du module (learnedfunctions.h) et rend leur nombre ; attend le moteur.
     int learnFunctions(uint64_t address, const QString& name, bool library, QString& error);
     bool analyzing() const { return !analysisJobs_.isEmpty(); }
@@ -317,6 +320,7 @@ private:
     void cancelAnalyses();
     std::map<uint64_t, std::shared_ptr<const cm::ModuleAnalysis>> analyses_; // base du module -> analyse
     QMap<uint64_t, QFuture<void>> analysisJobs_;
+    QFuture<void> hiddenTextsJob_;
     std::shared_ptr<std::atomic<bool>> analysisCancel_ = std::make_shared<std::atomic<bool>>(false);
     std::unique_ptr<cm::Process> proc_;
     std::unique_ptr<cm::SymbolTable> symbols_;

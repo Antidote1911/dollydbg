@@ -55,6 +55,8 @@ public:
     using Report = std::function<QString()>;
     static bool supports(const QString& name);
     static bool available(Workspace& ws); // programme arrêté, sous Linux
+    static bool available(Workspace& ws, const QString& name); // les outils d'exécution simulée s'en passent
+    static bool emulates(const QString& name);
     static QJsonArray toolSchemas();
 
     // Texte d'erreur ; vide : prête.
@@ -71,5 +73,7 @@ private:
     QString prepareFind(Workspace& ws, const QJsonObject& args);
     cm::DebugSession* session_ = nullptr;
     bool stackOnly_ = false;
+    QString prepareEmulation(Workspace& ws, const QString& name, const QJsonObject& args);
     Job job_;
+    std::function<Report(const std::atomic<bool>& cancel)> emulation_; // sans double du programme
 };

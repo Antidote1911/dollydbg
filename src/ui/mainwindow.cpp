@@ -585,6 +585,12 @@ void MainWindow::createActions()
     decompile->setStatusTip(tr("La fonction montrée par le CPU, traduite en C ; les deux vues se suivent."));
     decompile->setToolTip(decompile->statusTip());
     anMenu->addAction(theme::icon("string"), tr("Chaînes"), this, [this] { showDock("strings"); });
+    anMenu->addAction(theme::icon("string"), tr("Textes cachés (chiffrés dans le programme)"), this, [this] {
+        if (!requireProcess()) return;
+        const uint64_t a = ws_->codeCursor() ? ws_->codeCursor() : ws_->defaultCodeAddress();
+        statusBar()->showMessage(ws_->findHiddenTexts(a, 0) ? tr("Recherche en cours ; la liste s'affichera dans Résultats.")
+                                                            : tr("Module non analysé, ou recherche déjà en cours."), 6000);
+    })->setStatusTip(tr("Simule les fonctions du programme pour lister les textes qu'elles déchiffrent ; le programme n'avance pas"));
     anMenu->addAction(theme::icon("results"), tr("Résultats"), this, [this] { showDock("results"); });
     auto* constants = anMenu->addAction(theme::icon("search"), tr("Constantes connues"), this, [this] {
         if (!requireProcess()) return;

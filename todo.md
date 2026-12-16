@@ -85,8 +85,10 @@ Ordre conseillé ; les deux premiers sont faits.
       reconnaître ailleurs (`src/decompiler/learnedfunctions`, `learnFunctions()` en Lua). Test : `learned_functions`.
 - [ ] **3. BSim** (effort moyen) : reconnaître les fonctions qui se ressemblent, pour reporter noms, types et notes sur la
       nouvelle version d'un programme. Le calcul des signatures (`signature.cc`) est déjà dans notre copie.
-- [ ] **4. Émulateur** (effort moyen) : exécuter une fonction sans lancer le programme, par exemple pour déchiffrer des
-      chaînes. `emulate.cc` et `memstate.cc` sont déjà dans notre copie.
+- [x] **4. Émulateur** : `lab.emulate()`, et **Analyse › Textes cachés**, qui rejoue les appels du programme pour lister les
+      textes qu'il ne contient que chiffrés (`src/decompiler/emulator`, `emulation`). Outils `emulate` et `hidden_strings` de
+      l'assistant. Tests : `hidden_texts*`.
+- [ ] Émulateur, suite possible : instructions AVX, page dans l'interface.
 - [ ] **5. Classes C++** (effort élevé) : classes, héritage et méthodes virtuelles d'après le RTTI ; à réécrire, c'est du
       Java chez Ghidra. Les appels virtuels s'affichent aujourd'hui par leur rang dans la table.
 - [ ] **6. Autres processeurs** (effort élevé) : ARM, MIPS… en lecture seule, sans débogage.

@@ -61,6 +61,7 @@ fonctions montre d'abord celui du programme.
 - **Visual C++** : les fonctions de la bibliothèque d'exécution liées dans l'exécutable (`memcpy`, `_malloc_base`,
   `std::string`…) reprennent leur nom, de Visual Studio 1998 à 2019 (2005 à 2019 en 64 bits). `main` ou `WinMain` est
   trouvé d'après le code de démarrage.
+- **MinGW-w64** (GCC sous Windows) : `main` est trouvé, et les fonctions de son code de démarrage sont mises à part.
 - **Rust** : un programme Rust garde, pour ses messages d'erreur, le fichier et la ligne de beaucoup d'instructions.
   Une fonction sans nom s'appelle alors d'après eux : `app.rs:212` pour le programme, `egui/context.rs:2023` pour une
   bibliothèque. Le vrai début de `main` s'appelle `rust_main`. Une fonction qui ne peut échouer nulle part ne laisse
@@ -174,6 +175,27 @@ arguments sont passés par la pile, sauf si la fonction lit `ecx`, `edx` ou `eax
 `fastcall`) : les premiers y sont alors mis, l'objet (`this`) d'abord. C'est une déduction d'après le code ; si elle
 se trompe, cocher « Passer tous les arguments par la pile » sur la page, ou donner l'option `stack = true` en Lua. Un entier de 64 bits compte pour deux arguments, moitié basse
 d'abord.
+
+### Textes cachés et exécution simulée
+
+Beaucoup de programmes gardent leurs textes chiffrés et ne les déchiffrent qu'au moment de s'en servir : le panneau
+Chaînes ne les montre pas. **Analyse › Textes cachés** simule les fonctions du programme, avec les arguments que le code
+leur donne, et liste dans **Résultats** les textes obtenus, avec l'appel qui produit chacun. Les appels jamais exécutés
+sont traités aussi. Clic droit › « Textes déchiffrés par cette fonction » se limite à une fonction.
+
+Le code est interprété par DollyDbg d'après la description des instructions de Ghidra : le programme n'avance pas, sa
+mémoire ne change pas et aucun appel du système n'est fait. Cela fonctionne sous Linux et Windows, en 64 et 32 bits, même
+si le programme n'est pas arrêté.
+
+```lua
+lab.emulate("decode", {lab.output, "\x04\x15", 2, "cle"}).output -- appelle la fonction en simulation
+lab.emulate("build", {1}).text                                  -- texte à l'adresse rendue
+lab.hiddenTexts("reveal")                                       -- textes produits par les appels de reveal
+```
+
+**Limites.** Un texte dont le déchiffrement dépend d'une valeur connue seulement à l'exécution (fichier, réseau, saisie)
+n'est pas trouvé. Les instructions AVX, le code qui se modifie et les appels du système arrêtent la simulation ; `status`
+et `error` le disent. Un message composé surtout de morceaux déjà visibles n'est pas listé.
 
 ## Éditeur hexadécimal
 

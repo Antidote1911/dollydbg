@@ -22,16 +22,41 @@ constexpr uint64_t kPage = 4096;
 
 struct PeHeader {
     bool valid = false, graphical = false;
+    bool mingw = false; // compilé par GCC ou Clang avec MinGW-w64 : la bibliothèque n'est pas celle de Visual C++
 };
+
+// Message que MinGW-w64 met dans chaque programme.
+bool hasMingwText(const Process& p, uint64_t base, uint32_t size)
+{
+    static constexpr std::string_view text = "Mingw-w64 runtime failure";
+    std::string previous;
+    std::vector<char> page(kPage);
+    for (uint64_t at = 0; at < size; at += kPage) {
+        if (!p.readExact(base + at, page.data(), page.size())) {
+            previous.clear();
+            continue;
+        }
+        previous.append(page.data(), page.size());
+        if (previous.find(text) != std::string::npos) return true;
+        previous.erase(0, previous.size() - text.size());
+    }
+    return false;
+}
 
 PeHeader peHeader(const Process& p, uint64_t base)
 {
     uint8_t mz[0x40] = {}, nt[0x60] = {};
-    uint32_t at = 0;
+    uint32_t at = 0, size = 0;
     if (!p.readExact(base, mz, sizeof mz) || mz[0] != 'M' || mz[1] != 'Z') return {};
     std::memcpy(&at, mz + 0x3C, 4);
     if (!p.readExact(base + at, nt, sizeof nt) || std::memcmp(nt, "PE\0\0", 4) != 0) return {};
-    return {true, nt[24 + 68] == 2}; // Subsystem
+    std::memcpy(&size, nt + 24 + 56, 4); // SizeOfImage
+    // L'éditeur de liens de GNU se dit en version 2. Celui de LLVM se dit comme celui de Microsoft, sans en laisser la
+    // signature (« Rich ») avant l'en-tête.
+    bool mingw = nt[24 + 2] == 2;
+    if (std::string before(at > sizeof mz && at < kPage ? at : 0, '\0'); !mingw && p.readExact(base, before.data(), before.size()) && before.find("Rich") == std::string::npos)
+        mingw = hasMingwText(p, base, size);
+    return {true, nt[24 + 68] == 2, mingw}; // Subsystem
 }
 
 // « Visual Studio 2010 Release », « Visual Studio 2012 Debug »… : les années, triées.
@@ -58,6 +83,25 @@ std::string readable(const std::string& raw, bool is64)
     return name;
 }
 
+// Fonctions du module que celle-ci appelle, dans l'ordre du code.
+std::map<uint64_t, AnalyzedFunction*> callsOf(ModuleAnalysis& a, const AnalyzedFunction& caller)
+{
+    std::map<uint64_t, AnalyzedFunction*> calls;
+    for (const CodeRef& r : a.refs) {
+        if ((r.kind != RefKind::Call && r.kind != RefKind::Jump) || !caller.contains(r.from) || caller.contains(r.to)) continue;
+        const auto to = std::lower_bound(a.functions.begin(), a.functions.end(), r.to, [](const AnalyzedFunction& f, uint64_t at) { return f.start < at; });
+        if (to != a.functions.end() && to->start == r.to) calls[r.from] = &*to;
+    }
+    return calls;
+}
+
+// Code de démarrage : il appelle aussi le code du programme.
+bool startsProgram(const AnalyzedFunction& f)
+{
+    return f.name.starts_with("__scrt_common_main") || f.name.ends_with("tmainCRTStartup") || f.name.find("DllMainCRTStartup") != std::string::npos ||
+           f.name.find("dllmain_dispatch") != std::string::npos;
+}
+
 // Fonction principale : la première sans nom que le code de démarrage de Visual C++ appelle après avoir initialisé le
 // programme et préparé ses arguments. Ce code est reconnu, ou c'est ce que lance le point d'entrée (bibliothèque
 // partagée, version plus récente que les empreintes) ; il reçoit alors son nom.
@@ -68,27 +112,18 @@ AnalyzedFunction* mainFunction(ModuleAnalysis& a, const PeHeader& pe)
                                                      "_wincmdln", "_wwincmdln", "__scrt_get_show_window_mode"};
         return std::any_of(std::begin(steps), std::end(steps), [&](std::string_view s) { return name.starts_with(s); });
     };
-    auto callsOf = [&](const AnalyzedFunction& caller) {
-        std::map<uint64_t, AnalyzedFunction*> calls; // dans l'ordre du code
-        for (const CodeRef& r : a.refs) {
-            if ((r.kind != RefKind::Call && r.kind != RefKind::Jump) || !caller.contains(r.from) || caller.contains(r.to)) continue;
-            const auto to = std::lower_bound(a.functions.begin(), a.functions.end(), r.to, [](const AnalyzedFunction& f, uint64_t at) { return f.start < at; });
-            if (to != a.functions.end() && to->start == r.to) calls[r.from] = &*to;
-        }
-        return calls;
-    };
     std::map<uint64_t, AnalyzedFunction*> calls;
     const auto startup = std::find_if(a.functions.begin(), a.functions.end(), [](const AnalyzedFunction& f) {
         return !f.library.empty() && (f.name.starts_with("__scrt_common_main") || f.name.ends_with("tmainCRTStartup"));
     });
     if (startup != a.functions.end()) {
-        calls = callsOf(*startup);
+        calls = callsOf(a, *startup);
     } else {
         const auto entry = std::find_if(a.functions.begin(), a.functions.end(), [](const AnalyzedFunction& f) { return f.name == "EntryPoint"; });
         if (entry == a.functions.end()) return nullptr;
-        for (const auto& [from, to] : callsOf(*entry)) {
+        for (const auto& [from, to] : callsOf(a, *entry)) {
             if (to->named()) continue;
-            auto next = callsOf(*to);
+            auto next = callsOf(a, *to);
             if (std::none_of(next.begin(), next.end(), [](const auto& c) { return c.second->name.starts_with("_initterm"); })) continue;
             to->name = to->shortName = "__scrt_common_main_seh";
             to->library = runtimeName({}).toStdString();
@@ -115,6 +150,40 @@ AnalyzedFunction* mainFunction(ModuleAnalysis& a, const PeHeader& pe)
     return found;
 }
 
+// Même recherche pour MinGW-w64. Son code de démarrage appelle __main (les constructeurs), que GCC fait aussi appeler
+// par la fonction principale : c'est donc celle, parmi les fonctions sans nom qu'il appelle, qui en appelle une autre.
+AnalyzedFunction* mingwMainFunction(ModuleAnalysis& a)
+{
+    const auto entry = std::find_if(a.functions.begin(), a.functions.end(), [](const AnalyzedFunction& f) { return f.name == "EntryPoint"; });
+    if (entry == a.functions.end()) return nullptr;
+    for (const auto& [from, startup] : callsOf(a, *entry)) {
+        if (startup->named()) continue;
+        std::vector<AnalyzedFunction*> unknown;
+        bool starts = false;
+        for (const auto& [at, to] : callsOf(a, *startup)) {
+            starts |= to->name.find("initterm") != std::string::npos || to->name.find("set_app_type") != std::string::npos;
+            if (!to->named() && std::find(unknown.begin(), unknown.end(), to) == unknown.end()) unknown.push_back(to);
+        }
+        if (!starts) continue;
+        AnalyzedFunction* found = nullptr;
+        for (AnalyzedFunction* f : unknown) {
+            const auto calls = callsOf(a, *f);
+            if (std::none_of(calls.begin(), calls.end(), [&](const auto& c) { return c.second != f && std::find(unknown.begin(), unknown.end(), c.second) != unknown.end(); })) continue;
+            if (found) return nullptr; // pas sûr
+            found = f;
+        }
+        if (!found) return nullptr;
+        startup->name = startup->shortName = "__tmainCRTStartup";
+        startup->library = "MinGW-w64";
+        startup->deduced = true;
+        // WinMain est appelée par le main que MinGW-w64 fournit.
+        found->name = found->shortName = "main";
+        found->deduced = true;
+        return found;
+    }
+    return nullptr;
+}
+
 // Fonctions de la bibliothèque que les empreintes n'ont pas reconnues : sans nom, et dont seule la bibliothèque se
 // sert (elle n'appelle pas le code du programme, main excepté). Une fonction sans référence connue en fait partie
 // entre deux autres, ou si elle appelle le démarrage interne de la bibliothèque (__scrt_…).
@@ -135,7 +204,8 @@ int attachToLibrary(ModuleAnalysis& a, const std::string& runtime, uint64_t main
         else users[to].push_back(from);
     }
     // Le point d'entrée n'appelle que le démarrage de la bibliothèque ; il garde son nom.
-    auto library = [&](size_t i) { return !functions[i].library.empty() || (main && functions[i].name == "EntryPoint"); };
+    // Sans fonction principale connue, ce que le démarrage appelle peut être le programme.
+    auto library = [&](size_t i) { return (!functions[i].library.empty() && (main || !startsProgram(functions[i]))) || (main && functions[i].name == "EntryPoint"); };
     int added = 0;
     for (size_t i = 0; i < count; ++i)
         if (functions[i].name.starts_with("__scrt_"))
@@ -162,6 +232,15 @@ int attachToLibrary(ModuleAnalysis& a, const std::string& runtime, uint64_t main
     }
     return added;
 }
+void nameMingwRuntime(ModuleAnalysis& analysis, LibraryFunctions& out)
+{
+    const AnalyzedFunction* f = mingwMainFunction(analysis);
+    if (!f) return;
+    out.mainStart = f->start;
+    out.runtime = QStringLiteral("MinGW-w64");
+    out.count = 1 + attachToLibrary(analysis, out.runtime.toStdString(), out.mainStart);
+}
+
 // Fonctions de Visual C++ reconnues par le moteur.
 void nameRuntime(ModuleAnalysis& analysis, const PeHeader& pe, bool is64, const QJsonArray& names, LibraryFunctions& out)
 {
@@ -278,15 +357,17 @@ LibraryFunctions nameLibraryFunctions(const Process& process, ModuleAnalysis& an
     const bool is64 = process.codeIs64(analysis.module.base);
     QList<LearnedBase> bases = learnedfunctions::all();
     bases.removeIf([&](const LearnedBase& b) { return (b.bits == 64) != is64; });
-    if (!pe.valid && bases.isEmpty()) return out;
+    const bool visual = pe.valid && !pe.mingw;
+    if (pe.mingw) nameMingwRuntime(analysis, out);
+    if (!visual && bases.isEmpty()) return out;
     QJsonObject question = engineQuestion(process, analysis);
     QJsonArray files;
     for (const LearnedBase& b : bases) files.append(b.path);
     question["bases"] = files;
-    question["windows"] = pe.valid;
+    question["windows"] = visual;
     const QJsonObject answer = askEngine(process, analysis, question, cancel);
     out.error = answer.value("error").toString();
-    if (pe.valid) nameRuntime(analysis, pe, is64, answer.value("names").toArray(), out);
+    if (visual) nameRuntime(analysis, pe, is64, answer.value("names").toArray(), out);
     nameLearned(analysis, bases, answer.value("learned").toArray(), out);
     return out;
 }

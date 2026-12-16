@@ -95,7 +95,8 @@ signals:
     void searchInFunction(uint64_t address, const QString& text);
     void analyzeRequested(uint64_t address);
     void clearLabMarksRequested();
-    void labRequested(uint64_t address);   // étudier la fonction qui contient cette adresse
+    void labRequested(uint64_t address);
+    void hiddenTextsRequested(uint64_t address);   // étudier la fonction qui contient cette adresse
     void decompileRequested();
     void graphRequested(uint64_t address); // graphe de la fonction qui contient cette adresse
 

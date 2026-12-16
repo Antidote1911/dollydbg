@@ -197,6 +197,7 @@ qt_add_executable(dollydbg WIN32
     src/decompiler/functionid.cpp src/decompiler/functionid.h
     src/decompiler/functionfinder.cpp src/decompiler/functionfinder.h
     src/decompiler/learnedfunctions.cpp src/decompiler/learnedfunctions.h
+    src/decompiler/emulator.cpp src/decompiler/emulator.h src/decompiler/emulation.cpp src/decompiler/emulation.h
     src/tools/decompilertool.cpp src/tools/decompilertool.h
     src/tools/assistanttool.cpp src/tools/assistanttool.h
     src/tools/localmodelsdialog.cpp src/tools/localmodelsdialog.h
@@ -514,6 +515,44 @@ if(DOLLYDBG_BUILD_TESTS)
                                  DOLLYDBG_LEARNED_DIR=${CMAKE_BINARY_DIR}/learned_test
                                  $<TARGET_FILE:dollydbg> --headless --clean-settings --no-plugins --script ${CMAKE_SOURCE_DIR}/tests/learned_functions.lua)
                 set_tests_properties(learned_functions PROPERTIES TIMEOUT 60)
+            endif()
+            # Exécution simulée : avec symboles, sans symboles, en 32 bits et pour Windows selon les compilateurs présents.
+            if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+                enable_language(C)
+                include(CheckCSourceCompiles)
+                set(CMAKE_REQUIRED_FLAGS -m32)
+                check_c_source_compiles("#include <stdio.h>\nint main(void) { return puts(\"\") < 0; }" DD_C32)
+                unset(CMAKE_REQUIRED_FLAGS)
+                set(DD_HIDDEN hidden_texts hidden_texts_stripped)
+                if(DD_C32)
+                    list(APPEND DD_HIDDEN hidden_texts_32)
+                endif()
+                foreach(name IN LISTS DD_HIDDEN)
+                    add_executable(${name} tests/hidden_texts.c)
+                    target_compile_options(${name} PRIVATE -O2 -fno-sanitize=all)
+                    target_link_options(${name} PRIVATE -fno-sanitize=all)
+                    add_test(NAME ${name}
+                             COMMAND ${CMAKE_COMMAND} -E env QT_QPA_PLATFORM=offscreen TARGET=$<TARGET_FILE:${name}>
+                                     $<TARGET_FILE:dollydbg> --headless --clean-settings --no-plugins --script ${CMAKE_SOURCE_DIR}/tests/hidden_texts.lua)
+                    set_tests_properties(${name} PROPERTIES TIMEOUT 60)
+                endforeach()
+                target_link_options(hidden_texts_stripped PRIVATE -s)
+                if(DD_C32)
+                    target_compile_options(hidden_texts_32 PRIVATE -m32)
+                    target_link_options(hidden_texts_32 PRIVATE -m32)
+                endif()
+                find_program(DD_MINGW x86_64-w64-mingw32-gcc)
+                find_program(DD_WINE wine)
+                if(DD_MINGW AND DD_WINE)
+                    add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/hidden_texts_w64.exe
+                        COMMAND ${DD_MINGW} -O2 -s ${CMAKE_SOURCE_DIR}/tests/hidden_texts.c -o ${CMAKE_BINARY_DIR}/hidden_texts_w64.exe
+                        DEPENDS tests/hidden_texts.c VERBATIM)
+                    add_custom_target(hidden_texts_exe ALL DEPENDS ${CMAKE_BINARY_DIR}/hidden_texts_w64.exe)
+                    add_test(NAME hidden_texts_windows
+                             COMMAND ${CMAKE_COMMAND} -E env QT_QPA_PLATFORM=offscreen WINEDEBUG=-all TARGET=${CMAKE_BINARY_DIR}/hidden_texts_w64.exe
+                                     $<TARGET_FILE:dollydbg> --headless --clean-settings --no-plugins --script ${CMAKE_SOURCE_DIR}/tests/hidden_texts.lua)
+                    set_tests_properties(hidden_texts_windows PROPERTIES TIMEOUT 60)
+                endif()
             endif()
             # Programme Rust sans symboles : fonctions situées d'après les messages de panic.
             find_program(DD_RUSTC rustc)
