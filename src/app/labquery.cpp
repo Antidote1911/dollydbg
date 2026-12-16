@@ -305,6 +305,8 @@ bool LabExperiment::available(Workspace& ws)
 QJsonArray LabExperiment::toolSchemas()
 {
     const QJsonObject function = param("string", "The function: name or hexadecimal address.");
+    const QJsonObject stack = param("boolean", "Optional, 32-bit programs only: pass every argument on the stack. By default, the registers the function "
+                                               "reads before writing them (ecx, edx, eax) receive the first arguments.");
     return {
         schema("lab_call",
                "Experiment: call one function of the stopped program in a disposable copy, with the arguments you choose, and see what it returns, "
@@ -313,7 +315,8 @@ QJsonArray LabExperiment::toolSchemas()
                {{"address", function},
                 {"args", param("string", "Arguments in order, separated by commas: numbers (5, -1, 0x10), \"text\" in double quotes (passed as a pointer to "
                                          "a zero-terminated copy), hex:48656C6C6F (pointer to these bytes), out (pointer to a zeroed output buffer), or a symbol name "
-                                         "(its address). Example: \"hello\", 5, out")}},
+                                         "(its address). Example: \"hello\", 5, out")},
+                {"stack", stack}},
                {"address"}),
         schema("lab_what_if",
                "Experiment: continue from the current stop in a disposable copy after changing registers or memory, until the current function returns, "
@@ -328,13 +331,15 @@ QJsonArray LabExperiment::toolSchemas()
         schema("lab_formula",
                "Experiment: find what a function of 1 to 3 integer arguments computes, however its code is written: it is called with many values in disposable "
                "copies, and the shortest formula giving the same results is returned. Checked on samples: very likely, not proven.",
-               {{"address", function}, {"arguments", param("integer", "Number of integer arguments, 1 to 3 (default 1).")}}, {"address"}),
+               {{"address", function}, {"arguments", param("integer", "Number of integer arguments, 1 to 3 (default 1).")},
+                {"stack", stack}}, {"address"}),
         schema("lab_influence",
                "Experiment: call a function with an input buffer and change each byte in turn, in disposable copies: for each byte, the instruction that "
                "reads it, the first one it influences, the jump it flips and its effect on the result. Use it to find which part of the data causes a behaviour.",
                {{"address", function},
                 {"input", param("string", "The input: \"text\" or hex: and bytes (64 bytes at most).")},
-                {"args", param("string", "Optional: order of the arguments, among input, length, out. Default: input, length, out (a function taking fewer ignores the rest).")}},
+                {"args", param("string", "Optional: order of the arguments, among input, length, out. Default: input, length, out (a function taking fewer ignores the rest).")},
+                {"stack", stack}},
                {"address", "input"}),
         schema("lab_find_function",
                "Experiment: find which function of a module turns an input into a result, by trying them all in disposable copies with several argument orders. "
@@ -343,7 +348,8 @@ QJsonArray LabExperiment::toolSchemas()
                 {"output", param("string", "Expected result: number, \"text\" or hex: and bytes.")},
                 {"input2", param("string", "Optional second example: input.")},
                 {"output2", param("string", "Optional second example: result.")},
-                {"module", param("string", "Optional: an address in the module to search (default: the main module).")}},
+                {"module", param("string", "Optional: an address in the module to search (default: the main module).")},
+                {"stack", stack}},
                {"input", "output"}),
     };
 }
@@ -352,6 +358,7 @@ QString LabExperiment::prepare(Workspace& ws, const QString& name, const QJsonOb
 {
     if (!available(ws)) return QStringLiteral("error: experiments need a program stopped under the debugger, on Linux");
     session_ = ws.debugger();
+    stackOnly_ = args.value(QLatin1String("stack")).toBool();
     if (name == QLatin1String("lab_call")) return prepareCall(ws, args);
     if (name == QLatin1String("lab_what_if")) return prepareWhatIf(ws, args);
     if (name == QLatin1String("lab_formula")) return prepareFormula(ws, args);
@@ -365,6 +372,7 @@ LabExperiment::Report LabExperiment::execute(const std::atomic<bool>& cancel, in
     std::string error;
     const auto lab = Lab::create(*session_, &error);
     if (!lab) return [text = QString::fromStdString(error)] { return QStringLiteral("error: the experiment could not start: %1").arg(text); };
+    lab->setStackOnly(stackOnly_);
     QElapsedTimer clock;
     clock.start();
     bool late = false;

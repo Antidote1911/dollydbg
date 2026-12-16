@@ -515,6 +515,7 @@ if(DOLLYDBG_BUILD_TESTS)
                 add_executable(labtarget32 examples/labtarget.c)
                 target_compile_options(labtarget32 PRIVATE -m32 -O1 -fno-sanitize=all)
                 target_link_options(labtarget32 PRIVATE -m32 -fno-sanitize=all)
+                set_property(TEST ui_plugins APPEND PROPERTY ENVIRONMENT "LABTARGET32=$<TARGET_FILE:labtarget32>")
                 add_test(NAME lab_lua32
                          COMMAND ${CMAKE_COMMAND} -E env QT_QPA_PLATFORM=offscreen TARGET=$<TARGET_FILE:labtarget32>
                                  $<TARGET_FILE:dollydbg> --headless --clean-settings --no-plugins --script ${CMAKE_SOURCE_DIR}/tests/lab.lua)

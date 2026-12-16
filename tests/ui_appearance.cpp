@@ -1452,6 +1452,24 @@ static bool testLab(MainWindow& window)
     if (!waitFor([&] { return !ws->isOpen() && !lab->running(); }) || run->isEnabled()) return fail("fermeture pendant une expérience");
     if (!waitFor([&] { return ::kill(static_cast<pid_t>(pid), 0) != 0; })) return fail("programme encore là");
     if (!ws->labMarks().empty()) return fail("marques gardées après la fermeture");
+    // Programme 32 bits : fonction fastcall, reconnue ; le réglage de la page force la pile.
+    auto* stackOnly = lab->findChild<QCheckBox*>("LabStackOnly");
+    if (!stackOnly || !stackOnly->isHidden()) return fail("réglage 32 bits affiché à tort");
+    const QString program32 = qEnvironmentVariable("LABTARGET32");
+    if (program32.isEmpty()) return true;
+    if (!ws->launch(program32, &err) || !waitFor([&] { return ws->stopped(); })) return fail("lancement 32 bits : " + err);
+    if (!waitFor([&] { return ws->stopped() && !ws->analyzing() && !ws->analyses().isEmpty(); })) return fail("analyse 32 bits");
+    const auto entry32 = ws->resolve("_start"), ready32 = ws->resolve("ready");
+    if (!entry32 || !ready32 || !waitFor([&] { return rip() == *entry32; })) return fail("point d'entrée 32 bits");
+    ws->debugger()->runTo(*ready32);
+    if (!waitFor([&] { return rip() == *ready32; })) return fail("arrêt dans ready() en 32 bits");
+    const QString sum = QStringLiteral("f(x, y) = x + 0xA * y");
+    if (!ask(LabTool::Formula, "fast_sum", sum) || stackOnly->isHidden()) return fail("formule en fastcall");
+    stackOnly->setChecked(true);
+    if (!ask(LabTool::Formula, "fast_sum", "f(x, y)") || texts().contains(sum)) return fail("pile forcée");
+    stackOnly->setChecked(false);
+    ws->terminateProgram();
+    if (!waitFor([&] { return !ws->isOpen() && !lab->running(); }) || !stackOnly->isHidden()) return fail("fermeture 32 bits");
     return true;
 }
 

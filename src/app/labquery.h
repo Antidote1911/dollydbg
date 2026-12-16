@@ -70,5 +70,6 @@ private:
     QString prepareInfluence(Workspace& ws, const QJsonObject& args);
     QString prepareFind(Workspace& ws, const QJsonObject& args);
     cm::DebugSession* session_ = nullptr;
+    bool stackOnly_ = false;
     Job job_;
 };

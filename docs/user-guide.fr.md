@@ -111,8 +111,8 @@ Double-clic sur une adresse des résultats : elle s'affiche dans le CPU.
 d'être exécuté, et la mémoire partagée est en lecture seule. Seul le thread arrêté existe dans un double : un verrou
 tenu par un autre thread fait dépasser le temps accordé. Dans un programme 32 bits, les
 arguments sont passés par la pile, sauf si la fonction lit `ecx`, `edx` ou `eax` avant de les écrire (`thiscall`,
-`fastcall`) : les premiers y sont alors mis, l'objet (`this`) d'abord. C'est une déduction d'après le code ; en Lua,
-`lab.call(f, {…}, {stack = true})` passe tout par la pile. Un entier de 64 bits compte pour deux arguments, moitié basse
+`fastcall`) : les premiers y sont alors mis, l'objet (`this`) d'abord. C'est une déduction d'après le code ; si elle
+se trompe, cocher « Passer tous les arguments par la pile » sur la page, ou donner l'option `stack = true` en Lua. Un entier de 64 bits compte pour deux arguments, moitié basse
 d'abord.
 
 ## Éditeur hexadécimal

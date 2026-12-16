@@ -36,7 +36,7 @@ enum class LabEnd : uint8_t {
     Lost,     // clonage impossible, session terminée
 };
 
-enum class LabAbi : uint8_t { SystemV, Windows }; // en 32 bits, l'un et l'autre passent tout par la pile
+enum class LabAbi : uint8_t { SystemV, Windows }; // en 32 bits : même pile, et labRegisterArguments
 
 struct LabWrite {
     uint64_t address = 0;
@@ -47,8 +47,6 @@ struct LabCall {
     uint64_t function = 0;
     std::vector<uint64_t> args; // programme 32 bits : un mot de 4 octets chacun
     LabAbi abi = LabAbi::SystemV;
-    // Programme 32 bits : ne pas chercher d'arguments en registres (voir labRegisterArguments), tout passer par la pile.
-    bool stackOnly = false;
 };
 
 struct LabLimits {
@@ -95,6 +93,8 @@ public:
 
     LabOutcome run(const LabRun& run);
     bool is64() const { return is64_; } // mode du programme
+    // Programme 32 bits : ne pas chercher d'arguments en registres (voir labRegisterArguments), tout passer par la pile.
+    void setStackOnly(bool on) { stackOnly_ = on; }
     size_t runs() const { return runs_; }
 
     // Mémoire propre aux doubles, remplie de zéros : données d'entrée, puis résultats.
@@ -109,6 +109,7 @@ private:
     DebugSession& session_;
     uint32_t pid_ = 0;     // le modèle
     bool is64_ = true;
+    bool stackOnly_ = false;
     uint64_t arena_ = 0;   // première page inaccessible : sert d'adresse de retour
     uint64_t gadget_ = 0;  // une instruction syscall
     uint64_t sessionId_ = 0;

@@ -9,6 +9,7 @@
 #include <QApplication>
 #include <QButtonGroup>
 #include <QClipboard>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QFormLayout>
 #include <QGridLayout>
@@ -184,6 +185,7 @@ LabTool::LabTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws)
         connect(influenceFrom_, &QComboBox::currentIndexChanged, this, [this](int i) {
             influenceInput_->setCurrentIndex(i);
             functionRow_->setVisible(i == 0);
+            refreshStackOnly();
         });
         forms_->addWidget(f->parentWidget());
     }
@@ -240,6 +242,11 @@ LabTool::LabTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws)
         forms_->addWidget(f->parentWidget());
     }
     lay->addWidget(forms_);
+    stackOnly_ = new QCheckBox(tr("Passer tous les arguments par la pile"));
+    stackOnly_->setObjectName("LabStackOnly");
+    stackOnly_->setToolTip(tr("Programme 32 bits : par défaut, les registres que la fonction lit d'emblée (ecx, edx, eax) reçoivent les premiers arguments. "
+                              "À cocher si cette déduction se trompe."));
+    lay->addWidget(stackOnly_);
 
     auto* bar = new QHBoxLayout;
     run_ = new QPushButton(tr("Lancer l'expérience"));
@@ -349,6 +356,7 @@ void LabTool::ask(Question question)
         forms_->widget(i)->setSizePolicy(QSizePolicy::Preferred, i == question ? QSizePolicy::Preferred : QSizePolicy::Ignored);
     forms_->adjustSize();
     functionRow_->setVisible(question != Find && !(question == Influence && influenceFrom_->currentIndex() == 1));
+    refreshStackOnly();
 }
 
 void LabTool::setFunction(uint64_t address)
@@ -455,10 +463,11 @@ void LabTool::launch(Job job)
     progress_->show();
     run_->setText(tr("Arrêter"));
     poll_.start();
-    watcher_.setFuture(QtConcurrent::run([this, dbg, job = std::move(job)]() -> Result {
+    watcher_.setFuture(QtConcurrent::run([this, dbg, job = std::move(job), stackOnly = !stackOnly_->isHidden() && stackOnly_->isChecked()]() -> Result {
         std::string error;
         auto lab = Lab::create(*dbg, &error);
         if (!lab) return {{}, QString::fromStdString(error)};
+        lab->setStackOnly(stackOnly);
         Result r;
         r.show = job(*lab, [this, &lab](double p) {
             permille_ = static_cast<int>(p * 1000);
@@ -489,8 +498,16 @@ void LabTool::finished()
         state_->setText(tr("%L1 expériences en %L2 s. Le programme n'a pas bougé.").arg(qulonglong(runs_.load())).arg(double(ms) / 1000, 0, 'f', 1));
 }
 
+// Réglage propre aux programmes 32 bits, sans objet quand aucune fonction n'est appelée (départ de l'arrêt actuel).
+void LabTool::refreshStackOnly()
+{
+    const bool calls = forms_->currentIndex() != Influence || influenceFrom_->currentIndex() == 0;
+    stackOnly_->setVisible(calls && ws_.isOpen() && !ws_.process().is64Bit());
+}
+
 void LabTool::refreshState()
 {
+    refreshStackOnly();
     if (running_) return;
     const bool ready = ws_.stopped();
     run_->setEnabled(ready);

@@ -146,7 +146,8 @@ void pushOutcome(lua_State* L, const LabOutcome& o)
     }
 }
 
-std::unique_ptr<Lab> open(Workspace& ws, std::string& error)
+// options : rang de la table d'options (stack = vrai : programme 32 bits, aucun argument en registre) ; 0 : aucune.
+std::unique_ptr<Lab> open(lua_State* L, int options, Workspace& ws, std::string& error)
 {
     auto* dbg = ws.isOpen() ? ws.debugger() : nullptr;
     if (!dbg) {
@@ -155,6 +156,11 @@ std::unique_ptr<Lab> open(Workspace& ws, std::string& error)
     }
     auto lab = Lab::create(*dbg, &error);
     if (!lab && error.empty()) error = T("Impossible de préparer le double du programme.");
+    if (lab && options && lua_istable(L, options)) {
+        lua_getfield(L, options, "stack");
+        lab->setStackOnly(lua_toboolean(L, -1));
+        lua_pop(L, 1);
+    }
     return lab;
 }
 
@@ -186,15 +192,10 @@ int call(lua_State* L, Workspace& ws, std::string& error)
     if (!f) return 0;
     if (!lua_isnoneornil(L, 2) && !lua_istable(L, 2)) return error = T("lab.call : les arguments sont attendus dans une table"), 0;
     Limit limit(L, 3);
-    const auto lab = open(ws, error);
+    const auto lab = open(L, 3, ws, error);
     if (!lab) return 0;
     LabRun run;
     run.call = LabCall{*f, {}, labquery::abiAt(ws, *f)};
-    if (lua_istable(L, 3)) {
-        lua_getfield(L, 3, "stack");
-        run.call->stackOnly = lua_toboolean(L, -1);
-        lua_pop(L, 1);
-    }
     run.limits.milliseconds = limit.milliseconds(3600000);
     const size_t outSize = size_t(std::clamp(numberField(L, 3, "out", 256), 1.0, double(Lab::kBuffer)));
     uint64_t at = lab->input();
@@ -295,7 +296,7 @@ int whatIf(lua_State* L, Workspace& ws, std::string& error)
             lua_pop(L, 3);
         }
     lua_pop(L, 1);
-    const auto lab = open(ws, error);
+    const auto lab = open(L, 0, ws, error);
     if (!lab) return 0;
     const LabOutcome o = lab->run(run);
     pushOutcome(L, o);
@@ -316,7 +317,7 @@ int formula(lua_State* L, Workspace& ws, std::string& error)
     const lua_Integer n = lua_isnoneornil(L, 2) ? 1 : lua_tointeger(L, 2);
     if (n < 1 || n > 3) return error = T("lab.formula : 1, 2 ou 3 arguments"), 0;
     Limit limit(L, 3);
-    const auto lab = open(ws, error);
+    const auto lab = open(L, 3, ws, error);
     if (!lab) return 0;
     const auto t = labquery::target(ws, *a);
     const LabLaw law = labFormula(*lab, t.start, int(n), labConstants(*lab, t.start, t.end - t.start), t.abi, limit.progress());
@@ -371,7 +372,7 @@ int influence(lua_State* L, Workspace& ws, std::string& error)
         size = input.size();
         run.call = LabCall{*f, {}, labquery::abiAt(ws, *f)};
     }
-    const auto lab = open(ws, error);
+    const auto lab = open(L, 3, ws, error);
     if (!lab) return 0;
     if (!here) {
         address = lab->input();
@@ -438,7 +439,7 @@ int climb(lua_State* L, Workspace& ws, std::string& error)
     }
     if (alphabet.empty())
         for (int c = 32; c < 127; ++c) alphabet.push_back(uint8_t(c));
-    const auto lab = open(ws, error);
+    const auto lab = open(L, 2, ws, error);
     if (!lab) return 0;
     const auto t = labquery::target(ws, *a);
     const auto length = size_t(std::clamp(numberField(L, 2, "length", 0), 0.0, 256.0));
@@ -497,7 +498,7 @@ int find(lua_State* L, Workspace& ws, std::string& error)
     }
     const auto an = base ? ws.analysis(*base) : nullptr;
     if (!an) return error = T("lab.find : ce module n'est pas (encore) analysé"), 0;
-    const auto lab = open(ws, error);
+    const auto lab = open(L, 2, ws, error);
     if (!lab) return 0;
     const auto found = labFindFunctions(*lab, labquery::candidates(*an), examples, extra, labquery::abiAt(ws, an->module.base), limit.progress());
     lua_createtable(L, int(found.size()), 0);

@@ -294,7 +294,7 @@ LabOutcome Lab::run(const LabRun& run)
             unsigned long long* const sysv[] = {&r.rdi, &r.rsi, &r.rdx, &r.rcx, &r.r8, &r.r9};
             unsigned long long* const ms[] = {&r.rcx, &r.rdx, &r.r8, &r.r9};
             std::vector<uint8_t> known; // 32 bits : registres que la fonction lit d'emblée
-            if (!is64_ && !run.call->stackOnly) {
+            if (!is64_ && !stackOnly_) {
                 auto [it, fresh] = registerArguments_.try_emplace(run.call->function);
                 if (fresh) it->second = labRegisterArguments(*this, run.call->function);
                 known = it->second;

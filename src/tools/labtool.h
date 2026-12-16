@@ -17,6 +17,7 @@
 #include <vector>
 
 class QButtonGroup;
+class QCheckBox;
 class QComboBox;
 class QFormLayout;
 class QLabel;
@@ -55,6 +56,7 @@ private:
     void launch(Job job);
     void finished();
     void refreshState();
+    void refreshStackOnly();
     void refreshModules();
     void clearAnswer();
     void answer(const QString& verdict, const QString& detail, bool good);
@@ -70,6 +72,7 @@ private:
     QWidget* functionRow_;
     QLineEdit* function_;
     QStackedWidget* forms_;
+    QCheckBox* stackOnly_; // programme 32 bits
     // Que calcule… ?
     QSpinBox* arguments_;
     // Où agit… ?

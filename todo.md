@@ -40,7 +40,7 @@ résultat est comparé. Le programme d'origine n'est jamais touché. Linux, prog
       système i386 filtrés selon leur propre numérotation (y compris `int 0x80` depuis du code 64 bits). Le détournement
       des appels système par Wine 11 est suspendu pendant ceux de DollyDbg. Tests : `lab_lua32`, `lab_wine64`, `lab_wine32`.
 - [x] **Arguments en registres des programmes 32 bits** (`thiscall`, `fastcall`, `regparm`) : reconnus d'après les
-      registres que la fonction lit sans les avoir écrits ; `stack = true` dans `lab.call` pour s'en passer.
+      registres que la fonction lit sans les avoir écrits ; case de la page, ou `stack = true` en Lua et pour l'assistant, pour s'en passer.
 - [ ] **Windows** : pas d'équivalent simple du clonage ; essayer la restauration de la mémoire après chaque essai.
 
 ## Défauts connus
