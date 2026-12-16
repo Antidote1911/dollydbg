@@ -506,6 +506,41 @@ if(DOLLYDBG_BUILD_TESTS)
                      COMMAND ${CMAKE_COMMAND} -E env QT_QPA_PLATFORM=offscreen TARGET=$<TARGET_FILE:labtarget>
                              $<TARGET_FILE:dollydbg> --headless --clean-settings --no-plugins --script ${CMAKE_SOURCE_DIR}/tests/lab.lua)
             set_tests_properties(lab_lua PROPERTIES TIMEOUT 60)
+            # Le même en 32 bits, si la libc correspondante est installée, puis pour Windows.
+            include(CheckCSourceCompiles)
+            set(CMAKE_REQUIRED_FLAGS -m32)
+            check_c_source_compiles("#include <stdio.h>\nint main(void) { return puts(\"\"); }" DD_HAS_M32)
+            unset(CMAKE_REQUIRED_FLAGS)
+            if(DD_HAS_M32)
+                add_executable(labtarget32 examples/labtarget.c)
+                target_compile_options(labtarget32 PRIVATE -m32 -O1 -fno-sanitize=all)
+                target_link_options(labtarget32 PRIVATE -m32 -fno-sanitize=all)
+                add_test(NAME lab_lua32
+                         COMMAND ${CMAKE_COMMAND} -E env QT_QPA_PLATFORM=offscreen TARGET=$<TARGET_FILE:labtarget32>
+                                 $<TARGET_FILE:dollydbg> --headless --clean-settings --no-plugins --script ${CMAKE_SOURCE_DIR}/tests/lab.lua)
+                set_tests_properties(lab_lua32 PROPERTIES TIMEOUT 60)
+            endif()
+            find_program(DD_WINE wine)
+            find_program(DD_MINGW_CC x86_64-w64-mingw32-gcc)
+            find_program(DD_MINGW32_CC i686-w64-mingw32-gcc)
+            foreach(bits 64 32)
+                set(compiler ${DD_MINGW_CC})
+                if(bits EQUAL 32)
+                    set(compiler ${DD_MINGW32_CC})
+                endif()
+                if(NOT DD_WINE OR NOT compiler)
+                    continue()
+                endif()
+                set(exe ${CMAKE_BINARY_DIR}/labwin${bits}.exe) # « labtarget32.exe » désignerait la cible labtarget32
+                add_custom_command(OUTPUT ${exe} # fonctions exportées : leurs noms sont lus là
+                    COMMAND ${compiler} -O1 -Wl,--export-all-symbols ${CMAKE_SOURCE_DIR}/examples/labtarget.c -o ${exe}
+                    DEPENDS examples/labtarget.c VERBATIM)
+                add_custom_target(labtarget_exe${bits} ALL DEPENDS ${exe})
+                add_test(NAME lab_wine${bits}
+                         COMMAND ${CMAKE_COMMAND} -E env QT_QPA_PLATFORM=offscreen TARGET=${exe} WINEDEBUG=-all
+                                 $<TARGET_FILE:dollydbg> --headless --clean-settings --no-plugins --script ${CMAKE_SOURCE_DIR}/tests/lab.lua)
+                set_tests_properties(lab_wine${bits} PROPERTIES TIMEOUT 90)
+            endforeach()
             find_package(Python3 QUIET COMPONENTS Interpreter)
             if(Python3_Interpreter_FOUND)
                 add_test(NAME assistant_lab_session

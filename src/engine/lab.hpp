@@ -8,7 +8,7 @@
 // avant d'être exécuté ; la mémoire partagée est en lecture seule ; la durée est limitée. Seul le thread arrêté existe
 // dans un double : un verrou tenu par un autre thread bloque l'expérience jusqu'à la limite de temps.
 //
-// Linux, programmes 64 bits. Les fonctions peuvent être appelées de n'importe quel fil (elles attendent le résultat).
+// Linux, programmes 64 et 32 bits, .exe sous Wine compris. Les fonctions peuvent être appelées de n'importe quel fil (elles attendent le résultat).
 #pragma once
 
 #include "labformula.hpp"
@@ -35,7 +35,7 @@ enum class LabEnd : uint8_t {
     Lost,     // clonage impossible, session terminée
 };
 
-enum class LabAbi : uint8_t { SystemV, Windows };
+enum class LabAbi : uint8_t { SystemV, Windows }; // en 32 bits, l'un et l'autre passent tout par la pile
 
 struct LabWrite {
     uint64_t address = 0;
@@ -44,7 +44,7 @@ struct LabWrite {
 
 struct LabCall {
     uint64_t function = 0;
-    std::vector<uint64_t> args;
+    std::vector<uint64_t> args; // programme 32 bits : un mot de 4 octets chacun
     LabAbi abi = LabAbi::SystemV;
 };
 
@@ -56,7 +56,7 @@ struct LabLimits {
 
 struct LabRun {
     std::vector<LabWrite> writes;
-    std::vector<std::pair<uint8_t, uint64_t>> registers; // sans appel : famille (0 à 15, rax…r15) et valeur
+    std::vector<std::pair<uint8_t, uint64_t>> registers; // sans appel : famille (0 à 15, rax…r15 ; eax…esp) et valeur
     std::optional<LabCall> call; // sinon : continue depuis l'arrêt…
     uint64_t until = 0;          // … jusqu'à cette adresse
     // Pas à pas : appelé avant chaque instruction, depuis le fil du débogueur. Faux : finir sans pas à pas.
@@ -71,11 +71,12 @@ struct LabRun {
 
 struct LabOutcome {
     LabEnd end = LabEnd::Lost;
-    uint64_t result = 0; // rax
+    uint64_t result = 0; // rax ; eax
     int signal = 0;
     uint64_t fault = 0;  // adresse fautive, ou instruction en cours
     uint64_t pc = 0;     // instruction où l'essai s'est arrêté (0 : inconnue, durée dépassée en continu)
     long syscall = -1;
+    std::string syscallName; // « write »
     size_t steps = 0;
     std::vector<std::vector<uint8_t>> memory; // une entrée par zone de LabRun::read (vide : illisible)
     std::vector<uint8_t> resultMemory;
@@ -90,6 +91,7 @@ public:
     Lab& operator=(const Lab&) = delete;
 
     LabOutcome run(const LabRun& run);
+    bool is64() const { return is64_; } // mode du programme
     size_t runs() const { return runs_; }
 
     // Mémoire propre aux doubles, remplie de zéros : données d'entrée, puis résultats.
@@ -103,6 +105,7 @@ private:
     bool prepare(std::string* error);
     DebugSession& session_;
     uint32_t pid_ = 0;     // le modèle
+    bool is64_ = true;
     uint64_t arena_ = 0;   // première page inaccessible : sert d'adresse de retour
     uint64_t gadget_ = 0;  // une instruction syscall
     uint64_t sessionId_ = 0;

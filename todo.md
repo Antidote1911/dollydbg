@@ -22,7 +22,7 @@ défis de rétro-ingénierie, séances de l'assistant, tutoriels).
 ## Labo : expérimenter sur le programme
 
 Nouvelle page (Maj+6). À l'arrêt, le processus est cloné ; chaque clone reçoit une modification, tourne isolé et son
-résultat est comparé. Le programme d'origine n'est jamais touché. Linux 64 bits d'abord.
+résultat est comparé. Le programme d'origine n'est jamais touché. Linux, programmes 64 et 32 bits, .exe sous Wine compris.
 
 - [x] **Moteur de clones** (`src/engine/lab`) : clone modèle, appels système extérieurs bloqués, mémoire partagée
       protégée, durée limitée, trace facultative ; tests.
@@ -36,7 +36,11 @@ résultat est comparé. Le programme d'origine n'est jamais touché. Linux 64 bi
       sans accord à donner (le programme n'avance pas) ; `lab_what_if` reprend la fonction en cours avec un registre ou
       une variable changés. Tests : `lab_lua`, `assistant_lab_session`.
 - [x] **Influence dans le CPU** : instructions touchées marquées dans la marge du désassembleur, avec les octets.
-- [ ] **Programmes 32 bits** ; **.exe 64 bits sous Wine** (convention d'appel Windows) à valider.
+- [x] **Programmes 32 bits** et **.exe sous Wine** (64 et 32 bits) : arguments sur la pile, registres `eax…esp`, appels
+      système i386 filtrés selon leur propre numérotation (y compris `int 0x80` depuis du code 64 bits). Le détournement
+      des appels système par Wine 11 est suspendu pendant ceux de DollyDbg. Tests : `lab_lua32`, `lab_wine64`, `lab_wine32`.
+- [ ] **Arguments en registres des programmes 32 bits** (`__thiscall`, `__fastcall`) : non passés par `lab.call`.
+- [ ] **Symboles COFF des .exe MinGW** : pas lus (seuls les exports et les PDB le sont).
 - [ ] **Windows** : pas d'équivalent simple du clonage ; essayer la restauration de la mémoire après chaque essai.
 
 ## Défauts connus

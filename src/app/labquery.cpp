@@ -6,7 +6,6 @@
 #include "disasm.hpp"
 #include "process.hpp"
 #include "symbols.hpp"
-#include "syscalls.hpp"
 
 #include <QElapsedTimer>
 #include <QJsonArray>
@@ -20,16 +19,30 @@ using namespace cm;
 
 namespace labquery {
 
-const char* const registerNames[16] = {"rax", "rbx", "rcx", "rdx", "rsi", "rdi", "rbp", "rsp",
-                                       "r8",  "r9",  "r10", "r11", "r12", "r13", "r14", "r15"};
-
 namespace {
 std::optional<CpuRegisters> stopRegisters(Workspace& ws)
 {
     auto* dbg = ws.debugger();
     return dbg && ws.stopped() ? dbg->registers(dbg->currentThread()) : std::nullopt;
 }
+
+constexpr const char* kNames64[16] = {"rax", "rbx", "rcx", "rdx", "rsi", "rdi", "rbp", "rsp",
+                                      "r8",  "r9",  "r10", "r11", "r12", "r13", "r14", "r15"};
+constexpr const char* kNames32[8] = {"eax", "ebx", "ecx", "edx", "esi", "edi", "ebp", "esp"};
 } // namespace
+
+QString registerName(Workspace& ws, int family)
+{
+    return family < 0 || family >= 16 ? QString() : QLatin1String(family < 8 && !ws.process().is64Bit() ? kNames32[family] : kNames64[family]);
+}
+
+std::optional<uint8_t> generalRegister(Workspace& ws, const std::string& name)
+{
+    const bool is64 = ws.process().is64Bit();
+    for (uint8_t f = 0; f < (is64 ? 16 : 8); ++f)
+        if (name == (is64 ? kNames64[f] : kNames32[f])) return f;
+    return std::nullopt;
+}
 
 LabAbi abiAt(Workspace& ws, uint64_t address)
 {
@@ -77,13 +90,13 @@ std::optional<uint64_t> resolve(Workspace& ws, const QString& text)
 {
     const QString t = text.trimmed();
     if (t.isEmpty()) return std::nullopt;
-    static const QRegularExpression reg(QStringLiteral("^(r[a-ds][xip]|r[bs]p|r[89]|r1[0-5])\\s*(?:([+-])\\s*(0x[0-9a-f]+|[0-9]+))?$"),
+    static const QRegularExpression reg(QStringLiteral("^([re][a-ds][xip]|[re][bs]p|r[89]|r1[0-5])\\s*(?:([+-])\\s*(0x[0-9a-f]+|[0-9]+))?$"),
                                         QRegularExpression::CaseInsensitiveOption);
     if (const auto m = reg.match(t); m.hasMatch())
         if (const auto regs = stopRegisters(ws)) {
-            const int f = registerFamily(m.captured(1).toLower().toStdString());
+            const auto f = generalRegister(ws, m.captured(1).toLower().toStdString());
             const uint64_t offset = m.captured(3).toULongLong(nullptr, 0);
-            if (f >= 0 && f < 16) return registerValue(*regs, uint8_t(f)) + (m.captured(2) == QLatin1String("-") ? 0 - offset : offset);
+            if (f) return registerValue(*regs, *f) + (m.captured(2) == QLatin1String("-") ? 0 - offset : offset);
         }
     if (const auto a = ws.resolve(t)) return a;
     for (const auto& an : ws.analyses())
@@ -251,7 +264,7 @@ QString describe(Workspace& ws, const LabOutcome& o)
                                                          o.signal == SIGSEGV ? QStringLiteral(", accessing address %1").arg(hexa(o.fault)) : QString());
     case LabEnd::Blocked:
         return QStringLiteral("was stopped before the system call %1%2, which would act outside the copy (files, network, processes): the rest is unknown")
-            .arg(QString::fromStdString(syscallName(o.syscall)), at);
+            .arg(QString::fromStdString(o.syscallName), at);
     case LabEnd::Shared: return QStringLiteral("was stopped before writing to memory shared with the outside%1: the rest is unknown").arg(at);
     case LabEnd::Timeout: return QStringLiteral("did not finish in time (a loop, or a lock held by a thread that does not exist in the copy)%1").arg(at);
     case LabEnd::Lost: break;
@@ -285,7 +298,7 @@ bool LabExperiment::available(Workspace& ws)
     Q_UNUSED(ws)
     return false;
 #else
-    return ws.stopped() && ws.process().is64Bit();
+    return ws.stopped();
 #endif
 }
 
@@ -306,7 +319,7 @@ QJsonArray LabExperiment::toolSchemas()
                "Experiment: continue from the current stop in a disposable copy after changing registers or memory, until the current function returns, "
                "and compare with the same run without the change. The program itself does not move. Use it to test the suspected cause of a crash or of a "
                "wrong result: \"if this pointer were valid\", \"if this counter were 0\".",
-               {{"registers", param("string", "Registers to set, separated by commas. Example: rax=0, rdi=0x404040")},
+               {{"registers", param("string", "Registers to set, separated by commas. Example: rax=0, rdi=0x404040 (eax=0 in a 32-bit program)")},
                 {"memory", param("string", "Memory to write, separated by commas: address=value. The address is hexadecimal, a symbol, or a register with an offset "
                                            "(rbp-0x14). The value is int8:, int16:, int32: or int64: and a number, \"text\", or hex: and bytes. "
                                            "Example: counter=int32:0, rbp-0x14=int32:5")},
@@ -337,7 +350,7 @@ QJsonArray LabExperiment::toolSchemas()
 
 QString LabExperiment::prepare(Workspace& ws, const QString& name, const QJsonObject& args)
 {
-    if (!available(ws)) return QStringLiteral("error: experiments need a 64-bit program stopped under the debugger, on Linux");
+    if (!available(ws)) return QStringLiteral("error: experiments need a program stopped under the debugger, on Linux");
     session_ = ws.debugger();
     if (name == QLatin1String("lab_call")) return prepareCall(ws, args);
     if (name == QLatin1String("lab_what_if")) return prepareWhatIf(ws, args);
@@ -452,13 +465,15 @@ QString LabExperiment::prepareWhatIf(Workspace& ws, const QJsonObject& args)
     QStringList changes;
     for (const QString& text : pieces(textArgument(args, "registers"))) {
         const QString name = text.section(QLatin1Char('='), 0, 0).trimmed().toLower();
-        const auto known = std::find_if(std::begin(registerNames), std::end(registerNames), [&](const char* n) { return name == QLatin1String(n); });
-        if (known == std::end(registerNames)) return QStringLiteral("error: '%1' is not a 64-bit general register (rax, rdi, r8…)").arg(name);
+        const auto family = generalRegister(ws, name.toStdString());
+        if (!family)
+            return (ws.process().is64Bit() ? QStringLiteral("error: '%1' is not a 64-bit general register (rax, rdi, r8…)")
+                                           : QStringLiteral("error: '%1' is not a 32-bit general register (eax, edi, esp…)")).arg(name);
         const QString value = text.section(QLatin1Char('='), 1).trimmed();
         auto v = number(value);
         if (!v) v = resolve(ws, value);
         if (!v) return QStringLiteral("error: '%1' is not a number or a known symbol").arg(value);
-        run.registers.push_back({uint8_t(known - std::begin(registerNames)), *v});
+        run.registers.push_back({*family, *v});
         changes << QStringLiteral("%1 = %2").arg(name, hexa(*v));
     }
     for (const QString& text : pieces(textArgument(args, "memory"))) {
@@ -491,7 +506,7 @@ QString LabExperiment::prepareWhatIf(Workspace& ws, const QJsonObject& args)
         return [&ws, run, changes, before, after, byReturn] {
             // Arrivé à une adresse choisie : rax n'est pas forcément un résultat.
             auto text = [&](const LabOutcome& o) {
-                return o.end != LabEnd::Returned || byReturn ? describe(ws, o) : QStringLiteral("reached %1 with rax = %2").arg(place(ws, run.until), hexa(o.result));
+                return o.end != LabEnd::Returned || byReturn ? describe(ws, o) : QStringLiteral("reached %1 with %2 = %3").arg(place(ws, run.until), registerName(ws, 0), hexa(o.result));
             };
             const bool same = before.end == after.end && before.result == after.result && before.pc == after.pc && before.fault == after.fault;
             return QStringLiteral("without any change: the run %1\nwith %2: the run %3\n%4")

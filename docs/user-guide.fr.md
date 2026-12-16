@@ -62,7 +62,7 @@ Toutes les fonctions de DollyDbg en détail. Pour le compiler, voir [building.fr
 
 ## Labo
 
-La page Labo (Maj+6, Linux, programmes 64 bits) répond à des questions en **faisant des essais**. Le programme doit être
+La page Labo (Maj+6, Linux ; programmes 64 et 32 bits, `.exe` sous Wine compris) répond à des questions en **faisant des essais**. Le programme doit être
 arrêté sous le débogueur : il est dupliqué, et chaque expérience tourne dans un double jetable. Le programme lui-même
 n'avance pas et sa mémoire ne change pas. Clic droit › « Étudier cette fonction dans le Labo » depuis le CPU, ou
 « Étudier dans le Labo » depuis la liste des fonctions.
@@ -109,7 +109,9 @@ Double-clic sur une adresse des résultats : elle s'affiche dans le CPU.
 
 **Limites.** Un appel système qui agirait hors du double (fichier, réseau, autre processus) arrête l'expérience avant
 d'être exécuté, et la mémoire partagée est en lecture seule. Seul le thread arrêté existe dans un double : un verrou
-tenu par un autre thread fait dépasser le temps accordé.
+tenu par un autre thread fait dépasser le temps accordé. Dans un programme 32 bits, les arguments sont passés par la pile
+(`cdecl`, `stdcall`) : une fonction qui en attend dans `ecx` ou `edx` (`thiscall`, `fastcall`) ne les reçoit pas, et un
+entier de 64 bits compte pour deux arguments, moitié basse d'abord.
 
 ## Éditeur hexadécimal
 

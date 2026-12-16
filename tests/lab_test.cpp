@@ -154,7 +154,9 @@ int main(int argc, char** argv)
     std::printf("== isolement\n");
     CHECK(call("mba_add", {40, 2}).end == LabEnd::Returned && call("mba_add", {40, 2}).result == 42);
     auto o = call("touches_file", {ready});
-    CHECK(o.end == LabEnd::Blocked && o.syscall == SYS_write);
+    CHECK(o.end == LabEnd::Blocked && o.syscall == SYS_write && o.syscallName == "write");
+    o = call("touches_legacy", {}); // SIGSEGV : noyau sans appels 32 bits
+    CHECK((o.end == LabEnd::Blocked && o.syscallName == "chdir") || (o.end == LabEnd::Crashed && o.signal == SIGSEGV));
     CHECK(call("touches_shared", {99}).end == LabEnd::Shared);
     CHECK(call("touches_memory", {99}).end == LabEnd::Returned);
     o = call("crashes", {0x10});

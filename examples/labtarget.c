@@ -3,8 +3,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <io.h>
+#include <windows.h>
+#else
 #include <sys/mman.h>
 #include <unistd.h>
+#endif
 
 #define NI __attribute__((noinline, noclone, used))
 
@@ -12,7 +17,7 @@ volatile int* sharedCounter;
 int normalCounter = 0;
 
 // Calculs déguisés.
-NI uint64_t mba_add(uint64_t x, uint64_t y) { volatile uint64_t a = x ^ y, b = x & y; return a + 2 * b; }
+NI uintptr_t mba_add(uintptr_t x, uintptr_t y) { volatile uintptr_t a = x ^ y, b = x & y; return a + 2 * b; }
 NI uint32_t mba_mix(uint32_t x, uint32_t y) { volatile uint32_t a = x | 0x5A, b = x & 0x5A; return (a - b) + y * 3; }
 NI uint32_t is_less(uint32_t x, uint32_t y) { return x < y; }
 NI uint32_t modulo(uint32_t x) { return x % 97; }
@@ -38,6 +43,10 @@ NI int check(const char* s)
 
 // Effets que le Labo doit retenir.
 NI int touches_file(const char* s) { return (int)write(1, s, 1); }
+#if defined(__x86_64__) && defined(__linux__)
+// chdir par l'entrée 32 bits du noyau : le numéro 12 y désigne chdir, mais brk en 64 bits.
+NI int touches_legacy(void) { int r; __asm__ volatile("int $0x80" : "=a"(r) : "a"(12), "b"(0) : "r8", "r9", "r10", "r11", "memory"); return r; }
+#endif
 NI int touches_shared(int v) { *sharedCounter = v; return v; }
 NI int touches_memory(int v) { normalCounter = v; return v; }
 NI int crashes(int v) { return *(volatile int*)(uintptr_t)(v & 0xFFF); }
@@ -48,7 +57,11 @@ NI void ready(void) { __asm__ volatile("nop"); }
 
 int main(void)
 {
+#ifdef _WIN32
+    sharedCounter = MapViewOfFile(CreateFileMappingA(INVALID_HANDLE_VALUE, 0, PAGE_READWRITE, 0, 4096, 0), FILE_MAP_WRITE, 0, 0, 0);
+#else
     sharedCounter = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+#endif
     *sharedCounter = 7;
     char typed[] = "LabX!7";
     if (check(typed)) return 2;

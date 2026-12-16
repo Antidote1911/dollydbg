@@ -1133,7 +1133,7 @@ static bool testAssistantPanel(MainWindow& window)
     QLabel* costLabel = nullptr;
     for (auto* l : panel->findChildren<QLabel*>())
         if (l->property("assistantCost").toBool()) costLabel = l;
-    if (!costLabel || !costLabel->text().contains("0,42") && !costLabel->text().contains("0.42")) {
+    if (!costLabel || (!costLabel->text().contains("0,42") && !costLabel->text().contains("0.42"))) {
         std::fprintf(stderr, "\nAssistant panel: cost '%s'\n", costLabel ? qPrintable(costLabel->text()) : "missing");
         return false;
     }

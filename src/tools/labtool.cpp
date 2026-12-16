@@ -3,7 +3,6 @@
 #include "analysis.hpp"
 #include "process.hpp"
 #include "symbols.hpp"
-#include "syscalls.hpp"
 #include "theme.h"
 #include "workspace.h"
 
@@ -565,7 +564,7 @@ QString LabTool::describe(const LabOutcome& o) const
     switch (o.end) {
     case LabEnd::Returned: return tr("renvoie %1").arg(hexa(o.result));
     case LabEnd::Crashed: return tr("plante (%1, adresse %2)").arg(labquery::signalName(o.signal), hexa(o.fault));
-    case LabEnd::Blocked: return tr("est arrêtée avant l'appel système %1, qui agirait hors du Labo").arg(QString::fromStdString(syscallName(o.syscall)));
+    case LabEnd::Blocked: return tr("est arrêtée avant l'appel système %1, qui agirait hors du Labo").arg(QString::fromStdString(o.syscallName));
     case LabEnd::Shared: return tr("est arrêtée avant d'écrire dans une mémoire partagée");
     case LabEnd::Timeout: return tr("ne se termine pas à temps (boucle, ou verrou tenu par un autre thread)");
     case LabEnd::Lost: break;
@@ -677,7 +676,7 @@ LabTool::Job LabTool::influenceJob()
                 QString change = QStringLiteral("—");
                 if (b.effectRegister == 16) change = tr("drapeaux");
                 else if (b.effectRegister >= 0)
-                    change = QStringLiteral("%1 : %2 → %3").arg(QLatin1String(labquery::registerNames[b.effectRegister]), hexa(b.effectBefore), hexa(b.effectAfter));
+                    change = QStringLiteral("%1 : %2 → %3").arg(labquery::registerName(ws_, b.effectRegister), hexa(b.effectBefore), hexa(b.effectAfter));
                 active += b.changesResult;
                 const bool none = !b.effectAt && !b.changesResult;
                 inert += none;

@@ -2027,7 +2027,8 @@ uint32_t DebugSession::forkStopped(std::string* error)
         auto& t = d->threads[tid];
         user_regs_struct r{};
         if (!t.stopped || ::ptrace(PTRACE_GETREGS, tid, nullptr, &r) != 0) return fail(T("Le programme doit être arrêté sous le débogueur."));
-        if (!d->is64 || r.cs != 0x33) return fail(T("Le Labo ne prend en charge que les programmes 64 bits."));
+        if (r.cs != (d->is64 ? 0x33u : 0x23u)) // Wine (WoW64) : bibliothèques 64 bits d'un programme 32 bits
+            return fail(T("Le thread n'est pas dans le code du programme : avancez jusqu'à une de ses fonctions."));
         if (t.inSyscall) return fail(T("Le thread est au milieu d'un appel système : avancez d'un pas."));
         const uint64_t gadget = ptraceutil::findSyscallGadget(d->pid);
         if (!gadget) return fail(T("aucune instruction syscall trouvée dans le processus"));
@@ -4096,6 +4097,8 @@ void DebugSession::Impl::continueThread(uint32_t utid)
     } else if (t.groupStop) {
         ::ptrace(PTRACE_LISTEN, tid, nullptr, nullptr);
     } else {
+        // Appels plus suivis (point d'entrée du .exe trouvé sous Wine) : la sortie de celui-ci ne sera pas annoncée.
+        if (resumeRequest() == PTRACE_CONT) t.inSyscall = false;
         const long rr = ::ptrace(resumeRequest(), tid, nullptr, reinterpret_cast<void*>(static_cast<long>(t.pendingSig)));
     }
     t.stopped = false;

@@ -507,6 +507,39 @@ std::vector<ModuleInfo> Process::platformModules() const
 
 namespace ptraceutil {
 
+namespace {
+// Wine (11 et suivants) fait détourner par le noyau les appels système du code Windows : le thread reçoit SIGSYS au lieu
+// d'exécuter l'appel. Suspendu le temps des nôtres (noyau 6.4 et suivants ; avant, sans effet).
+class DispatchPause {
+public:
+    explicit DispatchPause(pid_t tid) : tid_(tid)
+    {
+        on_ = ::ptrace(kGet, tid_, reinterpret_cast<void*>(sizeof config_), &config_) == 0 && config_.mode != 0;
+        if (on_) set(tid_, Config{});
+    }
+    ~DispatchPause()
+    {
+        if (on_) set(tid_, config_);
+    }
+    DispatchPause(const DispatchPause&) = delete;
+    DispatchPause& operator=(const DispatchPause&) = delete;
+    void copyTo(pid_t other) const // un processus cloné démarre sans ce réglage
+    {
+        if (on_) set(other, config_);
+    }
+
+private:
+    static constexpr auto kSet = static_cast<__ptrace_request>(0x4210), kGet = static_cast<__ptrace_request>(0x4211);
+    struct Config {
+        uint64_t mode = 0, selector = 0, offset = 0, length = 0;
+    };
+    static void set(pid_t tid, Config config) { ::ptrace(kSet, tid, reinterpret_cast<void*>(sizeof config), &config); }
+    pid_t tid_;
+    Config config_;
+    bool on_ = false;
+};
+} // namespace
+
 uint64_t findSyscallGadget(uint32_t pid, const std::vector<std::pair<uint64_t, uint64_t>>& avoid)
 {
     std::vector<uint8_t> buf;
@@ -528,6 +561,7 @@ std::optional<uint64_t> syscallOnStoppedThread(pid_t tid, uint64_t gadget, long 
 {
     user_regs_struct saved{}, r{};
     if (::ptrace(PTRACE_GETREGS, tid, nullptr, &saved) != 0) return std::nullopt;
+    const DispatchPause direct(tid);
     r = saved;
     r.rip = gadget;
     r.cs = 0x33;    // mode 64 bits, même si le thread exécutait du code 32 bits (Wine WoW64)
@@ -568,6 +602,7 @@ int forkStoppedThread(pid_t tid, uint64_t gadget, int exitSignal, long* pending)
     constexpr long kClone = 56;
     user_regs_struct saved{}, r{};
     if (::ptrace(PTRACE_GETREGS, tid, nullptr, &saved) != 0) return 0;
+    const DispatchPause direct(tid);
     r = saved;
     r.rip = gadget;
     r.cs = 0x33;
@@ -600,6 +635,7 @@ int forkStoppedThread(pid_t tid, uint64_t gadget, int exitSignal, long* pending)
     if (::waitpid(c, &st, __WALL) != c || !WIFSTOPPED(st)) return 0; // son arrêt initial
     saved.orig_rax = static_cast<unsigned long long>(-1);
     ::ptrace(PTRACE_SETREGS, c, nullptr, &saved);
+    direct.copyTo(c);
     return c;
 }
 

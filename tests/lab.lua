@@ -1,4 +1,5 @@
--- DollyDbg - table Lua « lab » et outils lab_* de l'assistant, sur examples/labtarget.c. $TARGET : labtarget.
+-- DollyDbg - table Lua « lab » et outils lab_* de l'assistant, sur examples/labtarget.c. $TARGET : labtarget, en 64 ou
+-- 32 bits, pour Linux ou pour Windows (sous Wine).
 local done = false
 local function finish(ok, message)
   if done then return end
@@ -19,24 +20,32 @@ end
 local function atCheck()
   -- Arrêt à l'entrée de check("LabX!7"), appelée par main.
   local regs = dbg.registers()
-  local typed = regs.rdi
+  local is64 = process().is64
+  local windows = os.getenv("TARGET"):find("%.exe$") ~= nil
+  local arg = windows and "rcx" or "rdi" -- registre de l'argument ; en 32 bits, il est sur la pile
+  local typed = is64 and regs[arg] or readInteger(regs.rsp + 4) & 0xFFFFFFFF
   local r = lab.whatIf({})
   check(r.status == "returned" and r.result & 0xFFFFFFFF == 0, "référence")
   r = lab.whatIf({memory = {[typed] = "Labo!7"}, read = {{typed, 6}}})
   check(r.result & 0xFFFFFFFF == 1 and r.memory[1] == "Labo!7", "mémoire changée")
-  check(lab.whatIf({memory = {rdi = "Labo!7"}}).result & 0xFFFFFFFF == 1, "adresse donnée par un registre")
-  r = lab.whatIf({registers = {rdi = 16}})
+  if is64 then
+    check(lab.whatIf({memory = {[arg] = "Labo!7"}}).result & 0xFFFFFFFF == 1, "adresse donnée par un registre")
+    r = lab.whatIf({registers = {[arg] = 16}})
+  else
+    r = lab.whatIf({memory = {["esp+4"] = string.pack("<I4", 16)}})
+  end
   check(r.status == "crashed" and r.signal == "SIGSEGV" and r.fault >= 16 and r.fault < 32 and r.pc, "pointeur invalide")
   check(readString(typed) == "LabX!7" and dbg.registers().rip == regs.rip, "programme intact")
-  local bytes = lab.influence({address = "rdi", size = 6})
+  local bytes = lab.influence({address = is64 and arg or typed, size = 6})
   check(#bytes == 6 and bytes[4].effectAt and #bytes[4].touched > 0, "influence depuis l'arrêt")
 
-  contains(ai.tool("lab_what_if", {memory = 'rdi+3="o"'}), "returned 0x0 ", "returned 0x1 ", "makes a difference")
-  contains(ai.tool("lab_what_if", {registers = "r11=5"}), "makes no difference")
-  contains(ai.tool("lab_what_if", {registers = "rdi=0x10"}), "crashed with SIGSEGV at 0x", "accessing address 0x10")
+  local where = is64 and arg .. "+3" or string.format("0x%X", typed + 3)
+  contains(ai.tool("lab_what_if", {memory = where .. '="o"'}), "returned 0x0 ", "returned 0x1 ", "makes a difference")
+  contains(ai.tool("lab_what_if", {registers = is64 and "r11=5" or "eax=5"}), "makes no difference")
+  contains(ai.tool("lab_what_if", is64 and {registers = arg .. "=0x10"} or {memory = "esp+4=int32:16"}), "crashed with SIGSEGV at 0x", "accessing address 0x10")
   contains(ai.tool("lab_what_if", {}), "error: give")
-  contains(ai.tool("lab_what_if", {registers = "eax=1"}), "error: 'eax'")
-  contains(ai.tool("lab_what_if", {memory = "rdi=5"}), "error: the value '5' needs a type")
+  contains(ai.tool("lab_what_if", {registers = is64 and "eax=1" or "rax=1"}), is64 and "error: 'eax'" or "error: 'rax'")
+  contains(ai.tool("lab_what_if", {memory = where .. "=5"}), "error: the value '5' needs a type")
 end
 
 local function atReady()
@@ -60,7 +69,7 @@ local function atReady()
   for what, f in pairs({
     inconnue = function() lab.call("nulle_part") end, arguments = function() lab.call("check", {{}, print}) end,
     formule = function() lab.formula("check", 9) end, exemples = function() lab.find({{"a"}}) end,
-    influence = function() lab.influence("check", "") end, registre = function() lab.whatIf({registers = {eax = 1}}) end,
+    influence = function() lab.influence("check", "") end, registre = function() lab.whatIf({registers = {al = 1}}) end,
   }) do
     local ok, message = pcall(f)
     check(not ok and #tostring(message) > 10, "erreur attendue : " .. what)
@@ -80,29 +89,29 @@ local function atReady()
 end
 
 local stage = 0
-dbg.onStop(function(ev)
-  stage = stage + 1
-  if stage == 1 then
+every(100, function()
+  if done or not dbg.stopped() then return end
+  local found, at = pcall(address, "ready")
+  if not found or not at then return end -- programme pas encore chargé (Wine)
+  local ok, list = pcall(functions, at)
+  if not ok or #list == 0 then return end -- analyse en cours
+  local pc = dbg.registers().rip
+  if stage == 0 then
+    stage = 1
     dbg.breakpoint("check")
     dbg.breakpoint("ready")
     dbg.continue()
-    return
+  elseif stage == 1 and pc == address("check") then
+    stage = 2
+    local fine, why = pcall(atCheck)
+    if not fine then return finish(false, why) end
+    dbg.continue()
+  elseif stage == 2 and pc == at then
+    stage = 3
+    local fine, why = pcall(atReady)
+    finish(fine, why or "lab")
   end
-  every(100, function()
-    if done then return end
-    local ok, list = pcall(functions)
-    if not ok or #list == 0 or not dbg.stopped() then return end -- analyse en cours
-    local rip = dbg.registers().rip
-    if rip == address("check") and stage == 2 then
-      stage = 10
-      local fine, why = pcall(atCheck)
-      if not fine then return finish(false, why) end
-      dbg.continue()
-    elseif rip == address("ready") and stage >= 10 and stage < 20 then
-      stage = 20
-      local fine, why = pcall(atReady)
-      finish(fine, why or "lab")
-    end
-  end)
 end)
-launch(os.getenv("TARGET"))
+every(50000, function() finish(false, "délai dépassé, étape " .. stage) end)
+local started, why = pcall(launch, assert(os.getenv("TARGET")))
+if not started then finish(false, why) end

@@ -12,6 +12,7 @@
 #include <atomic>
 #include <functional>
 #include <optional>
+#include <string>
 #include <vector>
 
 namespace cm {
@@ -32,7 +33,7 @@ Target target(Workspace& ws, uint64_t address);
 std::vector<uint64_t> candidates(const cm::ModuleAnalysis& analysis);
 // Adresse où revient la fonction en cours ; nullopt : pas d'arrêt, ou pile illisible.
 std::optional<uint64_t> returnAddress(Workspace& ws);
-// Adresse, symbole, nom donné par l'analyse (sub_…) ou registre de l'arrêt (« rdi », « rsp+0x10 »).
+// Adresse, symbole, nom donné par l'analyse (sub_…) ou registre de l'arrêt (« rdi », « rsp+0x10 », « esp+4 »).
 std::optional<uint64_t> resolve(Workspace& ws, const QString& text);
 // fonction+décalage, sinon module+décalage.
 QString place(Workspace& ws, uint64_t address);
@@ -41,8 +42,9 @@ QString signalName(int signal);
 // Instructions touchées par chaque octet, pour les marques du CPU.
 Workspace::LabMarks marks(const cm::LabInfluenceMap& map);
 
-// Nom d'un registre général 64 bits par famille (0 à 15).
-extern const char* const registerNames[16];
+// Registres généraux entiers du programme : rax…r15 (familles 0 à 15), ou eax…esp en 32 bits (0 à 7).
+QString registerName(Workspace& ws, int family);
+std::optional<uint8_t> generalRegister(Workspace& ws, const std::string& name);
 
 } // namespace labquery
 
@@ -52,7 +54,7 @@ class LabExperiment {
 public:
     using Report = std::function<QString()>;
     static bool supports(const QString& name);
-    static bool available(Workspace& ws); // programme 64 bits arrêté, sous Linux
+    static bool available(Workspace& ws); // programme arrêté, sous Linux
     static QJsonArray toolSchemas();
 
     // Texte d'erreur ; vide : prête.

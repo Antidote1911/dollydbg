@@ -5,7 +5,6 @@
 #include "i18n.hpp"
 #include "labquery.h"
 #include "process.hpp"
-#include "syscalls.hpp"
 
 #include <QElapsedTimer>
 
@@ -142,7 +141,7 @@ void pushOutcome(lua_State* L, const LabOutcome& o)
         setInteger(L, "fault", o.fault);
     }
     if (o.end == LabEnd::Blocked) {
-        lua_pushstring(L, syscallName(o.syscall).c_str());
+        lua_pushstring(L, o.syscallName.c_str());
         lua_setfield(L, -2, "syscall");
     }
 }
@@ -246,10 +245,10 @@ int whatIf(lua_State* L, Workspace& ws, std::string& error)
         lua_pushnil(L);
         while (lua_next(L, -2)) {
             const std::string name = lua_type(L, -2) == LUA_TSTRING ? lua_tostring(L, -2) : "";
-            const auto known = std::find(std::begin(labquery::registerNames), std::end(labquery::registerNames), name);
-            if (known == std::end(labquery::registerNames) || !lua_isinteger(L, -1))
-                return error = filled(T("lab.whatIf : registre « %s » : nom 64 bits (rax…r15) et valeur entière attendus"), name), 0;
-            run.registers.push_back({uint8_t(known - std::begin(labquery::registerNames)), uint64_t(lua_tointeger(L, -1))});
+            const auto family = labquery::generalRegister(ws, name);
+            if (!family || !lua_isinteger(L, -1))
+                return error = filled(T("lab.whatIf : registre « %s » : nom entier (rax…r15, ou eax…esp en 32 bits) et valeur entière attendus"), name), 0;
+            run.registers.push_back({*family, uint64_t(lua_tointeger(L, -1))});
             lua_pop(L, 1);
         }
     }

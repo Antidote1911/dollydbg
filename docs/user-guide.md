@@ -62,7 +62,7 @@ Every feature of DollyDbg in detail. To build it from source, see [building.md](
 
 ## Lab
 
-The Lab page (Shift+6, Linux, 64-bit programs) answers questions by **running experiments**. The program must be stopped
+The Lab page (Shift+6, Linux; 64-bit and 32-bit programs, `.exe` under Wine included) answers questions by **running experiments**. The program must be stopped
 under the debugger: it is duplicated, and each experiment runs in a disposable copy. The program itself does not move and
 its memory does not change. Right-click › "Study this function in the Lab" in the CPU, or "Study in the Lab" in the
 function list.
@@ -108,7 +108,9 @@ Double-click an address in the results to show it in the CPU.
 
 **Limits.** A system call that would act outside the copy (file, network, another process) stops the experiment before it
 is executed, and shared memory is read-only. Only the stopped thread exists in a copy: a lock held by another thread makes
-the experiment run out of time.
+the experiment run out of time. In a 32-bit program, arguments are passed on the stack (`cdecl`, `stdcall`): a function
+that expects some in `ecx` or `edx` (`thiscall`, `fastcall`) does not receive them, and a 64-bit integer counts as two
+arguments, low half first.
 
 ## Hex editor
 

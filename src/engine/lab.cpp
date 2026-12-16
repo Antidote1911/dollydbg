@@ -4,6 +4,7 @@
 #include "disasm.hpp"
 #include "i18n.hpp"
 #include "process_impl.hpp"
+#include "syscalls.hpp"
 
 #include <algorithm>
 #include <array>
@@ -17,6 +18,7 @@
 #include <chrono>
 #include <csignal>
 #include <fstream>
+#include <linux/audit.h>
 #include <sstream>
 #include <sys/mman.h>
 #include <sys/ptrace.h>
@@ -81,9 +83,9 @@ bool writeMemory(pid_t pid, uint64_t address, const void* data, size_t n)
 }
 
 // Appels système sans effet hors du double : mémoire privée, horloges, identité.
-bool harmless(const user_regs_struct& r)
+bool harmless64(long nr, uint64_t mapFlags)
 {
-    switch (static_cast<long>(r.orig_rax)) {
+    switch (nr) {
     case SYS_brk:
     case SYS_munmap:
     case SYS_mprotect:
@@ -101,15 +103,92 @@ bool harmless(const user_regs_struct& r)
     case SYS_getrandom:
     case SYS_futex: return true;
     // Une projection de fichier partagée écrirait dans le fichier.
-    case SYS_mmap: return (r.r10 & MAP_PRIVATE) != 0;
+    case SYS_mmap: return (mapFlags & MAP_PRIVATE) != 0;
     default: return false;
     }
+}
+
+// Les mêmes, numérotés pour i386.
+bool harmless32(long nr, uint64_t mapFlags)
+{
+    switch (nr) {
+    case 45:  // brk
+    case 91:  // munmap
+    case 125: // mprotect
+    case 163: // mremap
+    case 219: // madvise
+    case 175: // rt_sigprocmask
+    case 158: // sched_yield
+    case 20:  // getpid
+    case 224: // gettid
+    case 24:  // getuid
+    case 49:  // geteuid
+    case 199: // getuid32
+    case 201: // geteuid32
+    case 265: // clock_gettime
+    case 403: // clock_gettime64
+    case 78:  // gettimeofday
+    case 13:  // time
+    case 355: // getrandom
+    case 240: // futex
+    case 422: // futex_time64
+        return true;
+    case 192: return (mapFlags & MAP_PRIVATE) != 0; // mmap2
+    default: return false;
+    }
+}
+
+// Appel système sur le point d'être exécuté. Le mode du code ne suffit pas : « int 0x80 » depuis du code 64 bits
+// numérote comme i386.
+struct Entering {
+    long nr = -1;
+    bool i386 = false, harmless = false;
+};
+Entering entering(pid_t pid, const user_regs_struct& r)
+{
+    Entering e{static_cast<long>(r.orig_rax), r.cs == 0x23, false};
+    uint64_t mapFlags = e.i386 ? r.rsi : r.r10;
+    __ptrace_syscall_info info{};
+    if (::ptrace(PTRACE_GET_SYSCALL_INFO, pid, reinterpret_cast<void*>(sizeof info), &info) > 0 && info.op == PTRACE_SYSCALL_INFO_ENTRY) {
+        e.nr = static_cast<long>(info.entry.nr);
+        e.i386 = info.arch == AUDIT_ARCH_I386;
+        mapFlags = info.entry.args[3];
+    }
+    e.harmless = e.i386 ? harmless32(e.nr, mapFlags) : harmless64(e.nr, mapFlags);
+    return e;
 }
 
 CpuRegisters toRegisters(const user_regs_struct& r)
 {
     return CpuRegisters{r.rax, r.rbx, r.rcx, r.rdx, r.rsi, r.rdi, r.rbp, r.rsp, r.r8, r.r9, r.r10,
                         r.r11, r.r12, r.r13, r.r14, r.r15, r.rip, r.eflags, r.cs, r.fs_base, r.gs_base};
+}
+
+// Place pour 'size' octets dans l'espace d'un programme 32 bits (0 : aucune), au milieu de la plus grande zone libre.
+// Wine réserve d'avance les 4 Gio, sans accès : une grande zone réservée convient aussi, et son milieu est loin des
+// prochaines allocations. MAP_32BIT ne suffirait pas, il ne cherche que sous 2 Gio.
+uint64_t roomBelow4G(pid_t pid, uint64_t size)
+{
+    constexpr uint64_t kTop = 0xFFFF0000, kReserve = 64 << 20;
+    uint64_t best = 0, room = 0, end = 0x10000; // fin de la zone précédente
+    auto consider = [&](uint64_t from, uint64_t to, uint64_t least) {
+        to = std::min(to, kTop);
+        if (to < from + least || to - from <= room) return;
+        room = to - from;
+        best = (from + (room - size) / 2) & ~0xFFFull;
+    };
+    std::ifstream maps("/proc/" + std::to_string(pid) + "/maps");
+    std::string line;
+    while (std::getline(maps, line)) {
+        unsigned long long b = 0, e = 0, inode = 0;
+        char perms[5] = {};
+        if (std::sscanf(line.c_str(), "%llx-%llx %4s %*s %*s %llu", &b, &e, perms, &inode) != 4) continue;
+        consider(end, b, size);
+        if (!std::strcmp(perms, "---p") && !inode) consider(b, e, kReserve);
+        end = std::max<uint64_t>(end, e);
+    }
+    consider(end, kTop, size);
+    return best;
 }
 
 void killDouble(pid_t pid)
@@ -145,6 +224,9 @@ bool Lab::prepare(std::string* error)
     bool ok = false;
     session_.onTracer([&] {
         const pid_t pid = static_cast<pid_t>(pid_);
+        user_regs_struct regs{};
+        if (::ptrace(PTRACE_GETREGS, pid, nullptr, &regs) != 0) return;
+        is64_ = regs.cs == 0x33;
         gadget_ = ptraceutil::findSyscallGadget(pid_);
         if (!gadget_) return;
         auto call = [&](long nr, std::array<uint64_t, 6> args) -> std::optional<uint64_t> {
@@ -152,7 +234,9 @@ bool Lab::prepare(std::string* error)
             const auto r = ptraceutil::syscallOnStoppedThread(pid, gadget_, nr, args, &pending);
             return r && *r < static_cast<uint64_t>(-4096) ? r : std::nullopt;
         };
-        const auto arena = call(SYS_mmap, {0, kArena, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, ~0ull, 0});
+        const uint64_t low = is64_ ? 0 : roomBelow4G(pid, kArena), fixed = low ? MAP_FIXED : 0;
+        if (!is64_ && !low) return;
+        const auto arena = call(SYS_mmap, {low, kArena, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | fixed, ~0ull, 0});
         if (!arena) return;
         arena_ = *arena;
         // Les doubles du modèle meurent par milliers : ignorer SIGCHLD évite d'accumuler des zombies.
@@ -201,6 +285,7 @@ LabOutcome Lab::run(const LabRun& run)
         for (const auto& w : run.writes)
             if (!writeMemory(c, w.address, w.bytes.data(), w.bytes.size())) return;
         uint64_t stop = run.until;
+        const size_t word = is64_ ? 8 : 4;
         if (run.call) {
             const auto& args = run.call->args;
             const bool win = run.call->abi == LabAbi::Windows;
@@ -208,16 +293,18 @@ LabOutcome Lab::run(const LabRun& run)
             uint64_t sp = win ? (r.rsp - 0x2000) & ~0xFull : arena_ + kArena - 0x100;
             unsigned long long* const sysv[] = {&r.rdi, &r.rsi, &r.rdx, &r.rcx, &r.r8, &r.r9};
             unsigned long long* const ms[] = {&r.rcx, &r.rdx, &r.r8, &r.r9};
-            const size_t inRegs = win ? 4 : 6;
+            const size_t inRegs = !is64_ ? 0 : win ? 4 : 6;
             std::vector<uint64_t> frame{arena_}; // adresse de retour : la page inaccessible
-            if (win) frame.resize(5);            // et les 32 octets réservés aux arguments
+            if (win && is64_) frame.resize(5);   // et les 32 octets réservés aux arguments
             for (size_t i = 0; i < std::max(args.size(), inRegs); ++i) {
                 const uint64_t v = i < args.size() ? args[i] : 0;
                 if (i < inRegs) *(win ? ms[i] : sysv[i]) = v;
                 else frame.push_back(v);
             }
-            sp = ((sp - frame.size() * 8) & ~0xFull) - 8; // alignée sur 16 avant l'appel
-            if (!writeMemory(c, sp, frame.data(), frame.size() * 8)) return;
+            sp = ((sp - frame.size() * word) & ~0xFull) - word; // alignée sur 16 avant l'appel
+            std::vector<uint8_t> raw(frame.size() * word);
+            for (size_t i = 0; i < frame.size(); ++i) std::memcpy(raw.data() + i * word, &frame[i], word);
+            if (!writeMemory(c, sp, raw.data(), raw.size())) return;
             r.rsp = sp;
             r.rip = run.call->function;
             r.rax = 0; // fonctions à nombre variable d'arguments : aucun registre vectoriel
@@ -226,7 +313,7 @@ LabOutcome Lab::run(const LabRun& run)
         } else {
             if (!stop) return;
             for (const auto& [family, value] : run.registers)
-                if (auto* reg = generalRegister(r, family)) *reg = value;
+                if (auto* reg = generalRegister(r, family)) *reg = is64_ ? value : static_cast<uint32_t>(value);
             const uint8_t int3 = 0xCC;
             if (!run.onStep && !writeMemory(c, stop, &int3, 1)) return;
         }
@@ -274,9 +361,10 @@ LabOutcome Lab::run(const LabRun& run)
                     inCall = false;
                     continue;
                 }
-                if (!harmless(r)) {
+                if (const Entering e = entering(c, r); !e.harmless) {
                     out.end = LabEnd::Blocked;
-                    out.syscall = static_cast<long>(r.orig_rax);
+                    out.syscall = e.nr;
+                    out.syscallName = e.i386 ? syscallNameI386(e.nr) : syscallName(e.nr);
                     out.fault = r.rip - 2;
                     break;
                 }
@@ -330,18 +418,18 @@ LabOutcome Lab::run(const LabRun& run)
             }
             if (run.stepEnd && (r.rip < run.stepBegin || r.rip >= run.stepEnd)) {
                 uint64_t back = 0;
-                if (readMemory(c, r.rsp, &back, 8) && back >= run.stepBegin && back < run.stepEnd && readMemory(c, back, &resumeByte, 1)) {
+                if (readMemory(c, r.rsp, &back, r.cs == 0x33 ? 8 : 4) && back >= run.stepBegin && back < run.stepEnd && readMemory(c, back, &resumeByte, 1)) {
                     const uint8_t int3 = 0xCC;
                     if (!writeMemory(c, back, &int3, 1)) return;
                     resumeAt = back;
-                    resumeSp = r.rsp + 8;
+                    resumeSp = r.rsp + (r.cs == 0x33 ? 8 : 4);
                     stepping = false;
                 }
                 continue;
             }
             if (!run.onStep(toRegisters(r))) stepping = false;
         }
-        out.result = r.rax;
+        out.result = is64_ ? r.rax : static_cast<uint32_t>(r.rax);
         out.pc = r.rip;
         for (const auto& [address, size] : run.read) {
             out.memory.emplace_back(size);
@@ -349,7 +437,7 @@ LabOutcome Lab::run(const LabRun& run)
         }
         if (run.readResult && out.end == LabEnd::Returned) {
             out.resultMemory.resize(run.readResult);
-            if (!readMemory(c, r.rax, out.resultMemory.data(), run.readResult)) out.resultMemory.clear();
+            if (!readMemory(c, out.result, out.resultMemory.data(), run.readResult)) out.resultMemory.clear();
         }
     });
     return out;
@@ -498,17 +586,18 @@ std::optional<LabInfluenceMap> labInfluence(Lab& lab, const LabRun& run, uint64_
     std::unordered_map<uint64_t, std::optional<Instruction>> decoded;
     for (size_t step = 0; step < base.size(); ++step) {
         const CpuRegisters& r = base[step];
+        const bool is64 = r.cs != 0x23; // Wine passe d'un mode à l'autre
         auto [it, fresh] = decoded.try_emplace(r.rip);
         if (fresh) {
             uint8_t code[15];
             size_t n = sizeof code;
             while (n && !lab.read(r.rip, code, n)) --n;
-            if (auto ins = disassemble(code, n, r.rip, true, 1); !ins.empty() && (ins[0].mem.present || ins[0].mem2.present)) it->second = ins[0];
+            if (auto ins = disassemble(code, n, r.rip, is64, 1); !ins.empty() && (ins[0].mem.present || ins[0].mem2.present)) it->second = ins[0];
         }
         if (!it->second) continue;
         for (const MemOperand* m : {&it->second->mem, &it->second->mem2}) {
             if (!m->present || !m->size || (m->write && it->second->mnemonic == "mov")) continue;
-            const auto at = effectiveAddress(*it->second, *m, r, true);
+            const auto at = effectiveAddress(*it->second, *m, r, is64);
             if (!at) continue;
             for (uint64_t a = std::max(*at, address); a < std::min(*at + m->size, address + size); ++a)
                 reads[a - address].push_back({step, r.rip});
@@ -608,10 +697,10 @@ std::vector<uint64_t> labConstants(const Lab& lab, uint64_t function, size_t siz
     std::vector<uint64_t> out;
     std::vector<uint8_t> code(std::clamp<size_t>(size, 64, 2048));
     if (!lab.read(function, code.data(), code.size())) return out;
-    for (const auto& ins : disassemble(code.data(), code.size(), function, true, 200)) {
+    for (const auto& ins : disassemble(code.data(), code.size(), function, lab.is64(), 200)) {
         if (ins.imm) {
             // « add rsp, 8 » : mise en place de la pile, pas un calcul.
-            if (ins.operands.rfind("rsp", 0) != 0 && std::find(out.begin(), out.end(), static_cast<uint64_t>(*ins.imm)) == out.end())
+            if (ins.operands.rfind(lab.is64() ? "rsp" : "esp", 0) != 0 && std::find(out.begin(), out.end(), static_cast<uint64_t>(*ins.imm)) == out.end())
                 out.push_back(static_cast<uint64_t>(*ins.imm));
         }
         if (ins.isRet && !size) break;
