@@ -1,4 +1,4 @@
-// Page Labo : cinq questions posées au programme arrêté, auxquelles des milliers de doubles jetables répondent
+// Page Labo : six questions posées au programme arrêté, auxquelles des milliers de doubles jetables répondent
 // (lab.hpp). Le programme lui-même n'avance pas.
 #pragma once
 
@@ -32,7 +32,7 @@ class Workspace;
 class LabTool : public QWidget {
     Q_OBJECT
 public:
-    enum Question { Formula, Influence, Climb, Find, WhatIf };
+    enum Question { Formula, Influence, Climb, Find, WhatIf, Compare };
     explicit LabTool(Workspace& ws, QWidget* parent = nullptr);
     ~LabTool() override;
 
@@ -57,6 +57,8 @@ private:
     Job climbJob();
     Job findJob();
     Job whatIfJob();
+    Job compareJob();
+    void showComparisons(const cm::LabComparisons& found, uint64_t chosen, const QString& note = {});
     void launch(Job job);
     void finished();
     void refreshState();
@@ -72,6 +74,19 @@ private:
         bool chosen = false;
     };
     std::optional<Stop> stopAddress();
+    // Formulaire commun à « Où agit chaque octet ? » et « À quoi l'entrée est-elle comparée ? ».
+    struct Entry {
+        bool here = false; // depuis l'arrêt ; sinon la fonction est appelée avec 'input'
+        std::vector<uint8_t> input;
+        uint64_t address = 0;
+        size_t size = 0;
+        int order = 0; // des arguments
+        Target target;
+        Stop stop;
+        uint64_t prepare(cm::Lab& lab, cm::LabRun& run) const; // adresse des octets étudiés
+    };
+    std::optional<Entry> entry();
+    static int formOf(Question question) { return question == Compare ? Influence : question; }
     void refreshModules();
     void clearAnswer();
     void answer(const QString& verdict, const QString& detail, bool good);
@@ -130,6 +145,7 @@ private:
     QLabel* detail_;
     QTableWidget* table_;
 
+    Question question_ = Formula;
     bool running_ = false;
     std::atomic<bool> cancel_{false};
     std::atomic<int> permille_{0};

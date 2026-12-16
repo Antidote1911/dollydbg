@@ -1758,6 +1758,7 @@ int l_help(lua_State* L)
         "            stack = true (call, formula, influence, climb, find) : programme 32 bits, aucun argument en registre",
         "            argument : entier, texte (adresse d'une copie), lab.output (tampon de sortie) ; status : returned, crashed, blocked…",
         "            lab.whatIf({registers = {rax = 1}, memory = {[a] = octets}, stop = a, read = {{a, n}…}, texts = true}) → {status, result, memory, texts…}",
+        "            lab.compare(f, entrée) → {{address, value, expected, offset, length…}…}, entrée qui passe, change",
         "            lab.formula(f[, arguments]) → formule ou nil, détails ; lab.climb(f[, {length, alphabet}]) → texte ou nil, détails",
         "            lab.emulate(f[, {arguments}[, {registers, steps}]]) → {status, result, text, texts, output, changes} : simulé, sans débogueur",
         "            lab.hiddenTexts([f]) → {{address, function, text}…} : textes que le programme déchiffre, sans l'exécuter",

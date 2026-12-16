@@ -117,12 +117,16 @@ public:
     uint64_t input() const { return arena_ + 0x1000; }
     uint64_t output() const { return input() + kBuffer; }
     bool read(uint64_t address, void* out, size_t n) const; // dans le modèle
+    // Pendant LabRun::onStep seulement : état du double qui va exécuter l'instruction.
+    bool readStep(uint64_t address, void* out, size_t n) const;
+    std::optional<std::array<uint8_t, 16>> vectorStep(int index) const; // xmm0 à xmm15
 
 private:
     Lab(DebugSession& session, uint32_t pid) : session_(session), pid_(pid) {}
     bool prepare(std::string* error);
     DebugSession& session_;
     uint32_t pid_ = 0;     // le modèle
+    uint32_t running_ = 0; // le double de l'essai en cours
     bool is64_ = true;
     bool stackOnly_ = false;
     uint64_t arena_ = 0;   // première page inaccessible : sert d'adresse de retour
@@ -237,5 +241,35 @@ struct LabClimb {
 std::optional<LabClimb> labClimb(Lab& lab, uint64_t function, uint64_t begin, uint64_t end, size_t length,
                                  const std::vector<uint8_t>& alphabet, LabAbi abi, const LabProgress& progress = {},
                                  const std::function<void(const LabClimb&)>& advanced = {}); // à chaque octet trouvé
+
+// ---------------------------------------------------------------- à quoi l'entrée est-elle comparée ?
+
+struct LabComparison {
+    uint64_t at = 0; // l'instruction, ou l'appel de memcmp, strcmp…
+    std::vector<uint8_t> value, expected; // côté qui dépend de l'entrée ; l'autre
+    bool call = false;
+    bool length = false;          // c'est la longueur de l'entrée qui est comparée (valeurs sur 8 octets)
+    std::optional<size_t> offset; // 'value' est l'entrée elle-même, à partir de cet octet ; sinon elle en est calculée
+    bool swapped = false;         // … ses octets étant lus à l'envers (gros-boutiste)
+    std::vector<size_t> from;     // valeur calculée : les octets de l'entrée dont elle dépend…
+    bool solved = false;          // … et ceux qui donnent la valeur attendue ont été trouvés
+};
+struct LabComparisons {
+    std::vector<LabComparison> list;
+    // L'entrée, où chaque valeur attendue a remplacé les octets comparés : elle passe les contrôles un à un.
+    std::vector<uint8_t> input;
+    std::vector<bool> decided;
+    LabOutcome before, after;
+    bool resultChanged = false;
+};
+// Appels de fonctions de comparaison dans la fonction étudiée, par adresse d'instruction : Memory (memcmp), Text (strcmp),
+// Bounded (strncmp).
+enum class LabCompareCall : uint8_t { Memory, Text, Bounded };
+using LabCompareCalls = std::map<uint64_t, LabCompareCall>;
+// 'run' : un appel dont un argument est 'address' (et un autre, peut-être, la taille : 'lengthArgument'), ou la suite de
+// l'arrêt. [begin, end) : la fonction dont les comparaisons sont relevées. Seul un appel permet de changer la longueur.
+std::optional<LabComparisons> labCompare(Lab& lab, const LabRun& run, uint64_t address, const std::vector<uint8_t>& input,
+                                         std::optional<size_t> lengthArgument, uint64_t begin, uint64_t end, const LabCompareCalls& calls,
+                                         LabAbi abi, const LabProgress& progress = {});
 
 } // namespace cm

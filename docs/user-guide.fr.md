@@ -142,8 +142,13 @@ n'avance pas et sa mémoire ne change pas. Clic droit › « Étudier cette fonc
   valeurs au plus sont essayées par octet : « sans effet » vaut pour celles-là. Les instructions touchées sont marquées
   dans le CPU, avec les numéros des octets (`◆ octets 0-3`) ; clic droit › « Effacer les marques du Labo ».
 - **Quelle entrée va le plus loin ?** Pour une fonction qui compare un texte caractère par caractère et s'arrête à la
-  première erreur : le texte attendu se découvre caractère par caractère, dans n'importe quel ordre. Une comparaison
-  d'un bloc, ou d'un hachage, ne révèle rien, et le Labo le dit.
+  première erreur : le texte attendu se découvre caractère par caractère, dans n'importe quel ordre. Si la comparaison
+  se fait d'un bloc, le Labo passe de lui-même à la question suivante.
+- **À quoi l'entrée est-elle comparée ?** Chaque test d'égalité qui dépend de l'entrée, avec la valeur attendue : octet par
+  octet, par blocs de 8 ou 16 octets, par `memcmp` ou `strcmp`, et la longueur attendue. Le Labo met la valeur attendue
+  à la place des octets comparés et recommence, pour atteindre la comparaison suivante. Une valeur transformée octet par
+  octet (XOR) est résolue ; celle d'un hachage est montrée, sans chercher l'entrée qui la donne. Seules les comparaisons
+  de la fonction elle-même sont relevées : si elle en appelle une autre qui compare, c'est celle-là qu'il faut étudier.
 - **Quelle fonction transforme ceci en cela ?** Une entrée et le résultat attendu (texte, octets ou nombre) : toutes les
   fonctions du module analysé sont essayées avec plusieurs ordres d'arguments. Un deuxième exemple écarte les
   coïncidences ; une clé ou une graine se donne dans « Autres arguments ».
@@ -168,6 +173,7 @@ lab.whatIf({stop = 0x401234, texts = true}).texts -- textes écrits d'ici là : 
 lab.formula("mba_add", 2)                         -- "x + y"
 lab.influence("check", "LabX!7", {mark = true})   -- mark : marque les instructions touchées dans le CPU
 lab.climb("check", {length = 6})
+lab.compare("licence", "abc")                     -- {{address, value, expected, offset…}…}, entrée qui passe, résultat changé
 lab.find({{"hello", 0x4F9F2CAB}})[1].name         -- "fnv1a"
 ```
 

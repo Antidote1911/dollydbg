@@ -27,3 +27,6 @@ struct CallContext {
 // connus. Nombre et types d'arguments : informations de débogage, fonctions courantes de la libc et de Windows, sinon
 // d'après les registres préparés juste avant l'appel.
 QString describeCall(const CallContext& context, const cm::Instruction& ins);
+
+// Nom de la fonction placée à 'target', à travers la souche PLT (« strcmp ») ; 'target' reçoit l'adresse finale.
+QString functionNameAt(const cm::Process& proc, cm::SymbolTable* symbols, const cm::ModuleAnalysis* analysis, uint64_t& target, bool is64);

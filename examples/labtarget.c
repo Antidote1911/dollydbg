@@ -11,6 +11,10 @@
 #include <unistd.h>
 #endif
 
+#ifdef __SSE2__
+#include <emmintrin.h>
+#endif
+
 #define NI __attribute__((noinline, noclone, used))
 
 volatile int* sharedCounter;
@@ -54,6 +58,27 @@ NI int unlock(const char* s)
     if (a != b) return 0;
     unlocked = 1;
     return (int)write(1, "", 0) + 1;
+}
+
+// Longueur, puis deux blocs (ou un seul, vectoriel) ; texte comparé par strcmp ; mot transformé avant d'être comparé.
+NI int licence(const char* s) { return strlen(s) == 16 && memcmp(s, "K7-blocs-Labo-42", 16) == 0; }
+NI int password(const char* s) { return strcmp(s, "tournesol") == 0; }
+NI int mixed(const char* s)
+{
+    volatile uint32_t key = 0x5A5A5A5A;
+    uint32_t v;
+    memcpy(&v, s, 4);
+    return (v ^ key) + 1 == 0x12345678;
+}
+NI int hashed(const char* s) { return fnv1a((const uint8_t*)s, strlen(s)) == 0x12345678; }
+NI int vectored(const char* s)
+{
+#ifdef __SSE2__
+    const __m128i a = _mm_loadu_si128((const __m128i*)s), b = _mm_loadu_si128((const __m128i*)"seize-caracteres");
+    return _mm_movemask_epi8(_mm_cmpeq_epi8(a, b)) == 0xFFFF;
+#else
+    return memcmp(s, "seize-caracteres", 16) == 0;
+#endif
 }
 
 // Effets que le Labo doit retenir.

@@ -139,8 +139,13 @@ function list.
   "no effect" holds for those. The instructions affected are marked in the CPU with the byte numbers (`◆ bytes 0-3`);
   right-click › "Clear the Lab marks".
 - **Which input goes furthest?** For a function that compares a text one character at a time and stops at the first
-  mistake: the expected text is discovered character by character, in any order. A comparison made in one block, or on a
-  hash, reveals nothing, and the Lab says so.
+  mistake: the expected text is discovered character by character, in any order. If the comparison is made in one block,
+  the Lab moves on to the next question by itself.
+- **What is the input compared with?** Every equality test that depends on the input, with the expected value: byte by
+  byte, by blocks of 8 or 16 bytes, by `memcmp` or `strcmp`, and the expected length. The Lab puts the expected value in
+  place of the compared bytes and starts again, to reach the next comparison. A value transformed byte by byte (XOR) is
+  solved; the one of a hash is shown, without searching for the input that gives it. Only the comparisons of the function
+  itself are listed: if it calls another one that compares, study that one.
 - **Which function turns this into that?** An input and the expected result (text, bytes or number): every function of
   the analysed module is tried with several argument orders. A second example rules out coincidences; a key or a seed goes
   into "Other arguments".
@@ -165,6 +170,7 @@ lab.whatIf({stop = 0x401234, texts = true}).texts -- texts written until then: {
 lab.formula("mba_add", 2)                         -- "x + y"
 lab.influence("check", "LabX!7", {mark = true})   -- mark: marks the instructions affected in the CPU
 lab.climb("check", {length = 6})
+lab.compare("licence", "abc")                     -- {{address, value, expected, offset…}…}, input that passes, result changed
 lab.find({{"hello", 0x4F9F2CAB}})[1].name         -- "fnv1a"
 ```
 

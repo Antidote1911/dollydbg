@@ -1,6 +1,7 @@
 #include "labquery.h"
 
 #include "analysis.hpp"
+#include "callarguments.h"
 #include "callstack.hpp"
 #include "debugger.hpp"
 #include "disasm.hpp"
@@ -9,6 +10,7 @@
 #include "symbols.hpp"
 
 #include <QElapsedTimer>
+#include <QHash>
 #include <QJsonArray>
 #include <QRegularExpression>
 #include <QStringList>
@@ -139,6 +141,33 @@ Workspace::LabMarks marks(const LabInfluenceMap& map)
     Workspace::LabMarks out;
     for (const LabInfluence& b : map.bytes)
         for (const uint64_t a : b.touched) out[a].push_back(int(b.index));
+    return out;
+}
+
+LabCompareCalls comparisonCalls(Workspace& ws, const Target& t)
+{
+    static const QHash<QString, LabCompareCall> known{
+        {"memcmp", LabCompareCall::Memory},       {"bcmp", LabCompareCall::Memory},          {"CRYPTO_memcmp", LabCompareCall::Memory},
+        {"strcmp", LabCompareCall::Text},         {"strcasecmp", LabCompareCall::Text},      {"strcoll", LabCompareCall::Text},
+        {"stricmp", LabCompareCall::Text},        {"lstrcmpA", LabCompareCall::Text},        {"lstrcmpiA", LabCompareCall::Text},
+        {"strncmp", LabCompareCall::Bounded},     {"strncasecmp", LabCompareCall::Bounded},  {"strnicmp", LabCompareCall::Bounded},
+    };
+    LabCompareCalls out;
+    const bool is64 = ws.process().is64Bit();
+    std::vector<uint8_t> code(size_t(std::clamp<uint64_t>(t.end - t.start, 1, 1 << 18)));
+    code.resize(ws.process().read(t.start, code.data(), code.size()));
+    const auto analysis = ws.analysis(t.start);
+    for (const Instruction& ins : disassemble(code.data(), code.size(), t.start, is64, code.size())) {
+        if (!ins.isCall && !(ins.isJump && !ins.conditional)) continue;
+        uint64_t to = ins.target.value_or(0);
+        if (!to)
+            if (const auto slot = ins.fixedAddress(is64)) ws.process().readExact(*slot, &to, is64 ? 8 : 4);
+        if (!to || (ins.isJump && to >= t.start && to < t.end)) continue; // saut dans la fonction
+        QString name = functionNameAt(ws.process(), ws.symbols(), analysis.get(), to, is64);
+        name = name.section(QLatin1Char('.'), -1).section(QLatin1Char('!'), -1);
+        while (name.startsWith(QLatin1Char('_'))) name.remove(0, 1);
+        if (const auto k = known.constFind(name); k != known.constEnd()) out[ins.address] = *k;
+    }
     return out;
 }
 
@@ -289,7 +318,7 @@ QJsonObject schema(const char* name, const char* description, const QJsonObject&
 
 bool LabExperiment::supports(const QString& name)
 {
-    static const QStringList names{"lab_call", "lab_what_if", "lab_formula", "lab_influence", "lab_find_function"};
+    static const QStringList names{"lab_call", "lab_what_if", "lab_formula", "lab_influence", "lab_compare", "lab_find_function"};
     return names.contains(name) || emulates(name);
 }
 
@@ -361,6 +390,15 @@ QJsonArray LabExperiment::toolSchemas()
                 {"args", param("string", "Optional: order of the arguments, among input, length, out. Default: input, length, out (a function taking fewer ignores the rest).")},
                 {"stack", stack}},
                {"address", "input"}),
+        schema("lab_compare",
+               "Experiment: find what a function compares its input buffer with. It is called with the input and slightly different ones in disposable copies; "
+               "every equality test that depends on the input is listed with the expected value, whether made byte by byte, 8 or 16 bytes at once, or by "
+               "memcmp or strcmp. The expected length is found too.",
+               {{"address", function},
+                {"input", param("string", "Optional: the starting input: \"text\" or hex: and bytes (64 bytes at most).")},
+                {"args", param("string", "Optional: order of the arguments, among input, length, out. Default: input, length, out (a function taking fewer ignores the rest).")},
+                {"stack", stack}},
+               {"address"}),
         schema("lab_find_function",
                "Experiment: find which function of a module turns an input into a result, by trying them all in disposable copies with several argument orders. "
                "Give a second example to rule out coincidences.",
@@ -384,6 +422,7 @@ QString LabExperiment::prepare(Workspace& ws, const QString& name, const QJsonOb
     if (name == QLatin1String("lab_what_if")) return prepareWhatIf(ws, args);
     if (name == QLatin1String("lab_formula")) return prepareFormula(ws, args);
     if (name == QLatin1String("lab_influence")) return prepareInfluence(ws, args);
+    if (name == QLatin1String("lab_compare")) return prepareCompare(ws, args);
     if (name == QLatin1String("lab_find_function")) return prepareFind(ws, args);
     return QStringLiteral("error: unknown experiment '%1'").arg(name);
 }
@@ -703,6 +742,60 @@ QString LabExperiment::prepareInfluence(Workspace& ws, const QJsonObject& args)
                 out << line;
             }
             out << QStringLiteral("At most three other values were tried per byte: \"no effect\" holds for those.");
+            return out.join(QLatin1Char('\n')) + QLatin1String(kUntouched);
+        };
+    };
+    return {};
+}
+
+QString LabExperiment::prepareCompare(Workspace& ws, const QJsonObject& args)
+{
+    uint64_t function = 0;
+    if (const QString e = functionArgument(ws, args, function); !e.isEmpty()) return e;
+    const QString text = textArgument(args, "input");
+    QString error;
+    auto input = bytesOf(text, error);
+    if (!error.isEmpty()) return error;
+    if (!input) {
+        const QByteArray raw = text.isEmpty() ? QByteArray("ABCDEFGH") : text.toUtf8();
+        input = std::vector<uint8_t>(raw.begin(), raw.end());
+    }
+    if (input->empty() || input->size() > 64) return QStringLiteral("error: 'input' needs 1 to 64 bytes");
+    QStringList order = pieces(textArgument(args, "args").toLower());
+    if (order.isEmpty()) order = {"input", "length", "out"};
+    for (const QString& a : order)
+        if (a != QLatin1String("input") && a != QLatin1String("length") && a != QLatin1String("out") && !number(a))
+            return QStringLiteral("error: in 'args', '%1' is none of input, length, out or a number").arg(a);
+    if (!order.contains(QStringLiteral("input"))) return QStringLiteral("error: 'args' must contain input");
+    const Target t = target(ws, function);
+    const auto calls = comparisonCalls(ws, t);
+    job_ = [&ws, t, calls, input = *input, order](Lab& lab, const LabProgress& progress) -> Report {
+        LabRun run;
+        run.call = LabCall{t.start, {}, t.abi};
+        for (const QString& a : order)
+            run.call->args.push_back(a == QLatin1String("input") ? lab.input() : a == QLatin1String("length") ? input.size()
+                                     : a == QLatin1String("out") ? lab.output() : number(a).value_or(0));
+        const auto length = order.indexOf(QStringLiteral("length"));
+        const auto found = labCompare(lab, run, lab.input(), input, length < 0 ? std::nullopt : std::optional<size_t>(size_t(length)), t.start, t.end, calls, t.abi, progress);
+        return [&ws, t, found] {
+            if (!found) return QStringLiteral("error: the function could not be followed, or the experiment was interrupted");
+            if (found->list.empty())
+                return QStringLiteral("%1 makes no equality test that depends on this input. It may compare in a function it calls, or test ranges only.").arg(place(ws, t.start)) +
+                       QLatin1String(kUntouched);
+            QStringList out;
+            for (const LabComparison& c : found->list) {
+                QString what;
+                if (c.length) {
+                    out << QStringLiteral("%1: expects an input of %2 bytes").arg(place(ws, c.at)).arg(c.expected[0] | c.expected[1] << 8);
+                    continue;
+                }
+                if (c.offset) what = QStringLiteral("input bytes %1-%2").arg(*c.offset).arg(*c.offset + c.value.size() - 1);
+                else what = QStringLiteral("a value computed from %1 input byte(s)%2").arg(c.from.size()).arg(c.solved ? QStringLiteral(" (solved)") : QString());
+                out << QStringLiteral("%1: compares %2, here %3, with %4").arg(place(ws, c.at), what, quoted(c.value), quoted(c.expected));
+            }
+            if (std::count(found->decided.begin(), found->decided.end(), true))
+                out << QStringLiteral("input that passes the tests found: %1; with it the function %2 (with the first input it %3)")
+                           .arg(quoted(found->input), describe(ws, found->after), describe(ws, found->before));
             return out.join(QLatin1Char('\n')) + QLatin1String(kUntouched);
         };
     };

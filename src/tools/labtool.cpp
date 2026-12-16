@@ -91,18 +91,21 @@ LabTool::LabTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws)
             "on voit l'instruction qui le lit, la première qu'il influence et le saut qu'il fait basculer.")},
         {"runToCursor", tr("Quelle entrée va le plus loin ?"),
          tr("Pour une fonction qui vérifie un texte caractère par caractère : le Labo essaie tous les caractères à chaque position et garde celui "
-            "qui change le chemin suivi. Une comparaison faite d'un bloc, ou sur un hachage, ne laisse rien voir.")},
+            "qui change le chemin suivi. Si la comparaison se fait d'un bloc, il montre à quoi l'entrée est comparée.")},
         {"analyze", tr("Quelle fonction transforme ceci en cela ?"),
          tr("Donnez une entrée et le résultat attendu : le Labo essaie toutes les fonctions du module, avec plusieurs ordres d'arguments.")},
         {"runToCursor", tr("Et si… ?"),
          tr("Le Labo continue depuis l'arrêt avec une autre valeur dans un registre ou en mémoire, et compare avec la suite normale : saut qui bascule, "
             "mémoire modifiée, textes apparus. Sans changement, il montre simplement ce qui va se passer, sans faire avancer le programme.")},
+        {"search", tr("À quoi l'entrée est-elle comparée ?"),
+         tr("Le Labo relève les comparaisons qui dépendent de l'entrée, caractère par caractère, par blocs ou par strcmp et memcmp, et montre la valeur attendue. "
+            "Il la met à la place des octets comparés, puis recommence pour atteindre la comparaison suivante.")},
     };
     questions_ = new QButtonGroup(this);
     questions_->setExclusive(true);
     auto* grid = new QGridLayout;
     grid->setSpacing(6);
-    for (int i = 0; i < 5; ++i) {
+    for (int i = 0; i < 6; ++i) {
         auto* b = new QToolButton;
         b->setObjectName(QStringLiteral("LabQuestion%1").arg(i));
         b->setCheckable(true);
@@ -114,7 +117,7 @@ LabTool::LabTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws)
         b->setProperty("choice", true);
         b->setProperty("intro", questions[i].intro);
         questions_->addButton(b, i);
-        grid->addWidget(b, i / 2, i % 2, 1, i == 4 ? 2 : 1);
+        grid->addWidget(b, i / 2, i % 2);
     }
     lay->addLayout(grid);
     intro_ = note({});
@@ -467,28 +470,29 @@ void LabTool::stop()
 void LabTool::ask(Question question)
 {
     if (running_) { // la question en cours garde la main
-        if (auto* b = questions_->button(forms_->currentIndex())) b->setChecked(true);
+        if (auto* b = questions_->button(question_)) b->setChecked(true);
         return;
     }
     questions_->button(question)->setChecked(true);
     intro_->setText(questions_->button(question)->property("intro").toString());
-    if (forms_->currentIndex() != question) clearAnswer();
-    forms_->setCurrentIndex(question);
+    if (question_ != question) clearAnswer();
+    question_ = question;
+    forms_->setCurrentIndex(formOf(question));
     // La pile prend la hauteur du formulaire montré, pas du plus grand.
     for (int i = 0; i < forms_->count(); ++i)
-        forms_->widget(i)->setSizePolicy(QSizePolicy::Preferred, i == question ? QSizePolicy::Preferred : QSizePolicy::Ignored);
+        forms_->widget(i)->setSizePolicy(QSizePolicy::Preferred, i == formOf(question) ? QSizePolicy::Preferred : QSizePolicy::Ignored);
     forms_->adjustSize();
     refreshRows();
 }
 
 bool LabTool::fromStop() const
 {
-    return forms_->currentIndex() == WhatIf || (forms_->currentIndex() == Influence && influenceFrom_->currentIndex() == 1);
+    return question_ == WhatIf || (formOf(question_) == Influence && influenceFrom_->currentIndex() == 1);
 }
 
 void LabTool::refreshRows()
 {
-    functionRow_->setVisible(forms_->currentIndex() != Find && !fromStop());
+    functionRow_->setVisible(question_ != Find && !fromStop());
     stopRow_->setVisible(fromStop());
     refreshStackOnly();
 }
@@ -499,7 +503,7 @@ void LabTool::studyBytes(uint64_t address, int size)
     influenceFrom_->setCurrentIndex(1);
     influenceAddress_->setText(hexa(address));
     influenceSize_->setValue(size);
-    ask(Influence);
+    ask(question_ == Compare ? Compare : Influence);
 }
 
 void LabTool::proposeChange(const QString& place, int size, uint64_t value)
@@ -628,11 +632,12 @@ void LabTool::start()
     if (running_) return;
     clearAnswer();
     Job job;
-    switch (forms_->currentIndex()) {
+    switch (question_) {
     case Formula: job = formulaJob(); break;
     case Influence: job = influenceJob(); break;
     case Climb: job = climbJob(); break;
     case WhatIf: job = whatIfJob(); break;
+    case Compare: job = compareJob(); break;
     default: job = findJob(); break;
     }
     if (job) launch(std::move(job));
@@ -846,56 +851,67 @@ LabTool::Job LabTool::formulaJob()
 
 // ---------------------------------------------------------------- où agit chaque octet ?
 
+std::optional<LabTool::Entry> LabTool::entry()
+{
+    Entry e;
+    e.here = influenceFrom_->currentIndex() == 1;
+    e.order = influenceOrder_->currentIndex();
+    if (e.here) {
+        const auto at = labquery::resolve(ws_, influenceAddress_->text()); // registres compris
+        e.size = size_t(influenceSize_->value());
+        e.input.resize(e.size);
+        if (!at || !ws_.process().readExact(*at, e.input.data(), e.size)) {
+            answer(tr("Adresse illisible"), tr("« %1 » : donnez l'adresse des octets à étudier, ou le registre qui la contient.").arg(influenceAddress_->text()), false);
+            return std::nullopt;
+        }
+        e.address = *at;
+        const auto s = stopAddress();
+        if (!s) return std::nullopt;
+        e.stop = *s;
+        const auto regs = ws_.debugger()->registers(ws_.debugger()->currentThread());
+        if (!regs) return std::nullopt;
+        e.target = labquery::target(ws_, regs->rip);
+        return e;
+    }
+    const auto f = target();
+    if (!f) return std::nullopt;
+    e.target = *f;
+    const auto v = value(influenceKind_, influenceValue_);
+    if (!v) return std::nullopt;
+    e.input = v->bytes;
+    e.size = e.input.size();
+    if (e.size > 1024) {
+        answer(tr("Entrée trop longue"), tr("1 024 octets au plus."), false);
+        return std::nullopt;
+    }
+    return e;
+}
+
+uint64_t LabTool::Entry::prepare(Lab& lab, LabRun& run) const
+{
+    if (here) {
+        run.until = stop.until;
+        run.orUntil = stop.orUntil;
+        return address;
+    }
+    const uint64_t at = lab.input();
+    run.writes.push_back({at, input});
+    run.call = LabCall{target.start, {}, target.abi};
+    if (order == 2) run.call->args = {lab.output(), at, size};
+    else run.call->args = {at, size, lab.output()};
+    if (order) run.read = {{lab.output(), std::max<size_t>(64, size * 2)}};
+    return at;
+}
+
 LabTool::Job LabTool::influenceJob()
 {
-    const bool here = influenceFrom_->currentIndex() == 1;
-    LabValue input;
-    Target t;
-    uint64_t address = 0;
-    Stop stop;
-    size_t size = 0;
-    const int order = influenceOrder_->currentIndex();
-    if (here) {
-        const auto at = labquery::resolve(ws_, influenceAddress_->text()); // registres compris
-        uint8_t probe = 0;
-        if (!at || !ws_.process().read(*at, &probe, 1)) {
-            answer(tr("Adresse illisible"), tr("« %1 » : donnez l'adresse des octets à étudier, ou le registre qui la contient.").arg(influenceAddress_->text()), false);
-            return {};
-        }
-        address = *at;
-        size = size_t(influenceSize_->value());
-        const auto s = stopAddress();
-        if (!s) return {};
-        stop = *s;
-    } else {
-        const auto f = target();
-        if (!f) return {};
-        t = *f;
-        const auto v = value(influenceKind_, influenceValue_);
-        if (!v) return {};
-        input = *v;
-        if (input.bytes.size() > 1024) {
-            answer(tr("Entrée trop longue"), tr("1 024 octets au plus."), false);
-            return {};
-        }
-        size = input.bytes.size();
-    }
-    return [=, this](Lab& lab, const LabProgress& progress) -> Answer {
+    const auto e = entry();
+    if (!e) return {};
+    return [this, e = *e](Lab& lab, const LabProgress& progress) -> Answer {
         LabRun run;
-        uint64_t at = address;
-        if (here) {
-            run.until = stop.until;
-            run.orUntil = stop.orUntil;
-        } else {
-            at = lab.input();
-            run.writes.push_back({at, input.bytes});
-            run.call = LabCall{t.start, {}, t.abi};
-            if (order == 2) run.call->args = {lab.output(), at, size};
-            else run.call->args = {at, size, lab.output()};
-            if (order) run.read = {{lab.output(), std::max<size_t>(64, size * 2)}};
-        }
-        const auto map = labInfluence(lab, run, at, size, progress);
-        return [this, map, here, chosen = stop.chosen ? stop.until : 0] {
+        const uint64_t at = e.prepare(lab, run);
+        const auto map = labInfluence(lab, run, at, e.size, progress);
+        return [this, map, here = e.here, chosen = e.stop.chosen ? e.stop.until : 0] {
             if (!map) {
                 answer(tr("Expérience impossible"), tr("L'exécution de référence n'a pas pu être suivie."), false);
                 return;
@@ -944,7 +960,8 @@ LabTool::Job LabTool::climbJob()
         if (choice == 0 || choice == 3 || digit || (choice == 1 && letter)) alphabet.push_back(static_cast<uint8_t>(c));
     }
     const size_t length = size_t(climbLength_->value());
-    return [this, t = *t, alphabet, length](Lab& lab, const LabProgress& progress) -> Answer {
+    const auto calls = labquery::comparisonCalls(ws_, *t);
+    return [this, t = *t, alphabet, length, calls](Lab& lab, const LabProgress& progress) -> Answer {
         auto show = [](const LabClimb& c) {
             QString s;
             for (size_t i = 0; i < c.input.size(); ++i)
@@ -955,7 +972,19 @@ LabTool::Job LabTool::climbJob()
         const auto climb = labClimb(lab, t.start, t.start, t.end, length, alphabet, t.abi, progress, [this, show](const LabClimb& c) {
             QMetaObject::invokeMethod(this, [this, text = show(c)] { if (running_) answer(text, {}, false); }, Qt::QueuedConnection);
         });
-        return [this, climb, show] {
+        // Rien à voir caractère par caractère : la comparaison se fait sans doute par blocs.
+        std::optional<LabComparisons> blocks;
+        if (climb && (climb->input.empty() || std::count(climb->decided.begin(), climb->decided.end(), false))) {
+            const std::vector<uint8_t> start = climb->input.empty() ? std::vector<uint8_t>{'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'} : climb->input;
+            LabRun run;
+            run.call = LabCall{t.start, {lab.input(), start.size()}, t.abi};
+            blocks = labCompare(lab, run, lab.input(), start, 1, t.start, t.end, calls, t.abi, progress);
+        }
+        return [this, climb, show, blocks] {
+            if (blocks && !blocks->list.empty()) {
+                showComparisons(*blocks, 0, tr("Les caractères ne se devinent pas un par un ; voici à quoi la fonction compare l'entrée."));
+                return;
+            }
             if (!climb) {
                 answer(tr("Expérience impossible"), tr("La fonction n'a pas pu être exécutée dans un double."), false);
                 return;
@@ -1049,6 +1078,70 @@ LabTool::Job LabTool::findJob()
                    hint.isEmpty() ? tr("%L1 fonctions essayées.").arg(qulonglong(total)) : hint, true);
         };
     };
+}
+
+// ---------------------------------------------------------------- à quoi l'entrée est-elle comparée ?
+
+LabTool::Job LabTool::compareJob()
+{
+    const auto e = entry();
+    if (!e) return {};
+    const auto calls = labquery::comparisonCalls(ws_, e->target);
+    return [this, e = *e, calls](Lab& lab, const LabProgress& progress) -> Answer {
+        LabRun run;
+        const uint64_t at = e.prepare(lab, run);
+        const auto length = e.here ? std::nullopt : std::optional<size_t>(e.order == 2 ? 2 : 1);
+        const auto found = labCompare(lab, run, at, e.input, length, e.target.start, e.target.end, calls, e.target.abi, progress);
+        return [this, found, chosen = e.stop.chosen ? e.stop.until : 0] {
+            if (!found) answer(tr("Expérience impossible"), tr("La fonction n'a pas pu être exécutée dans un double."), false);
+            else showComparisons(*found, chosen);
+        };
+    };
+}
+
+void LabTool::showComparisons(const LabComparisons& found, uint64_t chosen, const QString& note)
+{
+    if (found.list.empty()) {
+        answer(tr("Aucune comparaison trouvée"),
+               tr("La fonction ne teste l'égalité d'aucune valeur qui dépend de ces octets. La comparaison se fait peut-être dans une fonction qu'elle appelle : étudiez celle-là."), false);
+        return;
+    }
+    auto bytes = [](const std::vector<uint8_t>& b) {
+        const bool text = std::all_of(b.begin(), b.end(), [](uint8_t c) { return c >= 32 && c < 127; });
+        return text && !b.empty() ? QStringLiteral("« %1 »").arg(QString::fromLatin1(reinterpret_cast<const char*>(b.data()), qsizetype(std::min<size_t>(b.size(), 200)))) : bytesText(b);
+    };
+    auto length = [](const std::vector<uint8_t>& b) { return QString::number(b[0] | b[1] << 8); };
+    bool mixed = false;
+    setColumns({tr("Où"), tr("Octets de l'entrée"), tr("Valeur présentée"), tr("Valeur attendue")});
+    for (const LabComparison& c : found.list) {
+        if (c.length) {
+            addRow({place(c.at), tr("longueur"), length(c.value), length(c.expected)}, {c.at});
+            continue;
+        }
+        const size_t n = c.value.size();
+        QString which;
+        if (c.offset) which = n == 1 ? QString::number(*c.offset) : tr("%1 à %2").arg(*c.offset).arg(*c.offset + n - 1);
+        else if (c.from.empty()) which = tr("calculée");
+        else which = c.from.size() == 1 ? tr("calculée depuis l'octet %1").arg(c.from[0]) : tr("calculée depuis %1 octets").arg(c.from.size());
+        mixed = mixed || (!c.offset && !c.solved);
+        addRow({place(c.at), which, bytes(c.value), bytes(c.expected)}, {c.at}, c.offset || c.solved ? theme::Accent : QColor());
+    }
+    table_->resizeColumnsToContents();
+    for (int c = 0; c < table_->columnCount(); ++c) table_->setColumnWidth(c, std::min(table_->columnWidth(c), 420));
+
+    const auto known = size_t(std::count(found.decided.begin(), found.decided.end(), true));
+    QStringList detail;
+    if (!note.isEmpty()) detail << note;
+    if (known)
+        detail << tr("Avec l'entrée de départ, la fonction %1 ; avec celle-ci, elle %2. Octets trouvés : %3 sur %4.")
+                      .arg(describe(found.before, chosen), describe(found.after, chosen)).arg(known).arg(found.input.size());
+    if (mixed) detail << tr("Une valeur calculée à partir de plusieurs octets mélangés (hachage, somme) est montrée, mais l'entrée qui la donne n'est pas cherchée.");
+    QString shown;
+    for (size_t i = 0; i < found.input.size(); ++i)
+        shown += !found.decided[i] ? QStringLiteral("·") : found.input[i] >= 32 && found.input[i] < 127 ? QString(QChar::fromLatin1(char(found.input[i])))
+                                                                                                        : QStringLiteral("\\x%1").arg(found.input[i], 2, 16, QLatin1Char('0'));
+    answer(known ? shown : found.list.size() == 1 ? tr("Une comparaison dépend de l'entrée") : tr("%1 comparaisons dépendent de l'entrée").arg(found.list.size()),
+           detail.join(QLatin1Char('\n')), known && found.resultChanged);
 }
 
 // ---------------------------------------------------------------- et si… ?

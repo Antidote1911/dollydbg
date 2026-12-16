@@ -144,8 +144,12 @@ résultat est comparé. Le programme d'origine n'est jamais touché. Linux, prog
       modifiée et textes apparus, comparés à la suite normale (`labWhatIf`, `labDifferences`, `labTexts`). « S'arrêter à »,
       aussi pour « Où agit chaque octet ? ». Envoi par clic droit depuis les registres, les variables, l'hexa et le CPU.
       Lua : `texts = true` ; l'assistant reçoit les textes que le changement fait apparaître.
-- [ ] **Comparaisons par blocs** : quand « Quelle entrée va le plus loin ? » ne trouve rien, repérer la comparaison
-      (8 octets à la fois, `memcmp`…) et montrer les deux valeurs comparées et la longueur attendue.
+- [x] **« À quoi l'entrée est-elle comparée ? »** : tests d'égalité qui dépendent de l'entrée (octet, blocs de 8 ou 16,
+      `memcmp`, `strcmp`, longueur), valeur attendue remise dans l'entrée pour atteindre la comparaison suivante ; XOR octet
+      par octet résolu (`src/engine/labcompare.cpp`). Relais de « Quelle entrée va le plus loin ? ». Lua `lab.compare`,
+      outil `lab_compare`.
+- [ ] Comparaisons, suite possible : chaînes Qt (`QtPrivate::equalStrings`, UTF-16) et `std::string::compare` ; suivre les
+      fonctions appelées du même module ; registres ymm en entier.
 - [ ] **Windows** : pas d'équivalent simple du clonage ; essayer la restauration de la mémoire après chaque essai.
 
 ## Défauts connus

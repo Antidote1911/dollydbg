@@ -151,6 +151,40 @@ int preparedArguments(const Process& proc, const ModuleAnalysis* analysis, const
 }
 } // namespace
 
+QString functionNameAt(const Process& proc, SymbolTable* symbols, const ModuleAnalysis* analysis, uint64_t& target, bool is64)
+{
+    for (int i = 0; i < 2; ++i) { // endbr64 ; jmp [GOT]
+        const auto stub = disassembleOne(proc, target);
+        if (!stub) break;
+        uint64_t slot = target, to = 0;
+        if (stub->mnemonic.starts_with("endbr")) {
+            const auto next = disassembleOne(proc, stub->end());
+            if (!next || !next->isJump || !next->fixedAddress(is64)) break;
+            slot = *next->fixedAddress(is64);
+        } else if (stub->isJump && stub->fixedAddress(is64)) slot = *stub->fixedAddress(is64);
+        else break;
+        const auto import = symbols ? symbols->importAt(slot) : std::nullopt;
+        // Liaison paresseuse : la case ne mène pas encore à la fonction, mais son nom est connu.
+        if (!proc.readExact(slot, &to, is64 ? 8 : 4) || !to) break;
+        const auto resolved = symbols ? symbols->lookup(to) : std::nullopt;
+        if (import && (!resolved || resolved->offset)) {
+            target = slot;
+            break;
+        }
+        target = to;
+    }
+    QString name;
+    if (symbols) {
+        if (const auto import = symbols->importAt(target)) name = QString::fromStdString(*import);
+        else if (const auto hit = symbols->lookup(target); hit && !hit->offset) name = QString::fromStdString(hit->shortName);
+    }
+    if (name.isEmpty() && analysis && analysis->contains(target))
+        if (const auto* f = analysis->functionAt(target); f && f->start == target) name = QString::fromStdString(f->displayName());
+    name = name.section(QLatin1Char('@'), 0, 0);
+    if (name.isEmpty()) name = QString::fromStdString(proc.describeAddress(target));
+    return name;
+}
+
 QString describeCall(const CallContext& c, const Instruction& ins)
 {
     const bool is64 = registersAre64(c.proc, c.regs);
@@ -169,35 +203,7 @@ QString describeCall(const CallContext& c, const Instruction& ins)
         if (!is64) target &= 0xFFFFFFFF;
     }
     if (!target) return {};
-    for (int i = 0; i < 2; ++i) { // endbr64 ; jmp [GOT]
-        const auto stub = disassembleOne(c.proc, target);
-        if (!stub) break;
-        uint64_t slot = target, to = 0;
-        if (stub->mnemonic.starts_with("endbr")) {
-            const auto next = disassembleOne(c.proc, stub->end());
-            if (!next || !next->isJump || !next->fixedAddress(is64)) break;
-            slot = *next->fixedAddress(is64);
-        } else if (stub->isJump && stub->fixedAddress(is64)) slot = *stub->fixedAddress(is64);
-        else break;
-        const auto import = c.symbols ? c.symbols->importAt(slot) : std::nullopt;
-        // Liaison paresseuse : la case ne mène pas encore à la fonction, mais son nom est connu.
-        if (!c.proc.readExact(slot, &to, is64 ? 8 : 4) || !to) break;
-        const auto resolved = c.symbols ? c.symbols->lookup(to) : std::nullopt;
-        if (import && (!resolved || resolved->offset)) {
-            target = slot;
-            break;
-        }
-        target = to;
-    }
-    QString name;
-    if (c.symbols) {
-        if (const auto import = c.symbols->importAt(target)) name = QString::fromStdString(*import);
-        else if (const auto hit = c.symbols->lookup(target); hit && !hit->offset) name = QString::fromStdString(hit->shortName);
-    }
-    if (name.isEmpty() && c.analysis && c.analysis->contains(target))
-        if (const auto* f = c.analysis->functionAt(target); f && f->start == target) name = QString::fromStdString(f->displayName());
-    name = name.section(QLatin1Char('@'), 0, 0);
-    if (name.isEmpty()) name = QString::fromStdString(c.proc.describeAddress(target));
+    const QString name = functionNameAt(c.proc, c.symbols, c.analysis, target, is64);
 
     const bool windows = windowsCode(c.proc, target);
     const std::vector<uint8_t> order = windows ? std::vector<uint8_t>{2, 3, 8, 9} : std::vector<uint8_t>{5, 4, 3, 2, 8, 9};

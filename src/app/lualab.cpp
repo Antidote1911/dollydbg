@@ -476,6 +476,41 @@ int climb(lua_State* L, Workspace& ws, std::string& error)
     return 2;
 }
 
+// lab.compare(f[, entrée[, {timeout = s}]]) → {{address, value, expected, offset, length, solved}…}, entrée qui passe, change
+int compare(lua_State* L, Workspace& ws, std::string& error)
+{
+    const auto a = addressAt(L, 1, ws, error);
+    if (!a) return 0;
+    auto input = lua_isnoneornil(L, 2) ? std::optional(std::vector<uint8_t>{'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'}) : bytesAt(L, 2);
+    if (!input || input->empty() || input->size() > 1024) return error = T("lab.compare : entrée de 1 à 1024 octets attendue"), 0;
+    Limit limit(L, 3);
+    const auto lab = open(L, 3, ws, error);
+    if (!lab) return 0;
+    const auto t = labquery::target(ws, *a);
+    LabRun run;
+    run.call = LabCall{t.start, {lab->input(), input->size(), lab->output()}, t.abi};
+    const auto c = labCompare(*lab, run, lab->input(), *input, 1, t.start, t.end, labquery::comparisonCalls(ws, t), t.abi, limit.progress());
+    if (!c) return error = limit.late() ? T("lab : expérience interrompue (timeout)") : T("La fonction n'a pas pu être exécutée dans un double."), 0;
+    lua_createtable(L, int(c->list.size()), 0);
+    for (size_t i = 0; i < c->list.size(); ++i) {
+        const LabComparison& x = c->list[i];
+        lua_createtable(L, 0, 6);
+        setInteger(L, "address", x.at);
+        if (x.length) {
+            setInteger(L, "length", uint64_t(x.expected[0]) | uint64_t(x.expected[1]) << 8);
+        } else {
+            setBytes(L, "value", x.value);
+            setBytes(L, "expected", x.expected);
+            if (x.offset) setInteger(L, "offset", *x.offset);
+            setBoolean(L, "solved", x.offset || x.solved);
+        }
+        lua_rawseti(L, -2, lua_Integer(i + 1));
+    }
+    lua_pushlstring(L, reinterpret_cast<const char*>(c->input.data()), c->input.size());
+    lua_pushboolean(L, c->resultChanged);
+    return 3;
+}
+
 // lab.find({{entrée, résultat}…}[, {module = a, extra = {…}, timeout = s}]) → {{address, name, args, where}…}, complet
 int find(lua_State* L, Workspace& ws, std::string& error)
 {
@@ -658,7 +693,7 @@ void openLabLibrary(lua_State* L, Workspace& ws, void (*extendDeadline)())
     gExtend = extendDeadline;
     static const luaL_Reg lab[] = {
         {"call", guarded<call>},           {"whatIf", guarded<whatIf>}, {"formula", guarded<formula>},
-        {"influence", guarded<influence>}, {"climb", guarded<climb>},   {"find", guarded<find>},
+        {"influence", guarded<influence>}, {"climb", guarded<climb>},   {"compare", guarded<compare>}, {"find", guarded<find>},
         {"emulate", guarded<emulateCall>}, {"hiddenTexts", guarded<hiddenTexts>},
         {nullptr, nullptr},
     };

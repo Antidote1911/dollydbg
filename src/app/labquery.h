@@ -42,6 +42,9 @@ QString signalName(int signal);
 // Instructions touchées par chaque octet, pour les marques du CPU.
 Workspace::LabMarks marks(const cm::LabInfluenceMap& map);
 
+// Appels de memcmp, strcmp et autres dans la fonction, reconnus par leur nom.
+cm::LabCompareCalls comparisonCalls(Workspace& ws, const Target& target);
+
 // Registres généraux entiers du programme : rax…r15 (familles 0 à 15), ou eax…esp en 32 bits (0 à 7).
 QString registerName(Workspace& ws, int family);
 std::optional<uint8_t> generalRegister(Workspace& ws, const std::string& name);
@@ -70,6 +73,7 @@ private:
     QString prepareWhatIf(Workspace& ws, const QJsonObject& args);
     QString prepareFormula(Workspace& ws, const QJsonObject& args);
     QString prepareInfluence(Workspace& ws, const QJsonObject& args);
+    QString prepareCompare(Workspace& ws, const QJsonObject& args);
     QString prepareFind(Workspace& ws, const QJsonObject& args);
     cm::DebugSession* session_ = nullptr;
     bool stackOnly_ = false;

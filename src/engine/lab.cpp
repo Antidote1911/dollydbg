@@ -44,6 +44,8 @@ Lab::~Lab() = default;
 bool Lab::prepare(std::string*) { return false; }
 LabOutcome Lab::run(const LabRun&) { return {}; }
 bool Lab::read(uint64_t, void*, size_t) const { return false; }
+bool Lab::readStep(uint64_t, void*, size_t) const { return false; }
+std::optional<std::array<uint8_t, 16>> Lab::vectorStep(int) const { return std::nullopt; }
 
 #else
 
@@ -329,6 +331,15 @@ bool Lab::prepare(std::string* error)
 }
 
 bool Lab::read(uint64_t address, void* out, size_t n) const { return readMemory(static_cast<pid_t>(pid_), address, out, n); }
+bool Lab::readStep(uint64_t address, void* out, size_t n) const { return running_ && readMemory(static_cast<pid_t>(running_), address, out, n); }
+std::optional<std::array<uint8_t, 16>> Lab::vectorStep(int index) const
+{
+    user_fpregs_struct f{};
+    if (!running_ || index < 0 || index > 15 || ::ptrace(PTRACE_GETFPREGS, static_cast<pid_t>(running_), nullptr, &f) != 0) return std::nullopt;
+    std::array<uint8_t, 16> out;
+    std::memcpy(out.data(), reinterpret_cast<const uint8_t*>(f.xmm_space) + index * 16, 16);
+    return out;
+}
 
 LabOutcome Lab::run(const LabRun& run)
 {
@@ -343,8 +354,14 @@ LabOutcome Lab::run(const LabRun& run)
         if (!c) return;
         struct Kill {
             pid_t pid;
-            ~Kill() { killDouble(pid); }
-        } const cleanup{c};
+            uint32_t& running;
+            ~Kill()
+            {
+                running = 0;
+                killDouble(pid);
+            }
+        } const cleanup{c, running_};
+        running_ = static_cast<uint32_t>(c);
 
         user_regs_struct r{};
         if (::ptrace(PTRACE_GETREGS, c, nullptr, &r) != 0) return;

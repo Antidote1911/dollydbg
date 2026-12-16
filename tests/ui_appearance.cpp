@@ -1395,7 +1395,7 @@ static bool testExecReplacement(Workspace& ws, const QString& game)
 // vérification, enfin erreur du serveur.
 // Relancer, Terminer, Fermer : le programme lancé ici ne survit pas ; un patch appliqué reste dans la session
 // même quand le programme meurt avant la fermeture (octets relevés tant qu'il vivait).
-// Page Labo : les cinq questions, posées par l'interface à un programme arrêté.
+// Page Labo : les six questions, posées par l'interface à un programme arrêté.
 static bool testLab(MainWindow& window)
 {
     auto* ws = window.findChild<Workspace*>();
@@ -1491,6 +1491,7 @@ static bool testLab(MainWindow& window)
     const auto regs = ws->debugger()->registers(ws->debugger()->currentThread());
     emit ws->labBytesRequested(regs->rdi, 8);
     if (!ask(LabTool::Influence, nullptr, "unlock+") || table->rowCount() != 8) return fail("octets envoyés au Labo");
+    if (!ask(LabTool::Compare, nullptr, "sesame42") || table->rowCount() != 1) return fail("comparaison d'un bloc, depuis l'arrêt");
     lab->findChild<QComboBox*>("LabInfluenceFrom")->setCurrentIndex(0);
     if (edit("LabStop")->isVisible() || !edit("LabFunction")->isVisible()) return fail("lignes du formulaire");
     ws->debugger()->runTo(*ready);
@@ -1507,6 +1508,11 @@ static bool testLab(MainWindow& window)
     if (const QByteArray dir = qgetenv("DOLLYDBG_GRAB"); !dir.isEmpty())
         if (auto* cpu = window.toolWidget("cpu")) cpu->grab().save(QString::fromLocal8Bit(dir) + QStringLiteral("/labcpu.png"));
     if (!ask(LabTool::Climb, "check", "Labo!7")) return fail("escalade");
+    if (!ask(LabTool::Climb, "licence", "K7-blocs-Labo-42")) return fail("relais de l'escalade par les blocs");
+    edit("LabInput")->setText("abc");
+    if (!ask(LabTool::Compare, "password", "tournesol") || !ask(LabTool::Compare, "hashed", QApplication::translate("LabTool", "Une comparaison dépend de l'entrée"))) return fail("comparaisons");
+    if (!ask(LabTool::Compare, "scramble", QApplication::translate("LabTool", "Aucune comparaison trouvée"))) return fail("pas de comparaison");
+    if (!ask(LabTool::Compare, "licence", "K7-blocs-Labo-42") || table->rowCount() != 3) return fail("comparaison par blocs");
     lab->findChild<QLineEdit*>("LabIn0")->setText("hello");
     lab->findChild<QLineEdit*>("LabOut0")->setText("0x4F9F2CAB");
     if (!ask(LabTool::Find, nullptr, "fnv1a") || table->rowCount() != 1) return fail("fonction par l'exemple");
