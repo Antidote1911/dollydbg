@@ -1512,7 +1512,9 @@ static bool testLab(MainWindow& window)
     edit("LabInput")->setText("abc");
     if (!ask(LabTool::Compare, "password", "tournesol") || !ask(LabTool::Compare, "hashed", QApplication::translate("LabTool", "Une comparaison dépend de l'entrée"))) return fail("comparaisons");
     if (!ask(LabTool::Compare, "scramble", QApplication::translate("LabTool", "Aucune comparaison trouvée"))) return fail("pas de comparaison");
-    if (!ask(LabTool::Compare, "licence", "K7-blocs-Labo-42") || table->rowCount() != 3) return fail("comparaison par blocs");
+    // Longueur, puis deux blocs de 8 octets, ou un seul memcmp quand le compilateur l'appelle (GCC 13 et 14 en -O1).
+    if (!ask(LabTool::Compare, "licence", "K7-blocs-Labo-42") || table->rowCount() < 2 || table->rowCount() > 3)
+        return fail(QStringLiteral("comparaison par blocs (%1 lignes)").arg(table->rowCount()));
     lab->findChild<QLineEdit*>("LabIn0")->setText("hello");
     lab->findChild<QLineEdit*>("LabOut0")->setText("0x4F9F2CAB");
     if (!ask(LabTool::Find, nullptr, "fnv1a") || table->rowCount() != 1) return fail("fonction par l'exemple");
