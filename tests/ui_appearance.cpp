@@ -1662,12 +1662,17 @@ static bool testProgramPanels(MainWindow& window)
     auto* dbg = ws->debugger();
     auto regs = [&] { return dbg->registers(dbg->currentThread()).value_or(cm::CpuRegisters{}); };
     if (!waitFor([&] { return ws->resolve(QStringLiteral("takeDamage")).has_value(); })) return fail("takeDamage introuvable");
-    // Le compilateur peut avoir fait de takeDamage une variante, et n'appeler qu'elle : sa première ligne, partout.
+    // Le compilateur peut avoir fait de takeDamage une variante, et n'appeler qu'elle : la ligne qui écrit la vie, partout.
+    // Pas la première ligne de la fonction : avec « endbr64 » (Ubuntu), c'est une accolade que la variante n'a pas.
     auto opening = ws->sources()->lineAt(*ws->resolve(QStringLiteral("takeDamage")));
     if (!opening) return fail("takeDamage sans ligne de source");
     const auto lines = ws->sources()->lineAddresses(opening->address, opening->file);
-    if (!lines.contains(opening->line)) return fail("première ligne de takeDamage sans code");
-    const std::vector<uint64_t> entries = lines.at(opening->line);
+    uint32_t writes = 0;
+    const auto text = ws->sources()->fileText(opening->file);
+    for (size_t i = 0; i < text.size() && !writes; ++i)
+        if (text[i].find("p->health -= amount") != std::string::npos) writes = static_cast<uint32_t>(i + 1);
+    if (!lines.contains(writes)) return fail("ligne de takeDamage sans code");
+    const std::vector<uint64_t> entries = lines.at(writes);
     auto reach = [&] {
         for (const uint64_t a : entries) ws->addBreakpoint(a, cm::WatchKind::Execute, 1, false);
         auto inside = [&] { return ws->stopped() && std::find(entries.begin(), entries.end(), regs().rip) != entries.end(); };
