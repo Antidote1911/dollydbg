@@ -1726,6 +1726,11 @@ static bool testProgramPanels(MainWindow& window)
     if (!code || !margin || !waitFor([&] { return code->isVisible(); })) return fail("code source absent : " + source->findChild<QLabel*>("sourceMessage")->text());
     auto lineText = [&] { return code->textCursor().block().text(); };
     if (!lineText().contains("p->health -= amount")) return fail("ligne courante : " + lineText());
+    // F10 : la ligne suivante, que le panneau montre.
+    auto* nextLine = window.findChild<QAction*>("nextLine");
+    if (!nextLine || !nextLine->isEnabled()) return fail("action « Ligne de source suivante » absente");
+    nextLine->trigger();
+    if (!waitFor([&] { return ws->stopped() && !lineText().contains("p->health -= amount"); })) return fail("F10 : toujours " + lineText());
     const int target = code->document()->find("p->health = 100;").blockNumber();
     if (target < 0) return fail("ligne du test absente");
     auto click = [&](QWidget* w, int line) {

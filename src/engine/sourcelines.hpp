@@ -84,6 +84,8 @@ public:
     std::optional<SourceLine> lineAt(uint64_t address);
     // Texte de la ligne dans le fichier source, s'il est lisible sur cette machine.
     std::optional<std::string> sourceText(const SourceLine& line);
+    // Ligne qui contient 'address' et étendue de son code, pour le pas à pas par ligne.
+    std::optional<LineSpan> spanAt(uint64_t address);
     // Fichiers source cités par les lignes du module qui contient 'address', triés.
     std::vector<std::string> sourceFiles(uint64_t address);
     // Contenu d'un fichier source, vide s'il n'est pas lisible sur cette machine.

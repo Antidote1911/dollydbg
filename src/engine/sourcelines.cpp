@@ -506,6 +506,32 @@ void describeType(Dwarf_Die* type, SourceVariable& v)
     }
 }
 
+// Le DWARF des programmes 32 bits a ses propres numéros de registres (4 = esp, 5 = ebp, 8 = eip). Tout le reste de
+// DollyDbg suit ceux du x86-64 (6 = rbp, 7 = rsp, 16 = rip). -1 : registre absent (drapeaux, pile flottante).
+int fromI386(int reg)
+{
+    static constexpr int map[] = {0, 2, 1, 3, 7, 6, 4, 5, 16};
+    return reg >= 0 && reg < 9 ? map[reg] : -1;
+}
+int toI386(int reg)
+{
+    for (int i = 0; i < 9; ++i)
+        if (fromI386(i) == reg) return i;
+    return -1;
+}
+// Expression dont les registres sont ceux de l'i386 ; vidée s'il en manque un.
+void fromI386(std::vector<std::pair<uint8_t, uint64_t>>& expr)
+{
+    for (auto& [atom, number] : expr)
+        for (const int first : {int(DW_OP_reg0), int(DW_OP_breg0)})
+            if (atom >= first && atom <= first + 15) {
+                const int reg = fromI386(atom - first);
+                if (reg < 0 || reg > 15) return expr.clear();
+                atom = uint8_t(first + reg);
+                break;
+            }
+}
+
 // Emplacement d'une variable à 'pc' (listes de localisation comprises) : une opération (programme non
 // optimisé), ou les formes courantes des programmes optimisés : registre + décalage, valeur calculée
 // (… DW_OP_stack_value), constante, premier morceau d'une variable en plusieurs registres (DW_OP_piece).
@@ -730,6 +756,8 @@ std::optional<std::vector<std::pair<uint8_t, uint64_t>>> SourceLines::callSiteVa
     auto mod = proc_.moduleAt(returnAddress);
     if (!mod || mod->path.empty()) return std::nullopt;
     std::optional<std::vector<std::pair<uint8_t, uint64_t>>> result;
+    const bool is32 = !proc_.codeIs64(returnAddress);
+    if (is32 && (reg = toI386(reg)) < 0) return std::nullopt;
     withDwarf(mod->path, [&](Dwarf* dw, uint64_t low) {
         const Dwarf_Addr pc = returnAddress - mod->base + low;
         Dwarf_Die cu;
@@ -775,6 +803,7 @@ std::optional<std::vector<std::pair<uint8_t, uint64_t>>> SourceLines::callSiteVa
                         if (dwarf_getlocation(&va, &vops, &vlen) != 0 || vlen == 0) continue;
                         std::vector<std::pair<uint8_t, uint64_t>> expr;
                         for (size_t i = 0; i < vlen; ++i) expr.emplace_back(vops[i].atom, vops[i].number);
+                        if (is32) fromI386(expr);
                         result = std::move(expr);
                         return true;
                     } while (dwarf_siblingof(&param, &param) == 0);
@@ -816,6 +845,7 @@ std::optional<SourceLines::RegisterSet> SourceLines::callerRegisters(uint64_t pc
     if (fd < 0) return std::nullopt;
     elf_version(EV_CURRENT);
     std::optional<RegisterSet> result;
+    const bool is64 = proc_.codeIs64(pc);
     if (Elf* elf = elf_begin(fd, ELF_C_READ_MMAP, nullptr)) {
         const auto low = lowestLoad(elf);
         Dwarf_CFI* cfi = low ? dwarf_getcfi_elf(elf) : nullptr;
@@ -838,6 +868,7 @@ std::optional<SourceLines::RegisterSet> SourceLines::callerRegisters(uint64_t pc
                         expr.emplace_back(ops[i].atom, ops[i].number);
                     }
                 }
+                if (!is64) fromI386(expr);
                 return evaluateExpr(expr, reg);
             };
             Dwarf_Op* ops = nullptr;
@@ -848,13 +879,15 @@ std::optional<SourceLines::RegisterSet> SourceLines::callerRegisters(uint64_t pc
             if (cfa) {
                 RegisterSet out{};
                 for (int r = 0; r <= 16; ++r) {
+                    const int number = is64 ? r : toI386(r); // numéro dans le CFI
+                    if (number < 0) continue;
                     Dwarf_Op mem[3];
                     Dwarf_Op* rops = nullptr;
                     size_t rn = 0;
-                    // Registres préservés par l'appelé (ABI x86-64 : rbx, rbp, r12-r15) : sans règle dans le CFI, ils
+                    // Registres préservés par l'appelé (ABI x86-64 : rbx, rbp, r12-r15 ; i386 : ebx, ebp, esi, edi) : sans règle dans le CFI, ils
                     // gardent leur valeur (libdw ne donne pas toujours les règles par défaut de l'ABI).
-                    const bool calleeSaved = r == 3 || r == 6 || (r >= 12 && r <= 15);
-                    if (dwarf_frame_register(frame, r, mem, &rops, &rn) != 0) {
+                    const bool calleeSaved = r == 3 || r == 6 || (r >= 12 && r <= 15) || (!is64 && (r == 4 || r == 5));
+                    if (dwarf_frame_register(frame, number, mem, &rops, &rn) != 0) {
                         if (calleeSaved) out[size_t(r)] = reg(r);
                         continue;
                     }
@@ -865,7 +898,7 @@ std::optional<SourceLines::RegisterSet> SourceLines::callerRegisters(uint64_t pc
                     auto x = run(rops, rn, cfa, &isValue);
                     if (!x) continue;
                     if (isValue) out[size_t(r)] = *x;
-                    else if (uint64_t v = 0; proc_.read(*x, &v, 8) == 8) out[size_t(r)] = v;
+                    else if (uint64_t v = 0; proc_.read(*x, &v, is64 ? 8 : 4) == (is64 ? 8u : 4u)) out[size_t(r)] = v;
                 }
                 out[7] = *cfa; // rsp de l'appelant
                 result = out;
@@ -951,6 +984,13 @@ std::optional<FrameVariables> SourceLines::variablesAt(uint64_t address)
         }
         free(scopes);
         if (fv.function.empty()) return false;
+        if (!proc_.codeIs64(address)) {
+            if (fv.frameBaseReg >= 0) fv.frameBaseReg = fromI386(fv.frameBaseReg);
+            for (SourceVariable& v : fv.variables) {
+                v.reg = fromI386(v.reg);
+                fromI386(v.expr);
+            }
+        }
         result = std::move(fv);
         return true;
     });
@@ -1108,6 +1148,25 @@ std::optional<SourceLine> SourceLines::lineAt(uint64_t address)
     s.line = it->line;
     s.address = m->base + it->offset;
     s.statementStart = it->offset == off && it->stmt;
+    return s;
+}
+
+std::optional<LineSpan> SourceLines::spanAt(uint64_t address)
+{
+    std::lock_guard lock(mtx_);
+    const ModuleLines* m = moduleFor(address);
+    if (!m || m->rows.empty()) return std::nullopt;
+    const uint64_t off = address - m->base;
+    const auto next = std::upper_bound(m->rows.begin(), m->rows.end(), off, [](uint64_t o, const auto& r) { return o < r.offset; });
+    if (next == m->rows.begin()) return std::nullopt;
+    const auto& row = *std::prev(next); // la dernière à cette adresse, comme dans lineAt()
+    if (!row.line) return std::nullopt;
+    LineSpan s{m->files[row.file], row.line, m->base + row.offset, next == m->rows.end() ? m->base + m->size : m->base + next->offset};
+    for (auto it = next; it != m->rows.begin() && std::prev(it)->offset == row.offset; --it) {
+        const auto& r = *std::prev(it);
+        if (r.line == row.line && r.file == row.file) s.starts |= r.stmt;
+        else if (r.line) s.severalLines = true;
+    }
     return s;
 }
 

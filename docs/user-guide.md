@@ -197,6 +197,12 @@ to see its code in the CPU view, click the margin to set a breakpoint, in every 
 several. Lines with a gray number have no code. If the sources have moved since compilation, “Show where this file is…” is
 enough once for all the files of the same folder.
 
+**Stepping by line.** F10 goes to the next source line, F11 enters the called functions that have source code (others, such
+as those of the libc, are executed whole). At the end of a function, the program stops in the caller, on the line that made
+the call. Stopped in a library, F10 runs until it returns to code that has source; at a program's entry point, until `main`.
+In an optimized program, lines may come out of order. An `.exe` or a DLL needs a PDB: the lines of a MinGW program are not
+read. In Lua: `dbg.nextLine()`, `dbg.stepLine()`, `sourceLine(a)`.
+
 ### C++ classes
 
 A C++ compiler leaves in the program the description of its classes with virtual methods, even without symbols. The
@@ -589,6 +595,7 @@ program writes to a pseudo-terminal: it sees a terminal, and its output arrives 
 | Open a process / launch a program | Ctrl+O / Ctrl+L |
 | Continue / continue without the signal / pause | F9 / Shift+F9 / F12 |
 | Step into / step over / step out | F7 / F8 / Shift+F8 |
+| Next source line / step into the line | F10 / F11 |
 | Run to cursor / toggle breakpoint | F4 / F5 |
 | Run to ret / to the next jump / to user code | Ctrl+F9 / Ctrl+F8 / Alt+F9 |
 | Run until a condition… | Shift+F4 |

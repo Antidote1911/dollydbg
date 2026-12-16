@@ -201,6 +201,13 @@ une ligne montre son code dans le CPU, un clic dans la marge pose un point d'arr
 compilateur en a fait plusieurs. Les lignes au numéro gris n'ont pas de code. Si les sources ont changé de dossier depuis la
 compilation, « Indiquer où est ce fichier… » suffit une fois pour tous les fichiers du même dossier.
 
+**Pas à pas par ligne.** F10 va à la ligne de source suivante, F11 entre dans les fonctions appelées qui ont un source (les
+autres, comme celles de la libc, sont exécutées en entier). À la fin d'une fonction, l'arrêt se fait dans l'appelant, sur la
+ligne qui l'a appelée. Arrêté dans une bibliothèque, F10 continue jusqu'au retour dans du code qui a un source ; au point
+d'entrée d'un programme, jusqu'à `main`. Dans un programme optimisé, les lignes peuvent se suivre dans le désordre. Pour un
+`.exe` ou une DLL, il faut un PDB : les lignes d'un programme MinGW ne sont pas lues. En Lua : `dbg.nextLine()`,
+`dbg.stepLine()`, `sourceLine(a)`.
+
 ### Classes C++
 
 Un compilateur C++ laisse dans le programme la description de ses classes à méthodes virtuelles, même sans symboles.
@@ -613,6 +620,7 @@ ligne. En Lua, `dbg.output()` renvoie ce texte.
 | Ouvrir un processus / lancer un programme | Ctrl+O / Ctrl+L |
 | Continuer / continuer sans le signal / pause | F9 / Maj+F9 / F12 |
 | Pas à pas détaillé / principal / sortant | F7 / F8 / Maj+F8 |
+| Ligne de source suivante / entrer dans la ligne | F10 / F11 |
 | Exécuter jusqu'au curseur / point d'arrêt | F4 / F5 |
 | Exécuter jusqu'au ret / au prochain saut / au code du programme | Ctrl+F9 / Ctrl+F8 / Alt+F9 |
 | Exécuter jusqu'à une condition… | Maj+F4 |

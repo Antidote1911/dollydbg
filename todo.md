@@ -50,7 +50,9 @@ Fait : `valuepreview`, `callarguments` ; test `testReadingAids`.
       numéros des DLL, imports pas encore liés, fonctions choisies au chargement (IFUNC). Tests : `imports_*`.
 - [x] **Vue du code source** (`sourcetool`) : suit l'instruction courante, points d'arrêt dans la marge (dans chaque copie de la
       fonction : `.constprop`, fonctions intégrées), sources déplacées. Test : `testProgramPanels`.
-- [ ] Suite possible : pas à pas par ligne de source, `joueur->vie` dans les expressions, imports différés des DLL.
+- [x] **Pas à pas par ligne de source** (F10, F11, `DebugSession::stepLine`) : récursion, appels terminaux, souches PLT,
+      fonctions sans source franchies. Variables locales des ELF 32 bits corrigées au passage. Tests : `linestep`, `linestep_32`.
+- [ ] Suite possible : `joueur->vie` dans les expressions, imports différés des DLL, lignes DWARF des programmes MinGW.
 
 **Lot 3**
 - [x] **Décompilateur** (F6) : moteur C++ de Ghidra 12.2 intégré (`third_party/ghidra`, `src/decompiler`), dans un

@@ -141,7 +141,7 @@ std::vector<FrameVariableValues> readFrameVariables(Process& proc, SourceLines* 
         // Base du cadre (CFA) : déduite du cadre appelé, dont l'adresse de retour est rangée juste sous elle.
         std::optional<uint64_t> base;
         if (fv->frameBaseReg < 0) {
-            if (next < frames.size() && frames[next].stackSlot) base = frames[next].stackSlot + 8;
+            if (next < frames.size() && frames[next].stackSlot) base = frames[next].stackSlot + (proc.codeIs64(pc) ? 8 : 4);
         } else if (regsKnown) {
             if (auto r = frameReg(fv->frameBaseReg)) base = *r + fv->frameBaseOffset;
         }

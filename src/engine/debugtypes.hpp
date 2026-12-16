@@ -12,6 +12,15 @@
 
 namespace cm {
 
+// Code d'une ligne de source autour d'une adresse : [begin, end) appartient à cette ligne.
+struct LineSpan {
+    std::string file;
+    uint32_t line = 0;
+    uint64_t begin = 0, end = 0;
+    bool starts = false;    // une instruction du source commence en 'begin'
+    bool severalLines = false; // 'begin' ouvre aussi une autre ligne (accolade d'une fonction sans prologue)
+};
+
 struct DebugType {
     enum class Kind { Struct, Union, Enum, Typedef };
     struct Field {

@@ -81,6 +81,9 @@ public:
     // Arrêté dans une bibliothèque : continue jusqu'au retour dans le module principal (première adresse de
     // retour de la pile qui y pointe, juste après un call). Faux, avec la raison, si aucune n'est trouvée.
     bool runToUserCode(QString* error);
+    // Ligne de source suivante ; 'into' : entre dans les fonctions appelées. Dans du code sans source : jusqu'au retour dans
+    // celui qui en a, ou jusqu'à main au point d'entrée. Faux, avec la raison, s'il n'y a rien de tel.
+    bool stepLine(bool into, QString* error);
     std::optional<uint64_t> userCodeReturnAddress(QString* error) const;
     bool restart(QString* error);
 

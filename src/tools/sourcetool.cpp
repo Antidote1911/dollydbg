@@ -29,6 +29,7 @@
 #include <QStackedWidget>
 #include <QSyntaxHighlighter>
 #include <QTextBlock>
+#include <QToolButton>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -235,6 +236,19 @@ SourceTool::SourceTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws
     note_->setObjectName("Dim");
     bar->addWidget(files_, 1);
     bar->addWidget(note_);
+    for (const bool into : {false, true}) {
+        auto* b = theme::iconButton(into ? "stepInto" : "stepOver", into ? tr("Entrer dans la ligne de source (F11)") : tr("Ligne de source suivante (F10)"));
+        b->setEnabled(false);
+        connect(b, &QToolButton::clicked, this, [this, into] {
+            QString err;
+            if (!ws_.stepLine(into, &err)) note_->setText(tr("pas de source ici")), note_->setToolTip(err);
+            emit ws_.debugStateChanged();
+        });
+        auto state = [this, b] { b->setEnabled(ws_.stopped()); };
+        connect(&ws, &Workspace::debugStateChanged, b, state);
+        connect(&ws, &Workspace::stopStateChanged, b, state);
+        bar->addWidget(b);
+    }
     lay->addWidget(strip);
 
     text_ = new SourceText;

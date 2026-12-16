@@ -455,6 +455,19 @@ int l_dbgPause(lua_State* L) { attachedDebugger(L).pause(); return 0; }
 int l_dbgContinue(lua_State* L) { attachedDebugger(L).resume(); return 0; }
 int l_dbgStep(lua_State* L) { attachedDebugger(L).stepInto(); return 0; }
 int l_dbgStepOver(lua_State* L) { attachedDebugger(L).stepOver(); return 0; }
+// dbg.nextLine(), dbg.stepLine() → vrai, ou faux et la raison : ligne de source suivante, sans ou avec entrée dans les appels.
+int stepLine(lua_State* L, bool into)
+{
+    attachedDebugger(L);
+    QString err;
+    const bool ok = ws(L).stepLine(into, &err);
+    lua_pushboolean(L, ok);
+    if (ok) return 1;
+    lua_pushstring(L, err.toUtf8().constData());
+    return 2;
+}
+int l_dbgNextLine(lua_State* L) { return stepLine(L, false); }
+int l_dbgStepLine(lua_State* L) { return stepLine(L, true); }
 int l_dbgStepOut(lua_State* L) { attachedDebugger(L).stepOut(); return 0; }
 int l_dbgRunToRet(lua_State* L) { attachedDebugger(L).runUntilReturn(); return 0; }
 int l_dbgRunToBranch(lua_State* L) { attachedDebugger(L).runUntilBranch(); return 0; }
@@ -1033,6 +1046,17 @@ int l_evaluate(lua_State* L)
     const WatchValue v = WatchEvaluator(ws(L)).evaluate(expression);
     lua_pushstring(L, v.text.toUtf8().constData());
     lua_pushboolean(L, v.ok);
+    return 2;
+}
+
+// sourceLine(a) → fichier et numéro de la ligne de source qui contient l'adresse ; nil sans informations de débogage.
+int l_sourceLine(lua_State* L)
+{
+    openProcess(L);
+    const auto line = ws(L).sources()->lineAt(checkAddress(L, 1));
+    if (!line) return 0;
+    lua_pushstring(L, line->file.c_str());
+    lua_pushinteger(L, line->line);
     return 2;
 }
 
@@ -1703,6 +1727,7 @@ int l_help(lua_State* L)
         "            type : byte, int16, int32, int64, float, double, string, string16, bytes ; compare : exact, greater, less,",
         "            between, unknown, increased, increasedBy, decreased, decreasedBy, changed, unchanged",
         "Débogueur   dbg.pause(), dbg.continue(), dbg.step(), dbg.stepOver(), dbg.stepOut(), dbg.detach()",
+        "            dbg.nextLine(), dbg.stepLine() → ligne de source suivante ; stepLine entre dans les fonctions appelées",
         "            dbg.runToRet(), dbg.runToBranch() : arrêt sur le prochain ret / saut, avant qu'il ne s'exécute",
         "            dbg.runToUser() → ok[, raison] ; dbg.runUntil(condition[, max[, parDessusLesCall]]) → ok[, erreur]",
         "            dbg.output() → texte : sorties du programme lancé (panneau Sortie du programme, Linux)",
@@ -1721,7 +1746,7 @@ int l_help(lua_State* L)
         "            dbg.catchSyscall(nom | numéro | \"*\"[, arrêter]), dbg.uncatchSyscall([nom]), dbg.syscallCatches()",
         "            dbg.onSyscall(function(appel, regs) … return true pour continuer end) ; appel : {name, nr, exit, text, thread}",
         "            dbg.signal(nom | code[, {stop, pass}]) → {name, code, stop, pass} ; dbg.signal() → tous les signaux",
-        "Module      imports([a]), exports([a]) → fonctions et variables prises et offertes ; evaluate(expression) → texte, valide",
+        "Module      imports([a]), exports([a]) → fonctions et variables prises et offertes ; evaluate(expression) → texte, valide ; sourceLine(a) → fichier, ligne",
         "Classes     classes([a]) → classes C++ du module, classOf(objet) → classe de l'objet : {name, size, bases, tables…},",
         "            objects(classe) → {{address, class}…} : ses objets en mémoire",
         "Analyse     functions([a]), xrefs(a), fieldUses(décalage[, a]), constants([a]) → {{address, name, data}…}",
@@ -2103,6 +2128,7 @@ void LuaEngine::open()
         {"imports", l_imports},
         {"exports", l_exports},
         {"evaluate", l_evaluate},
+        {"sourceLine", l_sourceLine},
         {"objects", l_objects},
         {"learnFunctions", l_learnFunctions},
         {"xrefs", l_xrefs},
@@ -2120,6 +2146,8 @@ void LuaEngine::open()
         {"step", l_dbgStep},
         {"stepOver", l_dbgStepOver},
         {"stepOut", l_dbgStepOut},
+        {"nextLine", l_dbgNextLine},
+        {"stepLine", l_dbgStepLine},
         {"runToRet", l_dbgRunToRet},
         {"runToBranch", l_dbgRunToBranch},
         {"runToUser", l_dbgRunToUser},

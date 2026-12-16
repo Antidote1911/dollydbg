@@ -85,7 +85,7 @@ struct Bp {
 
 // UntilRet / UntilBranch : pas à pas (call exécutés en entier) jusqu'à un ret, ou un saut ou un ret, à exécuter.
 // UntilCondition : pas à pas jusqu'à ce que la condition soit vraie.
-enum class Mode : uint8_t { None, StepInto, StepOver, StepOut, RunTo, Trace, UntilRet, UntilBranch, UntilCondition };
+enum class Mode : uint8_t { None, StepInto, StepOver, StepOut, RunTo, Trace, UntilRet, UntilBranch, UntilCondition, Line };
 bool stepsOverCalls(Mode m) { return m == Mode::StepOver || m == Mode::StepOut || m == Mode::UntilRet || m == Mode::UntilBranch; }
 
 std::string trim(std::string s)
@@ -386,6 +386,28 @@ struct DebugSession::Impl {
     bool traceOverCalls = false;
     uint64_t traceLo = 0, traceHi = 0; // trace limitée à [traceLo, traceHi) : le reste est franchi d'un coup
     uint64_t runUntil = 0;             // prochain issueStep : point d'arrêt temporaire ici au lieu d'un pas
+    uint64_t runUntilRsp = 0;          // avec lui : pile attendue à l'arrivée (0 : quelconque)
+    uint64_t overRsp = 0;              // pile au retour de l'appel franchi ; plus bas, c'est un appel récursif qui revient
+    // Pas à pas par ligne (Mode::Line).
+    struct LineStep {
+        enum class Phase { Walk, Called, Entering }; // dans la ligne ; un call vient d'être suivi ; prologue de la fonction appelée
+        DebugSession::LineLookup lookup;
+        DebugSession::FunctionLookup functionAt;
+        std::map<uint64_t, LineSpan> spans; // déjà demandées, par début
+        bool into = false, tail = false;    // tail : appel terminal franchi, l'arrivée est un retour
+        Phase phase = Phase::Walk;
+        std::string file;
+        uint32_t line = 0;
+        uint64_t previous = 0, entry = 0, back = 0, backRsp = 0;
+        int trampoline = 0;
+        std::optional<LineSpan> at(uint64_t a)
+        {
+            if (auto it = spans.upper_bound(a); it != spans.begin() && a < std::prev(it)->second.end) return std::prev(it)->second;
+            auto s = lookup(a);
+            if (s) spans[s->begin] = *s;
+            return s;
+        }
+    } ln;
     // Fin du processus : code de sortie, ou signal qui l'a tué (relevés sur le thread principal).
     std::optional<int> exitCode;
     int exitSignal = 0;
@@ -652,6 +674,7 @@ struct DebugSession::Impl {
     {
         if (!insertSw(a)) return false;
         temps.emplace_back(a, tid);
+        overRsp = 0;
         return true;
     }
     void clearTemps()
@@ -891,6 +914,15 @@ struct DebugSession::Impl {
     bool handleSoftwareStop(uint32_t tid, const CpuRegisters& regs)
     {
         const bool temporary = isTemp(regs.rip, tid);
+        // Fonction récursive : un appel plus profond revient au même endroit. Le nôtre n'est pas terminé.
+        if (temporary && overRsp && regs.rsp < overRsp) {
+            if (const int id = softwareBreakpointAt(regs.rip); id && breakpointHit(id, tid, regs)) return true;
+            runUntilRsp = overRsp;
+            runUntil = regs.rip;
+            clearTemps();
+            issueStep(tid, true);
+            return true;
+        }
         if (temporary && (mode == Mode::StepOut || mode == Mode::Trace || mode >= Mode::UntilRet)) {
             clearTemps();
             lastWasRet = false;
@@ -986,6 +1018,89 @@ struct DebugSession::Impl {
         traceLog.push_back(e);
     }
 
+    // Prochaine instruction du pas à pas par ligne : un call est suivi ou franchi.
+    void issueLineStep(uint32_t tid, const CpuRegisters& regs)
+    {
+        ln.previous = regs.rip;
+        const auto ins = ln.into && ln.phase == LineStep::Phase::Walk ? disassembleOne(proc, regs.rip) : std::nullopt;
+        const bool follow = ins && ins->isCall;
+        if (follow) {
+            ln.phase = LineStep::Phase::Called;
+            ln.back = ins->end();
+            ln.backRsp = regs.rsp;
+            ln.trampoline = 0;
+        }
+        issueStep(tid, !follow);
+    }
+    void lineStepped(uint32_t tid, const CpuRegisters& regs)
+    {
+        using Phase = LineStep::Phase;
+        auto stop = [&](std::string message = {}) {
+            stopAll();
+            report(StopReason::Step, tid, 0, std::move(message));
+        };
+        // Un pas n'exécute pas l'int3 posé là où il arrive : le point d'arrêt compte quand même.
+        int bp = 0;
+        {
+            std::lock_guard lock(mtx);
+            for (const auto& [id, b] : bps)
+                if (b.info.enabled && b.info.kind == WatchKind::Execute && b.info.address == regs.rip) bp = id;
+        }
+        if (bp && breakpointHit(bp, tid, regs)) return;
+        if (++stepCount > kMaxStepOut) return stop(T("Pas à pas par ligne interrompu : la ligne ne se termine pas."));
+        const bool returned = std::exchange(ln.tail, false) || lastWasRet;
+        const auto span = ln.at(regs.rip);
+        if (ln.phase == Phase::Called) {
+            if (!span) {
+                // Souche (PLT, table d'import) : la suivre. Sinon, fonction sans source : jusqu'à son retour.
+                const auto ins = disassembleOne(proc, regs.rip);
+                if (ins && ++ln.trampoline < 8 && ((ins->isJump && !ins->conditional) || ins->mnemonic.starts_with("endbr"))) {
+                    issueStep(tid, false);
+                    return;
+                }
+                ln.phase = Phase::Walk;
+                runUntil = ln.back;
+                runUntilRsp = ln.backRsp;
+                issueStep(tid, true);
+                return;
+            }
+            ln.file = span->file;
+            ln.line = span->line;
+            ln.entry = regs.rip;
+            // Le corps commence dès la première instruction : pas de prologue à passer.
+            if (span->starts && span->severalLines && span->begin == regs.rip) return stop();
+            ln.phase = Phase::Entering;
+            issueLineStep(tid, regs);
+            return;
+        }
+        if (returned) return stop(); // l'appelant, au milieu de la ligne qui a fait l'appel
+        const bool starts = span && span->starts && span->begin == regs.rip;
+        if (ln.phase == Phase::Entering) {
+            if (starts && regs.rip != ln.entry) return stop();
+            issueLineStep(tid, regs);
+            return;
+        }
+        // Appel terminal (« return f(x) » compilé en jmp) : l'adresse de retour est au sommet de la pile.
+        const bool other = span ? starts && !ln.into && ln.functionAt(regs.rip) == regs.rip : true;
+        if (other && ln.functionAt(regs.rip) != ln.functionAt(ln.previous)) {
+            const size_t word = is64 ? 8 : 4;
+            uint64_t back = 0;
+            if (proc.read(regs.rsp, &back, word) != word || !ln.at(back)) return stop();
+            ln.tail = true;
+            runUntil = back;
+            runUntilRsp = regs.rsp + word;
+            issueStep(tid, true);
+            return;
+        }
+        if (span && (span->line != ln.line || span->file != ln.file)) {
+            if (starts) return stop();
+            // Au milieu d'une autre ligne (code réordonné) : c'est d'elle qu'il faut maintenant sortir.
+            ln.file = span->file;
+            ln.line = span->line;
+        }
+        issueLineStep(tid, regs);
+    }
+
     // Pas terminé pour 'tid' : décide de la suite selon le mode.
     void stepped(uint32_t tid, const CpuRegisters& regs)
     {
@@ -1040,6 +1155,7 @@ struct DebugSession::Impl {
             issueStep(tid, untilOverCalls);
             return;
         }
+        case Mode::Line: lineStepped(tid, regs); return;
         case Mode::Trace: {
             if (traceHi && (regs.rip < traceLo || regs.rip >= traceHi)) {
                 // Hors du module (appel ou saut vers une bibliothèque) : l'exécution reprend jusqu'à l'adresse de
@@ -1106,6 +1222,16 @@ struct DebugSession::Impl {
         }
         isStopped = false;
         resumeAll(tid);
+        if (m == Mode::Line) {
+            CpuRegisters first;
+            {
+                std::lock_guard lock(mtx);
+                first = regsCache[tid];
+            }
+            if (const auto span = ln.at(first.rip)) ln.file = span->file, ln.line = span->line;
+            issueLineStep(tid, first);
+            return;
+        }
         issueStep(tid, stepsOverCalls(m) || (m == Mode::Trace && traceOverCalls) || (m == Mode::UntilCondition && untilOverCalls));
     }
     void resumeCmd()
@@ -1526,6 +1652,18 @@ bool DebugSession::runUntilCondition(const std::string& condition, int maxInstru
         d->startStep(Mode::UntilCondition);
     });
     return true;
+}
+void DebugSession::stepLine(bool into, LineLookup lines, FunctionLookup functionAt)
+{
+    d->post([this, into, lines = std::move(lines), functionAt = std::move(functionAt)] {
+        if (!d->isStopped) return;
+        d->ln = {};
+        d->ln.lookup = lines;
+        d->ln.functionAt = functionAt;
+        d->ln.into = into;
+        d->runUntil = 0;
+        d->startStep(Mode::Line);
+    });
 }
 void DebugSession::runTo(uint64_t address) { d->post([this, address] { d->runToCmd(address); }); }
 
@@ -4175,10 +4313,11 @@ void DebugSession::Impl::issueStep(uint32_t utid, bool overCalls)
     auto ins = disassembleOne(proc, r.rip); // lecture masquée : l'instruction réelle
     lastWasRet = ins && ins->isRet;
     if (hideFrom) --hiddenNs; // temps caché : chaque pas compte pour 1 ns, une horloge figée se remarquerait
-    const uint64_t until = std::exchange(runUntil, 0);
+    const uint64_t until = std::exchange(runUntil, 0), untilRsp = std::exchange(runUntilRsp, 0);
     // Par-dessus l'appel : point d'arrêt temporaire après le call (ou à l'adresse demandée), pour ce thread. S'il
     // ne s'écrit pas, un simple pas (dans l'appel) : le programme ne doit pas partir jusqu'au bout.
     if ((until || (overCalls && ins && ins->isCall)) && insertTemp(until ? until : ins->end(), utid)) {
+        overRsp = until ? untilRsp : r.rsp;
         if (swAt(r.rip)) stepOverSoftware(tid);
         else if (hwExecAt(r.rip)) {
             r.eflags |= kRF;
@@ -5042,9 +5181,10 @@ void DebugSession::Impl::issueStep(uint32_t utid, bool overCalls)
     }
     auto ins = disassembleOne(proc, r.rip);
     lastWasRet = ins && ins->isRet;
-    const uint64_t until = std::exchange(runUntil, 0);
+    const uint64_t until = std::exchange(runUntil, 0), untilRsp = std::exchange(runUntilRsp, 0);
     if (until || (overCalls && ins && ins->isCall)) {
         insertTemp(until ? until : ins->end(), utid);
+        overRsp = until ? untilRsp : r.rsp;
         if (swAt(r.rip)) {
             liftSw(r.rip);
             reinsert[tid] = r.rip;

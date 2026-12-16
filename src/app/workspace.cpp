@@ -1,5 +1,9 @@
 #include "workspace.h"
 
+#include <set>
+
+#include "callstack.hpp"
+
 #include "expression.hpp"
 #include "pdb.hpp"
 
@@ -370,6 +374,38 @@ bool Workspace::runToUserCode(QString* error)
     debugger_->runTo(*at);
     log(tr("Exécution jusqu'au code du programme : retour attendu en %1.").arg(QString::fromStdString(proc_->describeAddress(*at))));
     return true;
+}
+
+bool Workspace::stepLine(bool into, QString* error)
+{
+    auto fail = [error](const QString& why) {
+        if (error) *error = why;
+        return false;
+    };
+    const auto regs = stopped() ? debugger_->registers(debugger_->currentThread()) : std::nullopt;
+    if (!regs) return fail(tr("Le programme doit être arrêté."));
+    if (sources_->lineAt(regs->rip)) {
+        debugger_->stepLine(into, [s = sources_.get()](uint64_t a) { return s->spanAt(a); },
+                            [s = symbols_.get()](uint64_t a) {
+                                const auto f = s->lookup(a);
+                                return f ? f->start : 0;
+                            });
+        return true;
+    }
+    for (const CallFrame& f : callStack(*proc_, symbols_.get(), *regs))
+        if (f.confirmed && f.address != regs->rip && sources_->lineAt(f.address - 1)) {
+            debugger_->runTo(f.address);
+            return true;
+        }
+    const auto here = symbols_->lookup(regs->rip);
+    static const std::set<std::string> entries{"_start", "mainCRTStartup", "WinMainCRTStartup", "_mainCRTStartup", "_WinMainCRTStartup"};
+    if (here && entries.contains(here->name))
+        for (const char* name : {"main", "WinMain", "wWinMain", "wmain"})
+            if (const auto a = symbols_->addressOf(name); a && sources_->lineAt(*a)) {
+                debugger_->runTo(*a);
+                return true;
+            }
+    return fail(tr("Pas de code source ici, ni dans les fonctions appelantes. Posez un point d'arrêt dans la marge du code source, puis continuez."));
 }
 
 std::optional<uint64_t> Workspace::userCodeReturnAddress(QString* error) const

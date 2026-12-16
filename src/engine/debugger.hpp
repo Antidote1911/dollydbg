@@ -15,6 +15,7 @@
 //   - la réservation de mémoire (Process::allocate, Linux) exécute son appel système par la session.
 #pragma once
 
+#include "debugtypes.hpp"
 #include "expression.hpp"
 #include "watcher.hpp"
 
@@ -227,6 +228,12 @@ public:
     // Pas à pas jusqu'à ce que 'condition' soit vraie (même syntaxe que la condition d'un point d'arrêt :
     // rax == 5, [rbp-0x14] == 1, rip == 0x401234), au plus 'maxInstructions'. Faux : condition invalide.
     bool runUntilCondition(const std::string& condition, int maxInstructions, bool overCalls, std::string* error = nullptr);
+    // Pas à pas par ligne de source, jusqu'au début d'une autre ligne ou au retour dans l'appelant. 'into' : entre dans les
+    // fonctions appelées qui ont un source, après leur prologue ; les autres sont franchies d'un coup. 'lines' et
+    // 'functionAt' (début de la fonction qui contient une adresse, 0 si inconnue) sont appelées depuis le fil du débogueur.
+    using LineLookup = std::function<std::optional<LineSpan>(uint64_t)>;
+    using FunctionLookup = std::function<uint64_t(uint64_t)>;
+    void stepLine(bool into, LineLookup lines, FunctionLookup functionAt);
     void runTo(uint64_t address);
     // Exécute 'count' instructions pas à pas en les enregistrant (overCalls : sans entrer dans les call).
     // [rangeStart, rangeEnd) non vide : seules les instructions de cette plage (un module) sont enregistrées ; un

@@ -463,6 +463,18 @@ void MainWindow::createActions()
         ws_->debugger()->stepOut();
         updateActions();
     });
+    auto line = [this](bool into) {
+        QString err;
+        if (!ws_->stopped()) return;
+        if (!ws_->stepLine(into, &err)) statusBar()->showMessage(err, 10000);
+        updateActions();
+    };
+    nextLineAct_ = add(steppingMenu, "stepOver", tr("Ligne de source suivante"), QKeySequence(Qt::Key_F10),
+                       tr("Continue jusqu'à la ligne suivante du code source ; les fonctions appelées sont exécutées en entier."), [line] { line(false); });
+    intoLineAct_ = add(steppingMenu, "stepInto", tr("Entrer dans la ligne de source"), QKeySequence(Qt::Key_F11),
+                       tr("Continue jusqu'à la ligne suivante, en entrant dans les fonctions appelées qui ont un code source."), [line] { line(true); });
+    nextLineAct_->setObjectName(QStringLiteral("nextLine"));
+    intoLineAct_->setObjectName(QStringLiteral("intoLine"));
     runToAct_ = add(steppingMenu, "runToCursor", tr("Exécuter jusqu'au curseur"), QKeySequence(Qt::Key_F4), tr("Continue jusqu'à l'instruction sélectionnée dans le CPU."), [this] {
         if (ws_->stopped()) ws_->debugger()->runTo(ws_->codeCursor());
         updateActions();
@@ -1374,7 +1386,7 @@ void MainWindow::updateActions()
     attachAct_->setIcon(theme::icon(attached ? "detach" : "bug"));
     pauseAct_->setEnabled(attached && !stopped);
     for (QAction* a : {runAct_, stepIntoAct_, stepOverAct_, stepOutAct_, runToAct_, traceAct_, untilRetAct_, untilBranchAct_,
-                       userCodeAct_, untilCondAct_})
+                       userCodeAct_, untilCondAct_, nextLineAct_, intoLineAct_})
         a->setEnabled(stopped);
     if (unpackedAct_) unpackedAct_->setEnabled(stopped);
     passSigAct_->setEnabled(stopped && ws_->debugger()->signalPending());

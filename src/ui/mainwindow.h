@@ -128,7 +128,7 @@ private:
     QAction *runAct_ = nullptr, *pauseAct_ = nullptr, *stepIntoAct_ = nullptr, *stepOverAct_ = nullptr,
             *stepOutAct_ = nullptr, *runToAct_ = nullptr, *bpAct_ = nullptr, *traceAct_ = nullptr;
     QAction *terminateAct_ = nullptr, *restartAct_ = nullptr;
-    QAction *untilRetAct_ = nullptr, *untilBranchAct_ = nullptr, *userCodeAct_ = nullptr, *untilCondAct_ = nullptr;
+    QAction *untilRetAct_ = nullptr, *untilBranchAct_ = nullptr, *userCodeAct_ = nullptr, *untilCondAct_ = nullptr, *nextLineAct_ = nullptr, *intoLineAct_ = nullptr;
     void runUntilConditionDialog();
     QLabel* debugState_ = nullptr;
     QLabel* processLabel_ = nullptr;
