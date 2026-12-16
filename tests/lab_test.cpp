@@ -331,7 +331,19 @@ int main(int argc, char** argv)
     auto good = [&](const std::optional<LabComparisons>& c, const char* want) {
         return c && c->input == text(want) && c->resultChanged && static_cast<uint32_t>(c->after.result) == 1 && std::count(c->decided.begin(), c->decided.end(), false) == 0;
     };
-    auto c = compare("licence", "abc");
+    // Adresse du n-ième appel d'une fonction.
+    auto called = [&](const char* name, int rank, LabCompareCall how) {
+        LabCompareCalls calls;
+        std::vector<uint8_t> code(0x40);
+        CHECK(proc.read(at(name), code.data(), code.size()) == code.size());
+        for (const auto& ins : disassemble(code.data(), code.size(), at(name), true, 30)) {
+            if (ins.isCall && ins.target && --rank == 0) calls[*ins.target] = how;
+            if (ins.isJump && ins.target && *ins.target < ins.address) break;
+        }
+        return calls;
+    };
+    // Après strlen : memcmp, que certains compilateurs appellent vraiment (GCC 13 en -O1).
+    auto c = compare("licence", "abc", called("licence", 2, {LabCompareSide::Bytes, LabCompareSide::Bytes}));
     CHECK(good(c, "K7-blocs-Labo-42"));
     CHECK(c && !c->list.empty() && c->list[0].length && c->list[0].expected[0] == 16);
     CHECK(good(compare("vectored", "abc"), "seize-caracteres"));
@@ -343,13 +355,7 @@ int main(int argc, char** argv)
     c = compare("hashed", "abcd"); // hachage : montré, mais pas résolu
     CHECK(c && c->list.size() == 1 && !c->list[0].solved && c->list[0].from.size() == 4 && c->list[0].expected == std::vector<uint8_t>({0x78, 0x56, 0x34, 0x12}) && c->input == text("abcd"));
     // Appel de strcmp, trouvé par son adresse.
-    LabCompareCalls calls;
-    std::vector<uint8_t> code(0x40);
-    CHECK(proc.read(at("password"), code.data(), code.size()) == code.size());
-    for (const auto& ins : disassemble(code.data(), code.size(), at("password"), true, 30)) {
-        if (ins.isCall && calls.empty()) calls[ins.target.value_or(0)] = LabCompareCall{};
-        if (ins.isRet) break;
-    }
+    const LabCompareCalls calls = called("password", 1, {});
     CHECK(!calls.empty());
     CHECK(good(compare("password", "abc", calls), "tournesol"));
     CHECK(good(compare("password", "un-mot-trop-long", calls), "tournesol"));
