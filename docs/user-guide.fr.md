@@ -38,7 +38,7 @@ Toutes les fonctions de DollyDbg en détail. Pour le compiler, voir [building.fr
   lignes de code source.
 - « Accès au même champ (+0x190) » : toutes les lectures et écritures d'un champ de structure.
 - Graphe de fonction : blocs de base, branches prises ou non, boucles.
-- Symboles ELF, lignes DWARF, symboles, lignes, variables locales et types **PDB** ; noms Rust et C++ lisibles.
+- Symboles ELF et COFF (`.exe` MinGW), lignes DWARF, symboles, lignes, variables locales et types **PDB** ; noms Rust et C++ lisibles.
 - Programmes **Delphi et C++Builder** sans symboles : classes et méthodes retrouvées dans la RTTI (TClasse.Methode),
   classe d'un objet, exceptions Delphi transmises sans arrêt.
 

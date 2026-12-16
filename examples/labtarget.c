@@ -64,6 +64,7 @@ NI __attribute__((thiscall)) int this_forward(const int* self, int v) { return t
 NI int stack_sum(int a, int b) { __asm__ volatile("push %%ecx\n pop %%ecx\n or $-1, %%ecx\n sbb %%edx, %%edx\n and $0, %%eax" ::: "eax", "ecx", "edx"); return a + 10 * b; }
 #endif
 
+static NI int inner(int v) { return v + 1; }
 NI void ready(void) { __asm__ volatile("nop"); }
 
 int main(void)
@@ -76,6 +77,7 @@ int main(void)
     *sharedCounter = 7;
     char typed[] = "LabX!7";
     if (check(typed)) return 2;
+    if (inner(1) != 2) return 3;
     ready();
     // Le programme doit finir comme si rien ne s'était passé : pas d'enfant, mémoires inchangées.
     return normalCounter == 0 && *sharedCounter == 7 ? 42 : 1;

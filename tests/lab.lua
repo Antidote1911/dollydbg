@@ -50,6 +50,8 @@ end
 
 local function atReady()
   check(lab.call("mba_add", {40, 2}).result == 42, "appel")
+  check(lab.call("inner", {41}).result == 42, "fonction interne à son fichier")
+  check(readInteger(address("normalCounter")) == 0 and readInteger(readPointer(address("sharedCounter"))) == 7, "variables par leur nom")
   check(lab.call("fnv1a", {"hello", 5}).result & 0xFFFFFFFF == 0x4F9F2CAB, "texte en argument")
   check(lab.call("upper", {"hello"}).buffers[1] == "HELLO", "tampon modifié sur place")
   check(lab.call("encode", {lab.output, {0x41, 0x42, 0x43}, 3}, {out = 3}).output == "\x03\x01\x03", "tampon de sortie")

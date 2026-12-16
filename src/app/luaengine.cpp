@@ -93,6 +93,14 @@ int readT(lua_State* L)
     return 1;
 }
 
+int l_readPointer(lua_State* L) // 4 octets dans un programme 32 bits
+{
+    const uint64_t a = checkAddress(L, 1);
+    if (const auto v = openProcess(L).readPointer(a)) lua_pushinteger(L, static_cast<lua_Integer>(*v));
+    else lua_pushnil(L);
+    return 1;
+}
+
 template <class T>
 int writeT(lua_State* L)
 {
@@ -1870,7 +1878,7 @@ void LuaEngine::open()
         {"readQword", readT<int64_t>},
         {"readFloat", readT<float>},
         {"readDouble", readT<double>},
-        {"readPointer", readT<uint64_t>},
+        {"readPointer", l_readPointer},
         {"writeByte", writeT<uint8_t>},
         {"writeShort", writeT<int16_t>},
         {"writeInteger", writeT<int32_t>},

@@ -41,7 +41,6 @@ résultat est comparé. Le programme d'origine n'est jamais touché. Linux, prog
       des appels système par Wine 11 est suspendu pendant ceux de DollyDbg. Tests : `lab_lua32`, `lab_wine64`, `lab_wine32`.
 - [x] **Arguments en registres des programmes 32 bits** (`thiscall`, `fastcall`, `regparm`) : reconnus d'après les
       registres que la fonction lit sans les avoir écrits ; `stack = true` dans `lab.call` pour s'en passer.
-- [ ] **Symboles COFF des .exe MinGW** : pas lus (seuls les exports et les PDB le sont).
 - [ ] **Windows** : pas d'équivalent simple du clonage ; essayer la restauration de la mémoire après chaque essai.
 
 ## Défauts connus
@@ -56,6 +55,8 @@ résultat est comparé. Le programme d'origine n'est jamais touché. Linux, prog
       qui le suit. Avant la fin de l'analyse : symbole suivant, 64 Kio au plus. Test : `core_test`.
 
 ## Fait récemment
+- [x] **Symboles COFF des .exe et .dll MinGW** : fonctions et variables, y compris internes (`static`), sans export ni
+      PDB ; ignorés si le fichier a changé depuis le lancement. Tests : `lab_wine64`, `lab_wine32`.
 - [x] **Tables de sauts dans le code** (Visual C++) : sautées par le balayage de l'analyse ; décodées comme des
       instructions, elles pouvaient masquer le début de la fonction suivante selon l'adresse de chargement
       (`msvc_switch32` échouait environ une fois sur deux).

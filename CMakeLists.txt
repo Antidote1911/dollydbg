@@ -532,8 +532,8 @@ if(DOLLYDBG_BUILD_TESTS)
                     continue()
                 endif()
                 set(exe ${CMAKE_BINARY_DIR}/labwin${bits}.exe) # « labtarget32.exe » désignerait la cible labtarget32
-                add_custom_command(OUTPUT ${exe} # fonctions exportées : leurs noms sont lus là
-                    COMMAND ${compiler} -O1 -Wl,--export-all-symbols ${CMAKE_SOURCE_DIR}/examples/labtarget.c -o ${exe}
+                add_custom_command(OUTPUT ${exe} # sans export ni PDB : noms lus dans la table COFF
+                    COMMAND ${compiler} -O1 ${CMAKE_SOURCE_DIR}/examples/labtarget.c -o ${exe}
                     DEPENDS examples/labtarget.c VERBATIM)
                 add_custom_target(labtarget_exe${bits} ALL DEPENDS ${exe})
                 add_test(NAME lab_wine${bits}

@@ -510,6 +510,24 @@ private:
     uint64_t size_ = 0;
 };
 
+// Fichier d'un module, au besoin par la racine du processus (conteneur, bac à sable).
+class ModuleFile {
+public:
+    ModuleFile(const Process& proc, const std::string& path) : direct_(path)
+    {
+#ifndef _WIN32
+        if (!direct_.ok()) viaRoot_.emplace("/proc/" + std::to_string(proc.pid()) + "/root" + path);
+#else
+        (void)proc;
+#endif
+    }
+    FileReader& get() { return viaRoot_ ? *viaRoot_ : direct_; }
+
+private:
+    FileReader direct_;
+    std::optional<FileReader> viaRoot_;
+};
+
 std::string cstr(const std::vector<uint8_t>& tab, uint64_t off)
 {
     if (off >= tab.size()) return {};
@@ -869,6 +887,53 @@ void loadPe(const Process& proc, SymbolTable::Module& m)
     }
 }
 
+// Table de symboles COFF que MinGW (GCC, Clang) laisse dans l'exécutable : fonctions et variables, y compris internes
+// à leur fichier source. Elle n'est pas chargée en mémoire : 'file' est le fichier du module.
+void loadCoff(const Process& proc, FileReader& file, SymbolTable::Module& m)
+{
+    uint8_t dos[0x40] = {}, head[24 + 64] = {}, loaded[sizeof head] = {};
+    if (!file.read(0, dos, sizeof dos) || le(dos, 2) != 0x5A4D) return;
+    const uint64_t nt = le(dos + 0x3C, 4);
+    if (!file.read(nt, head, sizeof head) || le(head, 4) != 0x4550) return;
+    // Fichier remplacé depuis le lancement : date et taille de l'image différentes de celles en mémoire.
+    if (!proc.readExact(m.base + nt, loaded, sizeof loaded) || le(head + 8, 4) != le(loaded + 8, 4) || le(head + 24 + 56, 4) != le(loaded + 24 + 56, 4))
+        return;
+    const bool i386 = le(head + 4, 2) == 0x14C;
+    const uint64_t sections = le(head + 6, 2), table = le(head + 12, 4), count = le(head + 16, 4);
+    constexpr uint64_t kEntry = 18;
+    if (!table || !count || table > file.size() || count > (file.size() - table) / kEntry) return;
+    std::vector<uint8_t> headers(static_cast<size_t>(sections * 40)), raw(static_cast<size_t>(count * kEntry)), strings;
+    if (!file.read(nt + 24 + le(head + 20, 2), headers.data(), headers.size()) || !file.read(table, raw.data(), raw.size())) return;
+    const uint64_t stringsAt = table + raw.size();
+    uint8_t length[4] = {};
+    if (file.read(stringsAt, length, 4)) {
+        strings.resize(static_cast<size_t>(std::min<uint64_t>(le(length, 4), file.size() - stringsAt)));
+        if (!file.read(stringsAt, strings.data(), strings.size())) strings.clear();
+    }
+    for (uint64_t i = 0; i < count; ++i) {
+        const uint8_t* s = raw.data() + i * kEntry;
+        i += s[17]; // entrées auxiliaires
+        const uint64_t section = le(s + 12, 2), type = le(s + 14, 2);
+        const bool external = s[16] == 2;
+        if (!section || section > sections || (!external && s[16] != 3)) continue;
+        const uint8_t* sec = headers.data() + (section - 1) * 40;
+        const uint64_t flags = le(sec + 36, 4), value = le(s + 8, 4);
+        const bool code = (flags & 0x20000000) != 0, function = (type >> 4 & 3) == 2;
+        if ((flags & 0x02000000) || value >= std::max<uint64_t>(le(sec + 8, 4), 1)) continue; // débogage ; borne de fin
+        if (code && !function && !external) continue;                                          // étiquette interne
+        std::string name = le(s, 4) ? std::string(reinterpret_cast<const char*>(s), strnlen(reinterpret_cast<const char*>(s), 8)) : cstr(strings, le(s + 4, 4));
+        // En 32 bits, le compilateur ajoute un « _ » devant chaque nom C ; « _f@8 » est décodé par demangle().
+        if (i386 && name.size() > 1 && name[0] == '_') {
+            const size_t at = name.rfind('@');
+            const bool stdcall = at != std::string::npos && at + 1 < name.size() && name.find_first_not_of("0123456789", at + 1) == std::string::npos;
+            if (!stdcall) name.erase(0, 1);
+        }
+        // Noms de section, .refptr.x, .weak.x ; pointeurs d'import, déjà connus par l'IAT.
+        if (name.empty() || name[0] == '.' || name.rfind("__imp_", 0) == 0 || name.rfind("_imp_", 0) == 0) continue;
+        (code ? m.syms : m.vars).push_back({m.base + le(sec + 12, 4) + value, 0, std::move(name), {}, {}});
+    }
+}
+
 } // namespace
 
 ElfCodeIndex elfCodeIndex(uint64_t fileSize, const ReadFileBytes& read)
@@ -1029,6 +1094,10 @@ SymbolTable::Module* SymbolTable::moduleFor(uint64_t address)
             havePdb = !pdb->functions.empty();
             for (const auto& f : pdb->functions) m->syms.push_back({mod->base + f.rva, f.size, f.name, {}, {}});
         }
+        if (!havePdb) {
+            ModuleFile file(proc_, mod->path);
+            if (file.get().ok()) loadCoff(proc_, file.get(), *m);
+        }
         // Sans PDB : programme Delphi ou C++Builder ? Noms des méthodes tirés de la RTTI des classes
         // (TClasse.Methode), et la VMT de chaque classe comme variable (VMT_TClasse).
         if (!havePdb)
@@ -1041,13 +1110,8 @@ SymbolTable::Module* SymbolTable::moduleFor(uint64_t address)
                 }
     }
     else if (std::memcmp(magic, "\x7f" "ELF", 4) == 0) {
-        FileReader f(mod->path);
-#ifndef _WIN32
-        FileReader viaRoot("/proc/" + std::to_string(proc_.pid()) + "/root" + mod->path);
-        FileReader& reader = f.ok() ? f : viaRoot;
-#else
-        FileReader& reader = f;
-#endif
+        ModuleFile file(proc_, mod->path);
+        FileReader& reader = file.get();
         if (reader.ok())
             loadElf([&](uint64_t off, void* dst, size_t n) { return reader.read(off, dst, n); }, reader.size(), m.get(), nullptr);
         // Rien dans le fichier (pas de table des sections, ou pas de fichier) : symboles dynamiques en mémoire.
