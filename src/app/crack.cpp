@@ -177,9 +177,12 @@ CrackResult crackProgram(const Process& process, SymbolTable* symbols, std::shar
                 return r;
             }
             const QStringList ways = from == QLatin1String("argument") ? QStringList{QStringLiteral("stdin"), QStringLiteral("argv")} : QStringList{from};
-            // Sans les blancs du bord d'abord (scanf les ignore) : la réponse la plus simple qui marche.
-            QList<QByteArray> tries{got.input.trimmed()};
-            if (tries.front() != got.input) tries.append(got.input);
+            // La réponse la plus simple qui marche d'abord : scanf("%s") s'arrête au premier blanc, et ignore ceux du bord.
+            QList<QByteArray> tries;
+            const QByteArray trimmed = got.input.trimmed();
+            const qsizetype blank = std::find_if(trimmed.begin(), trimmed.end(), [](char c) { return c == ' ' || (c >= '\t' && c <= '\r'); }) - trimmed.begin();
+            for (const QByteArray& t : {trimmed.left(blank), trimmed, got.input})
+                if (!t.isEmpty() && !tries.contains(t)) tries.append(t);
             for (const QString& how : ways) {
                 for (const QByteArray& input : tries) {
                     QString out;
