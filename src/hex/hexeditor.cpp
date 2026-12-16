@@ -1297,6 +1297,10 @@ void HexEditor::contextMenuEvent(QContextMenuEvent* e)
         m.addAction(tr("Point d'arrêt à l'écriture (4 octets)"), this, [this, a] { emit dataBreakpoint(a, cm::WatchKind::Write); });
         m.addAction(tr("Point d'arrêt à l'accès (4 octets)"), this, [this, a] { emit dataBreakpoint(a, cm::WatchKind::Access); });
         m.addAction(icon("cpu"), tr("Désassembler ici"), this, [this, a] { emit showCode(a); });
+        m.addAction(icon("lab"), tr("Étudier ces octets dans le Labo"), this, [this, a] {
+            const uint64_t size = selectionEnd() - selectionBegin(); // un seul octet : 16 à partir du curseur
+            emit labBytes(size > 1 ? selectionBegin() : a, size > 1 ? int(std::min<uint64_t>(size, 1024)) : 16);
+        });
     }
     m.exec(e->globalPos());
 }

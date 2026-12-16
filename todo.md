@@ -101,6 +101,11 @@ Ordre conseillé ; les deux premiers sont faits.
 - [x] **4. Émulateur** : `lab.emulate()`, et **Analyse › Textes cachés**, qui rejoue les appels du programme pour lister les
       textes qu'il ne contient que chiffrés (`src/decompiler/emulator`, `emulation`). Outils `emulate` et `hidden_strings` de
       l'assistant. Tests : `hidden_texts*`.
+- [ ] **Textes cachés : décodage recopié dans la fonction** (inliné). Seuls les appels sont rejoués (`Emulation::hiddenTexts`,
+      `RefKind::Call`) : une boucle de déchiffrement que le compilateur a fondue dans la fonction appelante ne donne rien, cas
+      courant en `-O2`. Piste : repérer les boucles qui écrivent des octets calculés (XOR, addition…), rejouer le code depuis
+      ce qui prépare leurs données jusqu'à leur sortie, puis lire les octets écrits. Test : une variante inlinée dans
+      `tests/hidden_texts.c`.
 - [ ] Émulateur, suite possible : instructions AVX, page dans l'interface.
 - [x] **5. Classes C++** : classes, héritage, méthodes virtuelles et taille des objets d'après le RTTI, formats Itanium et Visual
       C++ (`src/engine/cppclasses`, réécrit) ; panneau Classes, `this` typé dans le décompilateur, objets en mémoire, outil
@@ -135,6 +140,12 @@ résultat est comparé. Le programme d'origine n'est jamais touché. Linux, prog
       des appels système par Wine 11 est suspendu pendant ceux de DollyDbg. Tests : `lab_lua32`, `lab_wine64`, `lab_wine32`.
 - [x] **Arguments en registres des programmes 32 bits** (`thiscall`, `fastcall`, `regparm`) : reconnus d'après les
       registres que la fonction lit sans les avoir écrits ; case de la page, ou `stack = true` en Lua et pour l'assistant, pour s'en passer.
+- [x] **« Et si… ? » sur la page** : registre, entier, texte ou octets changés depuis l'arrêt ; saut qui bascule, mémoire
+      modifiée et textes apparus, comparés à la suite normale (`labWhatIf`, `labDifferences`, `labTexts`). « S'arrêter à »,
+      aussi pour « Où agit chaque octet ? ». Envoi par clic droit depuis les registres, les variables, l'hexa et le CPU.
+      Lua : `texts = true` ; l'assistant reçoit les textes que le changement fait apparaître.
+- [ ] **Comparaisons par blocs** : quand « Quelle entrée va le plus loin ? » ne trouve rien, repérer la comparaison
+      (8 octets à la fois, `memcmp`…) et montrer les deux valeurs comparées et la longueur attendue.
 - [ ] **Windows** : pas d'équivalent simple du clonage ; essayer la restauration de la mémoire après chaque essai.
 
 ## Défauts connus

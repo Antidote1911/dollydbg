@@ -572,6 +572,7 @@ QWidget* createHexMemoryTool(Workspace& ws)
         if (d == hub->memory()) ed->setFocus();
     });
     QObject::connect(ed, &HexEditor::showCode, &ws, &Workspace::codeRequested);
+    QObject::connect(ed, &HexEditor::labBytes, &ws, &Workspace::labBytesRequested);
     QObject::connect(ed, &HexEditor::watch, &ws, &Workspace::watchRequested);
     QObject::connect(ed, &HexEditor::dissect, &ws, [&ws](uint64_t a) { emit ws.dissectRequested(QString::fromStdString(cm::hexAddress(a))); });
     QObject::connect(ed, &HexEditor::addToTable, &ws, [&ws](uint64_t a, cm::ValueType t) {

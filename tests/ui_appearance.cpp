@@ -1395,7 +1395,7 @@ static bool testExecReplacement(Workspace& ws, const QString& game)
 // vérification, enfin erreur du serveur.
 // Relancer, Terminer, Fermer : le programme lancé ici ne survit pas ; un patch appliqué reste dans la session
 // même quand le programme meurt avant la fermeture (octets relevés tant qu'il vivait).
-// Page Labo : les quatre questions, posées par l'interface à un programme arrêté.
+// Page Labo : les cinq questions, posées par l'interface à un programme arrêté.
 static bool testLab(MainWindow& window)
 {
     auto* ws = window.findChild<Workspace*>();
@@ -1430,8 +1430,6 @@ static bool testLab(MainWindow& window)
     // Le lancement s'arrête d'abord dans le chargeur, puis au point d'entrée.
     const auto entry = ws->resolve("_start");
     if (!entry || !waitFor([&] { return rip() == *entry; })) return fail(QStringLiteral("point d'entrée, rip %1").arg(rip(), 0, 16));
-    ws->debugger()->runTo(*ready);
-    if (!waitFor([&] { return rip() == *ready; })) return fail(QStringLiteral("arrêt dans ready(), rip %1").arg(rip(), 0, 16));
     auto texts = [&] {
         QString s;
         for (auto* l : lab->findChildren<QLabel*>()) s += l->text() + QLatin1Char('\n');
@@ -1456,6 +1454,47 @@ static bool testLab(MainWindow& window)
         if (!ok) std::fprintf(stderr, "%s\n", qPrintable(texts()));
         return ok;
     };
+    // À l'entrée de unlock("je-tente") : un mot déchiffré sur place, comparé d'un bloc.
+    const auto unlock = ws->resolve("unlock");
+    if (!unlock) return fail("unlock absente");
+    ws->debugger()->runTo(*unlock);
+    if (!waitFor([&] { return rip() == *unlock; })) return fail("arrêt dans unlock()");
+    auto edit = [&](const char* name) { return lab->findChild<QLineEdit*>(QString::fromLatin1(name)); };
+    auto* place = lab->findChild<QComboBox*>("LabPlace0");
+    if (!place || place->count() != 16 || !edit("LabStop") || !edit("LabChange0")) return fail("champs de « Et si… ? »");
+    emit ws->labStopRequested(*unlock); // montre la page
+    if (!lab->isVisible() || edit("LabStop")->text().isEmpty()) return fail("envoi depuis le CPU");
+    if (!ask(LabTool::WhatIf, nullptr, QApplication::translate("LabTool", "Le programme est déjà à cette adresse"))) return fail("arrêt sur place");
+    edit("LabStop")->clear();
+    if (!ask(LabTool::WhatIf, nullptr, "sesame42") || !edit("LabStop")->isVisible() || edit("LabFunction")->isVisible()) return fail("texte déchiffré");
+    place->setEditText("rdi+0");
+    auto* kind = place->parentWidget()->findChildren<QComboBox*>().last();
+    kind->setCurrentIndex(kind->findText(QApplication::translate("LabTool", "Texte")));
+    edit("LabChange0")->setText("sesame42");
+    if (!ask(LabTool::WhatIf, nullptr, "unlocked") || !texts().contains("write") || !texts().contains("unlock+")) return fail("branche basculée");
+    // Arrêt choisi : l'instruction où mène la bonne réponse ; sans le changement, le programme n'y passe pas.
+    uint64_t target = 0;
+    for (int r = 0; r < table->rowCount() && !target; ++r) target = table->item(r, 3)->data(Qt::UserRole + 1).toULongLong();
+    emit ws->labStopRequested(target);
+    if (edit("LabStop")->text().isEmpty() || !ask(LabTool::WhatIf, nullptr, "unlock+") || texts().contains("write")) return fail("arrêt choisi");
+    edit("LabStop")->setText("rien_de_connu");
+    if (ask(LabTool::WhatIf, nullptr, "« rien_de_connu »") == false) return fail("arrêt inconnu");
+    edit("LabStop")->clear();
+    // Registre changé, envoyé par le panneau Registres : pointeur invalide.
+    place->clearEditText();
+    edit("LabChange0")->clear();
+    emit ws->labChangeRequested("rdi", 0, 16);
+    if (place->currentText() != "rdi" || edit("LabChange0")->text() != "0x10" || kind->isEnabled() || !ask(LabTool::WhatIf, nullptr, "SIGSEGV")) return fail("registre changé");
+    place->clearEditText();
+    edit("LabChange0")->clear();
+    // Octets envoyés par l'éditeur hexa : étudiés depuis l'arrêt.
+    const auto regs = ws->debugger()->registers(ws->debugger()->currentThread());
+    emit ws->labBytesRequested(regs->rdi, 8);
+    if (!ask(LabTool::Influence, nullptr, "unlock+") || table->rowCount() != 8) return fail("octets envoyés au Labo");
+    lab->findChild<QComboBox*>("LabInfluenceFrom")->setCurrentIndex(0);
+    if (edit("LabStop")->isVisible() || !edit("LabFunction")->isVisible()) return fail("lignes du formulaire");
+    ws->debugger()->runTo(*ready);
+    if (!waitFor([&] { return rip() == *ready; })) return fail(QStringLiteral("arrêt dans ready(), rip %1").arg(rip(), 0, 16));
     if (!ask(LabTool::Formula, "mba_add", "f(x, y) = x + y")) return fail("formule");
     if (!ask(LabTool::Formula, "touches_file", "write")) return fail("appel système non signalé");
     lab->findChild<QLineEdit*>("LabInput")->setText("Labo!7");

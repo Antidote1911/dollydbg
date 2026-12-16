@@ -44,6 +44,8 @@ public:
 signals:
     void showDisassembly(uint64_t address);
     void showHex(uint64_t address);
+    void labBytes(uint64_t address);                        // étudier les octets désignés par ce registre
+    void labChange(const QString& name, uint64_t value);    // essayer une autre valeur dans ce registre
     void threadChanged(uint32_t tid);
     void registersChanged();
 

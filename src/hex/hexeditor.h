@@ -165,6 +165,7 @@ signals:
     void dataBreakpoint(uint64_t address, cm::WatchKind kind);
     void dissect(uint64_t address);
     void showCode(uint64_t address);
+    void labBytes(uint64_t address, int size); // étudier la sélection dans le Labo
 
 protected:
     void paintEvent(QPaintEvent*) override;

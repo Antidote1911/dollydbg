@@ -96,6 +96,7 @@ signals:
     void analyzeRequested(uint64_t address);
     void clearLabMarksRequested();
     void labRequested(uint64_t address);
+    void labStopRequested(uint64_t address); // les essais du Labo s'arrêtent ici
     void hiddenTextsRequested(uint64_t address);   // étudier la fonction qui contient cette adresse
     void decompileRequested();
     void watchExpression(const QString& expression, int type); // mémoire lue ou écrite par une instruction (cm::ValueType, -1 = automatique)

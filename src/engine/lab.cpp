@@ -5,6 +5,7 @@
 #include "i18n.hpp"
 #include "process_impl.hpp"
 #include "syscalls.hpp"
+#include "types.hpp"
 
 #include <algorithm>
 #include <array>
@@ -17,6 +18,7 @@
 #include <cerrno>
 #include <chrono>
 #include <csignal>
+#include <fcntl.h>
 #include <fstream>
 #include <linux/audit.h>
 #include <sstream>
@@ -191,6 +193,70 @@ uint64_t roomBelow4G(pid_t pid, uint64_t size)
     return best;
 }
 
+// Pages modifiées par le double 'pid' : celles que la copie sur écriture lui a données en propre, comparées au modèle.
+void changedPages(pid_t pid, pid_t model, const LabRun& run, const std::vector<uint64_t>& traps, LabOutcome& out)
+{
+    constexpr uint64_t kPage = 4096, kLargest = 16ull << 30; // au-delà : réserve presque vide, trop longue à parcourir
+    constexpr uint64_t kPresent = 1ull << 63, kSwapped = 1ull << 62, kExclusive = 1ull << 56;
+    constexpr size_t kMost = 4096;
+    const int map = ::open(("/proc/" + std::to_string(pid) + "/pagemap").c_str(), O_RDONLY | O_CLOEXEC);
+    if (map < 0) {
+        out.pagesCut = true;
+        return;
+    }
+    // Zone « rseq » du thread : le noyau y écrit le numéro du processeur, le programme n'y est pour rien.
+    struct {
+        uint64_t address;
+        uint32_t size, signature, flags, pad;
+    } rseq{};
+    constexpr int kGetRseq = 0x420F; // PTRACE_GET_RSEQ_CONFIGURATION, absent des anciens en-têtes
+    if (::ptrace(static_cast<__ptrace_request>(kGetRseq), model, reinterpret_cast<void*>(sizeof rseq), &rseq) <= 0) rseq = {};
+    std::ifstream maps("/proc/" + std::to_string(pid) + "/maps");
+    std::string line;
+    std::vector<uint64_t> entries(4096);
+    while (std::getline(maps, line)) {
+        unsigned long long b = 0, e = 0;
+        char perms[5] = {};
+        if (std::sscanf(line.c_str(), "%llx-%llx %4s", &b, &e, perms) != 3) continue;
+        out.mapped.push_back({b, e});
+        if (out.pages.size() >= kMost || perms[1] != 'w' || perms[3] != 'p') continue;
+        const uint64_t sp = out.registers[7];
+        if (sp >= b && sp < e) {
+            out.freedBegin = b;
+            out.freedEnd = sp;
+        }
+        if (e - b > kLargest) {
+            out.pagesCut = true;
+            continue;
+        }
+        for (uint64_t at = b; at < e && out.pages.size() < kMost;) {
+            const size_t want = std::min<uint64_t>(entries.size(), (e - at) / kPage);
+            const ssize_t got = ::pread(map, entries.data(), want * 8, static_cast<off_t>(at / kPage * 8));
+            if (got < 8) break;
+            const size_t n = static_cast<size_t>(got) / 8;
+            for (size_t i = 0; i < n && out.pages.size() < kMost; ++i) {
+                if (!(entries[i] & kSwapped) && (entries[i] & (kPresent | kExclusive)) != (kPresent | kExclusive)) continue;
+                LabPage page{at + i * kPage, std::vector<uint8_t>(kPage), std::vector<uint8_t>(kPage)};
+                if (!readMemory(pid, page.address, page.after.data(), kPage)) continue;
+                // Zone allouée pendant l'essai : absente du modèle, elle naît remplie de zéros.
+                if (!readMemory(model, page.address, page.before.data(), kPage)) std::fill(page.before.begin(), page.before.end(), uint8_t(0));
+                auto overlay = [&](uint64_t a, uint8_t v) {
+                    if (a >= page.address && a < page.address + kPage) page.before[a - page.address] = v;
+                };
+                for (const auto& w : run.writes)
+                    for (size_t k = 0; k < w.bytes.size(); ++k) overlay(w.address + k, w.bytes[k]);
+                for (const uint64_t t : traps) overlay(t, 0xCC);
+                for (uint64_t k = 0; rseq.address && k < rseq.size; ++k)
+                    if (const uint64_t own = rseq.address + k; own >= page.address && own < page.address + kPage) page.before[own - page.address] = page.after[own - page.address];
+                if (page.before != page.after) out.pages.push_back(std::move(page));
+            }
+            at += n * kPage;
+        }
+    }
+    ::close(map);
+    if (out.pages.size() >= kMost) out.pagesCut = true;
+}
+
 void killDouble(pid_t pid)
 {
     ::kill(pid, SIGKILL);
@@ -285,6 +351,14 @@ LabOutcome Lab::run(const LabRun& run)
         for (const auto& w : run.writes)
             if (!writeMemory(c, w.address, w.bytes.data(), w.bytes.size())) return;
         uint64_t stop = run.until;
+        const uint64_t other = run.call ? 0 : run.orUntil;
+        std::vector<uint64_t> traps; // int3 posés à l'arrivée
+        auto trap = [&](uint64_t at) {
+            const uint8_t int3 = 0xCC;
+            if (!at || !writeMemory(c, at, &int3, 1)) return false;
+            traps.push_back(at);
+            return true;
+        };
         const size_t word = is64_ ? 8 : 4;
         if (run.call) {
             const auto& args = run.call->args;
@@ -320,8 +394,10 @@ LabOutcome Lab::run(const LabRun& run)
             if (!stop) return;
             for (const auto& [family, value] : run.registers)
                 if (auto* reg = generalRegister(r, family)) *reg = is64_ ? value : static_cast<uint32_t>(value);
-            const uint8_t int3 = 0xCC;
-            if (!run.onStep && !writeMemory(c, stop, &int3, 1)) return;
+            if (!run.onStep) {
+                if (!trap(stop)) return;
+                trap(other);
+            }
         }
         r.orig_rax = ~0ull;
         ::ptrace(PTRACE_SETREGS, c, nullptr, &r);
@@ -336,8 +412,8 @@ LabOutcome Lab::run(const LabRun& run)
         bool armed = !run.onStep || run.call; // int3 posé à l'arrivée (inutile si la page de retour est inaccessible)
         for (;;) {
             if (!stepping && !armed && !resumeAt) {
-                const uint8_t int3 = 0xCC;
-                writeMemory(c, stop, &int3, 1);
+                trap(stop);
+                trap(other);
                 armed = true;
             }
             if (::ptrace(stepping ? PTRACE_SYSEMU_SINGLESTEP : PTRACE_SYSCALL, c, nullptr, nullptr) != 0) return;
@@ -356,6 +432,7 @@ LabOutcome Lab::run(const LabRun& run)
                 }
                 if (w == 0) {
                     out.end = LabEnd::Timeout;
+                    if (run.changes) changedPages(c, static_cast<pid_t>(pid_), run, traps, out);
                     return;
                 }
             }
@@ -401,14 +478,16 @@ LabOutcome Lab::run(const LabRun& run)
                 }
                 resumeAt = 0;
                 stepping = true;
-                if (!run.call && r.rip == stop) {
+                if (!run.call && (r.rip == stop || (other && r.rip == other))) {
                     out.end = LabEnd::Returned;
                     break;
                 }
                 if (!run.onStep(toRegisters(r))) stepping = false;
                 continue;
             }
-            if (run.call ? r.rip == stop : (stepping ? r.rip == stop : sig == SIGTRAP && r.rip == stop + 1)) {
+            const uint64_t here = run.call || stepping ? r.rip : sig == SIGTRAP ? r.rip - 1 : 0; // l'int3 est déjà franchi
+            if (here && (here == stop || (other && here == other))) {
+                r.rip = here;
                 out.end = LabEnd::Returned;
                 break;
             }
@@ -437,6 +516,8 @@ LabOutcome Lab::run(const LabRun& run)
         }
         out.result = is64_ ? r.rax : static_cast<uint32_t>(r.rax);
         out.pc = r.rip;
+        for (uint8_t f = 0; f < 16; ++f) out.registers[f] = is64_ ? *generalRegister(r, f) : static_cast<uint32_t>(*generalRegister(r, f));
+        if (run.changes) changedPages(c, static_cast<pid_t>(pid_), run, traps, out);
         for (const auto& [address, size] : run.read) {
             out.memory.emplace_back(size);
             if (!readMemory(c, address, out.memory.back().data(), size)) out.memory.back().clear();
@@ -631,6 +712,184 @@ std::vector<LabMatch> labFindFunctions(Lab& lab, const std::vector<uint64_t>& fu
     return out;
 }
 
+// ====================================================================== et si… ?
+
+std::optional<LabWhatIf> labWhatIf(Lab& lab, const LabRun& run, uint64_t begin, uint64_t end, const LabProgress& progress)
+{
+    LabWhatIf w;
+    LabRun same = run;
+    same.writes.clear();
+    same.registers.clear();
+    w.without = lab.run(same);
+    if (w.without.end == LabEnd::Lost) return std::nullopt;
+    if (run.writes.empty() && run.registers.empty()) return w;
+    if (progress && !progress(0.25)) return std::nullopt;
+    w.with = lab.run(run);
+    if (w.with.end == LabEnd::Lost || (progress && !progress(0.5))) return std::nullopt;
+
+    // Pas à pas dans la fonction, les appels d'un trait : où les deux chemins se séparent.
+    std::vector<uint64_t> path;
+    same.changes = false;
+    same.read.clear();
+    same.stepBegin = begin;
+    same.stepEnd = end;
+    same.onStep = [&](const CpuRegisters& r) {
+        path.push_back(r.rip);
+        return true;
+    };
+    // L'adresse d'arrivée n'est pas annoncée par onStep : elle compte aussi dans le chemin.
+    if (const LabOutcome o = lab.run(same); o.end == LabEnd::Returned) path.push_back(o.pc);
+    if (progress && !progress(0.75)) return std::nullopt;
+    size_t k = 0;
+    auto parted = [&](uint64_t to) {
+        if (!k || k >= path.size()) return;
+        w.branchAt = path[k - 1];
+        w.goesWithout = path[k];
+        w.goesWith = to;
+    };
+    same.writes = run.writes;
+    same.registers = run.registers;
+    same.onStep = [&](const CpuRegisters& r) {
+        if (k < path.size() && r.rip == path[k]) return ++k, true;
+        parted(r.rip);
+        return false;
+    };
+    if (const LabOutcome o = lab.run(same); !w.branchAt && o.end == LabEnd::Returned && k < path.size() && o.pc != path[k]) parted(o.pc);
+    return w;
+}
+
+std::vector<LabDifference> labDifferences(const LabOutcome& without, const LabOutcome& with, size_t limit)
+{
+    std::vector<LabDifference> out;
+    auto freed = [](const LabOutcome& o, uint64_t a) { return a >= o.freedBegin && a < o.freedEnd; };
+    uint64_t last = 0; // dernier octet différent
+    auto a = without.pages.begin(), b = with.pages.begin();
+    while (a != without.pages.end() || b != with.pages.end()) {
+        const bool hasA = a != without.pages.end() && (b == with.pages.end() || a->address <= b->address);
+        const bool hasB = b != with.pages.end() && (a == without.pages.end() || b->address <= a->address);
+        const uint64_t base = hasA ? a->address : b->address;
+        const size_t n = hasA ? a->after.size() : b->after.size();
+        for (size_t i = 0; i < n; ++i) {
+            // Intact dans les deux essais : égal, ou changé à la demande de l'utilisateur.
+            if ((!hasA || a->before[i] == a->after[i]) && (!hasB || b->before[i] == b->after[i])) continue;
+            const uint8_t x = hasA ? a->after[i] : b->before[i], y = hasB ? b->after[i] : a->before[i];
+            const uint64_t at = base + i;
+            if (x == y || freed(without, at) || freed(with, at)) continue;
+            if (out.empty() || at - last > 4 || (last < base && at - last > 1) || at - out.back().address >= 64) {
+                if (out.size() >= limit) return out;
+                out.push_back({at, {}, {}});
+            } else {
+                for (uint64_t g = last + 1; g < at; ++g) { // octets égaux entre deux différences
+                    out.back().without.push_back(hasA ? a->after[g - base] : b->before[g - base]);
+                    out.back().with.push_back(hasB ? b->after[g - base] : a->before[g - base]);
+                }
+            }
+            out.back().without.push_back(x);
+            out.back().with.push_back(y);
+            last = at;
+        }
+        if (hasA) ++a;
+        if (hasB) ++b;
+    }
+    return out;
+}
+
+std::vector<LabText> labTexts(const LabOutcome& outcome, size_t limit)
+{
+    constexpr size_t kShortest = 4;
+    std::vector<LabText> out;
+    for (size_t first = 0; first < outcome.pages.size();) {
+        // Pages voisines : un texte peut les enjamber.
+        std::vector<uint8_t> before, after;
+        size_t next = first;
+        const uint64_t base = outcome.pages[first].address;
+        for (; next < outcome.pages.size() && outcome.pages[next].address == base + after.size(); ++next) {
+            before.insert(before.end(), outcome.pages[next].before.begin(), outcome.pages[next].before.end());
+            after.insert(after.end(), outcome.pages[next].after.begin(), outcome.pages[next].after.end());
+        }
+        first = next;
+        const size_t n = after.size();
+        // Écrit pendant l'essai : la moitié des octets au moins ont changé, les zéros d'un texte large mis à part. Sinon, c'est
+        // un reste de l'ancienne pile, entamé par une écriture voisine.
+        auto changed = [&](size_t from, size_t to, size_t step) {
+            size_t now = 0, letters = 0;
+            for (size_t k = from; k < to; k += step) {
+                const uint8_t c = after[k];
+                now += before[k] != c;
+                letters += (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c >= 0x80;
+            }
+            return now * 2 * step >= to - from && letters >= 3;
+        };
+        // Longueur du caractère imprimable à cet endroit, 0 sinon : ASCII, lettres accentuées, ponctuation typographique.
+        auto narrow = [&](size_t i) -> size_t {
+            const uint8_t c = after[i];
+            if ((c >= 0x20 && c < 0x7F) || c == '\t' || c == '\n') return 1;
+            if (c >= 0xC3 && c <= 0xDF && i + 1 < n && (after[i + 1] & 0xC0) == 0x80) return 2;
+            if (c == 0xE2 && i + 2 < n && after[i + 1] >= 0x80 && after[i + 1] <= 0x82 && (after[i + 2] & 0xC0) == 0x80) return 3;
+            return 0;
+        };
+        // Registres vectoriels rangés dans la pile par le chargeur au premier appel d'une fonction importée (XSAVEC) : de vieux
+        // textes y traînent. En-tête à l'octet 512 : composantes présentes, puis les mêmes avec le bit 63, puis des zéros.
+        std::vector<std::pair<size_t, size_t>> saved;
+        for (size_t h = 512; h + 64 <= n; h += 64) {
+            uint64_t head[8];
+            std::memcpy(head, after.data() + h, sizeof head);
+            const uint64_t parts = head[1] & ~(1ull << 63);
+            if (!(head[1] >> 63) || !parts || parts >> 20 || (head[0] & ~parts) || std::any_of(head + 2, head + 8, [](uint64_t v) { return v != 0; })) continue;
+            size_t end = h + 64;
+            for (const auto& [bit, size] : {std::pair<int, size_t>{2, 256}, {3, 64}, {4, 64}, {5, 64}, {6, 512}, {7, 1024}, {9, 64}, {17, 64}, {18, 8192}})
+                if (parts >> bit & 1) end += size;
+            saved.push_back({h - 512, end});
+        }
+        auto noise = [&](size_t from, size_t to) {
+            for (const auto& [b, e] : saved)
+                if (from >= b && from < e) return true;
+            // Texte qui tient dans un mot aligné : une adresse valide, plutôt.
+            for (const size_t word : {size_t(8), size_t(4)}) {
+                const size_t at = from / word * word;
+                if (to > at + word || at + word > n) continue;
+                uint64_t v = 0;
+                std::memcpy(&v, after.data() + at, word);
+                for (const auto& [b, e] : outcome.mapped)
+                    if (v >= b && v < e) return true;
+            }
+            return false;
+        };
+        std::vector<LabText> found;
+        for (size_t i = 0; i < n;) {
+            size_t j = i, characters = 0, ascii = 0;
+            while (j < n) {
+                const size_t k = narrow(j);
+                if (!k) break;
+                ascii += k == 1;
+                j += k;
+                ++characters;
+            }
+            // Très court et sans zéro final : plutôt un morceau de pointeur.
+            if (characters >= kShortest && (characters >= 6 || (j < n && !after[j])) && ascii * 2 >= characters && changed(i, j, 1) && !noise(i, j))
+                found.push_back({base + i, std::string(after.begin() + long(i), after.begin() + long(j)), false});
+            i = std::max(j, i + 1);
+        }
+        for (size_t i = 0; i + 1 < n;) {
+            std::u16string s;
+            size_t j = i;
+            for (; j + 1 < n; j += 2) {
+                const auto c = static_cast<char16_t>(after[j] | after[j + 1] << 8);
+                if (!((c >= 0x20 && c < 0x7F) || (c >= 0xA1 && c < 0x250) || (c >= 0x2010 && c < 0x2040) || c == '\t' || c == '\n')) break;
+                s += c;
+            }
+            if (s.size() >= kShortest && changed(i, j, 2) && !noise(i, j)) found.push_back({base + i, utf16ToUtf8(s.data(), s.size()), true});
+            i = std::max(j, i + 2);
+        }
+        std::sort(found.begin(), found.end(), [](const LabText& x, const LabText& y) { return x.address < y.address; });
+        for (auto& t : found) {
+            if (out.size() >= limit) return out;
+            out.push_back(std::move(t));
+        }
+    }
+    return out;
+}
+
 // ====================================================================== où agit chaque octet ?
 
 std::optional<LabInfluenceMap> labInfluence(Lab& lab, const LabRun& run, uint64_t address, size_t size, const LabProgress& progress)
@@ -741,7 +1000,7 @@ std::optional<LabInfluenceMap> labInfluence(Lab& lab, const LabRun& run, uint64_
             };
             now.outcome = lab.run(changed);
             if (now.outcome.end == LabEnd::Lost) return std::nullopt;
-            now.changesResult = now.outcome.end != map.base.end || now.outcome.result != map.base.result || now.outcome.memory != map.base.memory;
+            now.changesResult = now.outcome.end != map.base.end || (map.base.end == LabEnd::Returned && now.outcome.pc != map.base.pc) || now.outcome.result != map.base.result || now.outcome.memory != map.base.memory;
             // L'essai le plus parlant : résultat changé, puis saut, puis registre.
             auto score = [](const LabInfluence& x) { return (x.changesResult ? 4 : 0) + (x.branchAt ? 2 : 0) + (x.effectAt ? 1 : 0); };
             if (flip == 0x01 || score(now) > score(best)) {

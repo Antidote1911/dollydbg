@@ -1,4 +1,4 @@
-// Page Labo : quatre questions posées au programme arrêté, auxquelles des milliers de doubles jetables répondent
+// Page Labo : cinq questions posées au programme arrêté, auxquelles des milliers de doubles jetables répondent
 // (lab.hpp). Le programme lui-même n'avance pas.
 #pragma once
 
@@ -32,7 +32,7 @@ class Workspace;
 class LabTool : public QWidget {
     Q_OBJECT
 public:
-    enum Question { Formula, Influence, Climb, Find };
+    enum Question { Formula, Influence, Climb, Find, WhatIf };
     explicit LabTool(Workspace& ws, QWidget* parent = nullptr);
     ~LabTool() override;
 
@@ -56,18 +56,31 @@ private:
     Job influenceJob();
     Job climbJob();
     Job findJob();
+    Job whatIfJob();
     void launch(Job job);
     void finished();
     void refreshState();
     void proposeFunction(); // champ vide ou jamais touché : la fonction montrée par le CPU
     void refreshStackOnly();
+    void refreshRows(); // lignes communes : fonction, arrêt, pile
+    bool fromStop() const; // la question part de l'arrêt actuel
+    void studyBytes(uint64_t address, int size);
+    void proposeChange(const QString& place, int size, uint64_t value);
+    // Où s'arrêter : adresse choisie, sinon retour de la fonction en cours. Faux : raison affichée.
+    struct Stop {
+        uint64_t until = 0, orUntil = 0;
+        bool chosen = false;
+    };
+    std::optional<Stop> stopAddress();
     void refreshModules();
     void clearAnswer();
     void answer(const QString& verdict, const QString& detail, bool good);
     void setColumns(const QStringList& headers);
     void addRow(const QStringList& cells, const std::vector<uint64_t>& addresses, const QColor& color = {});
+    void addMemoryRow(const QString& what, uint64_t address, const QString& without, const QString& with, const QColor& color = {});
     QString place(uint64_t address) const;
-    QString describe(const cm::LabOutcome& outcome) const;
+    QString memoryPlace(uint64_t address) const; // relatif à rsp s'il est dans la pile
+    QString describe(const cm::LabOutcome& outcome, uint64_t until = 0) const; // until : arrêt choisi, qui n'est pas un retour
 
     Workspace& ws_;
     QButtonGroup* questions_;
@@ -76,6 +89,8 @@ private:
     QWidget* functionRow_;
     QLineEdit* function_;
     QString proposed_; // dernière fonction remplie d'office
+    QWidget* stopRow_;
+    QLineEdit* stop_;
     QStackedWidget* forms_;
     QCheckBox* stackOnly_; // programme 32 bits
     // Que calcule… ?
@@ -101,6 +116,13 @@ private:
     };
     std::vector<ExampleRow> examples_;
     QLineEdit* findExtra_;
+    // Et si… ?
+    struct ChangeRow {
+        QComboBox* place;
+        QComboBox* kind;
+        QLineEdit* value;
+    };
+    std::vector<ChangeRow> changes_;
 
     QPushButton* run_;
     QProgressBar* progress_;

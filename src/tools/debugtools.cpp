@@ -144,6 +144,8 @@ QWidget* createRegistersTool(Workspace& ws)
     QObject::connect(&ws, &Workspace::labelsChanged, p, &RegistersPanel::refreshNames);
     QObject::connect(p, &RegistersPanel::showDisassembly, &ws, &Workspace::codeRequested);
     QObject::connect(p, &RegistersPanel::showHex, &ws, &Workspace::dataRequested);
+    QObject::connect(p, &RegistersPanel::labBytes, &ws, [&ws](uint64_t a) { emit ws.labBytesRequested(a, 16); });
+    QObject::connect(p, &RegistersPanel::labChange, &ws, [&ws](const QString& name, uint64_t v) { emit ws.labChangeRequested(name, 0, v); });
     // Changement de thread ou de registre : tout ce qui dépend de l'état est relu.
     QObject::connect(p, &RegistersPanel::threadChanged, &ws, &Workspace::refreshStopState);
     QObject::connect(p, &RegistersPanel::registersChanged, &ws, &Workspace::refreshStopState);
@@ -411,6 +413,7 @@ QWidget* createLocalsTool(Workspace& ws)
                 if (color.isValid()) it->setForeground(2, color);
                 if (v.address) {
                     it->setData(0, Qt::UserRole, QVariant::fromValue<qulonglong>(*v.address));
+                    it->setData(0, Qt::UserRole + 2, int(std::min<uint64_t>(v.var.size, 1024)));
                     it->setData(0, Qt::UserRole + 1, true); // donnée : double-clic vers l'hexa
                     it->setToolTip(2, QObject::tr("En %1 — double-clic : afficher en mémoire").arg(QString::fromStdString(hexAddress(*v.address))));
                 }
@@ -440,6 +443,18 @@ QWidget* createLocalsTool(Workspace& ws)
             ws.addWatch(name);
             emit ws.toolRequested(QStringLiteral("watches"));
         });
+        // Variable rangée en mémoire : l'envoyer au Labo.
+        const uint64_t a = it->data(0, Qt::UserRole).toULongLong();
+        const int size = it->data(0, Qt::UserRole + 2).toInt();
+        if (a && size) {
+            if (size == 1 || size == 2 || size == 4 || size == 8)
+                m.addAction(theme::icon("lab"), QObject::tr("Essayer une autre valeur dans le Labo"), tree, [a, size, &ws] {
+                    uint64_t v = 0;
+                    ws.process().read(a, &v, size_t(size));
+                    emit ws.labChangeRequested(QString::fromStdString(hexAddress(a)), size, v);
+                });
+            m.addAction(theme::icon("lab"), QObject::tr("Étudier ces octets dans le Labo"), tree, [a, size, &ws] { emit ws.labBytesRequested(a, size); });
+        }
         m.exec(tree->viewport()->mapToGlobal(pos));
     });
     return w;

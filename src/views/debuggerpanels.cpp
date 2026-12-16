@@ -378,6 +378,11 @@ void RegistersPanel::contextMenu(const QPoint& pos)
         m.addAction(tr("Afficher dans le désassembleur"), this, [this, v] { emit showDisassembly(v); });
         m.addAction(tr("Afficher dans l'éditeur hexa"), this, [this, v] { emit showHex(v); });
         m.addSeparator();
+        m.addAction(theme::icon("lab"), tr("Essayer une autre valeur dans le Labo"), this, [this, v, name = table_->item(row, 0)->text().trimmed().toLower()] { emit labChange(name, v); });
+        uint8_t probe = 0;
+        if (proc_.read(v, &probe, 1) == 1)
+            m.addAction(theme::icon("lab"), tr("Étudier les octets désignés dans le Labo"), this, [this, v] { emit labBytes(v); });
+        m.addSeparator();
     }
     m.addAction(tr("Copier la valeur"), this, [text] { QApplication::clipboard()->setText(text); });
     m.exec(table_->viewport()->mapToGlobal(pos));

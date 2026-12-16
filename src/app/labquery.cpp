@@ -593,22 +593,32 @@ QString LabExperiment::prepareWhatIf(Workspace& ws, const QJsonObject& args)
         return until.isEmpty() ? QStringLiteral("error: the call stack does not give the return address of the current function; give 'until'")
                                : QStringLiteral("error: cannot resolve the address '%1'").arg(until);
     run.until = *stop;
+    if (!until.isEmpty()) run.orUntil = returnAddress(ws).value_or(0);
+    run.changes = true;
     job_ = [&ws, run, changes, byReturn = until.isEmpty()](Lab& lab, const LabProgress& progress) -> Report {
         LabRun same = run;
         same.writes.clear();
         same.registers.clear();
         const LabOutcome before = lab.run(same);
         const LabOutcome after = progress(0.5) ? lab.run(run) : LabOutcome{};
-        return [&ws, run, changes, before, after, byReturn] {
+        // Textes que seul le changement fait apparaître.
+        QStringList fresh;
+        const auto usual = labTexts(before);
+        for (const LabText& t : labTexts(after)) {
+            const QString line = QStringLiteral("%1: \"%2\"").arg(hexa(t.address), QString::fromStdString(t.text).left(200));
+            if (fresh.size() < 30 && std::none_of(usual.begin(), usual.end(), [&](const LabText& u) { return u.text == t.text; })) fresh << line;
+        }
+        return [&ws, run, changes, before, after, byReturn, fresh] {
             // Arrivé à une adresse choisie : rax n'est pas forcément un résultat.
             auto text = [&](const LabOutcome& o) {
-                return o.end != LabEnd::Returned || byReturn ? describe(ws, o) : QStringLiteral("reached %1 with %2 = %3").arg(place(ws, run.until), registerName(ws, 0), hexa(o.result));
+                return o.end != LabEnd::Returned || byReturn || o.pc != run.until ? describe(ws, o) : QStringLiteral("reached %1 with %2 = %3").arg(place(ws, run.until), registerName(ws, 0), hexa(o.result));
             };
             const bool same = before.end == after.end && before.result == after.result && before.pc == after.pc && before.fault == after.fault;
             return QStringLiteral("without any change: the run %1\nwith %2: the run %3\n%4")
                        .arg(text(before), changes.join(QStringLiteral(", ")), text(after),
                             same ? QStringLiteral("The change makes no difference here: it is not what decides this outcome.")
                                  : QStringLiteral("The change makes a difference.")) +
+                   (fresh.isEmpty() ? QString() : QStringLiteral("\nTexts written in memory only with the change:\n") + fresh.join(QLatin1Char('\n'))) +
                    QLatin1String(kUntouched);
         };
     };

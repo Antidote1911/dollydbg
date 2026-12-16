@@ -134,7 +134,8 @@ function list.
   values: very likely, but not proven.
 - **Where does each byte act?** Each input byte is changed in turn: instruction that reads it, first instruction it
   influences, jump it flips, effect on the result. Give the input, or start from the current stop with the address of the
-  bytes (`rdi`, for example); the run then goes on until the function returns. At most three values are tried per byte:
+  bytes (`rdi`, for example); the run then goes on until the function returns, or
+  up to the address chosen in "Stop at". At most three values are tried per byte:
   "no effect" holds for those. The instructions affected are marked in the CPU with the byte numbers (`◆ bytes 0-3`);
   right-click › "Clear the Lab marks".
 - **Which input goes furthest?** For a function that compares a text one character at a time and stops at the first
@@ -143,6 +144,14 @@ function list.
 - **Which function turns this into that?** An input and the expected result (text, bytes or number): every function of
   the analysed module is tried with several argument orders. A second example rules out coincidences; a key or a seed goes
   into "Other arguments".
+- **What if…?** The Lab goes on from the stop with another value in a register or in memory, and compares with what
+  normally follows: first jump that flips in the function, memory changed, **texts that appear**. With nothing changed, it
+  shows what is going to happen; a text that the function decrypts in place is then simply displayed. "Stop at" chooses
+  where the experiment ends: useful when the function opens a window or writes a file before it ends, because the
+  experiment would be stopped there. Only the final state counts: a text written then erased meanwhile does not show.
+
+These fields can be filled with a right-click: "Try another value in the Lab" on a register or a local variable, "Study
+these bytes in the Lab" in the hex editor, "What happens until here?" in the CPU.
 
 **From a Lua script**, the `lab` table runs the same experiments (the interface waits for each one, 30 s at most;
 `timeout = seconds` changes that limit):
@@ -152,6 +161,7 @@ lab.call("fnv1a", {"hello", 5}).result            -- calls the function in a cop
 lab.call("encode", {lab.output, "ABC", 3}).output -- lab.output: output buffer
 lab.whatIf({registers = {rdi = 0}})               -- goes on from the stop with rdi = 0: does it still crash?
 lab.whatIf({memory = {counter = string.pack("<i4", 5)}})
+lab.whatIf({stop = 0x401234, texts = true}).texts -- texts written until then: {{address, text, wide}…}
 lab.formula("mba_add", 2)                         -- "x + y"
 lab.influence("check", "LabX!7", {mark = true})   -- mark: marks the instructions affected in the CPU
 lab.climb("check", {length = 6})
@@ -165,7 +175,7 @@ lab.find({{"hello", 0x4F9F2CAB}})[1].name         -- "fnv1a"
 function with a register or a variable changed, look for a formula, the effect of each byte or a function by example. It
 can thus check a hypothesis instead of assuming it. No approval is asked, since the program does not move.
 
-Double-click an address in the results to show it in the CPU.
+Double-click an address in the results to show it in the CPU, or in memory for data.
 
 **Limits.** A system call that would act outside the copy (file, network, another process) stops the experiment before it
 is executed, and shared memory is read-only. Only the stopped thread exists in a copy: a lock held by another thread makes

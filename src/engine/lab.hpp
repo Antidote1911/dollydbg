@@ -14,6 +14,7 @@
 #include "labformula.hpp"
 #include "process.hpp"
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -60,6 +61,7 @@ struct LabRun {
     std::vector<std::pair<uint8_t, uint64_t>> registers; // sans appel : famille (0 à 15, rax…r15 ; eax…esp) et valeur
     std::optional<LabCall> call; // sinon : continue depuis l'arrêt…
     uint64_t until = 0;          // … jusqu'à cette adresse
+    uint64_t orUntil = 0;        // … ou celle-ci : le retour de la fonction, si un autre chemin évite 'until' (0 : aucune)
     // Pas à pas : appelé avant chaque instruction, depuis le fil du débogueur. Faux : finir sans pas à pas.
     std::function<bool(const CpuRegisters&)> onStep;
     // Non vide : seules les instructions de [stepBegin, stepEnd) sont suivies ; les appels qui en sortent sont
@@ -67,7 +69,15 @@ struct LabRun {
     uint64_t stepBegin = 0, stepEnd = 0;
     std::vector<std::pair<uint64_t, size_t>> read; // zones relevées à la fin
     size_t readResult = 0;                         // octets relevés à l'adresse que renvoie la fonction
+    bool changes = false;                          // relever la mémoire modifiée (LabOutcome::pages)
     LabLimits limits;
+};
+
+// Page de 4 Kio dont le contenu a changé pendant l'essai. 'before' tient compte des écritures demandées (LabRun::writes) :
+// elles ne comptent pas comme des changements.
+struct LabPage {
+    uint64_t address = 0;
+    std::vector<uint8_t> before, after;
 };
 
 struct LabOutcome {
@@ -81,6 +91,11 @@ struct LabOutcome {
     size_t steps = 0;
     std::vector<std::vector<uint8_t>> memory; // une entrée par zone de LabRun::read (vide : illisible)
     std::vector<uint8_t> resultMemory;
+    std::array<uint64_t, 16> registers{}; // à la fin, par famille ; zéros si la durée est dépassée en continu
+    std::vector<LabPage> pages;           // par adresse croissante
+    std::vector<std::pair<uint64_t, uint64_t>> mapped; // avec les pages : zones de la mémoire, pour reconnaître un pointeur
+    bool pagesCut = false;                // trop de pages modifiées : la suite manque
+    uint64_t freedBegin = 0, freedEnd = 0; // pile rendue à la fin de l'essai : variables de fonctions terminées
 };
 
 class Lab {
@@ -147,6 +162,32 @@ struct LabMatch {
 std::vector<LabMatch> labFindFunctions(Lab& lab, const std::vector<uint64_t>& functions, const std::vector<LabExample>& examples,
                                        const std::vector<uint64_t>& extra, LabAbi abi, const LabProgress& progress = {},
                                        const std::function<void(const LabMatch&)>& found = {});
+
+// ---------------------------------------------------------------- et si… ?
+
+struct LabWhatIf {
+    LabOutcome without, with; // 'with' reste à Lost si rien n'est changé
+    // Premier saut qui ne va plus au même endroit, dans [begin, end) ; 0 : même chemin, ou inconnu.
+    uint64_t branchAt = 0, goesWithout = 0, goesWith = 0;
+};
+// Continue depuis l'arrêt sans, puis avec les changements de 'run' (writes, registers). [begin, end) : la fonction suivie.
+std::optional<LabWhatIf> labWhatIf(Lab& lab, const LabRun& run, uint64_t begin, uint64_t end, const LabProgress& progress = {});
+
+// Octets voisins différents à la fin de deux essais, la pile rendue mise à part.
+struct LabDifference {
+    uint64_t address = 0;
+    std::vector<uint8_t> without, with;
+};
+// 'without' vide (LabOutcome{}) : compare 'with' à la mémoire d'avant l'essai.
+std::vector<LabDifference> labDifferences(const LabOutcome& without, const LabOutcome& with, size_t limit = 500);
+
+// Texte écrit pendant l'essai, pile rendue comprise : un texte déchiffré y reste souvent.
+struct LabText {
+    uint64_t address = 0;
+    std::string text; // UTF-8
+    bool wide = false; // UTF-16 en mémoire
+};
+std::vector<LabText> labTexts(const LabOutcome& outcome, size_t limit = 500);
 
 // ---------------------------------------------------------------- où agit chaque octet ?
 

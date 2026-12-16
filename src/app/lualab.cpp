@@ -240,8 +240,9 @@ int call(lua_State* L, Workspace& ws, std::string& error)
     return 1;
 }
 
-// lab.whatIf({registers = {rax = 1}, memory = {[a] = octets}, stop = a, read = {{a, n}…}, timeout = s}) :
-// continue depuis l'arrêt dans un double, jusqu'au retour de la fonction (ou 'stop').
+// lab.whatIf({registers = {rax = 1}, memory = {[a] = octets}, stop = a, read = {{a, n}…}, texts = true, timeout = s}) :
+// continue depuis l'arrêt dans un double, jusqu'au retour de la fonction (ou 'stop', si le programme y passe avant).
+// texts : textes écrits pendant l'essai, {{address, text, wide}…}.
 int whatIf(lua_State* L, Workspace& ws, std::string& error)
 {
     if (!lua_istable(L, 1)) return error = T("lab.whatIf : une table est attendue"), 0;
@@ -283,7 +284,11 @@ int whatIf(lua_State* L, Workspace& ws, std::string& error)
         const auto a = addressAt(L, -1, ws, error);
         if (!a) return 0;
         run.until = *a;
+        run.orUntil = labquery::returnAddress(ws).value_or(0);
     }
+    lua_pop(L, 1);
+    lua_getfield(L, 1, "texts");
+    run.changes = lua_toboolean(L, -1);
     lua_pop(L, 1);
     lua_getfield(L, 1, "read");
     if (lua_istable(L, -1))
@@ -308,6 +313,19 @@ int whatIf(lua_State* L, Workspace& ws, std::string& error)
         lua_rawseti(L, -2, lua_Integer(i + 1));
     }
     lua_setfield(L, -2, "memory");
+    if (run.changes) {
+        const auto texts = labTexts(o);
+        lua_createtable(L, int(texts.size()), 0);
+        for (size_t i = 0; i < texts.size(); ++i) {
+            lua_createtable(L, 0, 3);
+            setInteger(L, "address", texts[i].address);
+            lua_pushlstring(L, texts[i].text.data(), texts[i].text.size());
+            lua_setfield(L, -2, "text");
+            setBoolean(L, "wide", texts[i].wide);
+            lua_rawseti(L, -2, lua_Integer(i + 1));
+        }
+        lua_setfield(L, -2, "texts");
+    }
     return 1;
 }
 
@@ -364,6 +382,7 @@ int influence(lua_State* L, Workspace& ws, std::string& error)
             return 0;
         }
         run.until = *stop;
+        run.orUntil = labquery::returnAddress(ws).value_or(0);
         lua_pop(L, 2);
     } else {
         const auto f = addressAt(L, 1, ws, error);

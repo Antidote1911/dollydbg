@@ -218,6 +218,9 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), ws_(new Workspace
     connect(ws_, &Workspace::historyRequested, this, [this] { showDock("history"); });
     connect(ws_, &Workspace::graphRequested, this, [this] { showDock("graph"); });
     connect(ws_, &Workspace::labRequested, this, [this] { showDock("lab"); });
+    connect(ws_, &Workspace::labBytesRequested, this, [this] { showDock("lab"); });
+    connect(ws_, &Workspace::labChangeRequested, this, [this] { showDock("lab"); });
+    connect(ws_, &Workspace::labStopRequested, this, [this] { showDock("lab"); });
     connect(ws_, &Workspace::toolRequested, this, &MainWindow::showDock);
     connect(ws_, &Workspace::openProcessRequested, this, &MainWindow::chooseProcess);
     connect(ws_, &Workspace::launchProgramRequested, this, &MainWindow::launchProgram);

@@ -137,7 +137,8 @@ n'avance pas et sa mémoire ne change pas. Clic droit › « Étudier cette fonc
   des dizaines de valeurs : très probable, mais pas démontrée.
 - **Où agit chaque octet ?** Chaque octet de l'entrée est changé à son tour : instruction qui le lit, première
   instruction qu'il influence, saut qu'il fait basculer, effet sur le résultat. On donne l'entrée, ou on part de l'arrêt
-  actuel avec l'adresse des octets (`rdi`, par exemple) ; l'exécution va alors jusqu'au retour de la fonction. Trois
+  actuel avec l'adresse des octets (`rdi`, par exemple) ; l'exécution va alors jusqu'au retour de la fonction, ou
+  jusqu'à l'adresse choisie dans « S'arrêter à ». Trois
   valeurs au plus sont essayées par octet : « sans effet » vaut pour celles-là. Les instructions touchées sont marquées
   dans le CPU, avec les numéros des octets (`◆ octets 0-3`) ; clic droit › « Effacer les marques du Labo ».
 - **Quelle entrée va le plus loin ?** Pour une fonction qui compare un texte caractère par caractère et s'arrête à la
@@ -146,6 +147,14 @@ n'avance pas et sa mémoire ne change pas. Clic droit › « Étudier cette fonc
 - **Quelle fonction transforme ceci en cela ?** Une entrée et le résultat attendu (texte, octets ou nombre) : toutes les
   fonctions du module analysé sont essayées avec plusieurs ordres d'arguments. Un deuxième exemple écarte les
   coïncidences ; une clé ou une graine se donne dans « Autres arguments ».
+- **Et si… ?** Le Labo continue depuis l'arrêt avec une autre valeur dans un registre ou en mémoire, et compare avec la
+  suite normale : premier saut qui bascule dans la fonction, mémoire modifiée, **textes apparus**. Sans rien changer, il
+  montre ce qui va se passer ; un texte que la fonction déchiffre sur place s'affiche ainsi tel quel. « S'arrêter à »
+  choisit où finit l'essai : utile quand la fonction ouvre une fenêtre ou écrit un fichier avant de se terminer, car
+  l'essai serait arrêté là. Seul compte l'état à la fin : un texte écrit puis effacé entre-temps n'apparaît pas.
+
+On remplit ces champs d'un clic droit : « Essayer une autre valeur dans le Labo » sur un registre ou une variable locale,
+« Étudier ces octets dans le Labo » dans l'éditeur hexa, « Que se passe-t-il jusqu'ici ? » dans le CPU.
 
 **Depuis un script Lua**, la table `lab` fait les mêmes essais (l'interface attend la fin de chacun, 30 s au plus ;
 `timeout = secondes` change cette limite) :
@@ -155,6 +164,7 @@ lab.call("fnv1a", {"hello", 5}).result            -- appelle la fonction dans un
 lab.call("encode", {lab.output, "ABC", 3}).output -- lab.output : tampon de sortie
 lab.whatIf({registers = {rdi = 0}})               -- continue depuis l'arrêt avec rdi = 0 : plante-t-elle encore ?
 lab.whatIf({memory = {counter = string.pack("<i4", 5)}})
+lab.whatIf({stop = 0x401234, texts = true}).texts -- textes écrits d'ici là : {{address, text, wide}…}
 lab.formula("mba_add", 2)                         -- "x + y"
 lab.influence("check", "LabX!7", {mark = true})   -- mark : marque les instructions touchées dans le CPU
 lab.climb("check", {length = 6})
@@ -169,7 +179,7 @@ fonction en cours avec un registre ou une variable changés, chercher une formul
 fonction par l'exemple. Il vérifie ainsi une hypothèse au lieu de la supposer. Aucun accord n'est demandé, puisque le
 programme n'avance pas.
 
-Double-clic sur une adresse des résultats : elle s'affiche dans le CPU.
+Double-clic sur une adresse des résultats : elle s'affiche dans le CPU, ou en mémoire pour des données.
 
 **Limites.** Un appel système qui agirait hors du double (fichier, réseau, autre processus) arrête l'expérience avant
 d'être exécuté, et la mémoire partagée est en lecture seule. Seul le thread arrêté existe dans un double : un verrou

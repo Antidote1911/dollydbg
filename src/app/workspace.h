@@ -291,6 +291,9 @@ signals:
     void pointerScanRequested(uint64_t target);
     // Suivre une valeur dans l'outil Historique (type : cm::ValueType, sign : cm::Sign).
     void labRequested(uint64_t address);   // étudier cette fonction dans le Labo
+    void labBytesRequested(uint64_t address, int size);                     // où agissent ces octets, depuis l'arrêt ?
+    void labChangeRequested(const QString& place, int size, uint64_t value); // et si ce registre (taille 0) ou cet entier valait… ?
+    void labStopRequested(uint64_t address);                                // adresse où les essais s'arrêtent
     void graphRequested(uint64_t address); // graphe de la fonction qui contient cette adresse
     void startupScriptsRequested(const QStringList& files); // scripts Lua de démarrage (dossier autorun + --script)
     void historyRequested(const QString& description, const QString& address, int type, int sign);

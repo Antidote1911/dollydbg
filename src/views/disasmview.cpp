@@ -1203,6 +1203,7 @@ void DisasmView::contextMenuEvent(QContextMenuEvent* e)
     graph->setShortcut(Qt::Key_G);
     m.addAction(icon("decompiler"), tr("Décompiler (pseudo-C)"), this, [this] { emit decompileRequested(); });
     m.addAction(icon("lab"), tr("Étudier cette fonction dans le Labo"), this, [this, a] { emit labRequested(a); });
+    m.addAction(icon("lab"), tr("Que se passe-t-il jusqu'ici ? (Labo)"), this, [this, a] { emit labStopRequested(a); });
     m.addAction(icon("string"), tr("Textes déchiffrés par cette fonction"), this, [this, a] { emit hiddenTextsRequested(a); });
     if (labMarks_ && !labMarks_->empty()) m.addAction(tr("Effacer les marques du Labo"), this, &DisasmView::clearLabMarksRequested);
     if (!analysisAt(a) && proc_.moduleAt(a))

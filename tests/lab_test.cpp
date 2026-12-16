@@ -133,6 +133,54 @@ int main(int argc, char** argv)
     } else {
         CHECK(!"clone à l'entrée de check()");
     }
+    std::printf("== et si… ?\n");
+    const uint64_t unlock = at("unlock"), unlocked = at("unlocked");
+    dbg.runTo(unlock);
+    stop = wait();
+    CHECK(stop && stop->address == unlock);
+    if (auto lab = Lab::create(dbg, &err)) {
+        const auto regs = dbg.registers(dbg.currentThread());
+        uint64_t back = 0;
+        CHECK(regs && proc.read(regs->rsp, &back, 8));
+        const uint64_t end = unlock + 0x200;
+        LabRun run;
+        run.until = back;
+        run.changes = true;
+        run.limits.milliseconds = 2000;
+        // Rien de changé : le mot déchiffré reste dans la pile rendue, sans y compter comme une différence.
+        auto has = [](const std::vector<LabText>& texts, const char* what) {
+            return std::any_of(texts.begin(), texts.end(), [&](const LabText& t) { return t.text.find(what) != std::string::npos; });
+        };
+        auto w = labWhatIf(*lab, run, unlock, end);
+        CHECK(w && w->without.end == LabEnd::Returned && w->without.pc == back && w->with.end == LabEnd::Lost && !w->branchAt);
+        CHECK(w && has(labTexts(w->without), "sesame42") && !w->without.pagesCut);
+        CHECK(w && labDifferences({}, w->without).empty());
+        // Le bon mot : autre branche, variable globale écrite, puis arrêt avant l'appel système. L'écriture demandée n'est pas listée.
+        run.writes = {{regs->rdi, text("sesame42")}};
+        w = labWhatIf(*lab, run, unlock, end);
+        CHECK(w && w->with.end == LabEnd::Blocked && w->with.syscallName == "write");
+        CHECK(w && w->branchAt > unlock && w->branchAt < end && w->goesWith != w->goesWithout);
+        if (w) {
+            const auto d = labDifferences(w->without, w->with);
+            CHECK(std::any_of(d.begin(), d.end(), [&](const LabDifference& x) { return x.address == unlocked && x.without[0] == 0 && x.with[0] == 1; }));
+            CHECK(std::none_of(d.begin(), d.end(), [&](const LabDifference& x) { return x.address <= regs->rdi && regs->rdi < x.address + x.with.size(); }));
+            // L'ancienne pile, entamée par la résolution de write(), ne donne pas de textes.
+            for (const LabText& t : labTexts(w->with)) CHECK(t.text.find("labtarget") == std::string::npos);
+            // Arrêt choisi sur la branche manquée : sans le changement, l'essai finit au retour de la fonction.
+            run.until = w->goesWith;
+            run.orUntil = back;
+            const auto reached = lab->run(run);
+            CHECK(reached.end == LabEnd::Returned && reached.pc == w->goesWith && reached.registers[7] < regs->rsp);
+            const auto near = labWhatIf(*lab, run, unlock, end); // arrêt juste derrière le saut : il est vu quand même
+            CHECK(near && near->branchAt == w->branchAt && near->goesWith == w->goesWith && near->goesWithout == w->goesWithout);
+            run.writes.clear();
+            CHECK(lab->run(run).pc == back);
+            const auto map = labInfluence(*lab, run, regs->rdi, 8);
+            CHECK(map && map->base.end == LabEnd::Returned && map->base.pc == back);
+        }
+    } else {
+        CHECK(!"clone à l'entrée de unlock()");
+    }
     dbg.runTo(ready);
     stop = wait();
     CHECK(stop && stop->address == ready);

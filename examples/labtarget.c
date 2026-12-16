@@ -41,6 +41,21 @@ NI int check(const char* s)
     return 1;
 }
 
+// Comparaison d'un bloc avec un mot déchiffré sur place : aucun appel à rejouer, et un effet extérieur si le mot est bon.
+int unlocked = 0;
+NI int unlock(const char* s)
+{
+    static const volatile unsigned char hidden[9] = {'s' ^ 0x51, 'e' ^ 0x52, 's' ^ 0x53, 'a' ^ 0x54, 'm' ^ 0x55, 'e' ^ 0x56, '4' ^ 0x57, '2' ^ 0x58, 0x59};
+    volatile char word[9];
+    for (int i = 0; i < 9; i++) word[i] = (char)(hidden[i] ^ (0x51 + i));
+    uint64_t a, b;
+    memcpy(&a, s, 8);
+    memcpy(&b, (const char*)word, 8);
+    if (a != b) return 0;
+    unlocked = 1;
+    return (int)write(1, "", 0) + 1;
+}
+
 // Effets que le Labo doit retenir.
 NI int touches_file(const char* s) { return (int)write(1, s, 1); }
 #if defined(__x86_64__) && defined(__linux__)
@@ -77,6 +92,8 @@ int main(void)
     *sharedCounter = 7;
     char typed[] = "LabX!7";
     if (check(typed)) return 2;
+    char guess[] = "je-tente";
+    if (unlock(guess)) return 4;
     if (inner(1) != 2) return 3;
     ready();
     // Le programme doit finir comme si rien ne s'était passé : pas d'enfant, mémoires inchangées.

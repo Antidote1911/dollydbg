@@ -48,6 +48,19 @@ local function atCheck()
   contains(ai.tool("lab_what_if", {memory = where .. "=5"}), "error: the value '5' needs a type")
 end
 
+-- Arrêt à l'entrée de unlock("je-tente"), qui déchiffre un mot sur place puis compare tout d'un bloc.
+local function atUnlock()
+  local is64 = process().is64
+  local r = lab.whatIf({texts = true, timeout = 2})
+  check(r.status == "returned" and r.result & 0xFFFFFFFF == 0, "mauvais mot")
+  local found = false
+  for _, t in ipairs(r.texts) do found = found or t.text:find("sesame42", 1, true) ~= nil end
+  check(found, "texte déchiffré sur place")
+  check(lab.whatIf({}).texts == nil, "textes sur demande seulement")
+  -- Arrêt jamais atteint : l'essai finit au retour de la fonction.
+  check(lab.whatIf({stop = "ready"}).result & 0xFFFFFFFF == 0, "arrêt manqué")
+end
+
 local function atReady()
   check(lab.call("mba_add", {40, 2}).result == 42, "appel")
   check(lab.call("inner", {41}).result == 42, "fonction interne à son fichier")
@@ -114,6 +127,7 @@ every(100, function()
   if stage == 0 then
     stage = 1
     dbg.breakpoint("check")
+    dbg.breakpoint("unlock")
     dbg.breakpoint("ready")
     dbg.continue()
   elseif stage == 1 and pc == address("check") then
@@ -121,8 +135,13 @@ every(100, function()
     local fine, why = pcall(atCheck)
     if not fine then return finish(false, why) end
     dbg.continue()
-  elseif stage == 2 and pc == at then
+  elseif stage == 2 and pc == address("unlock") then
     stage = 3
+    local fine, why = pcall(atUnlock)
+    if not fine then return finish(false, why) end
+    dbg.continue()
+  elseif stage == 3 and pc == at then
+    stage = 4
     local fine, why = pcall(atReady)
     finish(fine, why or "lab")
   end
