@@ -1913,11 +1913,16 @@ static bool testDecompiler(MainWindow& window)
     });
 
     // Moteur intégré : rien à installer, le code vient de la mémoire, les noms et les types des informations de débogage.
+    // Code source déjà ouvert à côté du CPU : le décompilateur le rejoint en onglet, sans rétrécir encore le CPU.
+    emit ws->toolRequested(QStringLiteral("source"));
+    QApplication::processEvents();
+    const int cpuWidth = window.toolWidget("cpu")->width();
     emit ws->toolRequested(QStringLiteral("decompiler"));
     auto shows = [&](const char* what) { return waitFor([&] { return text->isVisible() && text->toPlainText().contains(QLatin1String(what)); }); };
     if (!shows("g_stats[6] = g_stats[6] * 2 + 1;")) return fail("moteur intégré : " + message->text() + text->toPlainText());
     if (!text->toPlainText().startsWith("void tally(uint kind)") || !text->toPlainText().contains("switch(kind)")) return fail("signature intégrée : " + text->toPlainText());
-    if (tool->width() < 300 || !window.toolWidget("cpu")->isVisible()) return fail("panneau mal placé");
+    if (tool->width() < 300 || !window.toolWidget("cpu")->isVisible() || std::abs(window.toolWidget("cpu")->width() - cpuWidth) > 20)
+        return fail(QString("panneau mal placé : largeur %1, CPU %2 puis %3").arg(tool->width()).arg(cpuWidth).arg(window.toolWidget("cpu")->width()));
     auto found = [&](const char* word) {
         const DecompiledToken* t = tool->tokenAt(text->toPlainText().indexOf(QLatin1String(word)));
         return t ? *t : DecompiledToken{};

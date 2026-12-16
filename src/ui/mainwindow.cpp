@@ -1321,12 +1321,23 @@ void MainWindow::showDock(const QString& id)
         }
     if (id == centerTool_) return;
     if (d->isClosed()) {
-        // Décompilateur et code source : à côté du CPU, qu'ils traduisent.
+        // Décompilateur et code source : à côté du CPU, qu'ils traduisent ; ensemble, en onglets dans la même zone.
         ads::CDockAreaWidget* center = center_->dockAreaWidget();
         ads::CDockAreaWidget* area = d->dockAreaWidget();
-        const bool beside = area && area->dockWidgetsCount() == 1 && area->parentWidget() == center->parentWidget()
-                            && qobject_cast<QSplitter*>(area->parentWidget()) && qobject_cast<QSplitter*>(area->parentWidget())->orientation() == Qt::Horizontal;
-        if ((id == QLatin1String("decompiler") || id == QLatin1String("source")) && page_ == PageDebug && !beside) {
+        auto besideCpu = [center](ads::CDockAreaWidget* a) {
+            auto* splitter = a ? qobject_cast<QSplitter*>(a->parentWidget()) : nullptr;
+            return splitter && a != center && splitter == center->parentWidget() && splitter->orientation() == Qt::Horizontal;
+        };
+        const bool translation = id == QLatin1String("decompiler") || id == QLatin1String("source");
+        ads::CDockWidget* other = translation ? dock(id == QLatin1String("source") ? "decompiler" : "source") : nullptr;
+        if (other && page_ == PageDebug && !other->isClosed() && besideCpu(other->dockAreaWidget())) {
+            if (area != other->dockAreaWidget()) {
+                d->toggleView(true); // déplacé fermé, il laisserait un onglet caché
+                dm_->addDockWidgetTabToArea(d, other->dockAreaWidget());
+            } else {
+                d->toggleView(true);
+            }
+        } else if (translation && page_ == PageDebug && !(besideCpu(area) && area->dockWidgetsCount() == 1)) {
             const int width = center->width();
             d->toggleView(true); // déplacé fermé, il laisserait un onglet caché
             dm_->addDockWidget(ads::RightDockWidgetArea, d, center);
