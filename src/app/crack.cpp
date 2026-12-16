@@ -24,8 +24,9 @@ int verdict(const QString& text)
                                           "sorry",   "désolé",    "no luck", "not correct", "perdu",  "access denied"};
     static const char* const kWins[] = {"bravo",   "congrat", "félicit",  "felicit",  "correct",   "success", "succès",      "réussi",
                                         "reussi",  "well done", "good job", "great job", "nice job", "granted", "autorisé",    "you win",
-                                        "you won", "gagné",   "valid",    "flag{",    "ctf{",      "unlocked", "déverrouill", "cracked",
-                                        "good password", "bon mot de passe", "bonne clé", "good key"};
+                                        "you won", "gagné",   "validé",   "validated", "valid password", "valid key", "flag{",     "ctf{",
+                                        "unlocked", "déverrouill", "cracked", "accepté",  "accepted",  "good password", "bon mot de passe",
+                                        "bonne clé", "good key"};
     const QString t = text.toLower();
     for (const char* w : kLosses)
         if (t.contains(QString::fromUtf8(w))) return -1;
@@ -48,6 +49,7 @@ QString origin(const QString& from)
 {
     if (from == QLatin1String("stdin")) return said("saisie au clavier");
     if (from == QLatin1String("argv")) return said("premier argument du programme");
+    if (from.startsWith(QLatin1String("window"))) return said("champ de la fenêtre");
     return said("argument de la fonction");
 }
 
@@ -129,13 +131,19 @@ CrackResult crackProgram(const Process& process, SymbolTable* symbols, std::shar
     if (functions.isEmpty()) return say(said("Aucune fonction connue n'affiche ce message.")), r;
 
     // 3. Le solveur, avec chaque origine possible de l'entrée ; 4. vérification dans le vrai programme.
+    // Programme à fenêtre (champ de saisie Qt) : le texte du champ d'abord.
+    const bool window = std::any_of(an->functions.begin(), an->functions.end(), [](const AnalyzedFunction& f) {
+        return f.name.find("QLineEdit::text") != std::string::npos || f.shortName.find("QLineEdit::text") != std::string::npos;
+    });
+    QStringList froms{QStringLiteral("stdin"), QStringLiteral("argv"), QStringLiteral("argument")};
+    if (window) froms = QStringList{QStringLiteral("window"), QStringLiteral("window-object")} + froms;
     const QString exe = QString::fromStdString(module->path);
     QElapsedTimer clock;
     clock.start();
     for (const uint64_t f : functions) {
         const AnalyzedFunction* known = an->functionAt(f);
         const QString name = known ? QString::fromStdString(known->displayName()) : QStringLiteral("0x%1").arg(f, 0, 16);
-        for (const QString& from : {QStringLiteral("stdin"), QStringLiteral("argv"), QStringLiteral("argument")}) {
+        for (const QString& from : froms) {
             if (cancel && *cancel) return say(said("Arrêté.")), r;
             const qint64 left = o.ms - clock.elapsed();
             if (left < 1000) return say(said("Temps écoulé : aucune réponse vérifiée.")), r;
@@ -157,6 +165,17 @@ CrackResult crackProgram(const Process& process, SymbolTable* symbols, std::shar
             }
             const QString answer = QString::fromLocal8Bit(got.input);
             say(said("%1, %2 : le solveur propose « %3 » (%4 essais).").arg(name, origin(from), answer, QString::number(got.runs)));
+            if (from.startsWith(QLatin1String("window"))) {
+                // Une fenêtre ne se pilote pas au clavier : l'essai réussi du solveur est une exécution concrète de son code,
+                // avec cette réponse, qui a affiché la réussite.
+                r.found = true;
+                r.input = got.input;
+                r.from = QStringLiteral("window");
+                r.function = f;
+                say(said("Vérifié en simulation : avec « %1 », le code du programme affiche la réussite. La vraie fenêtre n'a pas été pilotée : "
+                         "tapez la réponse dans son champ pour la confirmer.").arg(answer));
+                return r;
+            }
             const QStringList ways = from == QLatin1String("argument") ? QStringList{QStringLiteral("stdin"), QStringLiteral("argv")} : QStringList{from};
             // Sans les blancs du bord d'abord (scanf les ignore) : la réponse la plus simple qui marche.
             QList<QByteArray> tries{got.input.trimmed()};

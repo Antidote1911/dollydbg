@@ -16,6 +16,7 @@
 #include <bitset>
 #include <cstring>
 #include <deque>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -214,6 +215,9 @@ constexpr Builtin kBuiltins[] = {
     // Saisie (seulement pendant une résolution), sortie et fin du programme.
     {"fgets", 0}, {"gets", 0}, {"read", 0}, {"scanf", 0}, {"isoc99_scanf", 0}, {"isoc23_scanf", 0}, {"getchar", 0}, {"fgetc", 0}, {"getc", 0},
     {"IO_getc", 0}, {"write", 0}, {"exit", 0}, {"strcspn", 0}, {"setvbuf", 0}, {"setbuf", 0},
+    // Programmes à fenêtre (Qt) : champ de saisie lu, texte converti, résultat affiché ; seulement pendant une résolution.
+    {"QLineEdit::text", 0}, {"QString::toStdString", 0}, {"QLabel::setText", 0}, {"basic_string::_M_dispose", 0},
+    {"QString::fromUtf8", 0}, {"QString::fromLatin1", 0}, {"QString::fromLocal8Bit", 0},
 };
 
 const Builtin* builtinNamed(std::string_view name)
@@ -224,6 +228,11 @@ const Builtin* builtinNamed(std::string_view name)
         if (const auto at = name.find(variant); at != name.npos && at) name = name.substr(0, at);
     for (const Builtin& b : kBuiltins) {
         const std::string_view known = b.name;
+        // Méthode C++ : « QLineEdit::text const », « QString::toStdString[abi:cxx11] const », « QLabel::setText(QString const&) ».
+        if (known.find("::") != known.npos && name.starts_with(known) &&
+            (name.size() == known.size() || name[known.size()] == ' ' || name[known.size()] == '(' || name[known.size()] == '['))
+            return &b;
+        if (known == "basic_string::_M_dispose" && name.find("basic_string") != name.npos && name.ends_with("::_M_dispose")) return &b;
         if (name == known || (known.starts_with("operator") && name.starts_with(known) && (name.size() == known.size() || name[known.size()] == '[' || name[known.size()] == '('))) return &b;
         if (name.ends_with("_chk") && name.substr(0, name.size() - 4) == known && known.size() > 3) return &b;
     }
@@ -935,7 +944,8 @@ private:
     // Saisie au clavier pendant une résolution : la ligne tapée est l'entrée cherchée, suivie d'Entrée. Une seule ligne.
     struct Feed {
         uint64_t at = 0, pos = 0;
-        bool done = false; // ligne entièrement rendue : la suite est la fin du fichier
+        bool done = false;   // ligne entièrement rendue : la suite est la fin du fichier
+        bool window = false; // l'entrée est le texte d'un champ de fenêtre, pas une ligne tapée
     };
     static bool blank(uint8_t b) { return b == ' ' || (b >= '\t' && b <= '\r'); }
     // Copie en 'to' les octets de la saisie jusqu'au premier qui arrête (fin, retour à la ligne, blanc pour un mot), au
@@ -955,6 +965,49 @@ private:
         copy(to, f.at + f.pos, k);
         f.pos += k;
         return k;
+    }
+    // Champ de fenêtre pendant une résolution : son texte est l'entrée cherchée. QLineEdit::text rend un QString vide,
+    // la conversion qui suit (toStdString) donne un std::string qui pointe sur l'entrée, de longueur jusqu'au premier zéro.
+    uint64_t widget(std::string_view n)
+    {
+        if (!feed_ || !feed_->window) throw Stop{"unsupported", pc_, std::string(n)};
+        if (n == "QLabel::setText") return 0; // jugé par watchOutput
+        const uint64_t out = argument(0);     // objet rendu (adresse donnée par l'appelant)
+        if (n.starts_with("QString::from")) {
+            // QString qui désigne le texte d'origine, sans le convertir : seule compte son identité (message de réussite
+            // ou d'échec). QByteArrayView (taille, données) ou ancien (données, taille) : le pointeur désigne de la mémoire.
+            const uint64_t a = argument(1), b = argument(2);
+            auto mapped = [&](uint64_t v) {
+                uint8_t x = 0;
+                return v >= 0x10000 && memory_.read(v, &x, 1) == 1;
+            };
+            const size_t which = mapped(b) || !mapped(a) ? 2 : 1;
+            const uint64_t data = which == 2 ? b : a;
+            uint64_t size = which == 2 ? a : b;
+            if (static_cast<int64_t>(size) < 0) size = length(data, 1);
+            std::vector<uint8_t> object(3 * word_, 0);
+            std::memcpy(object.data() + word_, &data, word_);
+            std::memcpy(object.data() + 2 * word_, &size, word_);
+            memory_.write(out, object.data(), object.size());
+            symbolicForget(out, object.size());
+            symbolicMove(which, out + word_);
+            return out;
+        }
+        if (n == "QLineEdit::text") {
+            const std::vector<uint8_t> empty(3 * word_, 0); // d, ptr, size : rien à libérer
+            memory_.write(out, empty.data(), empty.size());
+            symbolicForget(out, empty.size());
+            return out;
+        }
+        // std::string de libstdc++ : pointeur, longueur, tampon local de 16 octets.
+        const uint64_t text = feed_->at, size = length(text, 1);
+        std::vector<uint8_t> object(2 * word_ + 16, 0);
+        std::memcpy(object.data(), &text, word_);
+        std::memcpy(object.data() + word_, &size, word_);
+        memory_.write(out, object.data(), object.size());
+        symbolicForget(out, object.size());
+        symbolicLength(out + word_, text);
+        return out;
     }
     uint64_t typed(std::string_view n)
     {
@@ -1027,6 +1080,10 @@ private:
         if (n == "fgets" || n == "gets" || n == "read" || n == "scanf" || n == "isoc99_scanf" || n == "isoc23_scanf" || n == "getchar" || n == "fgetc" || n == "getc" ||
             n == "IO_getc")
             r = typed(n);
+        else if (n == "QLineEdit::text" || n == "QString::toStdString" || n == "QLabel::setText" || n == "QString::fromUtf8" ||
+                 n == "QString::fromLatin1" || n == "QString::fromLocal8Bit")
+            r = widget(n);
+        else if (n == "basic_string::_M_dispose") {} // le texte de l'entrée n'est pas à libérer
         else if (n == "exit") throw Stop{"exit", pc_, {}};
         else if (n == "write") r = argument(2);
         else if (n == "strcspn") {
@@ -1550,6 +1607,33 @@ private:
             ++sym_->lost;
         }
     }
+    // Argument 'i' recopié en mémoire à 'at', avec sa dépendance à l'entrée (pointeur de message choisi sans saut).
+    void symbolicMove(size_t i, uint64_t at)
+    {
+        if (const auto p = symbolicArgument(i)) remember(Place{Place::Ram, static_cast<uint32_t>(word_), at}, *p);
+    }
+    // Longueur du texte en 'text', rangée en mémoire à 'at' (champ d'un std::string) : elle dépend des octets de l'entrée.
+    void symbolicLength(uint64_t at, uint64_t text)
+    {
+        if (!sym_ || sym_->memory.empty()) return;
+        try {
+            z3::context& c = sym_->c;
+            const unsigned bits = static_cast<unsigned>(word_ * 8);
+            std::vector<std::pair<z3::expr, uint64_t>> tests;
+            uint64_t k = 0;
+            for (; k < 4096; ++k) {
+                const auto it = sym_->memory.find(masked(text + k));
+                if (it != sym_->memory.end()) tests.emplace_back(sym_->pool[it->second.whole].extract(it->second.index * 8u + 7, it->second.index * 8u) == 0, k);
+                else if (!byteAt(text + k)) break;
+            }
+            if (tests.empty()) return;
+            z3::expr r = c.bv_val(k, bits);
+            for (auto t = tests.rbegin(); t != tests.rend(); ++t) r = z3::ite(t->first, c.bv_val(t->second, bits), r);
+            remember(Place{Place::Ram, static_cast<uint32_t>(word_), at}, r.simplify());
+        } catch (const z3::exception&) {
+            ++sym_->lost;
+        }
+    }
     std::optional<z3::expr> symbolicArgument(size_t i)
     {
         if (!sym_) return std::nullopt;
@@ -1561,16 +1645,25 @@ private:
     void watchOutput(std::string_view n)
     {
         if (!setup_ || setup_->wins.empty()) return;
-        const int i = n == "puts" || n == "printf" || n == "fputs" || n == "fwrite" ? 0 : n == "fprintf" || n == "printf_chk" || n == "write" ? 1 : n == "fprintf_chk" ? 2 : -1;
-        if (i < 0) return;
-        const uint64_t text = argument(static_cast<size_t>(i));
+        uint64_t text = 0;
+        std::function<std::optional<z3::expr>()> pointer; // le pointeur du texte, s'il dépend de l'entrée
+        if (n == "QLabel::setText") { // QString : d, ptr, size ; le texte est en ptr
+            const uint64_t object = argument(1);
+            memory_.load(object + word_, reinterpret_cast<uint8_t*>(&text), word_);
+            pointer = [this, object] { return symbolic(Place{Place::Ram, static_cast<uint32_t>(word_), object + word_}); };
+        } else {
+            const int i = n == "puts" || n == "printf" || n == "fputs" || n == "fwrite" ? 0 : n == "fprintf" || n == "printf_chk" || n == "write" ? 1 : n == "fprintf_chk" ? 2 : -1;
+            if (i < 0) return;
+            text = argument(static_cast<size_t>(i));
+            pointer = [this, i] { return symbolicArgument(static_cast<size_t>(i)); };
+        }
         auto among = [&](const std::vector<std::pair<uint64_t, uint64_t>>& texts) {
             return std::any_of(texts.begin(), texts.end(), [&](const auto& t) { return text >= t.first && text < t.first + std::max<uint64_t>(t.second, 1); });
         };
         if (among(setup_->wins)) throw Stop{"goal", pc_, {}};
         if (sym_ && !sym_->hope) {
             try {
-                if (const auto p = symbolicArgument(static_cast<size_t>(i))) {
+                if (const auto p = pointer()) {
                     z3::expr any = sym_->c.bool_val(false);
                     for (const auto& w : setup_->wins) any = any || *p == sym_->c.bv_val(w.first, p->get_sort().bv_size());
                     sym_->hope = any.simplify();
@@ -1674,7 +1767,10 @@ private:
         size_t size = 0;
         std::set<uint64_t> avoid;
         unsigned resultBits = 32;
-        enum class From { Argument, Stdin, Argv } from = From::Argument;
+        // Window : fonction appelée comme le relais d'un signal Qt (impl(1, objet, …)) ; WindowObject : comme une méthode
+        // (this d'abord). Les autres arguments pointent sur une zone dont chaque mot pointe sur elle-même : les captures et
+        // les membres lus restent lisibles.
+        enum class From { Argument, Stdin, Argv, Window, WindowObject } from = From::Argument;
         std::vector<std::pair<uint64_t, uint64_t>> wins, losses; // messages de réussite et d'échec : adresse, taille
     };
     // Un essai : la fonction appelée avec 'bytes', chaque octet de l'entrée suivi.
@@ -1699,6 +1795,14 @@ private:
         if (s.from == Setup::From::Argument) {
             while (args.size() <= s.inputArgument) args.append(0);
             args[s.inputArgument] = jsonNumber(s.input);
+        } else if (s.from == Setup::From::Window || s.from == Setup::From::WindowObject) {
+            const uint64_t sink = s.input + 0x2000;
+            QByteArray fill;
+            for (uint64_t k = 0; k < 0x1000 / word_; ++k) fill.append(reinterpret_cast<const char*>(&sink), word_);
+            buffers.append(QJsonArray{jsonNumber(sink), QString::fromLatin1(fill.toBase64())});
+            args = {s.from == Setup::From::Window ? QJsonValue(1) : jsonNumber(sink), jsonNumber(sink), jsonNumber(sink), jsonNumber(sink), jsonNumber(sink),
+                    jsonNumber(sink)};
+            feed_ = Feed{s.input, 0, false, true};
         } else {
             // main(argc, argv, envp) : le programme seul, ou avec l'entrée pour premier argument.
             const uint64_t argv = s.input + 0x1000, name = s.input + 0x1100;
@@ -1772,7 +1876,11 @@ public:
         s.resultBits = static_cast<unsigned>(std::clamp(job.value("resultBits").toInt(32), 8, 64));
         for (const QJsonValue& a : job.value("avoid").toArray()) s.avoid.insert(jsonUnsigned(a));
         const QString from = job.value("from").toString();
-        s.from = from == QLatin1String("stdin") ? Setup::From::Stdin : from == QLatin1String("argv") ? Setup::From::Argv : Setup::From::Argument;
+        s.from = from == QLatin1String("stdin")           ? Setup::From::Stdin
+                 : from == QLatin1String("argv")          ? Setup::From::Argv
+                 : from == QLatin1String("window")        ? Setup::From::Window
+                 : from == QLatin1String("window-object") ? Setup::From::WindowObject
+                                                          : Setup::From::Argument;
         for (const auto& [key, list] : {std::pair{"wins", &s.wins}, std::pair{"losses", &s.losses}})
             for (const QJsonValue& t : job.value(key).toArray()) list->emplace_back(jsonUnsigned(t.toArray().at(0)), jsonUnsigned(t.toArray().at(1)));
         const auto unwatch = qScopeGuard([this] {
@@ -1900,6 +2008,8 @@ private:
     void symbolicCopy(uint64_t, uint64_t, uint64_t) {}
     void symbolicCall(std::string_view) {}
     void symbolicFeed(uint64_t, bool, bool, bool) {}
+    void symbolicLength(uint64_t, uint64_t) {}
+    void symbolicMove(size_t, uint64_t) {}
     void watchOutput(std::string_view) {}
 #endif
 

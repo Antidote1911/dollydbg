@@ -291,7 +291,10 @@ built in when the Z3 library is present at build time; otherwise `lab.solve` say
 Strong hashes (MD5, SHA) and long hashes over the whole input stay out of reach.
 
 `from = "stdin"` makes the typed line the unknown (`fgets`, `scanf("%s")`, `getchar`, `read`) and `from = "argv"` the
-first program argument; the function is then called like `main(argc, argv, envp)`. `success = true` sets the goal to
+first program argument; the function is then called like `main(argc, argv, envp)`. For a Qt window program,
+`from = "window"` (signal relay, `impl(1, object…)`) or `"window-object"` (method or lambda, object first) makes the text of
+a field (`QLineEdit::text()` then `toStdString()`) the unknown, and `QLabel::setText` prints the success message (a literal,
+or converted by `QString::fromUtf8`, `fromLatin1`, `fromLocal8Bit`). `success = true` sets the goal to
 printing the program's success message instead of returning non-zero.
 
 ### Finding the password unaided (`lab.crack`)
@@ -310,7 +313,9 @@ print(r.found, r.input, r.from)          -- true  0rch3str  stdin
 for _, step in ipairs(r.story) do print(step) end
 ```
 
-Nothing is announced without a verified success. The program must already be analyzed; `timeout` (seconds, 120 by
+Nothing is announced without a verified success. For a Qt window program (input field, button, label), the real window
+is not driven: the answer is said to be "verified in simulation", because a concrete run of its code with that answer
+printed the success message; type it in the field to confirm. The program must already be analyzed; `timeout` (seconds, 120 by
 default) and `size` (longest answer, 32) can be given.
 
 ## Hex editor

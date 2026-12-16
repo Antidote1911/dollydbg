@@ -858,6 +858,24 @@ if(DOLLYDBG_BUILD_TESTS)
                         set_tests_properties(crack_${name}${form} PROPERTIES TIMEOUT 300)
                     endforeach()
                 endforeach()
+                # Défis à fenêtre (Qt) : texte d'un champ, réussite affichée dans un label (QStringLiteral, puis QString::fromUtf8
+                # et comparaison d'un bloc) ; vérifiés en simulation.
+                foreach(window window:fenetre-42 window_utf8:Qt-utf8-ok!?)
+                    string(REPLACE ":" ";" parts "${window}")
+                    list(GET parts 0 name)
+                    list(GET parts 1 expect)
+                    foreach(form 0 2)
+                        add_executable(crack_${name}${form} tests/solver/crack_${name}.cpp)
+                        target_link_libraries(crack_${name}${form} PRIVATE Qt6::Widgets)
+                        target_compile_options(crack_${name}${form} PRIVATE -O${form} -w -fno-sanitize=all)
+                        target_link_options(crack_${name}${form} PRIVATE -fno-sanitize=all)
+                        set_target_properties(crack_${name}${form} PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
+                        add_test(NAME crack_${name}${form}
+                                 COMMAND ${CMAKE_COMMAND} -E env QT_QPA_PLATFORM=offscreen TARGET=$<TARGET_FILE:crack_${name}${form}> EXPECT=${expect}
+                                         $<TARGET_FILE:dollydbg> --headless --clean-settings --no-plugins --script ${CMAKE_SOURCE_DIR}/tests/crack.lua)
+                        set_tests_properties(crack_${name}${form} PROPERTIES TIMEOUT 300)
+                    endforeach()
+                endforeach()
             endif()
             # Textes de Qt et de std::string, avec et sans optimisation : les comparaisons n'y ont pas la même forme.
             foreach(level 0 2)

@@ -759,9 +759,10 @@ int solve(lua_State* L, Workspace& ws, std::string& error)
         lua_getfield(L, 2, "from");
         if (lua_isstring(L, -1)) {
             o.from = QString::fromUtf8(lua_tostring(L, -1));
-            if (o.from != QLatin1String("stdin") && o.from != QLatin1String("argv") && o.from != QLatin1String("argument")) {
+            if (o.from != QLatin1String("stdin") && o.from != QLatin1String("argv") && o.from != QLatin1String("argument") &&
+                o.from != QLatin1String("window") && o.from != QLatin1String("window-object")) {
                 lua_pop(L, 1);
-                return error = T("lab.solve : from vaut \"stdin\", \"argv\" ou \"argument\""), 0;
+                return error = T("lab.solve : from vaut \"stdin\", \"argv\", \"argument\", \"window\" ou \"window-object\""), 0;
             }
         }
         lua_pop(L, 1);

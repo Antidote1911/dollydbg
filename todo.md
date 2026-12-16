@@ -53,8 +53,12 @@ progrès : une échelle de défis écrits exprès (`tests/assistant`), jamais la
       Fait (premier lot) : `lab.crack` (`src/app/crack.cpp`) : messages reconnus à leurs mots, saisie simulée (fgets, scanf
       « %s », getchar, read) et argv dans le solveur, but = affichage de la réussite (aussi quand le message est choisi
       sans saut), vérification hors du débogueur ; défis `tests/solver/crack_*.c` en -O0, -O2, 32 bits.
-      Reste : nombres (`scanf("%d")`, `atoi`, `strtol`), C++ (`std::cin`, `std::string`), programmes à fenêtres, et les
-      autres attaques quand l'émulation s'arrête (comparaisons du Labo, textes cachés, recherche caractère par caractère).
+      Fenêtres Qt : texte d'un champ (`QLineEdit::text` → `toStdString`) et `QLabel::setText`, relais de signal ou lambda,
+      messages littéraux ou convertis par `QString::fromUtf8`, vérifié en simulation (défis `crack_window*.cpp`) ; textes UTF-16 accentués et emoji reconnus par l'analyse.
+      Reste : nombres (`scanf("%d")`, `atoi`, `strtol`), C++ (`std::cin`), autres conversions Qt (`toUtf8`, `toLatin1`,
+      `QString::operator==`), autres bibliothèques de fenêtres (Win32 `GetWindowText`, GTK), vérification dans la vraie
+      fenêtre, et les autres attaques quand l'émulation s'arrête (comparaisons du Labo, textes cachés, recherche
+      caractère par caractère).
 - [ ] **5. Bouton et récit** : un bouton « Trouve le mot de passe », une explication cliquable de chaque étape, et un mode
       « indice » qui aide sans donner la réponse. D'abord les programmes en console, puis ceux à fenêtres.
       Fait : question « Quel est le mot de passe ? » en tête du Labo, récit affiché au fil de la recherche, sans bloquer

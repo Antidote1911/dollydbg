@@ -748,7 +748,12 @@ void LabTool::launchCrack()
         const CrackResult r = crackProgram(*process, symbols, analysis, o, &cancel_, step);
         Result out;
         out.show = [this, r] {
-            if (r.found) {
+            if (r.found && r.from == QLatin1String("window")) {
+                answer(tr("Mot de passe : « %1 »").arg(QString::fromLocal8Bit(r.input)),
+                       tr("À taper dans le champ de la fenêtre. Vérifié en simulation : avec cette réponse, le code du programme affiche la réussite."),
+                       true);
+                addRow({tr("Réponse : « %1 »").arg(QString::fromLocal8Bit(r.input))}, {r.function}, theme::Good);
+            } else if (r.found) {
                 answer(tr("Mot de passe : « %1 »").arg(QString::fromLocal8Bit(r.input)),
                        (r.from == QLatin1String("argv") ? tr("À donner en premier argument du programme. ") : tr("À taper au clavier. ")) +
                            tr("Vérifié : avec cette réponse, le programme affiche :\n%1").arg(r.output.trimmed()),

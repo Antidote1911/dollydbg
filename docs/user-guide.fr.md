@@ -300,7 +300,10 @@ qu'il manque. Les hachages solides (MD5, SHA) et les longs hachages sur toute l'
 de portée.
 
 `from = "stdin"` fait de la ligne tapée l'inconnue (`fgets`, `scanf("%s")`, `getchar`, `read`) et `from = "argv"` du
-premier argument du programme ; la fonction est alors appelée comme `main(argc, argv, envp)`. `success = true` donne
+premier argument du programme ; la fonction est alors appelée comme `main(argc, argv, envp)`. Pour un programme à fenêtre
+Qt, `from = "window"` (relais d'un signal, `impl(1, objet…)`) ou `"window-object"` (méthode ou lambda, objet d'abord)
+fait du texte d'un champ (`QLineEdit::text()` puis `toStdString()`) l'inconnue, et `QLabel::setText` affiche la réussite
+(message littéral ou converti par `QString::fromUtf8`, `fromLatin1`, `fromLocal8Bit`). `success = true` donne
 pour but l'affichage du message de réussite du programme, au lieu d'un résultat différent de 0.
 
 ### Trouver le mot de passe sans aide (`lab.crack`)
@@ -319,7 +322,9 @@ print(r.found, r.input, r.from)          -- true  0rch3str  stdin
 for _, etape in ipairs(r.story) do print(etape) end
 ```
 
-Rien n'est annoncé sans réussite constatée. Le programme doit déjà être analysé ; `timeout` (secondes, 120 par défaut)
+Rien n'est annoncé sans réussite constatée. Pour un programme à fenêtre Qt (champ de saisie, bouton, label), la vraie
+fenêtre n'est pas pilotée : la réponse est dite « vérifiée en simulation », car une exécution concrète de son code avec
+cette réponse a affiché la réussite ; il reste à la taper dans le champ pour la confirmer. Le programme doit déjà être analysé ; `timeout` (secondes, 120 par défaut)
 et `size` (réponse la plus longue, 32) peuvent être donnés.
 
 ## Éditeur hexadécimal

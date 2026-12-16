@@ -318,6 +318,14 @@ std::string utf16ToUtf8(const uint16_t* w, size_t n)
     std::string out;
     for (size_t i = 0; i < n; ++i) {
         uint32_t c = w[i];
+        if (c >= 0xD800 && c < 0xDC00 && i + 1 < n && w[i + 1] >= 0xDC00 && w[i + 1] < 0xE000) { // emoji
+            c = 0x10000 + ((c - 0xD800) << 10) + (w[++i] - 0xDC00);
+            out += static_cast<char>(0xF0 | (c >> 18));
+            out += static_cast<char>(0x80 | ((c >> 12) & 0x3F));
+            out += static_cast<char>(0x80 | ((c >> 6) & 0x3F));
+            out += static_cast<char>(0x80 | (c & 0x3F));
+            continue;
+        }
         if (c < 0x80) out += static_cast<char>(c);
         else if (c < 0x800) {
             out += static_cast<char>(0xC0 | (c >> 6));
@@ -1513,13 +1521,29 @@ std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* 
                 k += n + 1;
                 continue;
             }
-            // UTF-16 (ASCII étendu) : au moins 5 caractères puis 00 00.
-            if ((k & 1) == 0 && k + 1 < got && buf[k] >= 0x20 && buf[k] < 0x7F && buf[k + 1] == 0) {
-                size_t m = 0;
-                while (k + 2 * m + 1 < got && buf[k + 2 * m + 1] == 0 && buf[k + 2 * m] >= 0x20 && buf[k + 2 * m] < 0x7F) ++m;
-                if (m >= 5 && k + 2 * m + 1 < got && buf[k + 2 * m] == 0 && buf[k + 2 * m + 1] == 0) {
+            // UTF-16 : au moins 5 caractères puis 00 00. Lettres accentuées, ponctuation, symboles (✅ ❌) et emoji
+            // acceptés, mais la moitié au moins des caractères est de l'ASCII imprimable : pas de faux texte dans les données.
+            auto unit = [&](size_t q) { return static_cast<uint16_t>(buf[k + 2 * q] | buf[k + 2 * q + 1] << 8); };
+            auto ascii = [](uint16_t u) { return u >= 0x20 && u < 0x7F; };
+            auto letter = [](uint16_t u) {
+                return (u >= 0xA0 && u < 0x250) || (u >= 0x370 && u < 0x500) || (u >= 0x2000 && u < 0x2C00) || u == 0xFE0F;
+            };
+            if ((k & 1) == 0 && k + 1 < got && (ascii(unit(0)) || letter(unit(0)) || (unit(0) >= 0xD800 && unit(0) < 0xDC00))) {
+                size_t m = 0, plain = 0;
+                while (k + 2 * m + 1 < got) {
+                    const uint16_t u = unit(m);
+                    if (ascii(u) || letter(u)) {
+                        plain += ascii(u);
+                        ++m;
+                    } else if (u >= 0xD800 && u < 0xDC00 && k + 2 * m + 3 < got && unit(m + 1) >= 0xDC00 && unit(m + 1) < 0xE000) {
+                        m += 2;
+                    } else {
+                        break;
+                    }
+                }
+                if (m >= 5 && 2 * plain >= m && k + 2 * m + 1 < got && unit(m) == 0) {
                     std::vector<uint16_t> w(m);
-                    for (size_t q = 0; q < m; ++q) w[q] = buf[k + 2 * q];
+                    for (size_t q = 0; q < m; ++q) w[q] = unit(q);
                     const uint64_t at = lo + k;
                     if (!strings.count(at)) strings[at] = {at, utf16ToUtf8(w.data(), m), true, static_cast<uint32_t>(2 * m + 2)};
                     k += 2 * m + 2;
