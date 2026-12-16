@@ -298,24 +298,81 @@ std::pair<std::string, std::string> splitOperands(const std::string& ops)
 
 struct TableCandidate {
     uint64_t jump = 0, table = 0;
+    uint64_t base = 0;       // entrées relatives : adresse à laquelle elles s'ajoutent (la table, ou l'image pour Visual C++)
+    uint64_t indexTable = 0; // Visual C++ : octets « cas → entrée de la table » (0 : le cas est l'indice de la table)
     uint8_t entrySize = 4;
     bool relative = true;
     int bound = 0; // 0 : inconnu
     uint8_t indexReg = kNoReg;
 };
 
-// Reconnaît le « jmp » indirect d'un switch à partir des instructions qui le précèdent.
-std::optional<TableCandidate> matchJumpTable(const std::deque<Instruction>& prev, const Instruction& jmp, bool is64)
+// Remonte l'indice d'une table depuis son chargement (prev[k] exclu) : copies de registres, nombre de cas
+// (« cmp indice, N » puis « ja » / « jae », ou « and indice, 2^n - 1 ») et table d'octets de Visual C++.
+void traceIndex(TableCandidate& c, const std::deque<Instruction>& prev, size_t k, int index, int tableBase)
+{
+    int above = 0; // saut « ja » (1) ou « jae » (2) rencontré, dont on cherche le cmp
+    while (k-- > 0) {
+        const auto& i = prev[k];
+        if (i.isRet || (i.isJump && !i.isCall && !i.conditional)) return; // autre chemin
+        if (i.conditional) {
+            above = i.mnemonic == "ja" || i.mnemonic == "jnbe" ? 1 : i.mnemonic == "jae" || i.mnemonic == "jnb" ? 2 : 0;
+            continue;
+        }
+        const auto [a, b] = splitOperands(i.operands);
+        const int dst = registerFamily(a);
+        if (i.mnemonic == "cmp") {
+            if (above && dst == index && i.imm && *i.imm >= 0 && *i.imm < 4096) {
+                c.bound = static_cast<int>(*i.imm) + (above == 1 ? 1 : 0);
+                return;
+            }
+            above = 0;
+            continue;
+        }
+        if (dst < 0 || dst != index || i.mnemonic == "test" || i.mnemonic == "push") continue;
+        const bool move = i.mnemonic == "mov" || i.mnemonic == "movzx" || i.mnemonic == "movsxd" || i.mnemonic == "movsx";
+        if (move && !i.mem.present && registerFamily(b) >= 0) {
+            index = registerFamily(b);
+        } else if (i.mnemonic == "and" && i.imm && *i.imm > 0 && *i.imm < 4096 && ((*i.imm + 1) & *i.imm) == 0) {
+            c.bound = static_cast<int>(*i.imm) + 1;
+            return;
+        } else if (i.mnemonic == "movzx" && i.mem.present && i.mem.size == 1 && i.mem.scale == 1 && !i.mem.segment && !c.indexTable) {
+            // movzx eax, byte ptr [image + cas + X] (64 bits), movzx eax, byte ptr [cas + X] (32 bits). La table
+            // d'octets suit celle des adresses ; un octet lu ailleurs est une donnée (bytecode), pas un cas.
+            int source = -1;
+            if (tableBase < 0) source = i.mem.index == kNoReg ? i.mem.base : i.mem.base == kNoReg ? i.mem.index : -1;
+            else if (i.mem.base == tableBase) source = i.mem.index;
+            else if (i.mem.index == tableBase) source = i.mem.base;
+            const uint64_t at = (tableBase < 0 ? 0 : c.base) + static_cast<uint64_t>(i.mem.disp);
+            if (source < 0 || source >= 16 || at <= c.table || at - c.table > 256 * c.entrySize + 3) return;
+            c.indexTable = at;
+            c.indexReg = source != dst && c.indexReg != kNoReg ? static_cast<uint8_t>(source) : kNoReg;
+            index = source;
+        } else {
+            return; // indice calculé : nombre de cas inconnu
+        }
+    }
+}
+
+// Reconnaît le « jmp » indirect d'un switch à partir des instructions qui le précèdent. 'leaBase' : adresses chargées
+// par « lea » plus haut dans la fonction ; 'image' : base d'un module PE (0 sinon).
+std::optional<TableCandidate> matchJumpTable(const std::deque<Instruction>& prev, const Instruction& jmp, bool is64,
+                                             const std::array<std::optional<uint64_t>, 16>& leaBase, uint64_t image, uint64_t imageEnd)
 {
     TableCandidate c;
     c.jump = jmp.address;
-    int indexReg = -1;
     auto regOf = [](const std::string& s) { return registerFamily(s); };
+    auto loadedAddress = [&](size_t k, int reg) -> std::optional<uint64_t> {
+        while (k-- > 0)
+            if (prev[k].mnemonic == "lea" && regOf(splitOperands(prev[k].operands).first) == reg && prev[k].ripTarget()) return prev[k].ripTarget();
+        return reg >= 0 && reg < 16 ? leaBase[static_cast<size_t>(reg)] : std::nullopt;
+    };
     if (!jmp.mem.present) {
-        // jmp rax ← add rax, rcx ← movsxd rax, dword ptr [rcx + rdx*4] ← lea rcx, [rip + T]
+        // GCC, Clang : jmp rax ← add rax, rcx ← movsxd rax, dword ptr [rcx + rdx*4] ← lea rcx, [rip + T]
+        // Visual C++ : jmp rcx ← add rcx, rdx ← mov ecx, dword ptr [rdx + rax*4 + T] ← lea rdx, [rip + image]
         const int target = regOf(jmp.operands);
         if (target < 0) return std::nullopt;
-        int baseReg = -1;
+        int baseReg = -1, indexReg = -1;
+        int64_t disp = 0;
         size_t k = prev.size();
         for (; k-- > 0;) {
             const auto& i = prev[k];
@@ -330,54 +387,38 @@ std::optional<TableCandidate> matchJumpTable(const std::deque<Instruction>& prev
             const auto& i = prev[k];
             auto [a, b] = splitOperands(i.operands);
             if ((i.mnemonic == "movsxd" || i.mnemonic == "mov") && regOf(a) == target && i.mem.present &&
-                i.mem.base == baseReg && i.mem.index != kNoReg && i.mem.scale == 4 && i.mem.disp == 0) {
+                i.mem.base == baseReg && i.mem.index != kNoReg && i.mem.scale == 4) {
                 indexReg = i.mem.index;
+                disp = i.mem.disp;
                 break;
             }
         }
         if (indexReg < 0) return std::nullopt;
-        for (; k-- > 0;) {
-            const auto& i = prev[k];
-            auto [a, b] = splitOperands(i.operands);
-            if (i.mnemonic == "lea" && regOf(a) == baseReg && i.ripTarget()) {
-                c.table = *i.ripTarget();
-                break;
-            }
-        }
-        if (!c.table) return std::nullopt;
+        const auto base = loadedAddress(k, baseReg);
+        auto inImage = [&](uint64_t x) { return x > image && x < imageEnd; };
+        if (base && (!disp || !image || inImage(*base + static_cast<uint64_t>(disp)))) c.base = *base;
+        else if (image && disp > 0 && inImage(image + static_cast<uint64_t>(disp))) c.base = image; // lea trop loin
+        else return std::nullopt;
+        c.table = c.base + static_cast<uint64_t>(disp);
+        c.indexReg = indexReg != target ? static_cast<uint8_t>(indexReg) : kNoReg; // écrasé par le chargement
+        traceIndex(c, prev, k, indexReg, baseReg);
     } else {
         // jmp qword ptr [rdx*8 + T]  ou  jmp qword ptr [rcx + rdx*8] ← lea rcx, [rip + T]
         const auto& m = jmp.mem;
         const uint8_t ptr = is64 ? 8 : 4;
         if (m.index == kNoReg || m.scale != ptr || m.segment) return std::nullopt;
-        indexReg = m.index;
         c.relative = false;
         c.entrySize = ptr;
-        if (m.base == kNoReg) {
-            c.table = static_cast<uint64_t>(m.disp);
-        } else {
-            for (size_t k = prev.size(); k-- > 0;) {
-                auto [a, b] = splitOperands(prev[k].operands);
-                if (prev[k].mnemonic == "lea" && regOf(a) == m.base && prev[k].ripTarget()) {
-                    c.table = *prev[k].ripTarget() + static_cast<uint64_t>(m.disp);
-                    break;
-                }
-            }
-            if (!c.table) return std::nullopt;
+        c.indexReg = m.index;
+        if (m.base != kNoReg) {
+            const auto base = loadedAddress(prev.size(), m.base);
+            if (!base) return std::nullopt;
+            c.base = *base;
         }
+        c.table = c.base + static_cast<uint64_t>(m.disp);
+        traceIndex(c, prev, prev.size(), m.index, m.base == kNoReg ? -1 : m.base);
     }
-    c.indexReg = static_cast<uint8_t>(indexReg);
-    // Nombre de cas : « cmp index, N » suivi de « ja » (N + 1 cas) ou « jae » (N cas).
-    for (size_t k = prev.size(); k-- > 1;) {
-        const auto& j = prev[k];
-        const auto& cmp = prev[k - 1];
-        if (!(j.mnemonic == "ja" || j.mnemonic == "jae" || j.mnemonic == "jnb" || j.mnemonic == "jnbe")) continue;
-        auto [a, b] = splitOperands(cmp.operands);
-        if (cmp.mnemonic == "cmp" && regOf(a) >= 0 && cmp.imm && *cmp.imm >= 0 && *cmp.imm < 4096) {
-            c.bound = static_cast<int>(*cmp.imm) + (j.mnemonic == "ja" || j.mnemonic == "jnbe" ? 1 : 0);
-            break;
-        }
-    }
+    if (c.indexTable && !c.bound) return std::nullopt; // numéros des cas impossibles à établir
     return c;
 }
 
@@ -602,6 +643,8 @@ std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* 
     };
 
     std::vector<TableCandidate> tables;
+    uint8_t mz[2] = {};
+    const uint64_t image = proc.read(module.base, mz, 2) == 2 && mz[0] == 'M' && mz[1] == 'Z' ? module.base : 0; // PE
     std::map<uint64_t, DataTable> dataTables; // adresse → table indexée
     // Registres chargés par « lea reg, [rip + X] » et pas réécrits depuis (ordre du balayage) : X.
     std::array<std::optional<uint64_t>, 16> leaBase;
@@ -722,7 +765,7 @@ std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* 
             a->fields.push_back({i.address, i.mem.disp, i.mem.base, i.mem.size, i.mem.write});
         }
         if (i.isJump && !i.target && !i.isCall)
-            if (auto c = matchJumpTable(prev, i, is64)) tables.push_back(*c);
+            if (auto c = matchJumpTable(prev, i, is64, leaBase, image, module.end())) tables.push_back(*c);
         // Accès indexé à un tableau de données : base fixe (adresse absolue, ou registre chargé par
         // « lea reg, [rip + T] » plus haut ; à -O0, l'adresse est parfois dans le registre d'indice, « [rax + rdx] »).
         if (i.mem.present && i.mem.index != kNoReg && !i.mem.segment && !i.isJump && !i.isCall && i.mem.base != kRegRip &&
@@ -788,6 +831,22 @@ std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* 
             a->functions.push_back({s.start, s.size, s.name, s.shortName, 0});
         }
     std::sort(a->functions.begin(), a->functions.end(), [](auto& x, auto& y) { return x.start < y.start; });
+    // PE 64 bits : .pdata donne le début et la fin de chaque fonction qui n'est pas une feuille, même si aucun appel
+    // direct n'y mène (point d'entrée, méthodes virtuelles, appels terminaux).
+    if (symbols) {
+        std::vector<AnalyzedFunction> unwound;
+        for (const auto& [start, end] : symbols->unwindFunctions(module.base)) {
+            if (start < module.base || end > module.end() || !inCode(start)) continue;
+            auto f = std::lower_bound(a->functions.begin(), a->functions.end(), start, [](auto& x, uint64_t s) { return x.start < s; });
+            if (f != a->functions.end() && f->start == start) {
+                if (!f->size) f->size = end - start;
+            } else if (f == a->functions.begin() || start >= std::prev(f)->start + std::prev(f)->size) { // pas au milieu d'un symbole
+                unwound.push_back({start, end - start, {}, {}, 0});
+            }
+        }
+        a->functions.insert(a->functions.end(), unwound.begin(), unwound.end());
+        std::sort(a->functions.begin(), a->functions.end(), [](auto& x, auto& y) { return x.start < y.start; });
+    }
     {
         std::vector<AnalyzedFunction> extra;
         for (uint64_t t : callTargets) {
@@ -834,23 +893,34 @@ std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* 
             for (auto* list : {&a->functions, &extra})
                 for (auto& f : *list)
                     if (f.start == mainAddress && !f.named()) f.name = f.shortName = "main";
-        // Point d'entrée d'un ELF (e_entry, relatif à la base pour une image déplaçable) : « _start », souvent sans
-        // symbole (programme sans table des symboles, image décompressée en mémoire).
+        // Point d'entrée, souvent sans symbole (programme sans table des symboles, image décompressée en mémoire) :
+        // « _start » pour un ELF (e_entry, relatif à la base pour une image déplaçable), « EntryPoint » pour un PE.
+        uint64_t entry = 0;
+        const char* entryName = "_start";
         uint8_t eh[64] = {};
-        if (proc.read(module.base, eh, sizeof eh) == sizeof eh && std::memcmp(eh, "\x7f" "ELF", 4) == 0) {
-            uint64_t entry = 0;
-            std::memcpy(&entry, eh + 24, eh[4] == 2 ? 8 : 4);
-            if (entry && eh[16] == 3 /* ET_DYN */) entry += module.base;
-            if (inCode(entry)) {
-                bool known = false;
-                for (auto* list : {&a->functions, &extra})
-                    for (auto& f : *list)
-                        if (f.start == entry) {
-                            known = true;
-                            if (!f.named()) f.name = f.shortName = "_start";
-                        }
-                if (!known) extra.push_back({entry, 0, "_start", "_start", 0});
+        if (proc.read(module.base, eh, sizeof eh) == sizeof eh) {
+            if (std::memcmp(eh, "\x7f" "ELF", 4) == 0) {
+                std::memcpy(&entry, eh + 24, eh[4] == 2 ? 8 : 4);
+                if (entry && eh[16] == 3 /* ET_DYN */) entry += module.base;
+            } else if (eh[0] == 'M' && eh[1] == 'Z') {
+                uint32_t nt = 0, rva = 0;
+                char signature[4] = {};
+                std::memcpy(&nt, eh + 0x3C, 4);
+                if (proc.read(module.base + nt, signature, 4) == 4 && std::memcmp(signature, "PE\0\0", 4) == 0 &&
+                    proc.read(module.base + nt + 24 + 16, &rva, 4) == 4 && rva)
+                    entry = module.base + rva;
+                entryName = "EntryPoint";
             }
+        }
+        if (entry && inCode(entry)) {
+            bool known = false;
+            for (auto* list : {&a->functions, &extra})
+                for (auto& f : *list)
+                    if (f.start == entry) {
+                        known = true;
+                        if (!f.named()) f.name = f.shortName = entryName;
+                    }
+            if (!known) extra.push_back({entry, 0, entryName, entryName, 0});
         }
         a->functions.insert(a->functions.end(), extra.begin(), extra.end());
         std::sort(a->functions.begin(), a->functions.end(), [](auto& x, auto& y) { return x.start < y.start; });
@@ -870,24 +940,40 @@ std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* 
     }
 
     // Tables de sauts : lecture des entrées tant qu'elles mènent dans la fonction du jmp.
+    std::set<uint64_t> tableStarts; // une table de longueur inconnue s'arrête à la suivante
+    for (auto& c : tables) tableStarts.insert(c.table);
     for (auto& c : tables) {
         const AnalyzedFunction* fn = a->functionAt(c.jump);
         const int limit = c.bound ? c.bound : 512;
         if (limit <= 0 || limit > 4096) continue;
         std::vector<uint8_t> raw(static_cast<size_t>(limit) * c.entrySize);
-        const size_t got = proc.read(c.table, raw.data(), raw.size());
+        size_t got = 0;
+        if (c.indexTable) {
+            // Deux tables : celle des octets est développée, une entrée par cas.
+            std::vector<uint8_t> slots(static_cast<size_t>(limit)), entries(c.indexTable - c.table);
+            if (!proc.readExact(c.indexTable, slots.data(), slots.size()) || !proc.readExact(c.table, entries.data(), entries.size())) continue;
+            const size_t count = entries.size() / c.entrySize;
+            if (std::any_of(slots.begin(), slots.end(), [&](uint8_t x) { return x >= count; })) continue;
+            for (size_t n = 0; n < slots.size(); ++n) std::memcpy(&raw[n * c.entrySize], &entries[size_t(slots[n]) * c.entrySize], c.entrySize);
+            got = raw.size();
+        } else {
+            got = proc.read(c.table, raw.data(), raw.size());
+        }
         JumpTable t;
         t.jump = c.jump;
         t.table = c.table;
+        t.base = c.relative ? c.base : 0;
+        t.indexTable = c.indexTable;
         t.entrySize = c.entrySize;
         t.bounded = c.bound > 0;
         t.indexReg = c.indexReg;
         for (size_t n = 0; (n + 1) * c.entrySize <= got; ++n) {
+            if (!t.bounded && n && tableStarts.count(c.table + n * c.entrySize)) break;
             uint64_t target;
             if (c.relative) {
                 int32_t rel;
                 std::memcpy(&rel, &raw[n * 4], 4);
-                target = c.table + static_cast<uint64_t>(static_cast<int64_t>(rel));
+                target = c.base + static_cast<uint64_t>(static_cast<int64_t>(rel));
             } else if (c.entrySize == 8) {
                 std::memcpy(&target, &raw[n * 8], 8);
             } else {
@@ -990,7 +1076,10 @@ std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* 
     // (référence du code ou autre table), la fin de la zone de données, 4 Kio au plus.
     {
         std::set<uint64_t> jumpTableAddresses;
-        for (const JumpTable& j : a->jumpTables) jumpTableAddresses.insert(j.table);
+        for (const JumpTable& j : a->jumpTables) {
+            jumpTableAddresses.insert(j.table);
+            if (j.indexTable) jumpTableAddresses.insert(j.indexTable);
+        }
         std::set<uint64_t> marks;
         for (const CodeRef& r : a->refs)
             if (r.kind == RefKind::Read || r.kind == RefKind::Write || r.kind == RefKind::Address) marks.insert(r.to);

@@ -34,6 +34,12 @@
 using namespace cm;
 
 namespace {
+// Fonction (symbole ou trouvée par l'analyse) ou module+décalage, comme dans le CPU.
+QString codeName(Workspace& ws, uint64_t address)
+{
+    return describeValue(ws.process(), ws.symbols(), [&ws](uint64_t a) { return ws.analysis(a); }, address);
+}
+
 QTableWidget* makeTable(const QStringList& headers)
 {
     auto* t = new QTableWidget(0, headers.size());
@@ -130,6 +136,9 @@ QWidget* createRegistersTool(Workspace& ws)
 {
     auto* p = new RegistersPanel(ws.process(), ws.symbols());
     p->setSession(ws.debugger());
+    p->setAnalysisLookup([&ws](uint64_t a) { return ws.analysis(a); });
+    QObject::connect(&ws, &Workspace::analysisFinished, p, &RegistersPanel::refreshNames);
+    QObject::connect(&ws, &Workspace::labelsChanged, p, &RegistersPanel::refreshNames);
     QObject::connect(p, &RegistersPanel::showDisassembly, &ws, &Workspace::codeRequested);
     QObject::connect(p, &RegistersPanel::showHex, &ws, &Workspace::dataRequested);
     // Changement de thread ou de registre : tout ce qui dépend de l'état est relu.
@@ -148,16 +157,20 @@ QWidget* createRegistersTool(Workspace& ws)
 QWidget* createStackTool(Workspace& ws)
 {
     auto* p = new StackPanel(ws.process(), ws.symbols());
+    p->setAnalysisLookup([&ws](uint64_t a) { return ws.analysis(a); });
     QObject::connect(p, &StackPanel::showDisassembly, &ws, &Workspace::codeRequested);
     QObject::connect(p, &StackPanel::showHex, &ws, &Workspace::dataRequested);
-    QObject::connect(&ws, &Workspace::stopStateChanged, p, [p, &ws] {
+    auto show = [p, &ws] {
         if (ws.stopped())
             if (auto r = ws.debugger()->registers(ws.debugger()->currentThread())) {
                 p->showStack(r->rsp, registersAre64(ws.process(), *r));
                 return;
             }
         p->clear();
-    });
+    };
+    QObject::connect(&ws, &Workspace::stopStateChanged, p, show);
+    QObject::connect(&ws, &Workspace::analysisFinished, p, show); // noms des fonctions trouvées
+    QObject::connect(&ws, &Workspace::labelsChanged, p, show);
     QObject::connect(&ws, &Workspace::debugStateChanged, p, [p, &ws] {
         if (!ws.stopped()) p->clear();
     });
@@ -216,12 +229,14 @@ QWidget* createThreadsTool(Workspace& ws)
             t->setItem(row, 0, id);
             if (auto r = dbg->registers(tid)) {
                 t->setItem(row, 1, new QTableWidgetItem(QString::fromStdString(hexAddress(r->rip))));
-                t->setItem(row, 2, new QTableWidgetItem(describeValue(ws.process(), ws.symbols(), r->rip)));
+                t->setItem(row, 2, new QTableWidgetItem(codeName(ws, r->rip)));
             }
         }
     };
     QObject::connect(&ws, &Workspace::stopStateChanged, t, fill);
     QObject::connect(&ws, &Workspace::debugStateChanged, t, fill);
+    QObject::connect(&ws, &Workspace::analysisFinished, t, fill);
+    QObject::connect(&ws, &Workspace::labelsChanged, t, fill);
     // Double-clic : ce thread devient le thread courant (registres, pile, désassembleur suivent).
     QObject::connect(t, &QTableWidget::cellDoubleClicked, t, [t, &ws](int row, int) {
         if (!ws.stopped()) return;
@@ -280,8 +295,8 @@ QWidget* createCallStackTool(Workspace& ws)
             num->setData(Qt::UserRole + 1, QVariant::fromValue<qulonglong>(f.stackSlot));
             t->setItem(row, 0, num);
             t->setItem(row, 1, item(QString::fromStdString(hexAddress(f.address)), f.confirmed ? theme::code::Address : c));
-            t->setItem(row, 2, item(describeValue(ws.process(), ws.symbols(), f.address), c));
-            t->setItem(row, 3, item(f.callSite ? QString::fromStdString(ws.process().describeAddress(f.callSite)) : QString(), c));
+            t->setItem(row, 2, item(codeName(ws, f.address), c));
+            t->setItem(row, 3, item(f.callSite ? codeName(ws, f.callSite) : QString(), c));
             t->setItem(row, 4, item(f.stackSlot          ? QString::fromStdString(hexAddress(f.stackSlot))
                                     : f.wow64Transition ? QObject::tr("(code 32 bits, avant le passage en 64 bits)")
                                                         : QObject::tr("(rip)"),
@@ -298,6 +313,7 @@ QWidget* createCallStackTool(Workspace& ws)
     QObject::connect(&ws, &Workspace::stopStateChanged, w, [w] { w->invalidate(); });
     QObject::connect(&ws, &Workspace::debugStateChanged, w, [w] { w->invalidate(); });
     QObject::connect(&ws, &Workspace::labelsChanged, w, [w] { w->invalidate(); });
+    QObject::connect(&ws, &Workspace::analysisFinished, w, [w] { w->invalidate(); });
     QObject::connect(all, &QCheckBox::toggled, w, [w] { w->refresh(); });
     QObject::connect(t, &QTableWidget::cellDoubleClicked, w, [t, &ws](int row, int col) {
         auto* i = t->item(row, 0);

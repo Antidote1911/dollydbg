@@ -541,6 +541,30 @@ if(DOLLYDBG_BUILD_TESTS)
                 add_test(NAME pdb COMMAND pdb_test ${PDB_EXE} ${PDB_PDB})
             endif()
             set_tests_properties(pdb PROPERTIES TIMEOUT 240)
+            # Tables de sauts telles que Visual C++ les écrit (64 et 32 bits).
+            if(DD_WINE)
+                foreach(bits 64 32)
+                    set(target x86_64-w64-windows-gnu)
+                    set(entry start)
+                    if(bits EQUAL 32)
+                        if(NOT DD_MINGW32_CXX)
+                            continue()
+                        endif()
+                        set(target i686-w64-windows-gnu)
+                        set(entry _start)
+                    endif()
+                    set(exe ${CMAKE_BINARY_DIR}/msvcswitch${bits}.exe)
+                    add_custom_command(OUTPUT ${exe}
+                        COMMAND ${DD_CLANGXX} --target=${target} -x assembler ${CMAKE_SOURCE_DIR}/tests/msvc_switch${bits}.s
+                                -fuse-ld=lld -nostdlib -Wl,-e,${entry} -o ${exe}
+                        DEPENDS tests/msvc_switch${bits}.s VERBATIM)
+                    add_custom_target(msvcswitch${bits} ALL DEPENDS ${exe})
+                    add_test(NAME msvc_switch${bits}
+                             COMMAND ${CMAKE_COMMAND} -E env TARGET=${exe} WINEDEBUG=-all $<TARGET_FILE:dollydbg>
+                                     --headless --clean-settings --no-plugins --script ${CMAKE_SOURCE_DIR}/tests/msvc_switch.lua)
+                    set_tests_properties(msvc_switch${bits} PROPERTIES TIMEOUT 60)
+                endforeach()
+            endif()
         endif()
     endif()
 endif()

@@ -207,9 +207,9 @@ QString DisasmView::addressLabel(uint64_t address, bool* functionStart) const
         QString name = QString::fromStdString(s->shortName);
         return s->offset ? QStringLiteral("%1+%2").arg(name, QString::number(s->offset, 16).toUpper()) : name;
     }
-    // Fonction sans symbole trouvée par l'analyse (destination d'appels) : sub_XXXX.
+    // Fonction sans symbole trouvée par l'analyse : sub_XXXX, ou le nom qu'elle lui donne (main, EntryPoint, import@plt).
     if (auto a = analysisAt(address))
-        if (auto f = a->functionAt(address); f && !f->named()) {
+        if (auto f = a->functionAt(address)) {
             *functionStart = address == f->start;
             const QString name = QString::fromStdString(f->displayName());
             return address > f->start ? QStringLiteral("%1+%2").arg(name, QString::number(address - f->start, 16).toUpper()) : name;

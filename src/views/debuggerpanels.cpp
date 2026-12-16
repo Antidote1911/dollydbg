@@ -99,9 +99,10 @@ bool executableAt(const Process& proc, uint64_t a)
 
 } // namespace
 
-QString describeValue(const Process& proc, SymbolTable* symbols, uint64_t v)
+QString describeValue(const Process& proc, SymbolTable* symbols, const AnalysisLookup& analysis, uint64_t v)
 {
-    if (const std::string name = symbolicName(symbols, nullptr, v); !name.empty()) return QString::fromStdString(name);
+    const auto an = analysis ? analysis(v) : nullptr;
+    if (const std::string name = symbolicName(symbols, an.get(), v); !name.empty()) return QString::fromStdString(name);
     if (proc.moduleAt(v)) return QString::fromStdString(proc.describeAddress(v));
     // Chaîne de caractères pointée.
     char buf[33] = {};
@@ -149,6 +150,29 @@ void RegistersPanel::clear()
     shown_.clear();
 }
 
+QString RegistersPanel::threadLabel(uint32_t tid) const
+{
+    QString label = QString::number(tid);
+    if (auto r = session_->registers(tid)) {
+        const QString where = describeValue(proc_, symbols_, analysis_, r->rip);
+        label += QStringLiteral("  ·  ") + (where.isEmpty() ? QString::fromStdString(hexAddress(r->rip)) : where);
+    }
+    return label;
+}
+
+void RegistersPanel::refreshNames()
+{
+    if (!session_ || !session_->stopped()) return;
+    for (int i = 0; i < threads_->count(); ++i) threads_->setItemText(i, threadLabel(threads_->itemData(i).toUInt()));
+    const auto it = shown_.find(session_->currentThread());
+    if (it == shown_.end()) return;
+    for (int row = 0; row < table_->rowCount(); ++row) {
+        const int idx = table_->item(row, 0)->data(Qt::UserRole).toInt();
+        if (idx < 0 || kRegs[idx].field == &CpuRegisters::rflags) continue;
+        setCell(table_, row, 2, describeValue(proc_, symbols_, analysis_, it->second.*kRegs[idx].field), Colors::Dim);
+    }
+}
+
 void RegistersPanel::refresh(bool newStop)
 {
     if (!session_ || !session_->stopped()) {
@@ -166,12 +190,7 @@ void RegistersPanel::refresh(bool newStop)
             if (auto r = session_->registers(tid)) shown_[tid] = *r;
         threads_->clear();
         for (uint32_t tid : session_->threads()) {
-            QString label = QString::number(tid);
-            if (auto r = session_->registers(tid)) {
-                QString where = describeValue(proc_, symbols_, r->rip);
-                label += QStringLiteral("  ·  ") + (where.isEmpty() ? QString::fromStdString(hexAddress(r->rip)) : where);
-            }
-            threads_->addItem(label, tid);
+            threads_->addItem(threadLabel(tid), tid);
             if (tid == cur) threads_->setCurrentIndex(threads_->count() - 1);
         }
     } else if (auto r = session_->registers(cur)) {
@@ -192,7 +211,7 @@ void RegistersPanel::refresh(bool newStop)
         const bool changed = prev && (prev->*def.field) != v;
         setCell(table_, row, 0, QString::fromLatin1(is64 ? def.n64 : def.n32));
         setCell(table_, row, 1, hex(v, width), changed ? Colors::Changed : QColor());
-        setCell(table_, row, 2, def.field == &CpuRegisters::rflags ? flagsText(v) : describeValue(proc_, symbols_, v), Colors::Dim);
+        setCell(table_, row, 2, def.field == &CpuRegisters::rflags ? flagsText(v) : describeValue(proc_, symbols_, analysis_, v), Colors::Dim);
         table_->item(row, 0)->setData(Qt::UserRole, static_cast<int>(&def - kRegs));
         ++row;
     }
@@ -302,7 +321,7 @@ void StackPanel::showStack(uint64_t rsp, bool is64)
         setCell(table_, i, 0, off);
         table_->item(i, 0)->setData(Qt::UserRole, QVariant::fromValue<qulonglong>(rsp + static_cast<uint64_t>(i) * ps));
         table_->item(i, 0)->setToolTip(QString::fromStdString(hexAddress(rsp + static_cast<uint64_t>(i) * ps)));
-        const QString info = describeValue(proc_, symbols_, v);
+        const QString info = describeValue(proc_, symbols_, analysis_, v);
         // Adresse de retour probable : valeur qui pointe juste après un call.
         bool ret = false;
         if (executableAt(proc_, v))

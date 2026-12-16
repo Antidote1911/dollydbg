@@ -6,9 +6,12 @@
 #include <QDialog>
 #include <QWidget>
 
+#include <functional>
 #include <map>
+#include <memory>
 
 namespace cm {
+class ModuleAnalysis;
 class Process;
 class SymbolTable;
 }
@@ -18,16 +21,22 @@ class QPlainTextEdit;
 class QTableView;
 class QTableWidget;
 
-// Description courte d'une valeur : fonction, module+décalage ou chaîne pointée.
-QString describeValue(const cm::Process& proc, cm::SymbolTable* symbols, uint64_t value);
+// Analyse du module qui contient une adresse (nulle s'il n'est pas analysé).
+using AnalysisLookup = std::function<std::shared_ptr<const cm::ModuleAnalysis>(uint64_t)>;
+
+// Description courte d'une valeur : fonction (symbole, ou trouvée par l'analyse), module+décalage ou chaîne pointée.
+QString describeValue(const cm::Process& proc, cm::SymbolTable* symbols, const AnalysisLookup& analysis, uint64_t value);
 
 class RegistersPanel : public QWidget {
     Q_OBJECT
 public:
     RegistersPanel(cm::Process& proc, cm::SymbolTable* symbols, QWidget* parent = nullptr);
     void setSession(cm::DebugSession* session) { session_ = session; }
+    void setAnalysisLookup(AnalysisLookup lookup) { analysis_ = std::move(lookup); }
     // Après un arrêt (nouvel état) ou un changement de thread.
     void refresh(bool newStop);
+    // Noms seulement (analyse terminée, étiquettes changées) : les registres modifiés restent en rouge.
+    void refreshNames();
     void clear();
 
 signals:
@@ -39,8 +48,10 @@ signals:
 private:
     void edit(int row);
     void contextMenu(const QPoint& pos);
+    QString threadLabel(uint32_t tid) const;
     cm::Process& proc_;
     cm::SymbolTable* symbols_;
+    AnalysisLookup analysis_;
     cm::DebugSession* session_ = nullptr;
     QComboBox* threads_;
     QTableWidget* table_;
@@ -52,6 +63,7 @@ class StackPanel : public QWidget {
     Q_OBJECT
 public:
     StackPanel(cm::Process& proc, cm::SymbolTable* symbols, QWidget* parent = nullptr);
+    void setAnalysisLookup(AnalysisLookup lookup) { analysis_ = std::move(lookup); }
     void showStack(uint64_t rsp, bool is64); // is64 : taille des mots (pile 64 bits même sous WoW64)
     void clear();
 
@@ -62,6 +74,7 @@ signals:
 private:
     cm::Process& proc_;
     cm::SymbolTable* symbols_;
+    AnalysisLookup analysis_;
     QTableWidget* table_;
 };
 

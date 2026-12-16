@@ -476,6 +476,7 @@ struct SymbolTable::Module {
     std::map<uint64_t, std::string> imports;   // emplacement GOT / IAT → fonction
     std::vector<DelphiClass> delphiClasses;    // RTTI Delphi / C++Builder, triées par VMT
     std::vector<std::pair<uint64_t, uint64_t>> unwind; // PE 64 bits : fonctions de .pdata [début, fin), triées
+    std::vector<std::pair<uint64_t, uint64_t>> unwindRoots; // les mêmes, morceaux chaînés rattachés ou écartés
     std::vector<std::pair<uint64_t, uint64_t>> code; // sections (PE) ou segments (ELF en mémoire) exécutables
 };
 
@@ -823,10 +824,33 @@ void loadPe(const Process& proc, SymbolTable::Module& m)
         if (pe64) {
             const uint64_t pdRva = u(dirs + 3 * 8, 4), pdSize = std::min<uint64_t>(u(dirs + 3 * 8 + 4, 4), 12ull << 20);
             std::vector<uint32_t> raw(static_cast<size_t>(pdSize / 12) * 3);
+            struct Entry {
+                uint32_t start, end, info;
+            };
+            std::vector<Entry> entries;
             if (pdRva && !raw.empty() && proc.readExact(b + pdRva, raw.data(), raw.size() * 4))
                 for (size_t i = 0; i + 2 < raw.size(); i += 3)
-                    if (raw[i] && raw[i + 1] > raw[i]) m.unwind.emplace_back(b + raw[i], b + raw[i + 1]);
-            std::sort(m.unwind.begin(), m.unwind.end());
+                    if (raw[i] && raw[i + 1] > raw[i]) entries.push_back({raw[i], raw[i + 1], raw[i + 2]});
+            std::sort(entries.begin(), entries.end(), [](const Entry& x, const Entry& y) { return std::tie(x.start, x.end) < std::tie(y.start, y.end); });
+            // Les UNWIND_INFO se suivent : lus d'un bloc (un octet à la fois serait lent pour un gros module).
+            uint32_t lo = UINT32_MAX, hi = 0;
+            for (const Entry& e : entries) {
+                lo = std::min(lo, e.info);
+                hi = std::max(hi, e.info);
+            }
+            std::vector<uint8_t> infos;
+            if (!entries.empty() && hi - lo < (64u << 20)) {
+                infos.resize(size_t(hi - lo) + 1);
+                infos.resize(proc.read(b + lo, infos.data(), infos.size()));
+            }
+            for (const Entry& e : entries) {
+                m.unwind.emplace_back(b + e.start, b + e.end);
+                const size_t at = e.info - lo;
+                // Bit 0 de l'adresse : renvoi vers une autre entrée ; drapeau 4 : UNW_FLAG_CHAININFO.
+                const bool chained = (e.info & 1) || (at < infos.size() && ((infos[at] >> 3) & 4));
+                if (!chained) m.unwindRoots.push_back(m.unwind.back());
+                else if (!m.unwindRoots.empty() && m.unwindRoots.back().second == b + e.start) m.unwindRoots.back().second = b + e.end;
+            }
         }
         const uint64_t impRva = u(dirs + 8, 4);
         if (impRva)
@@ -1266,6 +1290,13 @@ std::vector<FunctionSymbol> SymbolTable::moduleFunctions(uint64_t address)
         out.push_back({s.start, s.size ? s.size : s.exactEnd ? s.end - s.start : 0, s.name, s.shortName});
     }
     return out;
+}
+
+std::vector<std::pair<uint64_t, uint64_t>> SymbolTable::unwindFunctions(uint64_t address)
+{
+    std::lock_guard lock(mtx_);
+    const Module* m = moduleFor(address);
+    return m ? m->unwindRoots : std::vector<std::pair<uint64_t, uint64_t>>{};
 }
 
 void SymbolTable::setUserLabels(std::map<uint64_t, std::string> labels)

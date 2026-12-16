@@ -1,10 +1,12 @@
 // DollyDbg - analyse statique d'un module : un parcours complet de son code construit des index
 // interrogés ensuite instantanément par l'interface.
 //
-//   - fonctions : symboles du module + destinations d'appels sans symbole (sub_XXXX), avec leur taille ;
+//   - fonctions : symboles du module, .pdata (PE 64 bits), point d'entrée et destinations d'appels sans symbole
+//     (sub_XXXX), avec leur taille ;
 //   - références croisées : appels, sauts, lectures / écritures / adresses [rip ± X], cas des tables de sauts ;
 //   - accès aux champs : toutes les instructions [reg + décalage] (« qui touche le champ +0x190 ? ») ;
-//   - tables de sauts (switch) : lea / movsxd / add / jmp registre, ou jmp [table + index*8] ;
+//   - tables de sauts (switch) : lea / movsxd (ou mov) / add / jmp registre, ou jmp [table + index*8], avec ou sans
+//     table d'octets intermédiaire (Visual C++) ;
 //   - chaînes : celles que le code désigne (avec la longueur passée juste après pour Rust) et les
 //     chaînes terminées par un zéro des sections de données, ASCII / UTF-8 et UTF-16.
 #pragma once
@@ -51,9 +53,11 @@ struct AnalyzedFunction {
 struct JumpTable {
     uint64_t jump = 0;     // l'instruction « jmp » indirecte
     uint64_t table = 0;    // adresse de la table
-    uint8_t entrySize = 4; // 4 : décalages signés relatifs à la table ; 8 (ou 4 en 32 bits) : adresses
-    bool bounded = false;  // nombre de cas lu dans le « cmp index, N / ja » qui précède
-    uint8_t indexReg = kNoReg; // registre de l'indice (famille : 0 rax, 1 rbx… 15 r15), intact au jmp
+    uint64_t base = 0;     // décalages ajoutés à cette adresse : la table, ou la base de l'image (Visual C++) ; 0 : adresses
+    uint64_t indexTable = 0; // Visual C++ : table d'octets « cas → entrée » (0 : aucune) ; 'targets' en tient compte
+    uint8_t entrySize = 4; // 4 : décalages signés relatifs à 'base' ; 8 (ou 4 en 32 bits) : adresses
+    bool bounded = false;  // nombre de cas lu dans le « cmp index, N / ja » (ou « and index, N ») qui précède
+    uint8_t indexReg = kNoReg; // registre de l'indice (famille : 0 rax, 1 rbx… 15 r15), intact au jmp ; kNoReg s'il est écrasé
     std::vector<uint64_t> targets;
 };
 

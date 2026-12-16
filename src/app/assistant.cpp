@@ -3606,19 +3606,27 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
         const auto a = address("address");
         if (!a) return error;
         const bool is64 = proc.is64Bit();
-        uint64_t table = 0, jump = 0;
+        uint64_t table = 0, jump = 0, base = 0; // base : adresse à laquelle s'ajoutent les décalages
         int count = std::clamp(args.value("count").toInt(0), 0, 512);
         bool rel32 = is64;
         if (args.contains("entry")) rel32 = args.value("entry").toString() != QLatin1String("abs");
         std::vector<uint64_t> known; // cibles déjà connues de l'analyse
+        bool bounded = false;        // nombre de cas lu dans le code
         if (args.contains("table")) {
             const auto t = address("table");
             if (!t) return error;
             table = *t;
         } else {
             const auto an = analysisAt(*a);
-            if (an)
-                if (const JumpTable* jt = an->jumpTableAt(*a)) jump = jt->jump, table = jt->table, rel32 = jt->entrySize == 4 && is64, known = jt->targets;
+            const JumpTable* jt = an ? an->jumpTableAt(*a) : nullptr;
+            if (an && !jt) // adresse dans la fonction : son premier switch à partir de là
+                if (const AnalyzedFunction* f = an->functionAt(*a))
+                    for (const JumpTable& t : an->jumpTables)
+                        if (t.jump >= *a && f->contains(t.jump)) {
+                            jt = &t;
+                            break;
+                        }
+            if (jt) jump = jt->jump, table = jt->table, base = jt->base, rel32 = jt->base != 0, known = jt->targets, bounded = jt->bounded;
             if (!table) {
                 // Parcours de la fonction : « lea rB, [rip+X] » donne une base, « movsxd rA, [rB+rI*4] » / « jmp [rB+rI*8] »
                 // la table, « cmp idx, N » suivi de « ja » le nombre de cas, puis le jmp indirect.
@@ -3626,7 +3634,7 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
                 if (an)
                     if (const AnalyzedFunction* f = an->functionAt(*a); f && f->size) from = f->start, end = f->start + f->size;
                 QHash<int, uint64_t> leaRip;
-                uint64_t candidate = 0, bound = 0;
+                uint64_t candidate = 0, candidateBase = 0, bound = 0;
                 bool candidateRel = rel32, sawCmp = false;
                 int64_t cmpImm = 0;
                 for (uint64_t at = from; at < std::max(end, *a + 1) && at < from + 0x10000;) {
@@ -3641,7 +3649,8 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
                     else if (m == "ja" && sawCmp) bound = uint64_t(cmpImm) + 1, sawCmp = false;
                     else if ((m == "movsxd" || m == "mov") && ins->mem.present && ins->mem.index != kNoReg && ins->mem.base != kNoReg &&
                              leaRip.contains(ins->mem.base) && (ins->mem.scale == 4 || ins->mem.scale == 8)) {
-                        candidate = leaRip.value(ins->mem.base) + uint64_t(ins->mem.disp);
+                        candidateBase = leaRip.value(ins->mem.base);
+                        candidate = candidateBase + uint64_t(ins->mem.disp);
                         candidateRel = m == "movsxd" || ins->mem.scale == 4;
                     } else if (m == "jmp" && !ins->target) {
                         if (ins->mem.present && ins->mem.index != kNoReg) { // jmp [rB + rI*8] ou [table + rI*8]
@@ -3649,7 +3658,7 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
                             candidateRel = false;
                         }
                         if (candidate && (ins->address >= *a || at >= end)) {
-                            jump = ins->address, table = candidate, rel32 = candidateRel;
+                            jump = ins->address, table = candidate, base = candidateBase, rel32 = candidateRel;
                             if (!count && bound) count = int(std::min<uint64_t>(bound, 512));
                             break;
                         }
@@ -3665,6 +3674,7 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
                 if (t >= r.base && t < r.end()) return r.executable;
             return false;
         };
+        if (!base) base = table;
         std::vector<uint64_t> targets = known;
         if (targets.empty()) {
             const int limit = count ? count : 512;
@@ -3673,7 +3683,7 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
                 if (rel32) {
                     int32_t off = 0;
                     if (!proc.readExact(table + uint64_t(i) * 4, &off, 4)) break;
-                    t = table + uint64_t(int64_t(off));
+                    t = base + uint64_t(int64_t(off));
                 } else if (is64) {
                     if (!proc.readExact(table + uint64_t(i) * 8, &t, 8)) break;
                 } else {
@@ -3691,10 +3701,10 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
         }
         if (targets.empty()) return QStringLiteral("error: the table at %1 holds no code address").arg(hex(table));
         out.prepend(QStringLiteral("jump table at %1 (entries: %2%3), %4 case(s)%5")
-                        .arg(hex(table), rel32 ? QStringLiteral("32-bit offsets from the table") : QStringLiteral("absolute addresses"),
+                        .arg(hex(table), rel32 ? (base == table ? QStringLiteral("32-bit offsets from the table") : QStringLiteral("32-bit offsets from %1").arg(hex(base))) : QStringLiteral("absolute addresses"),
                              jump ? QStringLiteral(", used by the jmp at %1").arg(hex(jump)) : QString())
                         .arg(targets.size())
-                        .arg(count ? QString() : QStringLiteral(" (count guessed: the table ends at the first entry that is not code)")));
+                        .arg(count || bounded ? QString() : QStringLiteral(" (count guessed: the table ends at the first entry that is not code)")));
         // Cas regroupés par destination (« cases 0, 9-15 → … »), dans l'ordre des destinations.
         QMap<uint64_t, QList<int>> byTarget;
         for (size_t i = 0; i < targets.size(); ++i) byTarget[targets[i]] << int(i);

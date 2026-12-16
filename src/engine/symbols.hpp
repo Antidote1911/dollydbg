@@ -69,6 +69,9 @@ public:
     std::optional<SymbolHit> lookup(uint64_t address);
     // Toutes les fonctions nommées du module qui contient 'address', triées par adresse.
     std::vector<FunctionSymbol> moduleFunctions(uint64_t address);
+    // Fonctions décrites par .pdata (PE 64 bits) dans le module qui contient 'address' : [début, fin), triées. Un
+    // morceau chaîné à une fonction (UNW_FLAG_CHAININFO) la prolonge s'il la suit, sinon il est ignoré.
+    std::vector<std::pair<uint64_t, uint64_t>> unwindFunctions(uint64_t address);
     // Fonction importée dont l'adresse est rangée à 'slot' (entrée GOT ou IAT).
     std::optional<std::string> importAt(uint64_t slot);
     // Adresse d'une fonction par son nom : étiquette, nom brut (_ZN…), nom décodé complet ou nom court

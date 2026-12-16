@@ -2,6 +2,7 @@
 //   pdb_test <testgame.exe> <testgame.pdb> [wine [testgame32.exe [sans optimisation, 64 puis 32 bits]]]
 // Sans « wine » : lecture du fichier seulement. Avec : le programme est lancé sous Wine et ses symboles
 // et lignes sont lus dans le processus (PDB trouvé à côté du module, identifiant vérifié).
+#include "analysis.hpp"
 #include "callstack.hpp"
 #include "debugger.hpp"
 #include "disasm.hpp"
@@ -254,6 +255,24 @@ int main(int argc, char** argv)
                 for (uint64_t x = km->base + 0x1000; x < km->end(); x += 0x41)
                     if (auto h = st.lookup(x); h && !h->size && h->offset > 0x4000) bounded = false;
                 CHECK(bounded);
+                // Module sans PDB : les fonctions de .pdata et le point d'entrée sont trouvés même si aucun appel n'y mène.
+                const auto roots = st.unwindFunctions(km->base);
+                const auto an = analyzeModule(proc, &st, *km);
+                CHECK(!roots.empty() && an);
+                if (an) {
+                    size_t missing = 0;
+                    for (const auto& [start, end] : roots) {
+                        const AnalyzedFunction* f = an->functionAt(start);
+                        missing += !f || f->start != start;
+                    }
+                    std::printf("   kernel32.dll : %zu fonctions dans .pdata, %zu absentes de l'analyse\n", roots.size(), missing);
+                    CHECK(missing == 0);
+                    uint32_t nt = 0, rva = 0;
+                    proc.read(km->base + 0x3C, &nt, 4);
+                    proc.read(km->base + nt + 24 + 16, &rva, 4);
+                    const AnalyzedFunction* e = rva ? an->functionAt(km->base + rva) : nullptr;
+                    CHECK(!rva || (e && e->start == km->base + rva && e->named()));
+                }
             }
             if (a) {
                 auto hit = st.lookup(*a + 3);
