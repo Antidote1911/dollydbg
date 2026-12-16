@@ -1762,6 +1762,7 @@ int l_help(lua_State* L)
         "            lab.formula(f[, arguments]) → formule ou nil, détails ; lab.climb(f[, {length, alphabet}]) → texte ou nil, détails",
         "            lab.emulate(f[, {arguments}[, {registers, steps}]]) → {status, result, text, texts, output, changes} : simulé, sans débogueur",
         "            lab.solve(f[, {size, start, printable, goal, avoid, args, runs, timeout}]) → {status, input, runs…} : mot de passe trouvé par le solveur",
+        "            lab.crack([{timeout, size}]) → {found, input, from, output, story} : mot de passe trouvé et vérifié, sans aide",
         "            lab.hiddenTexts([f]) → {{address, function, text, inlined}…} : textes que le programme déchiffre, sans l'exécuter",
         "            lab.influence(f, entrée[, {args, mark}]) ou lab.influence({address, size}) → {{index, readAt, effectAt, branchAt, touched…}…}",
         "            lab.find({{entrée, résultat}…}[, {module, extra}]) → {{address, name, args, where}…} : fonction par l'exemple",

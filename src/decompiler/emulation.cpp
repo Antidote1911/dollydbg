@@ -126,12 +126,15 @@ bool Emulation::solverBuilt() { return solverAvailable(); }
 
 SolveResult Emulation::solve(uint64_t function, const SolveOptions& o, const std::atomic<bool>* cancel)
 {
-    QJsonArray args, avoid;
+    QJsonArray args, avoid, wins, losses;
     for (const uint64_t a : o.args) args.append(static_cast<qint64>(a));
     for (const uint64_t a : o.avoid) avoid.append(static_cast<qint64>(a));
+    for (const auto& [list, out] : {std::pair{&o.wins, &wins}, std::pair{&o.losses, &losses}})
+        for (const auto& [at, size] : *list) out->append(QJsonArray{static_cast<qint64>(at), static_cast<qint64>(size)});
     const QJsonObject job{{"function", static_cast<qint64>(function)}, {"args", args}, {"input", o.input}, {"size", o.size},
                           {"start", QString::fromLatin1(o.start.toBase64())}, {"printable", o.printable}, {"goal", static_cast<qint64>(o.goal)},
-                          {"avoid", avoid}, {"runs", o.runs}, {"resultBits", o.resultBits}};
+                          {"avoid", avoid}, {"runs", o.runs}, {"resultBits", o.resultBits}, {"from", o.from}, {"wins", wins},
+                          {"losses", losses}};
     // Le moteur a sa limite ; la réponse peut arriver un peu après.
     const QJsonObject answer = engine({{"solve", job}, {"steps", static_cast<qint64>(20000000)}, {"ms", o.ms}}, o.ms + 15000, cancel);
     SolveResult r;

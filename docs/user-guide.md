@@ -286,6 +286,29 @@ bytes by default), `start` (first text tried), `goal` and `avoid` (addresses), `
 built in when the Z3 library is present at build time; otherwise `lab.solve` says it is missing.
 Strong hashes (MD5, SHA) and long hashes over the whole input stay out of reach.
 
+`from = "stdin"` makes the typed line the unknown (`fgets`, `scanf("%s")`, `getchar`, `read`) and `from = "argv"` the
+first program argument; the function is then called like `main(argc, argv, envp)`. `success = true` sets the goal to
+printing the program's success message instead of returning non-zero.
+
+### Finding the password unaided (`lab.crack`)
+
+`lab.crack()` does the whole job on the open program (console programs for now):
+
+1. it recognizes the success and failure messages from their words (“Bravo”, “Correct”, “Access granted”; “Wrong”,
+   “Nope”, “Access denied”…);
+2. it simulates each function that prints the success message, with the input coming from the keyboard, the first
+   program argument or the function's argument, and asks the solver for the input that prints it;
+3. it runs the real program with the answer, outside the debugger, and keeps it only if the success message appears.
+
+```lua
+r = lab.crack()
+print(r.found, r.input, r.from)          -- true  0rch3str  stdin
+for _, step in ipairs(r.story) do print(step) end
+```
+
+Nothing is announced without a verified success. The program must already be analyzed; `timeout` (seconds, 120 by
+default) and `size` (longest answer, 32) can be given.
+
 ## Hex editor
 
 - Files of any size and the live memory of the debugged process, with undo/redo, insert and overwrite modes,

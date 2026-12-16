@@ -295,6 +295,29 @@ Options : `size` (32 octets par défaut), `start` (premier texte essayé), `goal
 qu'il manque. Les hachages solides (MD5, SHA) et les longs hachages sur toute l'entrée restent hors
 de portée.
 
+`from = "stdin"` fait de la ligne tapée l'inconnue (`fgets`, `scanf("%s")`, `getchar`, `read`) et `from = "argv"` du
+premier argument du programme ; la fonction est alors appelée comme `main(argc, argv, envp)`. `success = true` donne
+pour but l'affichage du message de réussite du programme, au lieu d'un résultat différent de 0.
+
+### Trouver le mot de passe sans aide (`lab.crack`)
+
+`lab.crack()` fait tout le travail sur le programme ouvert (programmes en console pour l'instant) :
+
+1. il reconnaît les messages de réussite et d'échec à leurs mots (« Bravo », « Correct », « Access granted » ;
+   « Raté », « Wrong », « Access denied »…) ;
+2. il simule chaque fonction qui affiche la réussite, avec l'entrée venue du clavier, du premier argument du programme
+   ou de l'argument de la fonction, et demande au solveur l'entrée qui l'affiche ;
+3. il lance le vrai programme avec la réponse, hors du débogueur, et ne la garde que si la réussite s'affiche.
+
+```lua
+r = lab.crack()
+print(r.found, r.input, r.from)          -- true  0rch3str  stdin
+for _, etape in ipairs(r.story) do print(etape) end
+```
+
+Rien n'est annoncé sans réussite constatée. Le programme doit déjà être analysé ; `timeout` (secondes, 120 par défaut)
+et `size` (réponse la plus longue, 32) peuvent être donnés.
+
 ## Éditeur hexadécimal
 
 - Fichiers de toute taille et mémoire vivante du processus débogué : annuler / rétablir, modes insertion et

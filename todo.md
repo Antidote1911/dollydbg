@@ -50,6 +50,11 @@ progrès : une échelle de défis écrits exprès (`tests/assistant`), jamais la
       puis repéré en mémoire), trouver la décision (message d'échec, puis le saut qui choisit), essayer les attaques dans
       l'ordre (textes cachés, comparaisons, recherche caractère par caractère, solveur), vérifier en relançant le vrai
       programme, et ne rien annoncer sans réussite constatée.
+      Fait (premier lot) : `lab.crack` (`src/app/crack.cpp`) : messages reconnus à leurs mots, saisie simulée (fgets, scanf
+      « %s », getchar, read) et argv dans le solveur, but = affichage de la réussite (aussi quand le message est choisi
+      sans saut), vérification hors du débogueur ; défis `tests/solver/crack_*.c` en -O0, -O2, 32 bits.
+      Reste : nombres (`scanf("%d")`, `atoi`, `strtol`), C++ (`std::cin`, `std::string`), programmes à fenêtres, et les
+      autres attaques quand l'émulation s'arrête (comparaisons du Labo, textes cachés, recherche caractère par caractère).
 - [ ] **5. Bouton et récit** : un bouton « Trouve le mot de passe », une explication cliquable de chaque étape, et un mode
       « indice » qui aide sans donner la réponse. D'abord les programmes en console, puis ceux à fenêtres.
 - [ ] **6. Hachages** : petit hachage maison, CRC, FNV par le solveur ou la force brute (toute entrée acceptée convient) ;

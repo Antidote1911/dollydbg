@@ -1,6 +1,7 @@
 #include "lualab.h"
 
 #include "analysis.hpp"
+#include "crack.h"
 #include "debugger.hpp"
 #include "emulation.h"
 #include "i18n.hpp"
@@ -755,6 +756,31 @@ int solve(lua_State* L, Workspace& ws, std::string& error)
                 o.avoid.append(*a);
             }
         lua_pop(L, 1);
+        lua_getfield(L, 2, "from");
+        if (lua_isstring(L, -1)) {
+            o.from = QString::fromUtf8(lua_tostring(L, -1));
+            if (o.from != QLatin1String("stdin") && o.from != QLatin1String("argv") && o.from != QLatin1String("argument")) {
+                lua_pop(L, 1);
+                return error = T("lab.solve : from vaut \"stdin\", \"argv\" ou \"argument\""), 0;
+            }
+        }
+        lua_pop(L, 1);
+        lua_getfield(L, 2, "success");
+        if (lua_toboolean(L, -1)) {
+            const auto an = ws.analysis(*f);
+            if (!an) {
+                lua_pop(L, 1);
+                return error = T("module non analysé (Analyse › Analyser le module du CPU)"), 0;
+            }
+            const CrackMessages m = crackMessages(*an);
+            o.wins = m.wins;
+            o.losses = m.losses;
+            if (o.wins.isEmpty()) {
+                lua_pop(L, 1);
+                return error = T("lab.solve : aucun message de réussite reconnu"), 0;
+            }
+        }
+        lua_pop(L, 1);
         lua_getfield(L, 2, "args");
         if (lua_istable(L, -1)) {
             o.input = -1;
@@ -800,6 +826,37 @@ int solve(lua_State* L, Workspace& ws, std::string& error)
     return 1;
 }
 
+// lab.crack([{timeout = s, size = n}]) → {found, input, from, function, output, story = {…}} : le mot de passe du programme,
+// trouvé et vérifié sans aide (crack.h).
+int crackLua(lua_State* L, Workspace& ws, std::string& error)
+{
+    if (!lua_isnoneornil(L, 1) && !lua_istable(L, 1)) return error = T("lab.crack : les options sont attendues dans une table"), 0;
+    CrackOptions o;
+    o.ms = int(std::clamp(numberField(L, 1, "timeout", 120), 1.0, 3600.0) * 1000);
+    o.size = int(std::clamp(numberField(L, 1, "size", 32), 1.0, 1024.0));
+    const CrackResult r = crackProgram(ws, o);
+    if (gExtend) gExtend();
+    lua_createtable(L, 0, 6);
+    lua_pushboolean(L, r.found);
+    lua_setfield(L, -2, "found");
+    if (r.found) {
+        lua_pushlstring(L, r.input.constData(), size_t(r.input.size()));
+        lua_setfield(L, -2, "input");
+        lua_pushstring(L, r.from.toUtf8().constData());
+        lua_setfield(L, -2, "from");
+        setInteger(L, "function", r.function);
+        lua_pushstring(L, r.output.toUtf8().constData());
+        lua_setfield(L, -2, "output");
+    }
+    lua_createtable(L, int(r.story.size()), 0);
+    for (qsizetype i = 0; i < r.story.size(); ++i) {
+        lua_pushstring(L, r.story[i].toUtf8().constData());
+        lua_rawseti(L, -2, lua_Integer(i + 1));
+    }
+    lua_setfield(L, -2, "story");
+    return 1;
+}
+
 // lab.hiddenTexts([f]) → {{address, function, text, inlined}…} : textes produits par les appels de f et par son
 // corps, ou par tout le programme. inlined : déchiffré sur place, 'address' est la fin de la boucle.
 int hiddenTexts(lua_State* L, Workspace& ws, std::string& error)
@@ -841,6 +898,7 @@ void openLabLibrary(lua_State* L, Workspace& ws, void (*extendDeadline)())
         {"call", guarded<call>},           {"whatIf", guarded<whatIf>}, {"formula", guarded<formula>},
         {"influence", guarded<influence>}, {"climb", guarded<climb>},   {"compare", guarded<compare>}, {"find", guarded<find>},
         {"emulate", guarded<emulateCall>}, {"hiddenTexts", guarded<hiddenTexts>}, {"solve", guarded<solve>},
+        {"crack", guarded<crackLua>},
         {nullptr, nullptr},
     };
     luaL_newlibtable(L, lab);

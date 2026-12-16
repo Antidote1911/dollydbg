@@ -54,6 +54,11 @@ struct SolveOptions {
     uint64_t goal = 0;    // adresse à atteindre ; 0 : la fonction rend autre chose que 0
     QList<uint64_t> avoid;
     int runs = 500, resultBits = 32, ms = 30000;
+    // D'où vient l'entrée : "argument" (de la fonction), "stdin" (ligne tapée : fgets, scanf, getchar, read),
+    // "argv" (premier argument du programme). Avec stdin et argv, la fonction est appelée comme main(argc, argv, envp).
+    QString from = QStringLiteral("argument");
+    // Messages affichés (puts, printf…) : adresse et taille. wins non vide : le but est d'afficher l'un d'eux.
+    QList<std::pair<uint64_t, uint64_t>> wins, losses;
 };
 struct SolveResult {
     QString status; // solved, exhausted (plus rien à essayer), limit (temps ou essais épuisés), error

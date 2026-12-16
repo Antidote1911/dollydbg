@@ -179,6 +179,7 @@ qt_add_executable(dollydbg WIN32
     src/tools/consoletool.cpp src/tools/consoletool.h
     src/app/luaengine.cpp src/app/luaengine.h
     src/app/lualab.cpp src/app/lualab.h
+    src/app/crack.cpp src/app/crack.h
     src/app/labquery.cpp src/app/labquery.h
     src/app/assistant.cpp src/app/assistant.h
     src/app/localmodels.cpp src/app/localmodels.h
@@ -816,6 +817,7 @@ if(DOLLYDBG_BUILD_TESTS)
                 endif()
                 foreach(form IN LISTS DD_LADDER)
                     add_executable(ladder${form} tests/solver/ladder.c)
+                    set_target_properties(ladder${form} PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
                     if(form STREQUAL "32")
                         target_compile_options(ladder${form} PRIVATE -O2 -m32 -fno-sanitize=all)
                         target_link_options(ladder${form} PRIVATE -m32 -fno-sanitize=all)
@@ -827,6 +829,33 @@ if(DOLLYDBG_BUILD_TESTS)
                              COMMAND ${CMAKE_COMMAND} -E env QT_QPA_PLATFORM=offscreen TARGET=$<TARGET_FILE:ladder${form}>
                                      $<TARGET_FILE:dollydbg> --headless --clean-settings --no-plugins --script ${CMAKE_SOURCE_DIR}/tests/solver.lua)
                     set_tests_properties(solver${form} PROPERTIES TIMEOUT 300)
+                endforeach()
+                # Chef d'orchestre : défis complets (saisie, scanf, argument du programme, getchar), réponse vérifiée.
+                set(DD_CRACKS fgets:0rch3str scanf:sc4nner argv: getchar:abcdez)
+                foreach(crack IN LISTS DD_CRACKS)
+                    string(REPLACE ":" ";" parts "${crack}")
+                    list(GET parts 0 name)
+                    list(LENGTH parts count)
+                    set(expect "")
+                    if(count GREATER 1)
+                        list(GET parts 1 expect)
+                    endif()
+                    foreach(form IN LISTS DD_LADDER)
+                        add_executable(crack_${name}${form} tests/solver/crack_${name}.c)
+                        if(form STREQUAL "32")
+                            target_compile_options(crack_${name}${form} PRIVATE -O2 -m32 -w -fno-sanitize=all)
+                            target_link_options(crack_${name}${form} PRIVATE -m32 -fno-sanitize=all)
+                        else()
+                            target_compile_options(crack_${name}${form} PRIVATE -O${form} -w -fno-sanitize=all)
+                            target_link_options(crack_${name}${form} PRIVATE -fno-sanitize=all)
+                        endif()
+                        set_target_properties(crack_${name}${form} PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
+                        add_test(NAME crack_${name}${form}
+                                 COMMAND ${CMAKE_COMMAND} -E env QT_QPA_PLATFORM=offscreen TARGET=$<TARGET_FILE:crack_${name}${form}>
+                                         EXPECT=${expect}
+                                         $<TARGET_FILE:dollydbg> --headless --clean-settings --no-plugins --script ${CMAKE_SOURCE_DIR}/tests/crack.lua)
+                        set_tests_properties(crack_${name}${form} PROPERTIES TIMEOUT 300)
+                    endforeach()
                 endforeach()
             endif()
             # Textes de Qt et de std::string, avec et sans optimisation : les comparaisons n'y ont pas la même forme.

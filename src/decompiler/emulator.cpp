@@ -211,6 +211,9 @@ constexpr Builtin kBuiltins[] = {
     {"EnterCriticalSection", 4}, {"LeaveCriticalSection", 4}, {"RtlEnterCriticalSection", 4}, {"RtlLeaveCriticalSection", 4}, {"Sleep", 4},
     {"OutputDebugStringA", 4}, {"OutputDebugStringW", 4}, {"pthread_mutex_lock", 0}, {"pthread_mutex_unlock", 0}, {"puts", 0}, {"printf", 0}, {"putchar", 0},
     {"fprintf", 0}, {"fputs", 0}, {"fwrite", 0}, {"fflush", 0}, {"printf_chk", 0}, {"fprintf_chk", 0},
+    // Saisie (seulement pendant une résolution), sortie et fin du programme.
+    {"fgets", 0}, {"gets", 0}, {"read", 0}, {"scanf", 0}, {"isoc99_scanf", 0}, {"isoc23_scanf", 0}, {"getchar", 0}, {"fgetc", 0}, {"getc", 0},
+    {"IO_getc", 0}, {"write", 0}, {"exit", 0}, {"strcspn", 0}, {"setvbuf", 0}, {"setbuf", 0},
 };
 
 const Builtin* builtinNamed(std::string_view name)
@@ -929,11 +932,112 @@ private:
         return 0;
     }
 
+    // Saisie au clavier pendant une résolution : la ligne tapée est l'entrée cherchée, suivie d'Entrée. Une seule ligne.
+    struct Feed {
+        uint64_t at = 0, pos = 0;
+        bool done = false; // ligne entièrement rendue : la suite est la fin du fichier
+    };
+    static bool blank(uint8_t b) { return b == ' ' || (b >= '\t' && b <= '\r'); }
+    // Copie en 'to' les octets de la saisie jusqu'au premier qui arrête (fin, retour à la ligne, blanc pour un mot), au
+    // plus 'most' ; rend le nombre copié. Chaque octet examiné devient une décision du chemin.
+    uint64_t take(uint64_t to, uint64_t most, bool word)
+    {
+        Feed& f = *feed_;
+        if (word)
+            while (blank(byteAt(f.at + f.pos))) ++f.pos;
+        uint64_t k = 0;
+        for (; k < most; ++k) {
+            const uint8_t b = byteAt(f.at + f.pos + k);
+            const bool stop = !b || b == '\n' || (word && blank(b));
+            symbolicFeed(f.at + f.pos + k, stop, word, false);
+            if (stop) break;
+        }
+        copy(to, f.at + f.pos, k);
+        f.pos += k;
+        return k;
+    }
+    uint64_t typed(std::string_view n)
+    {
+        if (!feed_) throw Stop{"syscall", pc_, std::string(n)}; // hors résolution : rien à lire
+        Feed& f = *feed_;
+        constexpr uint64_t kEnd = 0xffffffff; // EOF (int)
+        auto put = [&](uint64_t at, uint8_t c) {
+            memory_.write(at, &c, 1);
+            symbolicForget(at, 1);
+        };
+        if (n == "getchar" || n == "fgetc" || n == "getc" || n == "IO_getc") {
+            if (f.done) return kEnd;
+            const uint8_t b = byteAt(f.at + f.pos);
+            const bool stop = !b || b == '\n';
+            symbolicFeed(f.at + f.pos, stop, false, !stop);
+            if (stop) {
+                f.done = true;
+                return '\n';
+            }
+            ++f.pos;
+            return b;
+        }
+        if (n == "scanf" || n == "isoc99_scanf" || n == "isoc23_scanf") {
+            // Seulement un mot : « %s », « %31s ».
+            std::string format;
+            for (uint64_t a = argument(0); format.size() < 32; ++a) {
+                const uint8_t c = byteAt(a);
+                if (!c) break;
+                if (!blank(c)) format += static_cast<char>(c);
+            }
+            uint64_t most = 0;
+            size_t i = 1;
+            for (; i < format.size() && format[i] >= '0' && format[i] <= '9'; ++i) most = most * 10 + static_cast<uint64_t>(format[i] - '0');
+            if (format.size() < 2 || format[0] != '%' || i + 1 != format.size() || format[i] != 's') throw Stop{"unsupported", pc_, "scanf " + format};
+            if (f.done) return kEnd;
+            const uint64_t to = argument(1), k = take(to, most ? most : 4096, true);
+            put(to + k, 0);
+            if (!byteAt(f.at + f.pos)) f.done = true;
+            return k ? 1 : kEnd;
+        }
+        uint64_t to = 0, most = 0;
+        if (n == "fgets") {
+            to = argument(0);
+            const uint64_t size = argument(1) & 0xffffffff;
+            if (!size || size > (1u << 20)) return 0;
+            most = size - 1;
+        } else if (n == "gets") {
+            to = argument(0);
+            most = 4096;
+        } else { // read
+            if (argument(0) != 0) throw Stop{"syscall", pc_, "read"};
+            to = argument(1);
+            most = std::min<uint64_t>(argument(2), 1u << 20);
+        }
+        if (f.done) return 0; // fgets : NULL ; read : 0 octet
+        uint64_t k = take(to, most, false);
+        if (k < most) { // la ligne s'arrête ici : Entrée
+            f.done = true;
+            if (n != "gets") put(to + k++, '\n');
+        }
+        if (n != "read") put(to + k, 0);
+        return n == "read" ? k : to;
+    }
+
     void perform(const Builtin& b)
     {
         const std::string_view n = b.name;
         uint64_t r = 0;
-        if (n == "malloc" || n == "operator new") r = allocate(argument(0));
+        watchOutput(n);
+        if (n == "fgets" || n == "gets" || n == "read" || n == "scanf" || n == "isoc99_scanf" || n == "isoc23_scanf" || n == "getchar" || n == "fgetc" || n == "getc" ||
+            n == "IO_getc")
+            r = typed(n);
+        else if (n == "exit") throw Stop{"exit", pc_, {}};
+        else if (n == "write") r = argument(2);
+        else if (n == "strcspn") {
+            const uint64_t at = argument(0), reject = argument(1);
+            const uint64_t rejected = length(reject, 1);
+            for (r = 0;; ++r) {
+                const uint8_t c = byteAt(at + r);
+                if (!c || find(reject, c, rejected, false)) break;
+                if (r > (1u << 20)) throw Stop{"limit", at, {}};
+            }
+        } else if (n == "malloc" || n == "operator new") r = allocate(argument(0));
         else if (n == "calloc") r = argument(1) && argument(0) > kArena / argument(1) ? 0 : allocate(argument(0) * argument(1));
         else if (n == "realloc") {
             const uint64_t old = argument(0), size = argument(1);
@@ -1008,6 +1112,8 @@ private:
         std::vector<Branch> path;
         std::unordered_map<uint64_t, uint32_t> seen;
         std::optional<z3::expr> pending; // valeur de la prochaine écriture
+        std::optional<z3::expr> hope;    // le message de réussite aurait été affiché si cette condition était vraie
+        size_t hopeAt = 0;               // décisions du chemin qui la précèdent
         std::vector<std::pair<size_t, std::pair<Place, z3::expr>>> guarded; // opérations d'un cmov exécutées : leur valeur
         std::map<std::pair<uint64_t, uint64_t>, z3::expr> tables; // mémoire du programme lue à une adresse inconnue
         size_t lost = 0; // calculs que Z3 ne suit pas : leur résultat est pris tel quel
@@ -1428,6 +1534,53 @@ private:
         symbolicForget(to, size);
         for (const auto& [a, s] : moved) m[a] = s;
     }
+    // Octet de la saisie examiné : fin de la ligne (ou du mot) ou non. 'value' : il est aussi le résultat (getchar).
+    void symbolicFeed(uint64_t at, bool stop, bool word, bool value)
+    {
+        if (!sym_) return;
+        const auto it = sym_->memory.find(masked(at));
+        if (it == sym_->memory.end()) return;
+        try {
+            const z3::expr b = sym_->pool[it->second.whole].extract(it->second.index * 8u + 7, it->second.index * 8u);
+            z3::expr end = b == 0 || b == '\n';
+            if (word) end = end || b == ' ' || (z3::uge(b, '\t') && z3::ule(b, '\r'));
+            record(stop ? end : !end, true, stop);
+            if (value) sym_->pending = z3::zext(b, result_.size * 8 - 8);
+        } catch (const z3::exception&) {
+            ++sym_->lost;
+        }
+    }
+    std::optional<z3::expr> symbolicArgument(size_t i)
+    {
+        if (!sym_) return std::nullopt;
+        if (is64_) return symbolic(named(argumentRegister(i)));
+        return symbolic(Place{Place::Ram, 4, static_cast<uint64_t>(value(sp_)) + 4 * (i + 1)});
+    }
+    // Texte affiché : message de réussite (le but) ou d'échec (chemin abandonné). Un pointeur qui dépend de l'entrée
+    // (message choisi sans saut) laisse l'espoir : la condition qui l'aurait fait pointer sur la réussite.
+    void watchOutput(std::string_view n)
+    {
+        if (!setup_ || setup_->wins.empty()) return;
+        const int i = n == "puts" || n == "printf" || n == "fputs" || n == "fwrite" ? 0 : n == "fprintf" || n == "printf_chk" || n == "write" ? 1 : n == "fprintf_chk" ? 2 : -1;
+        if (i < 0) return;
+        const uint64_t text = argument(static_cast<size_t>(i));
+        auto among = [&](const std::vector<std::pair<uint64_t, uint64_t>>& texts) {
+            return std::any_of(texts.begin(), texts.end(), [&](const auto& t) { return text >= t.first && text < t.first + std::max<uint64_t>(t.second, 1); });
+        };
+        if (among(setup_->wins)) throw Stop{"goal", pc_, {}};
+        if (sym_ && !sym_->hope) {
+            try {
+                if (const auto p = symbolicArgument(static_cast<size_t>(i))) {
+                    z3::expr any = sym_->c.bool_val(false);
+                    for (const auto& w : setup_->wins) any = any || *p == sym_->c.bv_val(w.first, p->get_sort().bv_size());
+                    sym_->hope = any.simplify();
+                    sym_->hopeAt = sym_->path.size();
+                }
+            } catch (const z3::exception&) {
+            }
+        }
+        if (among(setup_->losses)) throw Stop{"avoided", pc_, {}};
+    }
     // Fonctions de la bibliothèque rendues sans les exécuter : leur résultat, en fonction de l'entrée.
     void symbolicCall(std::string_view n)
     {
@@ -1479,6 +1632,26 @@ private:
                     r = z3::ite(x != y, z3::zext(x, 24) - z3::zext(y, 24), text ? z3::ite(x == 0, c.bv_val(0, 32), r) : r);
                 }
                 sym_->pending = bits > 32 ? z3::sext(r, bits - 32) : r;
+            } else if (n == "strcspn") {
+                const uint64_t s = argument(0), reject = argument(1);
+                if (at(reject)) return void(++sym_->lost);
+                std::vector<uint8_t> stops{0};
+                for (uint64_t k = 0; k < 256 && byteAt(reject + k); ++k) stops.push_back(byteAt(reject + k));
+                std::vector<std::pair<z3::expr, uint64_t>> tests;
+                uint64_t k = 0;
+                for (; k < kLongest; ++k) {
+                    if (const auto b = at(s + k)) {
+                        z3::expr hit = c.bool_val(false);
+                        for (const uint8_t x : stops) hit = hit || *b == x;
+                        tests.emplace_back(hit, k);
+                    } else if (std::find(stops.begin(), stops.end(), byteAt(s + k)) != stops.end()) {
+                        break;
+                    }
+                }
+                if (tests.empty()) return;
+                z3::expr r = c.bv_val(k, bits);
+                for (auto t = tests.rbegin(); t != tests.rend(); ++t) r = z3::ite(t->first, c.bv_val(t->second, bits), r);
+                sym_->pending = r;
             } else if (n == "strchr" || n == "memchr" || n == "strnlen" || n == "strcpy" || n == "strcat") {
                 ++sym_->lost; // longueur ou position prise telle quelle
             }
@@ -1501,6 +1674,8 @@ private:
         size_t size = 0;
         std::set<uint64_t> avoid;
         unsigned resultBits = 32;
+        enum class From { Argument, Stdin, Argv } from = From::Argument;
+        std::vector<std::pair<uint64_t, uint64_t>> wins, losses; // messages de réussite et d'échec : adresse, taille
     };
     // Un essai : la fonction appelée avec 'bytes', chaque octet de l'entrée suivi.
     Attempt once(const Setup& s, const std::vector<uint8_t>& bytes, const std::vector<z3::expr>& vars, z3::context& c, uint64_t limit, const QElapsedTimer& clock, qint64 ms)
@@ -1516,11 +1691,30 @@ private:
         pc_ = s.function;
         function_ = pc_;
         QJsonArray args = s.args;
-        while (args.size() <= s.inputArgument) args.append(0);
-        args[s.inputArgument] = jsonNumber(s.input);
         QByteArray buffer(reinterpret_cast<const char*>(bytes.data()), static_cast<qsizetype>(bytes.size()));
         buffer.append('\0');
-        const QJsonObject job{{"function", jsonNumber(s.function)}, {"args", args}, {"buffers", QJsonArray{QJsonArray{jsonNumber(s.input), QString::fromLatin1(buffer.toBase64())}}}};
+        QJsonArray buffers{QJsonArray{jsonNumber(s.input), QString::fromLatin1(buffer.toBase64())}};
+        setup_ = &s;
+        feed_.reset();
+        if (s.from == Setup::From::Argument) {
+            while (args.size() <= s.inputArgument) args.append(0);
+            args[s.inputArgument] = jsonNumber(s.input);
+        } else {
+            // main(argc, argv, envp) : le programme seul, ou avec l'entrée pour premier argument.
+            const uint64_t argv = s.input + 0x1000, name = s.input + 0x1100;
+            QByteArray table;
+            auto put = [&](uint64_t v) { table.append(reinterpret_cast<const char*>(&v), word_); };
+            put(name);
+            if (s.from == Setup::From::Argv) put(s.input);
+            put(0);
+            put(0);
+            const int argc = s.from == Setup::From::Argv ? 2 : 1;
+            args = {argc, jsonNumber(argv), jsonNumber(argv + static_cast<uint64_t>(argc + 1) * word_)};
+            buffers.append(QJsonArray{jsonNumber(argv), QString::fromLatin1(table.toBase64())});
+            buffers.append(QJsonArray{jsonNumber(name), QString::fromLatin1(QByteArray("./programme\0", 12).toBase64())});
+            if (s.from == Setup::From::Stdin) feed_ = Feed{s.input, 0, false};
+        }
+        const QJsonObject job{{"function", jsonNumber(s.function)}, {"args", args}, {"buffers", buffers}};
         Attempt a;
         try {
             const uint64_t back = enter(job);
@@ -1547,10 +1741,11 @@ private:
             a.status = QStringLiteral("returned");
             const uint64_t mask = s.resultBits >= 64 ? ~uint64_t(0) : (uint64_t(1) << s.resultBits) - 1;
             a.result = static_cast<uint64_t>(value(result_)) & mask;
-            a.success = !s.goal && a.result != 0;
+            a.success = !s.goal && s.wins.empty() && a.result != 0;
             if (const auto r = symbolic(result_)) a.symbolicResult = fit(*r, s.resultBits).simplify();
         } catch (const Stop& e) {
             a.status = QString::fromLatin1(e.status);
+            a.success = a.status == QLatin1String("goal");
         } catch (const UnimplError&) {
             a.status = QStringLiteral("unsupported");
         } catch (const LowlevelError&) {
@@ -1576,6 +1771,14 @@ public:
         s.input = arena_ + kBuffers;
         s.resultBits = static_cast<unsigned>(std::clamp(job.value("resultBits").toInt(32), 8, 64));
         for (const QJsonValue& a : job.value("avoid").toArray()) s.avoid.insert(jsonUnsigned(a));
+        const QString from = job.value("from").toString();
+        s.from = from == QLatin1String("stdin") ? Setup::From::Stdin : from == QLatin1String("argv") ? Setup::From::Argv : Setup::From::Argument;
+        for (const auto& [key, list] : {std::pair{"wins", &s.wins}, std::pair{"losses", &s.losses}})
+            for (const QJsonValue& t : job.value(key).toArray()) list->emplace_back(jsonUnsigned(t.toArray().at(0)), jsonUnsigned(t.toArray().at(1)));
+        const auto unwatch = qScopeGuard([this] {
+            setup_ = nullptr;
+            feed_.reset();
+        });
         const bool printable = job.value("printable").toBool(true);
         const int most = std::max(1, job.value("runs").toInt(500));
         std::vector<z3::expr> vars;
@@ -1642,7 +1845,13 @@ public:
             try {
                 std::vector<z3::expr> prefix;
                 // Le but d'un coup, quand le résultat dépend de l'entrée.
-                if (a.status == QLatin1String("returned") && a.symbolicResult && !s.goal) {
+                if (sym_->hope) {
+                    for (size_t i = 0; i < sym_->hopeAt; ++i) prefix.push_back(path[i].condition);
+                    prefix.push_back(*sym_->hope);
+                    if (ask(prefix) == z3::sat) child(sym_->hopeAt, 3);
+                    prefix.clear();
+                }
+                if (a.status == QLatin1String("returned") && a.symbolicResult && !s.goal && s.wins.empty()) {
                     for (const Branch& b : path) prefix.push_back(b.condition);
                     prefix.push_back(*a.symbolicResult != 0);
                     if (ask(prefix) == z3::sat) child(path.size(), 3);
@@ -1690,6 +1899,8 @@ private:
     void symbolicForget(uint64_t, uint64_t) {}
     void symbolicCopy(uint64_t, uint64_t, uint64_t) {}
     void symbolicCall(std::string_view) {}
+    void symbolicFeed(uint64_t, bool, bool, bool) {}
+    void watchOutput(std::string_view) {}
 #endif
 
     // ---------------------------------------------------------------- compte rendu
@@ -1809,8 +2020,10 @@ private:
     Place sp_, result_;
     unsigned variant_ = 0;
     uint64_t pc_ = 0, function_ = 0, heap_ = 0, steps_ = 0;
+    std::optional<Feed> feed_;
 #ifdef DOLLYDBG_SOLVER
     std::unique_ptr<Symbolic> sym_;
+    const struct Setup* setup_ = nullptr;
 #endif
 };
 } // namespace
