@@ -11,7 +11,8 @@ class Assistant;
 class QColor;
 class QComboBox;
 class QLabel;
-class QMessageBox;
+class QCheckBox;
+class QDialog;
 class QPlainTextEdit;
 class QTextBrowser;
 class QTextCursor;
@@ -44,6 +45,10 @@ private:
     static QString onlineNotice(); // avertissement : serveur en ligne, ce que lit l'assistant y est envoyé
     void append(const QString& text, const QColor& color, bool newBlock = true, const QString& link = {});
     void setBusy(bool busy);
+    void chooseFolder();
+    void refreshFolder(); // rangée du dossier de travail : visible s'il y en a un d'ouvert
+    void undoFileChange();
+    QDialog* fileDialog(const QString& description, const QString& diff); // accord pour une écriture, différences affichées
 
     Workspace& ws_;
     Assistant* assistant_;
@@ -74,12 +79,17 @@ private:
     QPlainTextEdit* input_;
     QLabel* status_;
     QToolButton* coreBtn_;
+    QWidget* folderRow_;
+    QLabel* folderPath_;
+    QToolButton* folderUndo_;
+    QCheckBox* folderWrites_;
+    QString shownFolder_;
     QToolButton* whyBtn_;
     QToolButton* sendBtn_;
     QToolButton* stopBtn_;
     QPointer<LocalModelsDialog> localModels_;
     bool offerShown_ = false; // proposition d'installer un modèle déjà affichée
-    QPointer<QMessageBox> confirmation_; // demande d'accord ouverte (ai.confirm depuis un script)
+    QPointer<QDialog> confirmation_; // demande d'accord ouverte (ai.confirm depuis un script)
     bool answering_ = false; // la réponse en cours a déjà son bloc de texte
     int answerStart_ = -1;   // position du début de la réponse en cours dans la conversation (-1 : aucune)
 };

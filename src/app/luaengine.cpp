@@ -1073,6 +1073,27 @@ int l_aiAllowActions(lua_State* L)
     return 0;
 }
 
+// ai.folder([chemin[, {write = bool}]]) → dossier de travail de l'assistant du script, ou nil ; ai.folder(false) le ferme.
+// write : le modèle peut y écrire (personne pour confirmer ici ; sans lui, lecture seule).
+int l_aiFolder(lua_State* L)
+{
+    Assistant& a = engine(L).assistant();
+    if (lua_isboolean(L, 1) && !lua_toboolean(L, 1)) {
+        a.closeFolder();
+    } else if (!lua_isnoneornil(L, 1)) {
+        const QString error = a.openFolder(QString::fromUtf8(luaL_checkstring(L, 1)));
+        if (!error.isEmpty()) return luaL_error(L, "%s", error.toUtf8().constData());
+        if (lua_istable(L, 2)) {
+            lua_getfield(L, 2, "write");
+            a.setFolderWritesAllowed(lua_toboolean(L, -1));
+            lua_pop(L, 1);
+        }
+    }
+    if (a.folder().isOpen()) lua_pushstring(L, a.folder().root().toUtf8().constData());
+    else lua_pushnil(L);
+    return 1;
+}
+
 // ai.clear() : oublie la conversation en cours.
 int l_aiClear(lua_State* L)
 {
@@ -1526,6 +1547,7 @@ int l_help(lua_State* L)
         "            ai.tool(nom[, {arguments}]) → texte : outil de l'assistant (disassemble, list_functions, xrefs, debug_state…)",
         "            ai.model([nom]) → modèle utilisé, ai.context([jetons]) → taille du contexte, ai.clear() : nouvelle conversation",
         "            ai.allowActions(oui) : le modèle peut tracer le programme sans confirmation (refusé sinon dans un script)",
+        "            ai.folder([chemin[, {write = oui}]]) → dossier que le modèle peut lire (et écrire avec write) ; ai.folder(false) le ferme",
         "Interface   ui.show(panneau), ui.page(\"debug\" | \"memory\" | \"cheat\" | \"analysis\" | \"hex\" | \"lab\"), ui.resize(l, h)",
         "            ui.code(a), ui.data(a), ui.graph(a) : montrer a dans le CPU, la vue hexa, le graphe",
         "            ui.screenshot(chemin[, panneau]) → ok[, raison] : capture de la fenêtre ou d'un panneau (PNG, JPEG)",
@@ -1929,7 +1951,7 @@ void LuaEngine::open()
     lua_setglobal(L_, "dbg");
     static const luaL_Reg ai[] = {
         {"tool", l_aiTool},   {"core", l_aiCore},     {"ask", l_aiAsk},         {"model", l_aiModel},
-        {"server", l_aiServer}, {"context", l_aiContext}, {"clear", l_aiClear},   {"confirm", l_aiConfirm},
+        {"server", l_aiServer}, {"context", l_aiContext}, {"clear", l_aiClear}, {"folder", l_aiFolder},   {"confirm", l_aiConfirm},
         {"allowActions", l_aiAllowActions}, {nullptr, nullptr},
     };
     luaL_newlib(L_, ai);

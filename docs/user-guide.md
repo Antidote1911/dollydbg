@@ -200,6 +200,23 @@ sent to that service.
 
 An online model gets 48 tool round trips per question, a local model 16; **Server…** changes this number ("Tool calls per question"). Once the budget is used up, the model answers with what it found: writing "continue" gives it a fresh budget, without losing what it already read.
 
+### Working in a folder
+
+Type "open the folder /home/me/project" or click **Folder…**, then ask: "what does this project do?", "where is the
+configuration read?", "write a Python script that sorts these files". No program needs to be open.
+
+- **Reading**: the assistant lists, reads and searches the text files of that folder without asking.
+- **Writing**: it creates or changes a file once you agree, with the differences shown. The **Allow writes (session)**
+  box removes these requests for that folder; it is cleared when the folder changes or closes. In the conversation, a
+  click on the tool call shows what was written.
+- **Cancel** restores the file as it was before the last write, unless it has changed since. Previous versions of changed
+  files stay in `~/.local/share/DollyDbg/assistant-backups`.
+- **Limits**: nothing outside the folder, even through `..` or a symbolic link. Secret files (`.env`, keys, passwords)
+  recognized by their name and the `.git` folder are neither read nor written. The whole home folder cannot be opened.
+  The assistant deletes no file and runs no command: it gives you the one to type.
+
+With an online service, the files the assistant reads are sent to that service.
+
 ### Computations and challenges
 
 For a challenge (crackme, virtual machine, key chained from one character to the next), the assistant does not compute
@@ -356,6 +373,7 @@ to the debugger. In Lua, use `ai.core(path)`, `ai.tool("gdb_core_summary")` and 
   open, `ai.confirm(true | false)` answers it later; without a window, the request is written to the log).
   `timeout = seconds` abandons a question that takes too long. `ai.server([address])` and `ai.model([name])` read or
   choose the server and the model.
+  `ai.folder(path[, {write = true}])` opens a working folder for `ai.ask` (read-only without `write`).
 - The `.lua` scripts of the **autorun** folder run at every start (Console › Startup › Open the startup scripts
   folder): `~/.local/share/DollyDbg/autorun` on Linux, `%LOCALAPPDATA%\DollyDbg\autorun` on Windows. Scripts in the
   former folder (`~/.local/share/DollyDbg/DollyDbg/autorun`, or `%APPDATA%\DollyDbg\DollyDbg\autorun`) are moved

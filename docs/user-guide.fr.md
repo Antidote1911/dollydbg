@@ -207,6 +207,24 @@ mémoire que lit l'assistant sont envoyés à ce service.
 
 Un modèle en ligne a droit à 48 allers-retours d'outils par question, un modèle local à 16 ; **Serveur…** permet de changer ce nombre (« Appels d'outils par question »). Une fois le budget épuisé, le modèle répond avec ce qu'il a trouvé : écrire « continue » lui donne un budget neuf, sans perdre ce qu'il a déjà lu.
 
+### Travailler dans un dossier
+
+Écris « ouvre le dossier /home/moi/projet » ou clique sur **Dossier…**, puis pose tes questions : « que fait ce
+projet ? », « où est lue la configuration ? », « écris un script Python qui trie ces fichiers ». Aucun programme n'a
+besoin d'être ouvert.
+
+- **Lire** : l'assistant liste, lit et cherche dans les fichiers texte de ce dossier, sans demander.
+- **Écrire** : il crée ou modifie un fichier après ton accord, différences affichées. La case **Autoriser les écritures
+  (session)** supprime ces demandes pour ce dossier ; elle se décoche quand le dossier change ou se ferme. Dans la
+  conversation, un clic sur l'appel d'outil montre ce qui a été écrit.
+- **Annuler** rétablit le fichier d'avant la dernière écriture, sauf s'il a changé depuis. Les versions précédentes des
+  fichiers modifiés restent dans `~/.local/share/DollyDbg/assistant-backups`.
+- **Limites** : rien hors du dossier, même par `..` ou un lien symbolique. Les fichiers de secrets (`.env`, clés, mots de
+  passe) reconnus à leur nom et le dossier `.git` ne sont ni lus ni écrits. Le dossier personnel entier ne peut pas être
+  ouvert. L'assistant ne supprime aucun fichier et ne lance aucune commande : il te donne celle à taper.
+
+Avec un service en ligne, les fichiers que lit l'assistant sont envoyés à ce service.
+
 ### Calculs et défis
 
 Pour un défi (crackme, machine virtuelle, clé enchaînée d'un caractère à l'autre), l'assistant ne calcule pas de tête :
@@ -371,6 +389,7 @@ avec Python pour lire le signal enregistré, le PID, le TID sélectionné et le 
   demandes (faux : refus, nil : laisse la demande ouverte, `ai.confirm(true | false)` y répond plus tard ; sans
   fenêtre, la demande est écrite dans le journal). `timeout = secondes` abandonne une question trop longue.
   `ai.server([adresse])` et `ai.model([nom])` lisent ou choisissent le serveur et le modèle.
+  `ai.folder(chemin[, {write = true}])` ouvre un dossier de travail pour `ai.ask` (lecture seule sans `write`).
 - Les scripts `.lua` du dossier **autorun** s'exécutent à chaque démarrage (Console › Démarrage › Ouvrir le dossier
   des scripts de démarrage) : `~/.local/share/DollyDbg/autorun` sous Linux, `%LOCALAPPDATA%\DollyDbg\autorun` sous
   Windows. Les scripts de l'ancien dossier (`~/.local/share/DollyDbg/DollyDbg/autorun`, ou

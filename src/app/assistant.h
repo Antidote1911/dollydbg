@@ -6,6 +6,7 @@
 #pragma once
 
 #include "programstudy.h"
+#include "workfolder.h"
 #include <functional>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -88,6 +89,18 @@ public:
     quint64 pendingConfirmation() const { return awaiting_ == Awaiting::Confirmation ? confirmation_ : 0; }
     void setActionsAllowed(bool allowed) { actionsAllowed_ = allowed; }
 
+    // Dossier de travail : fichiers que le modèle peut lire, et écrire avec accord (une demande par écriture, ou
+    // setFolderWritesAllowed(true) pour ce dossier). L'autorisation tombe quand le dossier change ou se ferme.
+    QString openFolder(const QString& path); // texte d'erreur, vide si ouvert
+    void closeFolder();
+    const WorkFolder& folder() const { return folder_; }
+    void setFolderWritesAllowed(bool allowed) { folderWrites_ = allowed && folder_.isOpen(); }
+    bool folderWritesAllowed() const { return folderWrites_; }
+    QString undoFileChange(QString& error);
+    // Différences de l'écriture en attente d'accord, ou de la dernière faite.
+    bool fileRequested() const { return fileRequest_.waiting; }
+    const QString& fileDiff() const { return fileRequest_.change.diff; }
+
     // Outils offerts au modèle (schémas au format « function calling ») et leur exécution : le résultat est
     // un texte, y compris pour une erreur (le modèle la lit et corrige sa demande).
     static QJsonArray toolSchemas();
@@ -106,6 +119,7 @@ signals:
     void toolCalled(const QString& name, const QString& arguments, const QString& result);
     // Le modèle veut agir sur le programme : 'description' dit quoi ; répondre par answerAction().
     void actionRequested(const QString& description);
+    void folderChanged(); // dossier ouvert, fermé ou écrit
     void finished();
     void failed(const QString& error);
     void serverStarting(); // modèle installé par DollyDbg : son serveur démarre, la question part ensuite
@@ -133,6 +147,11 @@ private:
     bool unpackedInMemory() const;   // le module principal est une image sans fichier (« nom.mem »)
     void finishAfterAnalysis(const QString& result); // attend l'analyse de l'image décompressée
     void startAction();              // vérification, puis confirmation
+    bool filesUsable() const;        // dossier de travail utilisable dans cette conversation
+    QString folderContext() const;
+    void startFileRequest(const QString& name, const QJsonObject& args); // open_folder, write_file, edit_file
+    void executeFileRequest();
+    void finishFileRequest(const QString& result);
     bool finishIfBreakpointExists(quint64 address, const QString& condition);
     void executeAction();
     void finishAction(const QString& result);
@@ -150,6 +169,16 @@ private:
     QMetaObject::Connection traceConn_;
     QTimer* actionTimeout_;
     bool actionsAllowed_ = false;
+    WorkFolder folder_;
+    bool folderWrites_ = false;
+    struct FileRequest {
+        bool waiting = false; // la demande d'accord en cours porte sur lui
+        QString name;
+        QJsonObject args;
+        WorkFolder::Change change;
+    } fileRequest_;
+    bool folderUsed_ = false;  // outils appelés pour la question en cours : ceux du dossier,
+    bool programUsed_ = false; // ceux du programme
     bool breakpointConfigured_ = false;
     QJsonObject stepObservation_;
     bool instructionRestored_ = false;

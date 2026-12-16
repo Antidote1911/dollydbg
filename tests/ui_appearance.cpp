@@ -1108,6 +1108,26 @@ static bool testAssistantPanel(MainWindow& window)
         std::fprintf(stderr, "\nAssistant panel: observation log button missing\n");
         return false;
     }
+    // Dossier de travail : rangée visible une fois ouvert ; l'autorisation d'écrire tombe quand le dossier change ou se ferme.
+    {
+        QTemporaryDir one, two;
+        auto* row = panel->findChild<QWidget*>("AssistantFolderRow");
+        auto* writes = panel->findChild<QCheckBox*>("AssistantFolderWrites");
+        auto* undo = panel->findChild<QToolButton*>("AssistantFolderUndo");
+        auto* close = panel->findChild<QToolButton*>("AssistantFolderClose");
+        bool ok = row && writes && undo && close && row->isHidden() && assistant->openFolder(one.path()).isEmpty() && !row->isHidden() &&
+                  !writes->isChecked() && !undo->isEnabled();
+        if (ok) writes->click();
+        ok = ok && assistant->folderWritesAllowed() && assistant->openFolder(two.path()).isEmpty() && !writes->isChecked() &&
+             !assistant->folderWritesAllowed();
+        if (ok) writes->click();
+        ok = ok && assistant->folderWritesAllowed();
+        if (ok) close->click();
+        if (!ok || !row->isHidden() || writes->isChecked() || assistant->folderWritesAllowed()) {
+            std::fprintf(stderr, "\nAssistant panel: working folder row or write permission incorrect\n");
+            return false;
+        }
+    }
     // Coût de la conversation : affiché à côté de l'état.
     emit assistant->usageReported(0.4213, 12000);
     QLabel* costLabel = nullptr;

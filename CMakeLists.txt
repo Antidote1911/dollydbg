@@ -173,6 +173,7 @@ qt_add_executable(dollydbg WIN32
     src/app/localmodels.cpp src/app/localmodels.h
     src/app/packer.cpp src/app/packer.h src/app/upx.cpp src/app/upx.h
     src/app/scriptsandbox.cpp src/app/scriptsandbox.h
+    src/app/workfolder.cpp src/app/workfolder.h
     src/app/corereport.cpp src/app/corereport.h
     src/app/ghidrajob.cpp src/app/ghidrajob.h
     src/app/mazeroute.cpp src/app/mazeroute.h
@@ -302,6 +303,10 @@ if(DOLLYDBG_BUILD_TESTS)
         target_include_directories(maze_route_test PRIVATE src/app)
         target_link_libraries(maze_route_test PRIVATE cmdisasm Qt6::Core)
         add_test(NAME maze_route COMMAND maze_route_test)
+        add_executable(workfolder_test tests/workfolder_test.cpp src/app/workfolder.cpp)
+        target_include_directories(workfolder_test PRIVATE src/app)
+        target_link_libraries(workfolder_test PRIVATE Qt6::Core)
+        add_test(NAME assistant_folder COMMAND workfolder_test)
         target_sources(dollydbg PRIVATE tests/ui_appearance.cpp)
         target_compile_definitions(dollydbg PRIVATE DOLLYDBG_UI_TESTS)
         add_test(NAME ui_plugins
@@ -381,6 +386,11 @@ if(DOLLYDBG_BUILD_TESTS)
             set_tests_properties(launch_exit PROPERTIES TIMEOUT 30)
             find_program(GDB_EXECUTABLE gdb)
             find_package(Python3 QUIET COMPONENTS Interpreter)
+            if(Python3_Interpreter_FOUND)
+                add_test(NAME assistant_folder_session
+                         COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/assistant/folder_session.py $<TARGET_FILE:dollydbg>)
+                set_tests_properties(assistant_folder_session PROPERTIES TIMEOUT 60)
+            endif()
             if(GDB_EXECUTABLE AND Python3_Interpreter_FOUND)
                 add_test(NAME gdb_core_summary
                          COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/assistant/core_report.py

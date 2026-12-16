@@ -13,6 +13,7 @@
 #include "workspace.h"
 
 #include <QClipboard>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QCompleter>
 #include <QLineEdit>
@@ -32,6 +33,7 @@
 #include <QJsonDocument>
 #include <QMessageBox>
 #include <QPlainTextEdit>
+#include <QPushButton>
 #include <QRegularExpression>
 #include <QScrollBar>
 #include <QSplitter>
@@ -176,6 +178,12 @@ AssistantTool::AssistantTool(Workspace& ws, QWidget* parent) : QWidget(parent), 
         });
     }
     quick->addWidget(observe);
+    auto* folderBtn = new QToolButton;
+    folderBtn->setObjectName("AssistantFolder");
+    folderBtn->setText(tr("Dossier…"));
+    folderBtn->setToolTip(tr("Choisir un dossier dont l'assistant peut lire les fichiers, et en écrire avec votre accord"));
+    connect(folderBtn, &QToolButton::clicked, this, &AssistantTool::chooseFolder);
+    quick->insertWidget(2, folderBtn);
     quick->addStretch();
     quick->addWidget(status_);
     // Coût de la conversation (OpenRouter le donne ; sinon les jetons consommés).
@@ -190,6 +198,39 @@ AssistantTool::AssistantTool(Workspace& ws, QWidget* parent) : QWidget(parent), 
         else cost->clear();
     });
     lay->addLayout(quick);
+    // Dossier de travail ouvert : son chemin, l'autorisation d'écrire, l'annulation.
+    folderRow_ = new QWidget;
+    folderRow_->setObjectName("AssistantFolderRow");
+    auto* folderLay = new QHBoxLayout(folderRow_); // une seule rangée : le panneau est souvent bas
+    folderLay->setContentsMargins(0, 0, 0, 0);
+    folderPath_ = new QLabel;
+    folderPath_->setTextFormat(Qt::PlainText);
+    folderPath_->setAccessibleName(tr("Dossier de travail"));
+    folderPath_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    folderWrites_ = new QCheckBox(tr("Autoriser les écritures (session)"));
+    folderWrites_->setObjectName("AssistantFolderWrites");
+    folderWrites_->setToolTip(tr("Autoriser les écritures dans ce dossier pour cette session : l'assistant y crée et modifie des fichiers "
+                                 "sans demander à chaque fois. La case se décoche quand le dossier change ou se ferme."));
+    connect(folderWrites_, &QCheckBox::toggled, this, [this](bool on) { assistant_->setFolderWritesAllowed(on); });
+    folderUndo_ = new QToolButton;
+    folderUndo_->setObjectName("AssistantFolderUndo");
+    folderUndo_->setText(tr("Annuler"));
+    folderUndo_->setToolTip(tr("Rétablir le fichier d'avant la dernière écriture de l'assistant"));
+    connect(folderUndo_, &QToolButton::clicked, this, &AssistantTool::undoFileChange);
+    auto* folderClose = new QToolButton;
+    folderClose->setObjectName("AssistantFolderClose");
+    folderClose->setText(tr("Fermer"));
+    folderClose->setToolTip(tr("Fermer le dossier"));
+    connect(folderClose, &QToolButton::clicked, this, [this] {
+        if (!assistant_->busy()) assistant_->closeFolder();
+    });
+    folderLay->addWidget(folderPath_, 1);
+    folderLay->addWidget(folderWrites_);
+    folderLay->addWidget(folderUndo_);
+    folderLay->addWidget(folderClose);
+    folderRow_->hide();
+    lay->addWidget(folderRow_);
+    connect(assistant_, &Assistant::folderChanged, this, &AssistantTool::refreshFolder);
     auto* stopReport = new QLabel;
     stopReport->setObjectName("LastStopReport");
     stopReport->setAccessibleName(tr("Dernier arrêt observé"));
@@ -422,7 +463,12 @@ AssistantTool::AssistantTool(Workspace& ws, QWidget* parent) : QWidget(parent), 
             const auto report = QJsonDocument::fromJson(result.toUtf8());
             if (report.isObject()) display = QString::fromUtf8(report.toJson(QJsonDocument::Indented)).trimmed();
         }
-        QString label = QStringLiteral("→ %1 %2  (%3)").arg(name, args == QLatin1String("{}") ? QString() : args,
+        QString shownArgs = args == QLatin1String("{}") ? QString() : args;
+        if (WorkFolder::isWrite(name)) { // le contenu écrit est dans le résultat, en différences
+            shownArgs = QJsonDocument::fromJson(args.toUtf8()).object().value("path").toString();
+            if (!assistant_->fileDiff().isEmpty()) display += QStringLiteral("\n\n") + assistant_->fileDiff();
+        }
+        QString label = QStringLiteral("→ %1 %2  (%3)").arg(name, shownArgs,
                                                            tr("%n ligne(s)", nullptr, int(display.count('\n')) + 1));
         if (!assistant_->offline() && ws_.stopped())
             label += tr(" — %1, thread sélectionné %2").arg(QTime::currentTime().toString("HH:mm:ss.zzz")).arg(ws_.debugger()->currentThread());
@@ -438,11 +484,17 @@ AssistantTool::AssistantTool(Workspace& ws, QWidget* parent) : QWidget(parent), 
         endThinking();
         answering_ = false;
         status_->setText(tr("en attente de votre accord"));
-        auto* dialog = new QMessageBox(QMessageBox::Question, tr("Assistant"), description + QStringLiteral("\n\n") + tr("Autoriser ?"),
-                                       QMessageBox::Yes | QMessageBox::No, this);
-        dialog->setTextFormat(Qt::PlainText);
+        QDialog* dialog = nullptr;
+        if (assistant_->fileRequested()) {
+            dialog = fileDialog(description, assistant_->fileDiff());
+        } else {
+            auto* box = new QMessageBox(QMessageBox::Question, tr("Assistant"), description + QStringLiteral("\n\n") + tr("Autoriser ?"),
+                                        QMessageBox::Yes | QMessageBox::No, this);
+            box->setTextFormat(Qt::PlainText);
+            box->setDefaultButton(QMessageBox::Yes);
+            dialog = box;
+        }
         dialog->setAttribute(Qt::WA_DeleteOnClose);
-        dialog->setDefaultButton(QMessageBox::Yes);
         connect(&ws_, &Workspace::processChanged, dialog, &QDialog::reject);
         confirmation_ = dialog;
         // Sans fenêtre, personne ne voit la boîte : la demande va au journal (sortie standard), un script y répond.
@@ -541,6 +593,98 @@ AssistantTool::~AssistantTool()
     hooks.askPanel = {};
     hooks.stopPanel = {};
     hooks.confirmPanel = {};
+}
+
+void AssistantTool::chooseFolder()
+{
+    if (assistant_->busy()) return;
+    const QString start = assistant_->folder().isOpen() ? assistant_->folder().root() : QDir::homePath();
+    const QString path = QFileDialog::getExistingDirectory(this, tr("Dossier de travail de l'assistant"), start);
+    if (path.isEmpty() || assistant_->busy()) return;
+    if (!assistant_->openFolder(path).isEmpty())
+        append(tr("Ce dossier ne peut pas être ouvert : choisissez un dossier de projet lisible, pas tout le disque, tout votre dossier "
+                  "personnel, ni un dossier du système ou de clés."), theme::Bad);
+}
+
+void AssistantTool::refreshFolder()
+{
+    const WorkFolder& folder = assistant_->folder();
+    if (folderRow_->isHidden() == folder.isOpen()) {
+        // La conversation change de hauteur : elle reste en bas si elle y était.
+        auto* bar = output_->verticalScrollBar();
+        const bool atEnd = bar->value() >= bar->maximum() - 4;
+        folderRow_->setVisible(folder.isOpen());
+        layout()->activate();
+        if (atEnd) bar->setValue(bar->maximum());
+    }
+    const QString path = QDir::toNativeSeparators(folder.root());
+    folderPath_->setText(tr("Dossier : %1").arg(QDir(folder.root()).dirName()));
+    folderPath_->setToolTip(path);
+    folderUndo_->setEnabled(folder.canUndo());
+    const QSignalBlocker quiet(folderWrites_);
+    folderWrites_->setChecked(assistant_->folderWritesAllowed());
+    if (shownFolder_ == folder.root()) return;
+    shownFolder_ = folder.root();
+    QString notice = folder.isOpen() ? tr("Dossier ouvert : %1").arg(path) : tr("Dossier fermé.");
+    if (folder.isOpen() && Assistant::onlineServer())
+        notice += QLatin1Char('\n') + tr("Les fichiers qu'il lit sont envoyés à %1.").arg(QUrl(Assistant::serverUrl()).host());
+    append(notice, theme::surfaces().TextDim);
+}
+
+void AssistantTool::undoFileChange()
+{
+    if (assistant_->busy()) return;
+    QString error;
+    const QString path = assistant_->undoFileChange(error);
+    if (path.isEmpty()) return;
+    if (error.isEmpty()) append(tr("Écriture annulée : %1").arg(path), theme::surfaces().TextDim);
+    else append(tr("%1 a changé depuis, ou ne peut pas être rétabli : rien n'a été touché. Les versions précédentes sont dans %2.")
+                    .arg(path, QDir::toNativeSeparators(WorkFolder::backupFolder())), theme::Bad);
+}
+
+QDialog* AssistantTool::fileDialog(const QString& description, const QString& diff)
+{
+    auto* dialog = new QDialog(this);
+    dialog->setObjectName("AssistantFileRequest");
+    dialog->setWindowTitle(tr("Assistant"));
+    auto* lay = new QVBoxLayout(dialog);
+    auto* what = new QLabel(description);
+    what->setTextFormat(Qt::PlainText);
+    what->setWordWrap(true);
+    lay->addWidget(what);
+    if (!diff.isEmpty()) {
+        auto* view = new QPlainTextEdit;
+        view->setObjectName("AssistantFileDiff");
+        view->setAccessibleName(tr("Différences"));
+        view->setReadOnly(true);
+        view->setLineWrapMode(QPlainTextEdit::NoWrap);
+        view->setFont(theme::monospaceFont());
+        QTextCursor c(view->document());
+        bool first = true;
+        for (const QString& line : diff.split(QLatin1Char('\n'))) {
+            QTextCharFormat f;
+            f.setForeground(line.startsWith(QLatin1Char('+'))   ? theme::Good
+                            : line.startsWith(QLatin1Char('-')) ? theme::Bad
+                            : line.startsWith(QLatin1Char('@')) ? theme::surfaces().TextDim
+                                                                : theme::surfaces().Text);
+            if (!first) c.insertBlock();
+            first = false;
+            c.insertText(line, f);
+        }
+        lay->addWidget(view, 1);
+        dialog->resize(760, 480);
+    }
+    auto* buttons = new QDialogButtonBox;
+    auto* yes = buttons->addButton(tr("Autoriser"), QDialogButtonBox::AcceptRole);
+    auto* no = buttons->addButton(tr("Refuser"), QDialogButtonBox::RejectRole);
+    // Entrée frappée dans la conversation au moment où la demande s'ouvre : elle ne doit rien écrire.
+    yes->setAutoDefault(false);
+    no->setDefault(true);
+    connect(buttons, &QDialogButtonBox::accepted, dialog, [dialog] { dialog->done(QMessageBox::Yes); });
+    connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
+    lay->addWidget(buttons);
+    no->setFocus();
+    return dialog;
 }
 
 void insertMarkdown(QTextCursor& cursor, const QString& markdown)
