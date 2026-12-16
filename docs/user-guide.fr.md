@@ -48,7 +48,7 @@ Toutes les fonctions de DollyDbg en détail. Pour le compiler, voir [building.fr
 - Dans le CPU, les flèches ← → (Alt+Gauche, Alt+Droite, boutons latéraux de la souris) reviennent et avancent ; la
   liste à côté donne les endroits visités.
 - **Décompilateur** (F6) : la fonction montrée par le CPU, traduite en C. Voir [plus bas](#décompilateur).
-- Symboles ELF et COFF (`.exe` MinGW), lignes DWARF, symboles, lignes, variables locales et types **PDB** ; noms Rust et C++ lisibles.
+- Symboles ELF et COFF (`.exe` MinGW), lignes, variables et types DWARF (ELF, et `.exe` MinGW sous Linux), symboles, lignes, variables locales et types **PDB** ; noms Rust et C++ lisibles.
 - Programmes **Delphi et C++Builder** sans symboles : classes et méthodes retrouvées dans la RTTI (TClasse.Methode),
   classe d'un objet, exceptions Delphi transmises sans arrêt.
 - Programmes sans symboles, **Visual C++ et Rust** compris : voir [juste après](#programmes-sans-symboles).
@@ -211,8 +211,8 @@ compilation, « Indiquer où est ce fichier… » suffit une fois pour tous les 
 autres, comme celles de la libc, sont exécutées en entier). À la fin d'une fonction, l'arrêt se fait dans l'appelant, sur la
 ligne qui l'a appelée. Arrêté dans une bibliothèque, F10 continue jusqu'au retour dans du code qui a un source ; au point
 d'entrée d'un programme, jusqu'à `main`. Dans un programme optimisé, les lignes peuvent se suivre dans le désordre. Pour un
-`.exe` ou une DLL, il faut un PDB : les lignes d'un programme MinGW ne sont pas lues. En Lua : `dbg.nextLine()`,
-`dbg.stepLine()`, `sourceLine(a)`.
+`.exe` ou une DLL, il faut un PDB, ou une compilation MinGW avec `-g` (lue par DollyDbg sous Linux seulement). En Lua :
+`dbg.nextLine()`, `dbg.stepLine()`, `sourceLine(a)`.
 
 ### Classes C++
 

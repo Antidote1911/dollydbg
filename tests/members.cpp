@@ -59,7 +59,7 @@ int run()
 #ifdef _WIN32
 extern "C" __declspec(dllimport) void __stdcall ExitProcess(unsigned);
 extern "C" void mainCRTStartup() { ExitProcess(run()); }
-extern "C" int _fltused = 0;
+extern "C" { int _fltused = 0; }
 #else
 int main() { return run(); }
 #endif

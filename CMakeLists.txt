@@ -598,6 +598,33 @@ if(DOLLYDBG_BUILD_TESTS)
                     target_compile_options(members_32 PRIVATE -m32)
                     target_link_options(members_32 PRIVATE -m32)
                 endif()
+                # Les deux mêmes programmes compilés par MinGW : DWARF dans un .exe.
+                find_program(DD_WINE_RUN wine)
+                foreach(arch x86_64 i686)
+                    find_program(DD_MINGW_GCC_${arch} ${arch}-w64-mingw32-gcc)
+                    if(DD_MINGW_GCC_${arch} AND DD_WINE_RUN)
+                        set(suffix mingw)
+                        if(arch STREQUAL "i686")
+                            set(suffix mingw32)
+                        endif()
+                        foreach(program linestep.c members.cpp)
+                            get_filename_component(name ${program} NAME_WE)
+                            set(exe ${CMAKE_BINARY_DIR}/${name}_${suffix}.exe)
+                            set(flags)
+                            if(name STREQUAL "members") # son propre point d'entrée
+                                set(flags -nostdlib -lkernel32 -Wl,-e,$<IF:$<STREQUAL:${arch},i686>,_mainCRTStartup,mainCRTStartup>)
+                            endif()
+                            add_custom_command(OUTPUT ${exe}
+                                COMMAND ${DD_MINGW_GCC_${arch}} -O0 -g ${CMAKE_SOURCE_DIR}/tests/${program} -o ${exe} ${flags}
+                                DEPENDS tests/${program} VERBATIM)
+                            add_custom_target(${name}_${suffix}_exe ALL DEPENDS ${exe})
+                            add_test(NAME ${name}_${suffix}
+                                     COMMAND ${CMAKE_COMMAND} -E env QT_QPA_PLATFORM=offscreen WINEDEBUG=-all TARGET=${exe} SOURCE=${CMAKE_SOURCE_DIR}/tests/${program}
+                                             $<TARGET_FILE:dollydbg> --headless --clean-settings --no-plugins --script ${CMAKE_SOURCE_DIR}/tests/${name}.lua)
+                            set_tests_properties(${name}_${suffix} PROPERTIES TIMEOUT 60)
+                        endforeach()
+                    endif()
+                endforeach()
                 # Classes C++ sans symboles : GCC ou Clang en 64 et 32 bits, MinGW.
                 include(CheckCXXSourceCompiles)
                 set(CMAKE_REQUIRED_FLAGS -m32)

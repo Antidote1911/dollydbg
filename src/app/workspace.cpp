@@ -384,8 +384,20 @@ bool Workspace::stepLine(bool into, QString* error)
     };
     const auto regs = stopped() ? debugger_->registers(debugger_->currentThread()) : std::nullopt;
     if (!regs) return fail(tr("Le programme doit être arrêté."));
-    if (sources_->lineAt(regs->rip)) {
-        debugger_->stepLine(into, [s = sources_.get()](uint64_t a) { return s->spanAt(a); },
+    const auto here = symbols_->lookup(regs->rip);
+    static const std::set<std::string> entries{"_start", "mainCRTStartup", "WinMainCRTStartup", "_mainCRTStartup", "_WinMainCRTStartup"};
+    const bool startup = here && entries.contains(here->name);
+    // Bibliothèque livrée avec ses lignes mais sans ses fichiers (code de démarrage de MinGW) : comme du code sans source,
+    // sauf si l'on y est déjà.
+    const auto line = sources_->lineAt(regs->rip);
+    const bool readable = line && sources_->sourceText(*line);
+    if (line && (readable || !startup)) {
+        debugger_->stepLine(into,
+                            [s = sources_.get(), readable](uint64_t a) {
+                                auto span = s->spanAt(a);
+                                if (span && readable && !s->sourceText({span->file, span->line})) span.reset();
+                                return span;
+                            },
                             [s = symbols_.get()](uint64_t a) {
                                 const auto f = s->lookup(a);
                                 return f ? f->start : 0;
@@ -397,9 +409,7 @@ bool Workspace::stepLine(bool into, QString* error)
             debugger_->runTo(f.address);
             return true;
         }
-    const auto here = symbols_->lookup(regs->rip);
-    static const std::set<std::string> entries{"_start", "mainCRTStartup", "WinMainCRTStartup", "_mainCRTStartup", "_WinMainCRTStartup"};
-    if (here && entries.contains(here->name))
+    if (startup)
         for (const char* name : {"main", "WinMain", "wWinMain", "wmain"})
             if (const auto a = symbols_->addressOf(name); a && sources_->lineAt(*a)) {
                 debugger_->runTo(*a);

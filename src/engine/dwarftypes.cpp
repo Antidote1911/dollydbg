@@ -7,6 +7,7 @@
 #ifdef DD_HAVE_LIBDW
 #include <dwarf.h>
 #include <elfutils/libdw.h>
+#include "debugfile.hpp"
 #include "dwarfaddress.hpp"
 #include <elfutils/libdwelf.h>
 #include <fcntl.h>
@@ -28,8 +29,7 @@ std::string plainTypeName(std::string name)
 #ifdef DD_HAVE_LIBDW
 
 struct DwarfTypes::Impl {
-    int fd = -1;
-    Elf* elf = nullptr;
+    DebugFile file;
     Dwarf* dw = nullptr;
     uint64_t low = 0; // adresse du premier segment : les décalages partent de là
     std::unordered_map<uint64_t, Dwarf_Off> functions;
@@ -41,61 +41,12 @@ struct DwarfTypes::Impl {
     std::unordered_map<std::string, Dwarf_Off> types;       // nom complet → définition
     std::unordered_map<Dwarf_Off, std::string> scopedNames; // types d'un espace de noms ou d'une classe
 
-    ~Impl()
+    explicit Impl(const std::string& path) : file(path), dw(file.dwarf()), low(file.low().value_or(0)) {}
+    bool usable() const
     {
-        if (dw) dwarf_end(dw);
-        if (elf) elf_end(elf);
-        if (fd >= 0) ::close(fd);
-    }
-
-    static std::unique_ptr<Impl> read(const std::string& path)
-    {
-        auto i = std::make_unique<Impl>();
-        i->fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
-        if (i->fd < 0) return nullptr;
-        elf_version(EV_CURRENT);
-        i->elf = elf_begin(i->fd, ELF_C_READ_MMAP, nullptr);
-        if (!i->elf) return nullptr;
-        size_t count = 0;
-        std::optional<uint64_t> low;
-        if (elf_getphdrnum(i->elf, &count) == 0)
-            for (size_t n = 0; n < count; ++n) {
-                GElf_Phdr ph;
-                if (gelf_getphdr(i->elf, int(n), &ph) && ph.p_type == PT_LOAD) low = std::min(low.value_or(UINT64_MAX), uint64_t(ph.p_vaddr & ~uint64_t(0xFFF)));
-            }
-        if (!low) return nullptr;
-        i->low = *low;
-        i->dw = dwarf_begin_elf(i->elf, DWARF_C_READ, nullptr);
         Dwarf_Off next = 0;
         size_t header = 0;
-        if (i->dw && dwarf_nextcu(i->dw, 0, &next, &header, nullptr, nullptr, nullptr) == 0) return i;
-        return nullptr;
-    }
-
-    static std::string debugFile(const std::string& path)
-    {
-        const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
-        if (fd < 0) return {};
-        elf_version(EV_CURRENT);
-        std::string out;
-        if (Elf* elf = elf_begin(fd, ELF_C_READ_MMAP, nullptr)) {
-            const void* id = nullptr;
-            const ssize_t n = dwelf_elf_gnu_build_id(elf, &id);
-            static const char digits[] = "0123456789abcdef";
-            if (n > 1) {
-                out = "/usr/lib/debug/.build-id/";
-                for (ssize_t k = 0; k < n; ++k) {
-                    const unsigned v = static_cast<const unsigned char*>(id)[k];
-                    out += digits[v >> 4];
-                    out += digits[v & 15];
-                    if (k == 0) out += '/';
-                }
-                out += ".debug";
-            }
-            elf_end(elf);
-        }
-        ::close(fd);
-        return out;
+        return dw && file.low() && dwarf_nextcu(dw, 0, &next, &header, nullptr, nullptr, nullptr) == 0;
     }
 
     static bool isType(int tag)
@@ -308,9 +259,13 @@ DwarfTypes::~DwarfTypes() = default;
 
 std::unique_ptr<DwarfTypes> DwarfTypes::open(const std::string& path)
 {
-    auto impl = Impl::read(path);
-    if (!impl) impl = Impl::read(Impl::debugFile(path));
-    if (!impl) return nullptr;
+    auto impl = std::make_unique<Impl>(path);
+    if (!impl->usable()) {
+        const std::string separate = impl->file.separateFile();
+        if (separate.empty()) return nullptr;
+        impl = std::make_unique<Impl>(separate);
+        if (!impl->usable()) return nullptr;
+    }
     impl->index();
     return std::unique_ptr<DwarfTypes>(new DwarfTypes(std::move(impl)));
 }

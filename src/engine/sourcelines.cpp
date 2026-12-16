@@ -12,6 +12,7 @@
 #ifdef DD_HAVE_LIBDW
 #include <dwarf.h>
 #include <elfutils/libdw.h>
+#include "debugfile.hpp"
 #include "dwarfaddress.hpp"
 #include <elfutils/libdwelf.h>
 #include <fcntl.h>
@@ -285,42 +286,13 @@ std::optional<SourceLines::RegisterSet> unwindEbp(const Process& proc, uint64_t 
 }
 
 #ifdef DD_HAVE_LIBDW
-// Adresse de chargement la plus basse (premier PT_LOAD) : la base du module dans le processus lui correspond.
-std::optional<uint64_t> lowestLoad(Elf* elf)
-{
-    size_t n = 0;
-    if (elf_getphdrnum(elf, &n) != 0) return std::nullopt;
-    std::optional<uint64_t> lo;
-    for (size_t i = 0; i < n; ++i) {
-        GElf_Phdr ph;
-        if (gelf_getphdr(elf, int(i), &ph) && ph.p_type == PT_LOAD) {
-            const uint64_t a = ph.p_vaddr & ~uint64_t(0xFFF);
-            if (!lo || a < *lo) lo = a;
-        }
-    }
-    return lo;
-}
-
-std::string hexByte(unsigned v)
-{
-    static const char* d = "0123456789abcdef";
-    return {d[v >> 4], d[v & 15]};
-}
-
-// Lit la table des lignes d'un fichier ELF (ou de son fichier de débogage séparé).
+// Lit la table des lignes d'un fichier ELF ou d'un programme MinGW (ou de son fichier de débogage séparé).
 bool loadLines(const std::string& path, SourceLines::ModuleLines& out, int depth = 0)
 {
-    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return false;
-    elf_version(EV_CURRENT);
-    Elf* elf = elf_begin(fd, ELF_C_READ_MMAP, nullptr);
-    if (!elf) {
-        ::close(fd);
-        return false;
-    }
-    const auto low = lowestLoad(elf);
+    DebugFile file(path);
+    const auto low = file.low();
     bool ok = false;
-    Dwarf* dw = dwarf_begin_elf(elf, DWARF_C_READ, nullptr);
+    Dwarf* dw = file.dwarf();
     if (dw && low) {
         std::map<std::string, uint32_t> fileIds;
         Dwarf_Off off = 0, next = 0;
@@ -352,20 +324,8 @@ bool loadLines(const std::string& path, SourceLines::ModuleLines& out, int depth
         ok = !out.rows.empty();
     }
     // Pas de lignes : fichier de débogage séparé, par identifiant de build.
-    if (!ok && depth == 0) {
-        const void* id = nullptr;
-        const ssize_t len = dwelf_elf_gnu_build_id(elf, &id);
-        if (len > 1) {
-            auto* b = static_cast<const unsigned char*>(id);
-            std::string name = "/usr/lib/debug/.build-id/" + hexByte(b[0]) + "/";
-            for (ssize_t i = 1; i < len; ++i) name += hexByte(b[i]);
-            name += ".debug";
-            ok = loadLines(name, out, 1);
-        }
-    }
-    if (dw) dwarf_end(dw);
-    elf_end(elf);
-    ::close(fd);
+    if (!ok && depth == 0)
+        if (const std::string separate = file.separateFile(); !separate.empty()) ok = loadLines(separate, out, 1);
     return ok;
 }
 
@@ -606,31 +566,10 @@ void locate(Dwarf_Die* die, Dwarf_Addr pc, uint64_t loadBias, SourceVariable& v)
 // Ouvre le DWARF du fichier (ou de son fichier séparé) et appelle fn(dw, plus basse adresse chargée).
 template <typename Fn> bool withDwarf(const std::string& path, Fn&& fn, int depth = 0)
 {
-    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return false;
-    elf_version(EV_CURRENT);
-    Elf* elf = elf_begin(fd, ELF_C_READ_MMAP, nullptr);
-    bool ok = false;
-    if (elf) {
-        const auto low = lowestLoad(elf);
-        if (Dwarf* dw = dwarf_begin_elf(elf, DWARF_C_READ, nullptr)) {
-            if (low) ok = fn(dw, *low);
-            dwarf_end(dw);
-        }
-        if (!ok && depth == 0) {
-            const void* id = nullptr;
-            const ssize_t len = dwelf_elf_gnu_build_id(elf, &id);
-            if (len > 1) {
-                auto* b = static_cast<const unsigned char*>(id);
-                std::string name = "/usr/lib/debug/.build-id/" + hexByte(b[0]) + "/";
-                for (ssize_t i = 1; i < len; ++i) name += hexByte(b[i]);
-                ok = withDwarf(name + ".debug", fn, 1);
-            }
-        }
-        elf_end(elf);
-    }
-    ::close(fd);
-    return ok;
+    DebugFile file(path);
+    if (Dwarf* dw = file.dwarf(); dw && file.low() && fn(dw, *file.low())) return true;
+    const std::string separate = depth == 0 ? file.separateFile() : std::string();
+    return !separate.empty() && withDwarf(separate, fn, 1);
 }
 #endif
 
@@ -703,8 +642,10 @@ std::optional<SourceVariable> SourceLines::typeLayout(uint64_t address, const st
     if (isPe(proc_, address)) {
         std::lock_guard lock(mtx_);
         ModuleLines* m = moduleFor(address);
-        PdbVariables* vars = m ? m->variables() : nullptr;
-        return vars ? vars->layout(name) : std::nullopt;
+        if (m && m->pdb) {
+            PdbVariables* vars = m->variables();
+            return vars ? vars->layout(name) : std::nullopt;
+        }
     }
 #ifdef DD_HAVE_LIBDW
     auto mod = proc_.moduleAt(address);
@@ -837,26 +778,26 @@ std::optional<SourceLines::RegisterSet> SourceLines::callerRegisters(uint64_t pc
         // 32 bits : début de la fonction par le PDB.
         std::lock_guard lock(mtx_);
         ModuleLines* m = moduleFor(pc);
-        if (!m || !m->pdb) return std::nullopt;
-        const auto& fns = m->pdb->functions;
-        const uint64_t rva = pc - m->base;
-        auto it = std::upper_bound(fns.begin(), fns.end(), rva, [](uint64_t a, const PdbData::Function& f) { return a < f.rva; });
-        if (it == fns.begin() || rva - std::prev(it)->rva >= std::prev(it)->size) return std::nullopt;
-        return unwindEbp(proc_, pc, m->base + std::prev(it)->rva, reg);
+        if (!m) return std::nullopt;
+        if (m->pdb) {
+            const auto& fns = m->pdb->functions;
+            const uint64_t rva = pc - m->base;
+            auto it = std::upper_bound(fns.begin(), fns.end(), rva, [](uint64_t a, const PdbData::Function& f) { return a < f.rva; });
+            if (it == fns.begin() || rva - std::prev(it)->rva >= std::prev(it)->size) return std::nullopt;
+            return unwindEbp(proc_, pc, m->base + std::prev(it)->rva, reg);
+        }
+        // MinGW : par le DWARF.
     }
 #ifdef DD_HAVE_LIBDW
     auto mod = proc_.moduleAt(pc);
     if (!mod || mod->path.empty()) return std::nullopt;
-    const int fd = ::open(mod->path.c_str(), O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return std::nullopt;
-    elf_version(EV_CURRENT);
     std::optional<RegisterSet> result;
     const bool is64 = proc_.codeIs64(pc);
-    if (Elf* elf = elf_begin(fd, ELF_C_READ_MMAP, nullptr)) {
-        const auto low = lowestLoad(elf);
-        Dwarf_CFI* cfi = low ? dwarf_getcfi_elf(elf) : nullptr;
+    DebugFile file(mod->path);
+    if (Dwarf_CFI* cfi = file.cfi()) {
+        const auto low = file.low();
         Dwarf_Frame* frame = nullptr;
-        if (cfi && dwarf_cfi_addrframe(cfi, pc - mod->base + *low, &frame) == 0 && frame) {
+        if (dwarf_cfi_addrframe(cfi, pc - mod->base + *low, &frame) == 0 && frame) {
             // Expression du CFI vers le petit évaluateur : DW_OP_call_frame_cfa devient une constante.
             auto run = [&](Dwarf_Op* ops, size_t n, std::optional<uint64_t> cfa, bool* isValue) -> std::optional<uint64_t> {
                 std::vector<std::pair<uint8_t, uint64_t>> expr;
@@ -911,9 +852,7 @@ std::optional<SourceLines::RegisterSet> SourceLines::callerRegisters(uint64_t pc
             }
             free(frame);
         }
-        elf_end(elf);
     }
-    ::close(fd);
     return result;
 #else
     (void)pc;
@@ -928,7 +867,7 @@ std::optional<FrameVariables> SourceLines::variablesAt(uint64_t address)
         std::lock_guard lock(mtx_);
         ModuleLines* m = moduleFor(address);
         PdbVariables* vars = m ? m->variables() : nullptr;
-        return vars ? vars->at(*m->pdb, static_cast<uint32_t>(address - m->base), m->base, proc_.codeIs64(address)) : std::nullopt;
+        if (m && m->pdb) return vars ? vars->at(*m->pdb, static_cast<uint32_t>(address - m->base), m->base, proc_.codeIs64(address)) : std::nullopt;
     }
 #ifdef DD_HAVE_LIBDW
     auto mod = proc_.moduleAt(address);
@@ -1119,7 +1058,7 @@ SourceLines::ModuleLines* SourceLines::moduleFor(uint64_t address)
         uint8_t magic[2] = {};
         proc_.read(mod->base, magic, 2);
         if (magic[0] == 'M' && magic[1] == 'Z') {
-            // Programme Windows (natif ou sous Wine) : lignes du fichier PDB.
+            // Programme Windows (natif ou sous Wine) : lignes du fichier PDB ; sinon, ci-dessous, du DWARF de MinGW.
             if (auto pdb = pdbForModule(proc_, mod->base, mod->path)) {
                 m->pdb = pdb;
                 m->files = pdb->files;
@@ -1128,7 +1067,7 @@ SourceLines::ModuleLines* SourceLines::moduleFor(uint64_t address)
             }
         }
 #ifdef DD_HAVE_LIBDW
-        else {
+        if (!m->pdb) {
             loadLines(mod->path, *m);
             std::stable_sort(m->rows.begin(), m->rows.end(), [](const auto& a, const auto& b) { return a.offset < b.offset; });
         }

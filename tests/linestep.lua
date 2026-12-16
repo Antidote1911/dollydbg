@@ -35,7 +35,8 @@ local function finish(ok, message)
 end
 local function mark()
   local file, line = sourceLine(dbg.registers().rip)
-  return line and (marks[line] or tostring(line)) or "?", line
+  if not line or not file:find("linestep.c", 1, true) then return "?" end -- le code de démarrage de MinGW a aussi des lignes
+  return marks[line] or tostring(line), line
 end
 local recursion = 0
 local function advance()

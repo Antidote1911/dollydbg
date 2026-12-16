@@ -55,7 +55,10 @@ Fait : `valuepreview`, `callarguments` ; test `testReadingAids`.
 - [x] **`joueur->vie` dans les expressions** : `.`, `->`, `[i]`, `*`, `&`, conversion `((Player*)rdi)->vie`, champs hérités et
       unions sans nom (`PathParser`). Au passage : pointeurs de 4 octets dans les ELF 32 bits, globales des programmes Clang
       (`DW_OP_addrx`). Tests : `members*`.
-- [ ] Suite possible : champs de bits, imports différés des DLL, lignes DWARF des programmes MinGW.
+- [x] **DWARF des programmes MinGW** (`DebugFile`) : les sections `.debug_*` du `.exe` sont présentées à libdw dans un ELF en
+      mémoire ; lignes, variables, types, déroulement 32 bits. Tests : `linestep_mingw*`, `members_mingw*`.
+- [ ] Suite possible : champs de bits, imports différés des DLL, DWARF de MinGW sous Windows (libdw n'y est pas),
+      fichiers de débogage séparés de MinGW (`.gnu_debuglink`).
 
 **Lot 3**
 - [x] **Décompilateur** (F6) : moteur C++ de Ghidra 12.2 intégré (`third_party/ghidra`, `src/decompiler`), dans un
