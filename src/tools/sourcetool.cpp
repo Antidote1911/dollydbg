@@ -556,13 +556,23 @@ void SourceTool::showMenu(const QPoint& pos)
     }
     const QString word = [&] {
         QTextCursor c = text_->textCursor().hasSelection() ? text_->textCursor() : text_->cursorForPosition(pos);
-        if (!c.hasSelection()) c.select(QTextCursor::WordUnderCursor);
+        if (c.hasSelection()) return c.selectedText().trimmed();
+        c.select(QTextCursor::WordUnderCursor);
+        // « joueur->vie » : un clic sur « vie » prend tout ce qui y mène, un clic sur « joueur » seulement lui.
+        static const QRegularExpression access(QStringLiteral("[A-Za-z_]\\w*(?:(?:->|\\.|::)[A-Za-z_]\\w*|\\[\\w+\\])*"));
+        const int end = c.selectionEnd() - c.block().position();
+        for (auto it = access.globalMatch(c.block().text()); it.hasNext();) {
+            const auto m = it.next();
+            if (c.hasSelection() && m.capturedStart() < end && end <= m.capturedEnd()) return c.block().text().mid(m.capturedStart(), end - m.capturedStart());
+        }
         return c.selectedText().trimmed();
     }();
-    static const QRegularExpression name(QStringLiteral("^[A-Za-z_]\\w*$"));
+    static const QRegularExpression name(QStringLiteral("^[A-Za-z_*&(][^;={}\"']*$"));
     if (name.match(word).hasMatch())
-        m.addAction(tr("Surveiller %1").arg(word), this, [this, word] {
-            ws_.addWatch(word);
+        m.addAction(tr("Surveiller %1").arg(QString(word).replace(QLatin1Char('&'), QLatin1String("&&"))), this, [this, word] {
+            // Le source compte en décimal, les expressions en hexadécimal.
+            static const QRegularExpression index(QStringLiteral("\\[(\\d+)\\]"));
+            ws_.addWatch(QString(word).replace(index, QStringLiteral("[#\\1]")));
             emit ws_.toolRequested(QStringLiteral("watches"));
         });
     m.addAction(theme::icon("copy"), tr("Copier"), text_, &QPlainTextEdit::copy)->setEnabled(text_->textCursor().hasSelection());

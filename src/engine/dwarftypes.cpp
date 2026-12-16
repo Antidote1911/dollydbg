@@ -7,6 +7,7 @@
 #ifdef DD_HAVE_LIBDW
 #include <dwarf.h>
 #include <elfutils/libdw.h>
+#include "dwarfaddress.hpp"
 #include <elfutils/libdwelf.h>
 #include <fcntl.h>
 #include <gelf.h>
@@ -147,9 +148,10 @@ struct DwarfTypes::Impl {
         Dwarf_Op* ops = nullptr;
         size_t n = 0;
         Dwarf_Die type;
-        if (!dwarf_attr(die, DW_AT_location, &a) || dwarf_getlocation(&a, &ops, &n) != 0 || n != 1 || ops[0].atom != DW_OP_addr || !typeOf(die, &type)) return;
+        if (!dwarf_attr(die, DW_AT_location, &a) || dwarf_getlocation(&a, &ops, &n) != 0 || n != 1 || !typeOf(die, &type)) return;
+        const auto address = dwarfAddress(&a, ops[0]);
         const uint64_t size = sizeOf(&type);
-        if (size) globals.emplace(ops[0].number - low, Global{size, dwarf_dieoffset(die)});
+        if (size && address) globals.emplace(*address - low, Global{size, dwarf_dieoffset(die)});
     }
 
     static bool typeOf(Dwarf_Die* die, Dwarf_Die* out)

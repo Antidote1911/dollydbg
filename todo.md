@@ -52,7 +52,10 @@ Fait : `valuepreview`, `callarguments` ; test `testReadingAids`.
       fonction : `.constprop`, fonctions intégrées), sources déplacées. Test : `testProgramPanels`.
 - [x] **Pas à pas par ligne de source** (F10, F11, `DebugSession::stepLine`) : récursion, appels terminaux, souches PLT,
       fonctions sans source franchies. Variables locales des ELF 32 bits corrigées au passage. Tests : `linestep`, `linestep_32`.
-- [ ] Suite possible : `joueur->vie` dans les expressions, imports différés des DLL, lignes DWARF des programmes MinGW.
+- [x] **`joueur->vie` dans les expressions** : `.`, `->`, `[i]`, `*`, `&`, conversion `((Player*)rdi)->vie`, champs hérités et
+      unions sans nom (`PathParser`). Au passage : pointeurs de 4 octets dans les ELF 32 bits, globales des programmes Clang
+      (`DW_OP_addrx`). Tests : `members*`.
+- [ ] Suite possible : champs de bits, imports différés des DLL, lignes DWARF des programmes MinGW.
 
 **Lot 3**
 - [x] **Décompilateur** (F6) : moteur C++ de Ghidra 12.2 intégré (`third_party/ghidra`, `src/decompiler`), dans un

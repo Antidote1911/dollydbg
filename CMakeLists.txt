@@ -580,6 +580,24 @@ if(DOLLYDBG_BUILD_TESTS)
                     target_compile_options(linestep_32 PRIVATE -m32)
                     target_link_options(linestep_32 PRIVATE -m32)
                 endif()
+                # Accès aux champs (joueur->vie) : DWARF en 64 et 32 bits, PDB plus bas.
+                set(DD_MEMBERS members)
+                if(DD_C32)
+                    list(APPEND DD_MEMBERS members_32)
+                endif()
+                foreach(name IN LISTS DD_MEMBERS)
+                    add_executable(${name} tests/members.cpp)
+                    target_compile_options(${name} PRIVATE -O0 -g -fno-lto -fno-sanitize=all)
+                    target_link_options(${name} PRIVATE -fno-lto -fno-sanitize=all)
+                    add_test(NAME ${name}
+                             COMMAND ${CMAKE_COMMAND} -E env QT_QPA_PLATFORM=offscreen TARGET=$<TARGET_FILE:${name}> SOURCE=${CMAKE_SOURCE_DIR}/tests/members.cpp
+                                     $<TARGET_FILE:dollydbg> --headless --clean-settings --no-plugins --script ${CMAKE_SOURCE_DIR}/tests/members.lua)
+                    set_tests_properties(${name} PROPERTIES TIMEOUT 60)
+                endforeach()
+                if(DD_C32)
+                    target_compile_options(members_32 PRIVATE -m32)
+                    target_link_options(members_32 PRIVATE -m32)
+                endif()
                 # Classes C++ sans symboles : GCC ou Clang en 64 et 32 bits, MinGW.
                 include(CheckCXXSourceCompiles)
                 set(CMAKE_REQUIRED_FLAGS -m32)
@@ -639,7 +657,16 @@ if(DOLLYDBG_BUILD_TESTS)
                         add_test(NAME classes_msvc_${machine}
                                  COMMAND ${CMAKE_COMMAND} -E env QT_QPA_PLATFORM=offscreen WINEDEBUG=-all TARGET=${exe}.exe
                                          $<TARGET_FILE:dollydbg> --headless --clean-settings --no-plugins --script ${CMAKE_SOURCE_DIR}/tests/classes_msvc.lua)
-                        set_tests_properties(classes_msvc_${machine} PROPERTIES TIMEOUT 60)
+                        set(exe ${CMAKE_BINARY_DIR}/members_msvc_${machine})
+                        add_custom_command(OUTPUT ${exe}.exe
+                            COMMAND ${DD_CLANGXX} --target=${arch}-pc-windows-msvc -O0 -g -gcodeview -c ${CMAKE_SOURCE_DIR}/tests/members.cpp -o ${exe}.obj
+                            COMMAND ${DD_LLD_LINK} /nologo /debug /machine:${machine} /safeseh:no /subsystem:console /entry:mainCRTStartup /nodefaultlib /out:${exe}.exe ${exe}.obj ${DD_KERNEL32_${machine}}
+                            DEPENDS tests/members.cpp VERBATIM)
+                        add_custom_target(members_msvc_${machine}_exe ALL DEPENDS ${exe}.exe)
+                        add_test(NAME members_msvc_${machine}
+                                 COMMAND ${CMAKE_COMMAND} -E env QT_QPA_PLATFORM=offscreen WINEDEBUG=-all TARGET=${exe}.exe SOURCE=${CMAKE_SOURCE_DIR}/tests/members.cpp
+                                         $<TARGET_FILE:dollydbg> --headless --clean-settings --no-plugins --script ${CMAKE_SOURCE_DIR}/tests/members.lua)
+                        set_tests_properties(classes_msvc_${machine} members_msvc_${machine} PROPERTIES TIMEOUT 60)
                     endif()
                 endforeach()
             endif()

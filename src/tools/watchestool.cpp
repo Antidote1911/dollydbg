@@ -42,8 +42,8 @@ WatchesTool::WatchesTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(
     bar->setSpacing(4);
     input_ = new QLineEdit;
     input_->setObjectName(QStringLiteral("watchInput"));
-    input_->setPlaceholderText(tr("Expression à surveiller : rax, [rbx+10], nom de variable…"));
-    input_->setToolTip(tr("Les nombres sont en hexadécimal (#16 pour le décimal) ; [ ] lit la mémoire."));
+    input_->setPlaceholderText(tr("Expression à surveiller : rax, [rbx+10], joueur->vie…"));
+    input_->setToolTip(tr("Les nombres sont en hexadécimal (#16 pour le décimal) ; [ ] lit la mémoire. Variables du programme : joueur->vie, monde.joueurs[2], *p, ((Player*)rdi)->vie."));
     type_ = new QComboBox;
     type_->addItem(typeLabel(-1), -1);
     for (const ValueType t : allValueTypes()) type_->addItem(typeLabel(static_cast<int>(t)), static_cast<int>(t));

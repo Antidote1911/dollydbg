@@ -25,6 +25,7 @@ struct VariableValue {
     State state = State::Unavailable;
     QString value;                  // nombres, true / false, NULL, 0x… "texte", {1, 2, …}
     std::optional<uint64_t> address; // emplacement en mémoire, s'il y en a un
+    std::optional<uint64_t> raw;     // sinon, ce que contient le registre (ou la valeur calculée)
 };
 
 struct FrameVariableValues {

@@ -183,6 +183,11 @@ A 64-bit integer counts as two arguments, low half first.
 - `[rbx+10]`: the contents of memory. Right-click an instruction in the CPU view › “Watch [rbx+0x10]” writes it for you.
 - `player`, `g_world`: a variable of the program, with its type, if it has debug information. Registers come before
   variables of the same name.
+- `player->health`, `world.players[2]->name`, `*p`, `&world.level`: as in the source, inherited fields included. `->` and
+  `.` are equivalent. The index is hexadecimal too: `tab[#10]` for the eleventh element.
+- `((Player*)rdi)->health`: when only a register, or a memory cell (`((Player*)[rsp+8])->health`), holds the address.
+
+In the source code, right-clicking `health` in `player->health` offers to watch the whole. Bit fields are not read.
 
 The list to the right of the field forces a reading: `[rbx+10]` as Float, `rdi` as Text (the string at that address). A value
 changed since the previous stop is red. While the program runs, whatever does not depend on registers is read again twice a

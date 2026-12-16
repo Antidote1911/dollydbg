@@ -38,6 +38,7 @@
 #include "sourcelines.hpp"
 #include "theme.h"
 #include "titlebar.h"
+#include "watchexpression.h"
 #include "workspace.h"
 
 #include <DockManager.h>
@@ -1691,6 +1692,7 @@ static bool testProgramPanels(MainWindow& window)
     ws->addWatch("[rdi+10]", int(cm::ValueType::Int32));
     ws->addWatch("rip");
     ws->addWatch("g_stats");
+    if (const WatchValue v = WatchEvaluator(*ws).evaluate("p->health"); !v.ok || v.text != "100") return fail("p->health : " + v.text);
     ws->addWatch("rien_de_tel");
     ws->addWatch("[rdi+10]", int(cm::ValueType::Int32)); // doublon
     auto value = [&](int row) { return watches->rowCount() > row ? watches->item(row, 1)->text() : QString(); };

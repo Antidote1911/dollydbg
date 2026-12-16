@@ -187,6 +187,12 @@ d'abord.
 - `[rbx+10]` : le contenu de la mémoire. Clic droit sur une instruction du CPU › « Surveiller [rbx+0x10] » l'écrit pour vous.
 - `joueur`, `g_world` : une variable du programme, avec son type, s'il a des informations de débogage. Les registres
   passent avant les variables du même nom.
+- `joueur->vie`, `monde.joueurs[2]->nom`, `*p`, `&monde.niveau` : comme dans le source, champs hérités compris. `->` et `.`
+  se valent. L'indice est lui aussi en hexadécimal : `tab[#10]` pour le onzième élément.
+- `((Player*)rdi)->vie` : quand seul un registre, ou une case mémoire (`((Player*)[rsp+8])->vie`), tient l'adresse.
+
+Dans le code source, un clic droit sur `vie` de `joueur->vie` propose de surveiller l'ensemble. Les champs de bits ne sont
+pas lus.
 
 La liste à droite du champ impose une lecture : `[rbx+10]` en Float, `rdi` en Texte (la chaîne à cette adresse). Une valeur
 changée depuis l'arrêt précédent est en rouge. Pendant l'exécution, ce qui ne dépend pas des registres est relu deux fois

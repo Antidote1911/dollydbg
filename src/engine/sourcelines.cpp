@@ -12,6 +12,7 @@
 #ifdef DD_HAVE_LIBDW
 #include <dwarf.h>
 #include <elfutils/libdw.h>
+#include "dwarfaddress.hpp"
 #include <elfutils/libdwelf.h>
 #include <fcntl.h>
 #include <gelf.h>
@@ -443,8 +444,13 @@ void describeType(Dwarf_Die* type, SourceVariable& v)
         break;
     }
     case DW_TAG_pointer_type:
-    case DW_TAG_reference_type: {
-        v.size = 8;
+    case DW_TAG_reference_type:
+    case DW_TAG_rvalue_reference_type: {
+        const int size = dwarf_bytesize(&core);
+        Dwarf_Die cu;
+        uint8_t word = 8;
+        dwarf_diecu(&core, &cu, &word, nullptr); // 4 dans un programme 32 bits
+        v.size = size > 0 ? uint32_t(size) : word;
         v.kind = SourceVariable::Kind::Pointer;
         Dwarf_Die pointee, pc;
         if (dwarf_attr_integrate(&core, DW_AT_type, &a) && dwarf_formref_die(&a, &pointee) && coreType(&pointee, &pc) &&
@@ -591,9 +597,9 @@ void locate(Dwarf_Die* die, Dwarf_Addr pc, uint64_t loadBias, SourceVariable& v)
     } else if (op.atom >= DW_OP_reg0 && op.atom <= DW_OP_reg15) {
         v.where = SourceVariable::Where::Register;
         v.reg = op.atom - DW_OP_reg0;
-    } else if (op.atom == DW_OP_addr) {
+    } else if (const auto address = dwarfAddress(&a, op)) {
         v.where = SourceVariable::Where::Static;
-        v.address = op.number + loadBias;
+        v.address = *address + loadBias;
     }
 }
 

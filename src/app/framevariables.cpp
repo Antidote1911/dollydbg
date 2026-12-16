@@ -163,6 +163,7 @@ std::vector<FrameVariableValues> readFrameVariables(Process& proc, SourceLines* 
                 else if (auto r = frameReg(v.reg)) x = *r + static_cast<uint64_t>(v.offset);
                 if (x) {
                     const uint64_t r64 = *x;
+                    val.raw = r64;
                     val.state = VariableValue::State::Value;
                     if (v.kind == SourceVariable::Kind::Pointer || v.kind == SourceVariable::Kind::CharPointer)
                         val.value = r64 ? QStringLiteral("0x%1").arg(r64, 0, 16) : QStringLiteral("NULL");
@@ -176,6 +177,7 @@ std::vector<FrameVariableValues> readFrameVariables(Process& proc, SourceLines* 
             else if (v.where == SourceVariable::Where::Register && regsKnown) {
                 if (auto r = frameReg(v.reg)) {
                     const uint64_t r64 = *r;
+                    val.raw = r64;
                     val.state = VariableValue::State::Value;
                     if (v.kind == SourceVariable::Kind::Pointer || v.kind == SourceVariable::Kind::CharPointer) {
                         val.value = r64 ? QStringLiteral("0x%1").arg(r64, 0, 16) : QStringLiteral("NULL");

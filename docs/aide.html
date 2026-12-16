@@ -51,7 +51,8 @@ instruction ou suivre l'adresse courante.</p>
 curseur, <kbd>Y</kbd> change le type d'une variable ou le prototype d'une fonction, écrit en C. « Types… » contient les
 structures du programme ; un clic droit sur un pointeur en crée une d'après son usage.</p>
 <h3 id="outil-watches">Expressions</h3>
-<p>Un registre, un calcul, de la mémoire (<code>[rbx+10]</code>) ou une variable du programme : la valeur est relue à chaque
+<p>Un registre, un calcul, de la mémoire (<code>[rbx+10]</code>) ou une variable du programme
+(<code>joueur-&gt;vie</code>, <code>((Player*)rdi)-&gt;vie</code>) : la valeur est relue à chaque
 arrêt, en rouge si elle a changé. Les nombres sont en hexadécimal. <kbd>Suppr</kbd> retire la ligne ; un clic droit change la
 façon de lire la valeur.</p>
 <h3 id="outil-imports">Imports et exports</h3>
