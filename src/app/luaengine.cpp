@@ -923,12 +923,29 @@ int l_functions(lua_State* L)
             lua_pushstring(L, f.library.c_str());
             lua_setfield(L, -2, "library");
         }
+        if (!f.learned.empty()) {
+            lua_pushstring(L, f.learned.c_str());
+            lua_setfield(L, -2, "learned");
+        }
         if (!f.source.empty()) {
             lua_pushstring(L, f.source.c_str());
             lua_setfield(L, -2, "source");
         }
         lua_rawseti(L, -2, i++);
     }
+    return 1;
+}
+
+// learnFunctions(nom[, a[, bibliothèque]]) → nombre : retient les noms du module de 'a', pour les retrouver dans d'autres programmes.
+int l_learnFunctions(lua_State* L)
+{
+    const QString name = QString::fromUtf8(luaL_checkstring(L, 1));
+    openProcess(L);
+    const uint64_t a = lua_isnoneornil(L, 2) ? ws(L).defaultCodeAddress() : checkAddress(L, 2);
+    QString error;
+    const int count = ws(L).learnFunctions(a, name, lua_toboolean(L, 3), error);
+    if (!error.isEmpty()) return luaL_error(L, "%s", error.toUtf8().constData());
+    lua_pushinteger(L, count);
     return 1;
 }
 
@@ -1574,6 +1591,7 @@ int l_help(lua_State* L)
         "            dbg.onSyscall(function(appel, regs) … return true pour continuer end) ; appel : {name, nr, exit, text, thread}",
         "            dbg.signal(nom | code[, {stop, pass}]) → {name, code, stop, pass} ; dbg.signal() → tous les signaux",
         "Analyse     functions([a]), xrefs(a), fieldUses(décalage[, a]), constants([a]) → {{address, name, data}…}",
+        "            learnFunctions(nom[, a[, bibliothèque]]) → nombre : retient les noms du module pour les retrouver ailleurs",
         "            dataTables([a]) → {{address, elementSize, count, users, template}…} : tableaux indexés par le code",
         "            hexTemplate(a, texte) : mémoire du processus sur a dans l'éditeur hexa, modèle appliqué avec a pour base (« u32 K[8] @ 0; »)",
         "Labo        (programme arrêté, Linux) essais dans des doubles jetables : le programme n'avance pas",
@@ -1944,6 +1962,7 @@ void LuaEngine::open()
         {"repatch", l_repatch},
         {"patches", l_patches},
         {"functions", l_functions},
+        {"learnFunctions", l_learnFunctions},
         {"xrefs", l_xrefs},
         {"fieldUses", l_fieldUses},
         {"every", l_every},

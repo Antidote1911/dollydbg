@@ -14,6 +14,7 @@
 #include "debuggerpanels.h"
 #include "process.hpp"
 #include "processdialog.h"
+#include "learneddialog.h"
 #include "signalsdialog.h"
 #include "syscallsdialog.h"
 #include "symbols.hpp"
@@ -657,6 +658,9 @@ void MainWindow::createActions()
     });
     gotoSymbol->setShortcut(QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_G));
     gotoSymbol->setShortcutContext(Qt::WindowShortcut);
+    anMenu->addAction(theme::icon("library"), tr("Noms appris…"), this, [this] {
+        LearnedDialog(*ws_, ws_->codeCursor() ? ws_->codeCursor() : ws_->isOpen() ? ws_->defaultCodeAddress() : 0, this).exec();
+    })->setStatusTip(tr("Retenir les noms des fonctions d'un programme, pour les retrouver dans un autre qui n'a pas de symboles"));
     anMenu->addAction(theme::icon("open"), tr("Dossiers de symboles PDB…"), this, [this] {
         bool ok = false;
         const QString text = QInputDialog::getMultiLineText(

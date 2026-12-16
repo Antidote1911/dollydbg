@@ -7,6 +7,7 @@
 #include "disasm.hpp"
 #include "cheattable.h"
 #include "functionfinder.h"
+#include "learnedfunctions.h"
 #include "process.hpp"
 #include "rustsources.hpp"
 #include "symbols.hpp"
@@ -783,6 +784,8 @@ void Workspace::analyze(uint64_t address, bool force)
                               .arg(ms));
                 if (library.count)
                     self->log(tr("Bibliothèque reconnue dans %1 : %2 fonctions (%3)").arg(name).arg(library.count).arg(library.runtime));
+                if (library.learned)
+                    self->log(tr("Noms appris retrouvés dans %1 : %2 fonctions (%3)").arg(name).arg(library.learned).arg(library.bases));
                 if (library.mainStart)
                     self->log(tr("Fonction principale de %1 : %2").arg(name, QString::fromStdString(proc->describeAddress(library.mainStart))));
                 if (rust.located || rust.library)
@@ -792,6 +795,21 @@ void Workspace::analyze(uint64_t address, bool force)
             emit self->analysisFinished(info.base);
         }, Qt::QueuedConnection);
     });
+}
+
+int Workspace::learnFunctions(uint64_t address, const QString& name, bool library, QString& error)
+{
+    const auto a = analysis(address);
+    if (!a) {
+        error = tr("Module non analysé : Analyse › Analyser le module du CPU.");
+        return 0;
+    }
+    QMap<uint64_t, QString> labels;
+    for (auto l = labels_.cbegin(); l != labels_.cend(); ++l)
+        if (const auto at = evaluateAddress(proc_.get(), l.key().toStdString())) labels[*at] = l.value();
+    const LearnedBase base = learnedfunctions::learn(*proc_, *a, name, library, labels, *analysisCancel_, error);
+    if (base.functions) log(tr("Noms appris de %1 : %2 fonctions, dans « %3 »").arg(QString::fromStdString(a->module.name)).arg(base.functions).arg(base.name));
+    return base.functions;
 }
 
 void Workspace::publishFunctions(const ModuleAnalysis& a)

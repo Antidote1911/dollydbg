@@ -1,6 +1,7 @@
 #include "functionfinder.h"
 
 #include "decompilerclient.h"
+#include "learnedfunctions.h"
 #include "process.hpp"
 #include "symbols.hpp"
 
@@ -161,47 +162,12 @@ int attachToLibrary(ModuleAnalysis& a, const std::string& runtime, uint64_t main
     }
     return added;
 }
-} // namespace
-
-LibraryFunctions nameLibraryFunctions(const Process& process, ModuleAnalysis& analysis, const std::atomic<bool>& cancel)
+// Fonctions de Visual C++ reconnues par le moteur.
+void nameRuntime(ModuleAnalysis& analysis, const PeHeader& pe, bool is64, const QJsonArray& names, LibraryFunctions& out)
 {
-    LibraryFunctions out;
-    const uint64_t base = analysis.module.base, end = analysis.module.end();
-    const PeHeader pe = peHeader(process, base);
-    if (!pe.valid) return out;
-    const bool is64 = process.codeIs64(base);
-    QJsonArray functions, tables;
-    bool unnamed = false;
-    for (const AnalyzedFunction& f : analysis.functions) {
-        if (f.name.ends_with("@plt")) continue;
-        functions.append(QJsonArray{static_cast<qint64>(f.start), f.named() ? 0 : 1});
-        unnamed |= !f.named();
-    }
-    if (!unnamed) return out;
-    for (const JumpTable& t : analysis.jumpTables) {
-        QJsonArray targets;
-        for (const uint64_t to : t.targets) targets.append(static_cast<qint64>(to));
-        tables.append(QJsonArray{static_cast<qint64>(t.jump), targets});
-    }
-
-    DecompilerClient engine([&](const QJsonObject& question) -> QJsonObject {
-        QJsonArray pages;
-        const auto at = static_cast<uint64_t>(question.value("at").toInteger()), size = static_cast<uint64_t>(question.value("size").toInteger());
-        if (cancel || size > (1u << 20)) return {};
-        for (uint64_t p = at; p < at + size; p += kPage) {
-            QByteArray bytes(static_cast<qsizetype>(kPage), '\0');
-            const bool there = p >= base && p < end && process.read(p, bytes.data(), kPage) == kPage;
-            pages.append(there ? QString::fromLatin1(bytes.toBase64()) : QString());
-        }
-        return {{"pages", pages}};
-    });
-    const QJsonObject answer = engine.ask({{"functions", functions}, {"bits", is64 ? 64 : 32}, {"tables", tables},
-                                           {"image", QJsonArray{static_cast<qint64>(base), static_cast<qint64>(end)}}});
-    out.error = answer.value("error").toString();
-
     QMap<QString, int> votes; // année → fonctions
     std::vector<std::pair<AnalyzedFunction*, QStringList>> recognized;
-    for (const QJsonValue& v : answer.value("names").toArray()) {
+    for (const QJsonValue& v : names) {
         const QJsonArray n = v.toArray();
         const auto start = static_cast<uint64_t>(n.at(0).toInteger());
         const auto f = std::lower_bound(analysis.functions.begin(), analysis.functions.end(), start, [](const AnalyzedFunction& x, uint64_t at) { return x.start < at; });
@@ -247,5 +213,80 @@ LibraryFunctions nameLibraryFunctions(const Process& process, ModuleAnalysis& an
         out.count = static_cast<int>(std::count_if(analysis.functions.begin(), analysis.functions.end(), [](const AnalyzedFunction& f) { return !f.library.empty(); }));
         out.count += attachToLibrary(analysis, out.runtime.toStdString(), out.mainStart);
     }
+}
+
+// Noms appris par l'utilisateur, pour les fonctions restées sans nom.
+void nameLearned(ModuleAnalysis& analysis, const QList<LearnedBase>& bases, const QJsonArray& names, LibraryFunctions& out)
+{
+    QStringList used;
+    for (const QJsonValue& v : names) {
+        const QJsonArray n = v.toArray();
+        const auto start = static_cast<uint64_t>(n.at(0).toInteger());
+        const auto f = std::lower_bound(analysis.functions.begin(), analysis.functions.end(), start, [](const AnalyzedFunction& x, uint64_t at) { return x.start < at; });
+        const qsizetype from = n.at(2).toInt();
+        if (f == analysis.functions.end() || f->start != start || f->named() || from < 0 || from >= bases.size()) continue;
+        for (const QString& name : n.at(1).toString().split(QLatin1Char('\n'), Qt::SkipEmptyParts)) {
+            f->name += (f->name.empty() ? "" : " / ") + name.toStdString();
+            f->shortName += (f->shortName.empty() ? "" : "/") + shortSymbolName(name.toStdString());
+        }
+        f->learned = bases[from].name.toStdString();
+        f->library = bases[from].library ? f->learned : std::string();
+        f->deduced = true;
+        ++out.learned;
+        if (!used.contains(bases[from].name)) used << bases[from].name;
+    }
+    out.bases = used.join(QStringLiteral(", "));
+}
+} // namespace
+
+QJsonObject engineQuestion(const Process& process, const ModuleAnalysis& analysis)
+{
+    QJsonArray functions, tables;
+    for (const AnalyzedFunction& f : analysis.functions)
+        if (!f.name.ends_with("@plt")) functions.append(QJsonArray{static_cast<qint64>(f.start), f.named() ? 0 : 1});
+    for (const JumpTable& t : analysis.jumpTables) {
+        QJsonArray targets;
+        for (const uint64_t to : t.targets) targets.append(static_cast<qint64>(to));
+        tables.append(QJsonArray{static_cast<qint64>(t.jump), targets});
+    }
+    return {{"functions", functions}, {"bits", process.codeIs64(analysis.module.base) ? 64 : 32}, {"tables", tables},
+            {"image", QJsonArray{static_cast<qint64>(analysis.module.base), static_cast<qint64>(analysis.module.end())}}};
+}
+
+QJsonObject askEngine(const Process& process, const ModuleAnalysis& analysis, const QJsonObject& asked, const std::atomic<bool>& cancel)
+{
+    const uint64_t base = analysis.module.base, end = analysis.module.end();
+    DecompilerClient engine([&](const QJsonObject& question) -> QJsonObject {
+        QJsonArray pages;
+        const auto at = static_cast<uint64_t>(question.value("at").toInteger()), size = static_cast<uint64_t>(question.value("size").toInteger());
+        if (cancel || size > (1u << 20)) return {};
+        for (uint64_t p = at; p < at + size; p += kPage) {
+            QByteArray bytes(static_cast<qsizetype>(kPage), '\0');
+            const bool there = p >= base && p < end && process.read(p, bytes.data(), kPage) == kPage;
+            pages.append(there ? QString::fromLatin1(bytes.toBase64()) : QString());
+        }
+        return {{"pages", pages}};
+    });
+    return engine.ask(asked);
+}
+
+LibraryFunctions nameLibraryFunctions(const Process& process, ModuleAnalysis& analysis, const std::atomic<bool>& cancel)
+{
+    LibraryFunctions out;
+    if (std::all_of(analysis.functions.begin(), analysis.functions.end(), [](const AnalyzedFunction& f) { return f.named(); })) return out;
+    const PeHeader pe = peHeader(process, analysis.module.base);
+    const bool is64 = process.codeIs64(analysis.module.base);
+    QList<LearnedBase> bases = learnedfunctions::all();
+    bases.removeIf([&](const LearnedBase& b) { return (b.bits == 64) != is64; });
+    if (!pe.valid && bases.isEmpty()) return out;
+    QJsonObject question = engineQuestion(process, analysis);
+    QJsonArray files;
+    for (const LearnedBase& b : bases) files.append(b.path);
+    question["bases"] = files;
+    question["windows"] = pe.valid;
+    const QJsonObject answer = askEngine(process, analysis, question, cancel);
+    out.error = answer.value("error").toString();
+    if (pe.valid) nameRuntime(analysis, pe, is64, answer.value("names").toArray(), out);
+    nameLearned(analysis, bases, answer.value("learned").toArray(), out);
     return out;
 }

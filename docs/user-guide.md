@@ -66,6 +66,10 @@ first.
   `main` is called `rust_main`. A function that cannot fail anywhere leaves no such trace and stays unnamed.
 - In the **Functions** panel, the button with the books hides or shows the library functions; they are in blue, and the
   tooltip gives the library and the source lines. The filter also searches both: `egui`, `board.rs`.
+- **Learned names**: **Analysis › Learned names…** learns the names of a program that has its symbols (and your labels),
+  then gives them back to the same functions in a program without symbols: another version, or another program built with
+  the same library and compiler. A database is a file, which you can copy. A function whose code changed is not
+  recognized; two functions with identical code can be mistaken for each other. In Lua: `learnFunctions("name")`.
 - These names work wherever an address is expected: `app.rs:212` in “Go to”, or `address("app.rs:212")` in Lua. For your
   own program, keep its symbols instead: on Windows, Visual C++ and Rust write them to a `.pdb` file next to the
   executable (`target\release` for Rust). Leave it next to the `.exe`, or add its folder in

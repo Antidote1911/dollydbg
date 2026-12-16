@@ -2,9 +2,11 @@
 
 #include "engineio.h"
 #include "fingerprint.h"
+#include "learnedfunctions.h"
 #include "sleightable.h"
 #include "symbols.hpp"
 
+#include <QFile>
 #include <QJsonArray>
 
 #include <algorithm>
@@ -14,6 +16,7 @@
 #include <set>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -487,6 +490,80 @@ QString librariesOf(const Match& m, const FunctionLibrary& library)
         if (bits >> i & 1) out << QString::fromStdString(library.libraries()[i]);
     return out.join(QLatin1Char('\n'));
 }
+
+// Base apprise d'un programme, au format de FunctionLibrary.
+QByteArray writeLibrary(const Program& program, const std::map<uint64_t, std::string>& named, const std::string& title, int& count)
+{
+    constexpr size_t kMostRelations = 200;
+    struct Row {
+        const Function* f;
+        const FunctionPrint* print;
+        const std::string* name;
+    };
+    std::map<uint64_t, std::vector<Row>> rows; // par empreinte
+    std::set<std::string> names;
+    count = 0;
+    for (const auto& [start, name] : named) {
+        const auto f = program.functions().find(start);
+        if (f == program.functions().end() || f->second.prints.empty() || program.isRelay(start) || name.find('\0') != std::string::npos) continue;
+        names.insert(name);
+        for (const FunctionPrint& p : f->second.prints) rows[p.full].push_back({&f->second, &p, &name});
+        ++count;
+    }
+    QByteArray out("DDFID1\n\0", 8);
+    auto number = [&](uint32_t v, int bytes) {
+        for (int b = 0; b < bytes; ++b) out.append(static_cast<char>(v >> (8 * b)));
+    };
+    auto varint = [&](uint64_t v) {
+        for (; v > 0x7f; v >>= 7) out.append(static_cast<char>(v | 0x80));
+        out.append(static_cast<char>(v));
+    };
+    std::vector<Row> all;
+    std::unordered_map<uint64_t, uint32_t> index;
+    for (const auto& [hash, same] : rows) {
+        index.emplace(hash, static_cast<uint32_t>(index.size()));
+        all.insert(all.end(), same.begin(), same.end());
+    }
+    number(1, 4);
+    number(static_cast<uint32_t>(names.size()), 4);
+    number(static_cast<uint32_t>(rows.size()), 4);
+    number(static_cast<uint32_t>(all.size()), 4);
+    out.append(title.c_str(), static_cast<qsizetype>(title.size()) + 1);
+    std::unordered_map<std::string_view, uint32_t> ranks;
+    for (const std::string& n : names) {
+        ranks.emplace(n, static_cast<uint32_t>(ranks.size()));
+        out.append(n.c_str(), static_cast<qsizetype>(n.size()) + 1);
+    }
+    uint64_t before = 0;
+    for (const auto& [hash, same] : rows) varint(hash - std::exchange(before, hash));
+    for (const auto& [hash, same] : rows) // la première empreinte part de -1
+        for (size_t i = 0; i < same.size(); ++i) varint(i ? 0 : 1);
+    auto column = [&](int bytes, auto get) {
+        for (int b = 0; b < bytes; ++b)
+            for (const Row& r : all) out.append(static_cast<char>(static_cast<uint32_t>(get(r)) >> (8 * b)));
+    };
+    column(3, [&](const Row& r) { return ranks.at(*r.name); });
+    column(2, [](const Row& r) { return r.print->units; });
+    column(3, [](const Row&) { return 1; });
+    column(1, [](const Row& r) { return r.print->constants; });
+    column(1, [](const Row&) { return 0; });
+    for (const Row& r : all) number(static_cast<uint32_t>(r.print->specific), 4);
+    auto relations = [&](const auto& around) {
+        for (const Row& r : all) {
+            std::set<uint32_t> related;
+            for (const uint64_t a : around(r))
+                if (const Function* other = program.at(a); other && related.size() < kMostRelations)
+                    for (const FunctionPrint& p : other->prints)
+                        if (const auto it = index.find(p.full); it != index.end()) related.insert(it->second);
+            varint(related.size());
+            uint32_t last = 0;
+            for (const uint32_t i : related) varint(i - std::exchange(last, i));
+        }
+    };
+    relations([](const Row& r) -> const auto& { return r.f->calls; });
+    relations([&](const Row& r) -> const auto& { return program.callers(r.f->start); });
+    return qCompress(out);
+}
 } // namespace
 
 QJsonObject identifyFunctions(const QJsonObject& q)
@@ -500,6 +577,39 @@ QJsonObject identifyFunctions(const QJsonObject& q)
                     prints.append(QJsonArray{jsonNumber(start), p.units, jsonNumber(p.full), p.constants, jsonNumber(p.specific)});
             return {{"prints", prints}};
         }
+        if (q.contains("learn")) {
+            std::map<uint64_t, std::string> named;
+            for (const QJsonValue& v : q.value("learn").toArray()) named[jsonUnsigned(v.toArray().at(0))] = v.toArray().at(1).toString().toStdString();
+            int count = 0;
+            const QByteArray base = writeLibrary(program, named, q.value("name").toString().toStdString(), count);
+            return {{"base", QString::fromLatin1(base.toBase64())}, {"count", count}};
+        }
+        struct Found {
+            float score = 0;
+            QString name;
+            int base = 0;
+        };
+        std::map<uint64_t, Found> found;
+        const QJsonArray bases = q.value("bases").toArray();
+        for (int i = 0; i < bases.size(); ++i) {
+            QFile file(bases[i].toString());
+            if (!file.open(QIODevice::ReadOnly)) continue;
+            try {
+                const FunctionLibrary learned(learnedfunctions::content(file.readAll()));
+                for (const auto& [start, f] : program.functions()) {
+                    if (!f.wanted || program.isRelay(start)) continue;
+                    const Match m = search(program, f, learned);
+                    Found& best = found[start];
+                    if (m.entries.empty() || m.score <= best.score) continue;
+                    best = {m.score, commonNames(m, learned).join(QLatin1Char('\n')), i};
+                }
+            } catch (const ghidra::LowlevelError&) { // base abîmée : les autres servent quand même
+            }
+        }
+        QJsonArray learned;
+        for (const auto& [start, f] : found)
+            if (!f.name.isEmpty()) learned.append(QJsonArray{jsonNumber(start), f.name, f.base});
+        if (!q.value("windows").toBool()) return {{"learned", learned}};
         const FunctionLibrary library(engineResource(q.value("bits").toInt(64) == 64 ? "visualstudio-x64.fid" : "visualstudio-x86.fid"));
         for (const auto& [start, f] : program.functions()) {
             if (!f.wanted || program.isRelay(start)) continue;
@@ -508,7 +618,7 @@ QJsonObject identifyFunctions(const QJsonObject& q)
             if (const QStringList found = commonNames(m, library); !found.isEmpty())
                 names.append(QJsonArray{jsonNumber(start), found.join(QLatin1Char('\n')), librariesOf(m, library), m.score});
         }
-        return {{"names", names}};
+        return {{"names", names}, {"learned", learned}};
     } catch (const ghidra::LowlevelError& e) {
         return {{"error", QString::fromStdString(e.explain)}};
     }

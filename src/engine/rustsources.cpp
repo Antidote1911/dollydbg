@@ -259,7 +259,7 @@ RustFunctions locateRustFunctions(const Process& process, ModuleAnalysis& a)
         if (out.mainStart) {
             AnalyzedFunction& f = functions[holder(out.mainStart)];
             program[holder(out.mainStart)] = 1;
-            if (!f.named() || f.deduced) {
+            if (!f.named() || (f.deduced && f.learned.empty())) {
                 f.name = f.shortName = "rust_main";
                 f.library.clear();
                 f.deduced = true;
@@ -269,18 +269,19 @@ RustFunctions locateRustFunctions(const Process& process, ModuleAnalysis& a)
 
     // Programme avec ses symboles : la crate de chaque fonction est dans son nom. Celles du programme sont celles de ses
     // fonctions déjà situées.
+    auto symbolic = [](const AnalyzedFunction& f) { return f.named() && (!f.deduced || !f.learned.empty()); };
     std::map<std::string_view, std::pair<int, int>> votes; // crate → fonctions situées dans le programme, ailleurs
     for (const auto& [index, o] : origins)
-        if (const auto crate = crateOf(functions[index].name); !functions[index].deduced && !crate.empty()) ++(program[index] ? votes[crate].first : votes[crate].second);
+        if (const auto crate = crateOf(functions[index].name); symbolic(functions[index]) && !crate.empty()) ++(program[index] ? votes[crate].first : votes[crate].second);
     std::set<std::string, std::less<>> own;
     for (const auto& [crate, v] : votes)
         if (v.first > v.second && !isStandard(crate) && !crates.contains(crate)) own.emplace(crate);
     if (out.mainStart)
-        if (const auto& f = functions[holder(out.mainStart)]; !f.deduced && !isStandard(crateOf(f.name))) own.emplace(crateOf(f.name));
+        if (const auto& f = functions[holder(out.mainStart)]; symbolic(f) && !isStandard(crateOf(f.name))) own.emplace(crateOf(f.name));
     own.erase("");
     for (size_t i = 0; i < count; ++i) {
         AnalyzedFunction& f = functions[i];
-        if (program[i] || f.deduced || !f.named()) continue;
+        if (program[i] || !symbolic(f)) continue;
         const std::string_view crate = crateOf(f.name);
         if (crate.empty()) continue;
         if (own.contains(crate)) {

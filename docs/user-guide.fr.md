@@ -68,6 +68,11 @@ fonctions montre d'abord celui du programme.
 - Dans le panneau **Fonctions**, le bouton en forme de livres cache ou montre les fonctions de bibliothèque ; elles
   sont en bleu, et l'infobulle donne la bibliothèque et les lignes du source. Le filtre cherche aussi dans ces deux
   informations : `egui`, `board.rs`.
+- **Noms appris** : **Analyse › Noms appris…** retient les noms d'un programme qui a ses symboles (et vos étiquettes),
+  puis les redonne aux mêmes fonctions dans un programme qui ne les a plus : autre version, ou autre programme bâti avec
+  la même bibliothèque et le même compilateur. Une base est un fichier, que l'on peut copier. Une fonction dont le code a
+  changé n'est pas reconnue ; deux fonctions au code identique peuvent être prises l'une pour l'autre. En Lua :
+  `learnFunctions("nom")`.
 - Ces noms s'utilisent partout où une adresse est attendue : `app.rs:212` dans « Aller à » ou `address("app.rs:212")`
   en Lua. Pour votre propre programme, gardez plutôt ses symboles : sous Windows, Visual C++ et Rust les écrivent dans un
   fichier `.pdb` à côté de l'exécutable (`target\release` pour Rust). Laissez-le à côté du `.exe`, ou ajoutez son dossier

@@ -81,8 +81,8 @@ Ordre conseillé ; les deux premiers sont faits.
       les messages d'erreur (`app.rs:212`), bibliothèques mises à part, `rust_main` (`src/engine/rustsources`).
       Test : `rust_functions`.
 - [x] **Décompilateur pour l'assistant** : outil `decompile`, avec l'adresse de chaque ligne.
-- [ ] Bibliothèques de l'utilisateur : apprendre les fonctions d'un programme qui a ses symboles, pour les reconnaître
-      ailleurs.
+- [x] **Noms appris** (Analyse › Noms appris…) : retenir les fonctions d'un programme qui a ses symboles, pour les
+      reconnaître ailleurs (`src/decompiler/learnedfunctions`, `learnFunctions()` en Lua). Test : `learned_functions`.
 - [ ] **3. BSim** (effort moyen) : reconnaître les fonctions qui se ressemblent, pour reporter noms, types et notes sur la
       nouvelle version d'un programme. Le calcul des signatures (`signature.cc`) est déjà dans notre copie.
 - [ ] **4. Émulateur** (effort moyen) : exécuter une fonction sans lancer le programme, par exemple pour déchiffrer des

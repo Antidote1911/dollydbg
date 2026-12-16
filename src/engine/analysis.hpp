@@ -48,6 +48,7 @@ struct AnalyzedFunction {
     uint32_t callers = 0;         // nombre d'appels directs
     bool deduced = false;         // nom déduit du code, pas d'un symbole : bibliothèque reconnue, main, point d'entrée
     std::string library;          // d'où vient une fonction de bibliothèque reconnue (« Visual C++ 2010 », « egui 0.31.1 »)
+    std::string learned;          // base de l'utilisateur d'où vient le nom (learnedfunctions.h)
     std::string source;           // fichier source et lignes, d'après un programme Rust : « app.rs:212-340 »
     bool named() const { return !name.empty(); }
     std::string displayName() const; // nom court, ou sub_<adresse>

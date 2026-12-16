@@ -137,6 +137,7 @@ include(cmake/decompiler.cmake)
 qt_add_executable(dollydbg WIN32
     src/main.cpp
     src/app/workspace.cpp src/app/workspace.h src/app/session.cpp
+    src/ui/learneddialog.cpp src/ui/learneddialog.h
     src/ui/signalsdialog.cpp src/ui/signalsdialog.h
     src/ui/syscallsdialog.cpp src/ui/syscallsdialog.h
     src/tools/cheattools.cpp src/tools/cheattools.h
@@ -195,6 +196,7 @@ qt_add_executable(dollydbg WIN32
     src/decompiler/fingerprint.cpp src/decompiler/fingerprint.h
     src/decompiler/functionid.cpp src/decompiler/functionid.h
     src/decompiler/functionfinder.cpp src/decompiler/functionfinder.h
+    src/decompiler/learnedfunctions.cpp src/decompiler/learnedfunctions.h
     src/tools/decompilertool.cpp src/tools/decompilertool.h
     src/tools/assistanttool.cpp src/tools/assistanttool.h
     src/tools/localmodelsdialog.cpp src/tools/localmodelsdialog.h
@@ -502,6 +504,17 @@ if(DOLLYDBG_BUILD_TESTS)
                      COMMAND ${CMAKE_COMMAND} -E env QT_QPA_PLATFORM=offscreen TARGET=$<TARGET_FILE:crackme>
                              $<TARGET_FILE:dollydbg> --headless --no-plugins --script ${CMAKE_SOURCE_DIR}/tests/assistant/symbol_names.lua)
             set_tests_properties(symbol_names PROPERTIES TIMEOUT 30)
+            # Noms appris d'un programme, retrouvés dans sa copie sans symboles.
+            if(CMAKE_STRIP AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+                add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/testgame.stripped
+                    COMMAND ${CMAKE_STRIP} -o ${CMAKE_BINARY_DIR}/testgame.stripped $<TARGET_FILE:testgame> DEPENDS testgame VERBATIM)
+                add_custom_target(testgame_stripped ALL DEPENDS ${CMAKE_BINARY_DIR}/testgame.stripped)
+                add_test(NAME learned_functions
+                         COMMAND ${CMAKE_COMMAND} -E env QT_QPA_PLATFORM=offscreen TARGET=$<TARGET_FILE:testgame> STRIPPED=${CMAKE_BINARY_DIR}/testgame.stripped
+                                 DOLLYDBG_LEARNED_DIR=${CMAKE_BINARY_DIR}/learned_test
+                                 $<TARGET_FILE:dollydbg> --headless --clean-settings --no-plugins --script ${CMAKE_SOURCE_DIR}/tests/learned_functions.lua)
+                set_tests_properties(learned_functions PROPERTIES TIMEOUT 60)
+            endif()
             # Programme Rust sans symboles : fonctions situées d'après les messages de panic.
             find_program(DD_RUSTC rustc)
             if(DD_RUSTC)

@@ -23,6 +23,12 @@
 #include "codetools.h"
 #include "decompilertool.h"
 #include "quickdecompiler.h"
+#include "learneddialog.h"
+#include <QPushButton>
+#include <QTemporaryDir>
+#include <QTimer>
+#include <QMessageBox>
+#include <QTreeWidget>
 #include "hexeditor.h"
 #include "valuepreview.h"
 #include "stubform.h"
@@ -2796,6 +2802,38 @@ static bool testEditedStop(Workspace& ws, const Assistant& assistant, const QLab
 }
 
 // Liste des fonctions (modèle) : une ligne par fonction de l'analyse, filtre, tri par nom, adresse à l'activation.
+// Analyse › Noms appris… : le module analysé est retenu, listé, puis oublié.
+static bool testLearnedNames(Workspace& ws, uint64_t address)
+{
+    QTemporaryDir folder;
+    const QByteArray before = qgetenv("DOLLYDBG_LEARNED_DIR");
+    qputenv("DOLLYDBG_LEARNED_DIR", folder.path().toUtf8());
+    const bool ok = [&] {
+        LearnedDialog dialog(ws, address);
+        auto* name = dialog.findChild<QLineEdit*>("learnedName");
+        auto* learn = dialog.findChild<QPushButton*>("learnNames");
+        auto* forget = dialog.findChild<QPushButton*>("forgetNames");
+        auto* list = dialog.findChild<QTreeWidget*>("learnedBases");
+        if (!name || !learn || !forget || !list || !learn->isEnabled() || forget->isEnabled() || name->text().isEmpty()) return false;
+        name->setText("Essai / 1");
+        learn->click();
+        if (list->topLevelItemCount() != 1 || list->topLevelItem(0)->text(0) != "Essai / 1" || list->topLevelItem(0)->text(1).toInt() < 3) return false;
+        dialog.show();
+        QApplication::processEvents();
+        if (const QString grab = qEnvironmentVariable("DOLLYDBG_GRAB"); !grab.isEmpty()) dialog.grab().save(grab + "/noms-appris.png");
+        list->setCurrentItem(list->topLevelItem(0));
+        QTimer::singleShot(0, &dialog, [] {
+            if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) box->button(QMessageBox::Yes)->click();
+        });
+        forget->click();
+        return list->topLevelItemCount() == 0 && learnedfunctions::all().isEmpty();
+    }();
+    if (before.isEmpty()) qunsetenv("DOLLYDBG_LEARNED_DIR");
+    else qputenv("DOLLYDBG_LEARNED_DIR", before);
+    if (!ok) std::fprintf(stderr, "\nLearned names: dialog\n");
+    return ok;
+}
+
 static bool testFunctionsList(Workspace& ws, uint64_t address)
 {
     QElapsedTimer wait;
@@ -3272,7 +3310,7 @@ static bool testStopLink(Workspace& ws)
     }
     if (!testPatchList(ws, *main)) return false;
     if (!testNotesBin(ws, *main)) return false;
-    if (!testFunctionsList(ws, *main)) return false;
+    if (!testFunctionsList(ws, *main) || !testLearnedNames(ws, *main)) return false;
     if (!testLabelKeepsView(ws, *main) || !testReferenceKey(ws, *main) || !testTemplateOnMemory(ws, *main)) return false;
     ws.debugger()->stepInto();
     wait.restart();

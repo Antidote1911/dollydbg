@@ -432,6 +432,10 @@ void FunctionsTool::fill(const ModuleAnalysis& a)
                        (f.named() ? tr("Bibliothèque : %1") : tr("Bibliothèque : %1 (elle seule s'en sert)")).arg(QString::fromStdString(f.library));
             r.search += QLatin1Char(' ') + QString::fromStdString(f.library);
         }
+        if (!f.learned.empty()) {
+            r.tip[1] += QLatin1Char('\n') + tr("Nom appris de : %1").arg(QString::fromStdString(f.learned));
+            r.search += QLatin1Char(' ') + QString::fromStdString(f.learned);
+        }
         if (!f.source.empty()) {
             const QString source = QString::fromStdString(f.source);
             r.tip[1] += QLatin1Char('\n') + tr("Source : %1").arg(source);

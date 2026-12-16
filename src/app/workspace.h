@@ -195,6 +195,8 @@ public:
     // Lance l'analyse du module qui contient 'address' (sans effet si elle est faite ou en cours).
     // 'force' : la refait (code modifié, module rechargé).
     void analyze(uint64_t address, bool force = false);
+    // Retient les noms du module (learnedfunctions.h) et rend leur nombre ; attend le moteur.
+    int learnFunctions(uint64_t address, const QString& name, bool library, QString& error);
     bool analyzing() const { return !analysisJobs_.isEmpty(); }
     QList<std::shared_ptr<const cm::ModuleAnalysis>> analyses() const;
 
