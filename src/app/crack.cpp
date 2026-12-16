@@ -90,15 +90,29 @@ CrackMessages crackMessages(const ModuleAnalysis& an)
     return m;
 }
 
-CrackResult crackProgram(Workspace& ws, const CrackOptions& o, const std::atomic<bool>* cancel)
+CrackResult crackProgram(Workspace& ws, const CrackOptions& o, const std::atomic<bool>* cancel, const CrackStep& step)
+{
+    if (!ws.isOpen()) {
+        CrackResult r;
+        r.story << said("Aucun programme ouvert.");
+        if (step) step(r.story.back());
+        return r;
+    }
+    const auto module = ws.process().mainModule();
+    return crackProgram(ws.process(), ws.symbols(), module ? ws.analysis(module->base) : nullptr, o, cancel, step);
+}
+
+CrackResult crackProgram(const Process& process, SymbolTable* symbols, std::shared_ptr<const ModuleAnalysis> an, const CrackOptions& o,
+                         const std::atomic<bool>* cancel, const CrackStep& step)
 {
     CrackResult r;
-    auto say = [&](const QString& s) { r.story << s; };
-    if (!ws.isOpen()) return say(said("Aucun programme ouvert.")), r;
+    auto say = [&](const QString& s) {
+        r.story << s;
+        if (step) step(s);
+    };
     if (!Emulation::solverBuilt()) return say(said("Ce DollyDbg a été compilé sans le solveur (Z3).")), r;
-    const auto module = ws.process().mainModule();
-    const auto an = module ? ws.analysis(module->base) : nullptr;
-    if (!an) return say(said("Le programme n'est pas encore analysé (Analyse › Analyser le module du CPU).")), r;
+    const auto module = process.mainModule();
+    if (!module || !an) return say(said("Le programme n'est pas encore analysé (Analyse › Analyser le module du CPU).")), r;
 
     // 1. Ce qu'il faut atteindre : le message de réussite.
     const CrackMessages m = crackMessages(*an);
@@ -132,7 +146,7 @@ CrackResult crackProgram(Workspace& ws, const CrackOptions& o, const std::atomic
             s.size = o.size;
             s.runs = 5000;
             s.ms = int(std::min<qint64>(left, std::max(o.ms / 3, 5000)));
-            const SolveResult got = Emulation(ws.process(), ws.symbols(), f).solve(f, s, cancel);
+            const SolveResult got = Emulation(process, symbols, f).solve(f, s, cancel);
             if (got.status == QLatin1String("error")) {
                 say(said("%1, %2 : le solveur s'est arrêté (%3).").arg(name, origin(from), got.error));
                 continue;

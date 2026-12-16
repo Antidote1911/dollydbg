@@ -131,6 +131,10 @@ arrêté sous le débogueur : il est dupliqué, et chaque expérience tourne dan
 n'avance pas et sa mémoire ne change pas. Clic droit › « Étudier cette fonction dans le Labo » depuis le CPU, ou
 « Étudier dans le Labo » depuis la liste des fonctions.
 
+- **Quel est le mot de passe ?** Tout seul, pour un programme en console : messages de réussite et d'échec repérés,
+  code qui les affiche simulé avec une entrée inconnue, réponse demandée au solveur, puis vérifiée en lançant une copie
+  du programme hors du débogueur. Les étapes s'affichent au fil de la recherche ; la réponse n'est donnée que si la
+  réussite s'est affichée. Détails : `lab.crack` plus bas.
 - **Que calcule cette fonction ?** Pour une fonction à un, deux ou trois arguments entiers : la formule la plus courte
   qui donne les mêmes résultats (`f(x, y) = x + y`), même si le code est déguisé. Sans formule courte, le Labo dit si le
   résultat est un mélange de bits par XOR (CRC, xorshift) ou s'il ressemble à un hachage. La formule est vérifiée sur

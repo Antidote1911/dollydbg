@@ -1568,6 +1568,52 @@ static bool testLab(MainWindow& window)
     return true;
 }
 
+// « Quel est le mot de passe ? » : le bouton du Labo trouve la réponse d'un défi complet, récit compris, sans bloquer l'interface.
+static bool testCrackButton(MainWindow& window)
+{
+    auto* ws = window.findChild<Workspace*>();
+    auto* lab = qobject_cast<LabTool*>(window.toolWidget("lab"));
+    const QString program = qEnvironmentVariable("CRACKTARGET");
+    if (!ws || program.isEmpty()) return true;
+    auto fail = [&](const QString& what) {
+        std::fprintf(stderr, "Mot de passe : %s\n", qPrintable(what));
+        if (ws->isOpen()) ws->terminateProgram();
+        return false;
+    };
+    if (!lab) return fail("outil absent");
+    auto waitFor = [](const std::function<bool()>& ok, int ms = 15000) {
+        QElapsedTimer t;
+        t.start();
+        bool done = false;
+        while (!(done = ok()) && t.elapsed() < ms) QApplication::processEvents(QEventLoop::AllEvents, 20);
+        return done;
+    };
+    auto* run = lab->findChild<QPushButton*>("Primary");
+    auto* table = lab->findChild<QTableWidget*>("LabResults");
+    QString err;
+    if (!ws->launch(program, &err) || !waitFor([&] { return ws->stopped(); })) return fail("lancement : " + err);
+    if (!waitFor([&] { return ws->stopped() && !ws->analyzing() && !ws->analyses().isEmpty(); })) return fail("analyse");
+    emit ws->labRequested(ws->resolve("main").value_or(0)); // montre la page Labo
+    lab->ask(LabTool::Crack);
+    if (lab->findChild<QLineEdit*>("LabFunction")->isVisible()) return fail("champ de fonction visible");
+    if (!waitFor([&] { return run->isEnabled(); })) return fail("bouton inactif");
+    run->click();
+    if (!lab->running()) return fail("recherche pas lancée");
+    if (!waitFor([&] { return !lab->running(); }, 120000)) return fail("recherche trop longue");
+    QApplication::processEvents();
+    QString s;
+    for (auto* l : lab->findChildren<QLabel*>()) s += l->text() + QLatin1Char('\n');
+    for (int r = 0; r < table->rowCount(); ++r) s += table->item(r, 0)->text() + QLatin1Char('\n');
+    if (const QByteArray dir = qgetenv("DOLLYDBG_GRAB"); !dir.isEmpty()) window.grab().save(QString::fromLocal8Bit(dir) + QStringLiteral("/labcrack.png"));
+    if (!s.contains(QStringLiteral("0rch3str")) || table->rowCount() < 4) {
+        std::fprintf(stderr, "%s\n", qPrintable(s));
+        return fail("réponse absente");
+    }
+    ws->terminateProgram();
+    if (!waitFor([&] { return !ws->isOpen(); })) return fail("fermeture");
+    return true;
+}
+
 // Page Débogage : accueil sans programme, onglets lisibles, indicateurs, points d'arrêt nommés, bandeau d'erreur.
 // Pages Mémoire, Triche, Analyse, Hexa et Labo : listes tenues à jour, graphe et fonction proposés à l'arrivée,
 // panneaux vides qui disent comment les remplir.
@@ -4275,6 +4321,7 @@ int runUiAppearanceTest(QApplication& app, const QString& elfPath)
             {"testDecompiler", [&] { return testDecompiler(window); }},
             {"testRestartAndClose", [&] { return testRestartAndClose(window); }},
             {"testLab", [&] { return testLab(window); }},
+            {"testCrackButton", [&] { return testCrackButton(window); }},
             {"testAssistantMarkdown", [&] { return testAssistantMarkdown(); }},
             {"testDialogNames", [&] { return testDialogNames(window); }},
             {"testLocalModels", [&] { return testLocalModels(); }},

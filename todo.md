@@ -57,6 +57,8 @@ progrès : une échelle de défis écrits exprès (`tests/assistant`), jamais la
       autres attaques quand l'émulation s'arrête (comparaisons du Labo, textes cachés, recherche caractère par caractère).
 - [ ] **5. Bouton et récit** : un bouton « Trouve le mot de passe », une explication cliquable de chaque étape, et un mode
       « indice » qui aide sans donner la réponse. D'abord les programmes en console, puis ceux à fenêtres.
+      Fait : question « Quel est le mot de passe ? » en tête du Labo, récit affiché au fil de la recherche, sans bloquer
+      l'interface (test `testCrackButton`). Reste : étapes cliquables (message, saut décisif), mode « indice ».
 - [ ] **6. Hachages** : petit hachage maison, CRC, FNV par le solveur ou la force brute (toute entrée acceptée convient) ;
       MD5, SHA-1, SHA-256 reconnus à leurs constantes, puis dictionnaire et force brute (hashcat). Un long mot de passe
       aléatoire derrière un vrai hachage ne se retrouve pas : le dire, et montrer ce que fait le programme après.

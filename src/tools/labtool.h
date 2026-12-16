@@ -33,7 +33,7 @@ class Workspace;
 class LabTool : public QWidget {
     Q_OBJECT
 public:
-    enum Question { Formula, Influence, Climb, Find, WhatIf, Compare };
+    enum Question { Formula, Influence, Climb, Find, WhatIf, Compare, Crack };
     explicit LabTool(Workspace& ws, QWidget* parent = nullptr);
     ~LabTool() override;
 
@@ -61,7 +61,9 @@ private:
     Job compareJob();
     void showComparisons(const cm::LabComparisons& found, uint64_t chosen, const QString& note = {});
     void launch(Job job);
+    void launchCrack(); // « Quel est le mot de passe ? » : le solveur, sans les doubles (crack.h)
     void finished();
+    QString idleLabel() const; // texte du bouton au repos
     void refreshState();
     void proposeFunction(); // champ vide ou jamais touché : la fonction montrée par le CPU
     void refreshStackOnly();
@@ -89,7 +91,7 @@ private:
         cm::CpuRegisters registers{}; // à l'arrêt
     };
     std::optional<Entry> entry();
-    static int formOf(Question question) { return question == Compare ? Influence : question; }
+    static int formOf(Question question) { return question == Compare ? Influence : question == Crack ? 5 : question; }
     void refreshModules();
     void clearAnswer();
     void answer(const QString& verdict, const QString& detail, bool good);
@@ -141,6 +143,9 @@ private:
         QLineEdit* value;
     };
     std::vector<ChangeRow> changes_;
+    // Quel est le mot de passe ?
+    QSpinBox* crackTime_;
+    QSpinBox* crackSize_;
 
     QPushButton* run_;
     QProgressBar* progress_;

@@ -128,6 +128,10 @@ under the debugger: it is duplicated, and each experiment runs in a disposable c
 its memory does not change. Right-click › "Study this function in the Lab" in the CPU, or "Study in the Lab" in the
 function list.
 
+- **What is the password?** On its own, for a console program: success and failure messages found, the code that prints
+  them simulated with an unknown input, the answer asked from the solver, then checked by running a copy of the program
+  outside the debugger. The steps show up as the search goes; the answer is only given if success was printed. Details:
+  `lab.crack` below.
 - **What does this function compute?** For a function with one, two or three integer arguments: the shortest formula that
   gives the same results (`f(x, y) = x + y`), even if the code is disguised. When there is no short formula, the Lab tells
   whether the result is a XOR mix of bits (CRC, xorshift) or looks like a hash. The formula is checked on dozens of

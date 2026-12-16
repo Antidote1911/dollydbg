@@ -1,4 +1,5 @@
 #include "labtool.h"
+#include "crack.h"
 
 #include "analysis.hpp"
 #include "debugger.hpp"
@@ -19,6 +20,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
+#include <QPointer>
 #include <QProgressBar>
 #include <QPushButton>
 #include <QRegularExpression>
@@ -100,12 +102,16 @@ LabTool::LabTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws)
         {"search", tr("À quoi l'entrée est-elle comparée ?"),
          tr("Le Labo relève les comparaisons qui dépendent de l'entrée, caractère par caractère, par blocs ou par strcmp et memcmp, et montre la valeur attendue. "
             "Il la met à la place des octets comparés, puis recommence pour atteindre la comparaison suivante.")},
+        {"key", tr("Quel est le mot de passe ?"),
+         tr("Tout seul : le Labo repère les messages de réussite et d'échec, simule le code qui les affiche avec une entrée inconnue (saisie au clavier, "
+            "argument du programme ou de la fonction), et demande au solveur celle qui mène à la réussite. Il lance ensuite le vrai programme avec la "
+            "réponse et ne la donne que si la réussite s'affiche. Programmes en console.")},
     };
     questions_ = new QButtonGroup(this);
     questions_->setExclusive(true);
     auto* grid = new QGridLayout;
     grid->setSpacing(6);
-    for (int i = 0; i < 6; ++i) {
+    for (int i = 0; i < 7; ++i) {
         auto* b = new QToolButton;
         b->setObjectName(QStringLiteral("LabQuestion%1").arg(i));
         b->setCheckable(true);
@@ -117,7 +123,8 @@ LabTool::LabTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws)
         b->setProperty("choice", true);
         b->setProperty("intro", questions[i].intro);
         questions_->addButton(b, i);
-        grid->addWidget(b, i / 2, i % 2);
+        if (i == Crack) grid->addWidget(b, 0, 0, 1, 2); // la question du débutant, en premier
+        else grid->addWidget(b, i / 2 + 1, i % 2);
     }
     lay->addLayout(grid);
     intro_ = note({});
@@ -307,6 +314,23 @@ LabTool::LabTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws)
         }
         forms_->addWidget(f->parentWidget());
     }
+    { // Quel est le mot de passe ?
+        auto* f = form();
+        crackTime_ = new QSpinBox;
+        crackTime_->setObjectName("LabCrackTime");
+        crackTime_->setRange(5, 3600);
+        crackTime_->setValue(120);
+        crackTime_->setSuffix(tr(" s"));
+        f->addRow(tr("Temps maximum :"), crackTime_);
+        crackSize_ = new QSpinBox;
+        crackSize_->setObjectName("LabCrackSize");
+        crackSize_->setRange(1, 1024);
+        crackSize_->setValue(32);
+        crackSize_->setSuffix(tr(" caractères"));
+        f->addRow(tr("Longueur au plus :"), crackSize_);
+        f->addRow(note(tr("Le programme ne bouge pas : son code est simulé. Pour vérifier la réponse, une copie est lancée à part, hors du débogueur.")));
+        forms_->addWidget(f->parentWidget());
+    }
     lay->addWidget(forms_);
     // Questions qui partent de l'arrêt actuel.
     stopRow_ = new QWidget;
@@ -407,6 +431,12 @@ LabTool::LabTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws)
     connect(&watcher_, &QFutureWatcherBase::finished, this, &LabTool::finished);
     poll_.setInterval(100);
     connect(&poll_, &QTimer::timeout, this, [this] {
+        if (question_ == Crack) {
+            const qint64 ms = clock_.elapsed();
+            progress_->setValue(int(std::min<qint64>(1000, ms / std::max(1, crackTime_->value()))));
+            state_->setText(tr("Recherche… %L1 s").arg(ms / 1000));
+            return;
+        }
         progress_->setValue(permille_);
         state_->setText(tr("%L1 expériences…").arg(qulonglong(runs_.load())));
     });
@@ -480,6 +510,7 @@ void LabTool::ask(Question question)
     intro_->setText(questions_->button(question)->property("intro").toString());
     if (question_ != question) clearAnswer();
     question_ = question;
+    run_->setText(idleLabel());
     forms_->setCurrentIndex(formOf(question));
     // La pile prend la hauteur du formulaire montré, pas du plus grand.
     for (int i = 0; i < forms_->count(); ++i)
@@ -495,7 +526,7 @@ bool LabTool::fromStop() const
 
 void LabTool::refreshRows()
 {
-    functionRow_->setVisible(question_ != Find && !fromStop());
+    functionRow_->setVisible(question_ != Find && question_ != Crack && !fromStop());
     stopRow_->setVisible(fromStop());
     refreshStackOnly();
 }
@@ -641,6 +672,7 @@ void LabTool::start()
     case Climb: job = climbJob(); break;
     case WhatIf: job = whatIfJob(); break;
     case Compare: job = compareJob(); break;
+    case Crack: return launchCrack();
     default: job = findJob(); break;
     }
     if (job) launch(std::move(job));
@@ -678,12 +710,66 @@ void LabTool::launch(Job job)
     }));
 }
 
+void LabTool::launchCrack()
+{
+    if (!ws_.isOpen() || !ws_.stopped()) {
+        refreshState();
+        return;
+    }
+    const auto module = ws_.process().mainModule();
+    auto analysis = module ? ws_.analysis(module->base) : nullptr;
+    if (!analysis) {
+        answer(tr("Programme pas encore analysé"), tr("Attendez la fin de l'analyse du module (Analyse › Analyser le module du CPU)."), false);
+        return;
+    }
+    running_ = true;
+    cancel_ = false;
+    permille_ = 0;
+    runs_ = 0;
+    clock_.start();
+    progress_->setValue(0);
+    progress_->show();
+    run_->setText(tr("Arrêter"));
+    poll_.start();
+    setColumns({tr("Étapes")});
+    CrackOptions o;
+    o.ms = crackTime_->value() * 1000;
+    o.size = crackSize_->value();
+    // Le récit s'affiche au fil de la recherche.
+    QPointer<LabTool> self(this);
+    CrackStep step = [self](const QString& line) {
+        QMetaObject::invokeMethod(qApp, [self, line] {
+            if (self && self->running_) self->addRow({line}, {});
+        }, Qt::QueuedConnection);
+    };
+    const cm::Process* process = &ws_.process();
+    cm::SymbolTable* symbols = ws_.symbols();
+    watcher_.setFuture(QtConcurrent::run([this, process, symbols, analysis, o, step]() -> Result {
+        const CrackResult r = crackProgram(*process, symbols, analysis, o, &cancel_, step);
+        Result out;
+        out.show = [this, r] {
+            if (r.found) {
+                answer(tr("Mot de passe : « %1 »").arg(QString::fromLocal8Bit(r.input)),
+                       (r.from == QLatin1String("argv") ? tr("À donner en premier argument du programme. ") : tr("À taper au clavier. ")) +
+                           tr("Vérifié : avec cette réponse, le programme affiche :\n%1").arg(r.output.trimmed()),
+                       true);
+                addRow({tr("Réponse : « %1 »").arg(QString::fromLocal8Bit(r.input))}, {r.function}, theme::Good);
+            } else {
+                answer(tr("Mot de passe non trouvé"), tr("Aucune réponse n'a été vérifiée dans le vrai programme. Les étapes ci-dessous disent ce qui a été essayé."), false);
+            }
+        };
+        return out;
+    }));
+}
+
+QString LabTool::idleLabel() const { return question_ == Crack ? tr("Trouver le mot de passe") : tr("Lancer l'expérience"); }
+
 void LabTool::finished()
 {
     running_ = false;
     poll_.stop();
     progress_->hide();
-    run_->setText(tr("Lancer l'expérience"));
+    run_->setText(idleLabel());
     const Result r = watcher_.result();
     const qint64 ms = clock_.elapsed();
     if (!r.error.isEmpty()) answer(tr("Le Labo n'a pas pu démarrer"), r.error, false);
@@ -693,7 +779,9 @@ void LabTool::finished()
         ws_.log(tr("Labo : %1").arg(verdict_->text()));
     }
     refreshState();
-    if (r.show && !cancel_ && run_->isEnabled())
+    if (r.show && !cancel_ && run_->isEnabled() && question_ == Crack)
+        state_->setText(tr("Recherche en %L1 s. Le programme n'a pas bougé.").arg(double(ms) / 1000, 0, 'f', 1));
+    else if (r.show && !cancel_ && run_->isEnabled())
         state_->setText((runs_ == 1 ? tr("%L1 expérience en %L2 s. Le programme n'a pas bougé.") : tr("%L1 expériences en %L2 s. Le programme n'a pas bougé."))
                             .arg(qulonglong(runs_.load())).arg(double(ms) / 1000, 0, 'f', 1));
 }
@@ -701,7 +789,7 @@ void LabTool::finished()
 // Réglage propre aux programmes 32 bits, sans objet quand aucune fonction n'est appelée (départ de l'arrêt actuel).
 void LabTool::refreshStackOnly()
 {
-    stackOnly_->setVisible(!fromStop() && ws_.isOpen() && !ws_.process().is64Bit());
+    stackOnly_->setVisible(!fromStop() && question_ != Crack && ws_.isOpen() && !ws_.process().is64Bit());
 }
 
 void LabTool::refreshState()

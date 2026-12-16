@@ -8,11 +8,15 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
+#include <memory>
 #include <utility>
 
 class Workspace;
 namespace cm {
 class ModuleAnalysis;
+class Process;
+class SymbolTable;
 }
 
 // Messages du programme reconnus à leurs mots : réussite (« Bravo », « Correct ») et échec (« Raté », « Wrong »).
@@ -38,4 +42,9 @@ struct CrackResult {
 // Messages de réussite et d'échec, fonctions qui affichent la réussite, solveur avec chaque origine possible de l'entrée
 // (saisie, argument du programme, argument de la fonction), puis vérification en lançant le vrai programme hors du
 // débogueur. Rien n'est annoncé sans réussite constatée.
-CrackResult crackProgram(Workspace& ws, const CrackOptions& options, const std::atomic<bool>* cancel = nullptr);
+// 'step' reçoit chaque étape du récit dès qu'elle est écrite (depuis le fil du travail).
+using CrackStep = std::function<void(const QString&)>;
+CrackResult crackProgram(Workspace& ws, const CrackOptions& options, const std::atomic<bool>* cancel = nullptr, const CrackStep& step = {});
+// Hors du fil de l'interface : le processus (déjà ouvert) et l'analyse de son module principal.
+CrackResult crackProgram(const cm::Process& process, cm::SymbolTable* symbols, std::shared_ptr<const cm::ModuleAnalysis> analysis,
+                         const CrackOptions& options, const std::atomic<bool>* cancel = nullptr, const CrackStep& step = {});

@@ -830,6 +830,7 @@ if(DOLLYDBG_BUILD_TESTS)
                                      $<TARGET_FILE:dollydbg> --headless --clean-settings --no-plugins --script ${CMAKE_SOURCE_DIR}/tests/solver.lua)
                     set_tests_properties(solver${form} PROPERTIES TIMEOUT 300)
                 endforeach()
+                set_property(TEST ui_plugins APPEND PROPERTY ENVIRONMENT "CRACKTARGET=$<TARGET_FILE:crack_fgets2>")
                 # Chef d'orchestre : défis complets (saisie, scanf, argument du programme, getchar), réponse vérifiée.
                 set(DD_CRACKS fgets:0rch3str scanf:sc4nner argv: getchar:abcdez)
                 foreach(crack IN LISTS DD_CRACKS)
