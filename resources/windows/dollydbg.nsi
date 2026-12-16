@@ -4,7 +4,7 @@
 ; jour lancées par DollyDbg (setup.exe /S /UPDATE) se font sans invite UAC.
 ;
 ; filelist.sh <dossier DollyDbg du zip> files.nsh
-; makensis -DVERSION=0.5.14 -DSRCDIR=<dossier DollyDbg du zip> -DFILELIST=files.nsh -DOUTFILE=<setup.exe> dollydbg.nsi
+; makensis -DVERSION=0.5.15 -DSRCDIR=<dossier DollyDbg du zip> -DFILELIST=files.nsh -DOUTFILE=<setup.exe> dollydbg.nsi
 
 !ifndef VERSION | SRCDIR | OUTFILE | FILELIST
   !error "Définir VERSION, SRCDIR, FILELIST et OUTFILE (-DVERSION=… -DSRCDIR=… -DFILELIST=… -DOUTFILE=…)"
