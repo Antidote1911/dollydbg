@@ -668,9 +668,13 @@ std::optional<LabString> labFindString(const Lab& lab, const CpuRegisters& r, ui
             std::memcpy(&p, area.data() + i, word);
             std::memcpy(&n, area.data() + i + word, word);
             if (p != (s.data ? s.data : address)) continue;
+            // Un octet par caractère d'abord : un texte UTF-16 latin y échoue sûrement, par ses zéros ; l'inverse peut réussir
+            // par hasard. Un QString est précédé de son bloc de partage : nul, ou juste avant les caractères.
+            const uint64_t shared = i >= word ? pointer(from + i - word) : 1;
             if (!s.data)
-                for (const size_t unit : {size_t(2), size_t(1)})
-                    if (auto b = s.data ? std::nullopt : characters(p, n, unit)) s = {p, std::move(*b), unit, {}};
+                for (const size_t unit : {size_t(1), size_t(2)})
+                    if (unit == 1 || !shared || (p > shared && p - shared <= 64))
+                        if (auto b = s.data ? std::nullopt : characters(p, n, unit)) s = {p, std::move(*b), unit, {}};
             if (s.data && n * s.unit == s.bytes.size()) add(from + i, static_cast<size_t>(n));
         }
     };

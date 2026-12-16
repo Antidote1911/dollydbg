@@ -1478,7 +1478,7 @@ static bool testLab(MainWindow& window)
     emit ws->labStopRequested(target);
     if (edit("LabStop")->text().isEmpty() || !ask(LabTool::WhatIf, nullptr, "unlock+") || texts().contains("write")) return fail("arrêt choisi");
     edit("LabStop")->setText("rien_de_connu");
-    if (ask(LabTool::WhatIf, nullptr, "« rien_de_connu »") == false) return fail("arrêt inconnu");
+    if (ask(LabTool::WhatIf, nullptr, "rien_de_connu") == false) return fail("arrêt inconnu"); // guillemets de la langue
     edit("LabStop")->clear();
     // Registre changé, envoyé par le panneau Registres : pointeur invalide.
     place->clearEditText();
