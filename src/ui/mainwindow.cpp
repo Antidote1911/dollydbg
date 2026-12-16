@@ -585,6 +585,7 @@ void MainWindow::createActions()
     decompile->setStatusTip(tr("La fonction montrée par le CPU, traduite en C ; les deux vues se suivent."));
     decompile->setToolTip(decompile->statusTip());
     anMenu->addAction(theme::icon("string"), tr("Chaînes"), this, [this] { showDock("strings"); });
+    anMenu->addAction(theme::icon("struct"), tr("Classes (C++, Delphi)"), this, [this] { showDock("classes"); });
     anMenu->addAction(theme::icon("string"), tr("Textes cachés (chiffrés dans le programme)"), this, [this] {
         if (!requireProcess()) return;
         const uint64_t a = ws_->codeCursor() ? ws_->codeCursor() : ws_->defaultCodeAddress();
@@ -1180,11 +1181,11 @@ void MainWindow::applyDefaultLayout(Page page)
         // À gauche les fonctions (et les chaînes) ; au centre le graphe au-dessus des résultats, de l'hexa et du
         // journal ; à droite le CPU sur toute la hauteur.
         ads::CDockAreaWidget* fns = add(ads::LeftDockWidgetArea, "functions");
-        tabs(fns, {"strings"});
+        tabs(fns, {"strings", "classes"});
         tabs(add(ads::RightDockWidgetArea, "cpu"), {"decompiler"});
         ads::CDockAreaWidget* res = add(ads::BottomDockWidgetArea, "results", center);
         tabs(res, {"hex", "log", "console", "assistant", "notes"});
-        visible = {"functions", "strings", "cpu", "decompiler", "results", "hex", "log", "console", "assistant", "notes"};
+        visible = {"functions", "strings", "classes", "cpu", "decompiler", "results", "hex", "log", "console", "assistant", "notes"};
         break;
     }
     case PageLab: {
@@ -1292,7 +1293,7 @@ void MainWindow::showDock(const QString& id)
     if (!d) return;
     // Panneau absent de la page courante mais qui a sa page : y aller plutôt que de l'ajouter ici.
     static const QHash<QString, Page> home{{"scanner", PageCheat},   {"cheattable", PageCheat}, {"history", PageCheat},
-                                           {"speedhack", PageCheat}, {"functions", PageAnalysis}, {"strings", PageAnalysis},
+                                           {"speedhack", PageCheat}, {"functions", PageAnalysis}, {"strings", PageAnalysis}, {"classes", PageAnalysis},
                                            {"results", PageAnalysis}, {"graph", PageAnalysis}, {"lab", PageLab}, {"hexfiles", PageHex},
                                            {"inspector", PageHex},  {"templates", PageHex},   {"bookmarks", PageHex},
                                            {"hexsearch", PageHex},  {"hexinfo", PageHex},     {"hexcompare", PageHex}};
@@ -1314,7 +1315,12 @@ void MainWindow::showDock(const QString& id)
             d->toggleView(true); // déplacé fermé, il laisserait un onglet caché
             dm_->addDockWidget(ads::RightDockWidgetArea, d, center);
             setSplitSizes(center, Qt::Horizontal, {width * 11 / 20, width - width * 11 / 20});
-        } else d->toggleView(true);
+        } else {
+            // Panneau plus récent que la disposition enregistrée : avec les fonctions, pas dans une fenêtre à part.
+            if (id == QLatin1String("classes") && !area)
+                if (ads::CDockAreaWidget* functions = dock("functions")->dockAreaWidget()) dm_->addDockWidgetTabToArea(d, functions);
+            d->toggleView(true);
+        }
     }
     d->setAsCurrentTab();
     d->raise();

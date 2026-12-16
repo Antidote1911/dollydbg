@@ -58,6 +58,44 @@ std::vector<FunctionSymbol> ModuleAnalysis::deducedFunctions() const
     return out;
 }
 
+std::pair<const CppClass*, const CppClass::Table*> ModuleAnalysis::classTableAt(uint64_t address) const
+{
+    for (const CppClass& c : classes)
+        for (const CppClass::Table& t : c.tables)
+            if (t.address == address) return {&c, &t};
+    return {nullptr, nullptr};
+}
+
+const CppClass* ModuleAnalysis::classNamed(const std::string& name) const
+{
+    const auto it = std::lower_bound(classes.begin(), classes.end(), name, [](const CppClass& c, const std::string& n) { return c.name < n; });
+    return it != classes.end() && it->name == name ? &*it : nullptr;
+}
+
+const CppClass* ModuleAnalysis::classOfMethod(uint64_t start) const
+{
+    const auto it = methods.find(start);
+    if (it == methods.end()) return nullptr;
+    const CppClass& c = classes[it->second];
+    for (const CppClass::Table& t : c.tables)
+        if (t.offset == 0 && std::find(t.methods.begin(), t.methods.end(), start) != t.methods.end()) return &c;
+    return nullptr;
+}
+
+std::vector<FunctionSymbol> ModuleAnalysis::classVariables() const
+{
+    std::vector<FunctionSymbol> out;
+    for (const CppClass& c : classes) {
+        if (module.base <= c.typeInfo && c.typeInfo < module.end()) out.push_back({c.typeInfo, 0, "typeinfo for " + c.name, c.shortName() + "::typeinfo"});
+        for (const CppClass::Table& t : c.tables) {
+            char place[32] = "";
+            if (t.offset) std::snprintf(place, sizeof place, "_at_0x%llX", static_cast<unsigned long long>(t.offset));
+            out.push_back({t.address, 0, c.name + "::vtable" + place, c.shortName() + "::vtable" + place});
+        }
+    }
+    return out;
+}
+
 const AnalyzedFunction* ModuleAnalysis::functionAt(uint64_t address) const
 {
     auto it = std::upper_bound(functions.begin(), functions.end(), address,
@@ -952,6 +990,13 @@ std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* 
     if (cancelled) return nullptr;
     for (size_t r = 0; r < 16; ++r) finishWalk(r);
     for (auto& h : pendingHints) hints.push_back(h);
+
+    // Méthodes virtuelles : rien ne les appelle directement, ce sont les classes qui les font connaître.
+    a->classes = readCppClasses(proc, module.base, module.end(), is64, fileData);
+    for (const CppClass& c : a->classes)
+        for (const CppClass::Table& t : c.tables)
+            for (const uint64_t m : t.methods)
+                if (inCode(m)) codePointers.insert(m);
 
     // Fonctions : symboles du module, puis destinations d'appels qui n'en ont pas.
     for (auto& s : named)

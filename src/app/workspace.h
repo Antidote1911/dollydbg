@@ -25,6 +25,7 @@
 
 namespace cm {
 class ModuleAnalysis;
+struct CppClass;
 class SymbolTable;
 } // namespace cm
 class CheatTableModel;
@@ -192,12 +193,24 @@ public:
     // Analyse du module qui contient 'address' si elle est prête (nul sinon). Le module principal est
     // analysé à l'ouverture ; les autres à la demande (analyze).
     std::shared_ptr<const cm::ModuleAnalysis> analysis(uint64_t address) const;
+    // Objet C++ qui commence en 'object', d'après la table de méthodes virtuelles qu'il désigne : sa classe, et la place de ce
+    // pointeur dans l'objet complet (héritage multiple). Seulement pour les modules analysés.
+    struct CppObject {
+        std::shared_ptr<const cm::ModuleAnalysis> analysis;
+        const cm::CppClass* type = nullptr;
+        int64_t offset = 0;
+    };
+    std::optional<CppObject> cppObject(uint64_t object) const;
     // Lance l'analyse du module qui contient 'address' (sans effet si elle est faite ou en cours).
     // 'force' : la refait (code modifié, module rechargé).
     void analyze(uint64_t address, bool force = false);
     // Textes que le programme ne contient que chiffrés (emulation.h) : 'function' 0 pour tout le module. Se termine dans
     // le panneau Résultats ; faux si le module n'est pas analysé ou si une recherche est en cours.
     bool findHiddenTexts(uint64_t place, uint64_t function);
+    // Objets d'une classe C++ ou Delphi, et des classes qui en héritent, trouvés en mémoire : adresse → classe exacte.
+    static constexpr size_t kMostObjects = 5000;
+    QList<std::pair<uint64_t, QString>> objectsOf(uint64_t place, const QString& className, const std::atomic<bool>& cancel) const;
+    bool findObjects(uint64_t place, const QString& className); // de même, dans le panneau Résultats
     // Retient les noms du module (learnedfunctions.h) et rend leur nombre ; attend le moteur.
     int learnFunctions(uint64_t address, const QString& name, bool library, QString& error);
     bool analyzing() const { return !analysisJobs_.isEmpty(); }
@@ -316,11 +329,14 @@ private:
     QList<SavedBreakpoint> breakpoints_; // points d'arrêt de la session (dernier relevé)
     QList<SavedBreakpoint> pendingBreakpoints_; // à poser quand le débogueur est attaché / le module chargé
     QStringList eventHistory_;
+    void analyzeAtEntry();
+    void entryReached();
+    bool awaitingEntry_ = false; // lancé, pas encore arrêté au point d'entrée : l'analyse attend
     void publishFunctions(const cm::ModuleAnalysis& a); // limites et noms trouvés par l'analyse, pour les symboles
     void cancelAnalyses();
     std::map<uint64_t, std::shared_ptr<const cm::ModuleAnalysis>> analyses_; // base du module -> analyse
     QMap<uint64_t, QFuture<void>> analysisJobs_;
-    QFuture<void> hiddenTextsJob_;
+    QFuture<void> hiddenTextsJob_, objectsJob_;
     std::shared_ptr<std::atomic<bool>> analysisCancel_ = std::make_shared<std::atomic<bool>>(false);
     std::unique_ptr<cm::Process> proc_;
     std::unique_ptr<cm::SymbolTable> symbols_;

@@ -1171,6 +1171,7 @@ void SymbolTable::clear()
     modules_.clear();
     functionRanges_.clear();
     deduced_.clear();
+    deducedVariables_.clear();
 }
 
 void SymbolTable::setFunctionRanges(uint64_t base, std::vector<std::pair<uint64_t, uint64_t>> ranges)
@@ -1183,6 +1184,13 @@ void SymbolTable::setDeducedFunctions(uint64_t base, std::vector<FunctionSymbol>
 {
     std::lock_guard lock(mtx_);
     deduced_[base] = std::move(functions);
+}
+
+void SymbolTable::setDeducedVariables(uint64_t base, std::vector<FunctionSymbol> variables)
+{
+    std::sort(variables.begin(), variables.end(), [](const FunctionSymbol& a, const FunctionSymbol& b) { return a.start < b.start; });
+    std::lock_guard lock(mtx_);
+    deducedVariables_[base] = std::move(variables);
 }
 
 SymbolTable::Module* SymbolTable::moduleFor(uint64_t address)
@@ -1421,6 +1429,9 @@ std::optional<uint64_t> SymbolTable::addressOf(std::string_view name)
                 if (f.name == name || f.shortName == name) return f.start;
                 if (!loose && lower(f.shortName) == low) loose = f.start;
             }
+        if (const auto d = deducedVariables_.find(m->base); d != deducedVariables_.end())
+            for (const FunctionSymbol& v : d->second)
+                if (v.name == name || v.shortName == name) return v.start;
         // Une correspondance approchée dans le programme principal (ou dans un module Windows) passe avant les
         // bibliothèques.
         if (loose) return loose;
@@ -1459,6 +1470,10 @@ std::optional<SymbolHit> SymbolTable::variableAt(uint64_t address)
             s.shortName = shortSymbolName(s.name);
         }
         return SymbolHit{s.name, s.shortName, s.start, address - s.start, s.size};
+    }
+    if (const auto d = deducedVariables_.find(m->base); d != deducedVariables_.end()) {
+        const auto v = std::lower_bound(d->second.begin(), d->second.end(), address, [](const FunctionSymbol& x, uint64_t at) { return x.start < at; });
+        if (v != d->second.end() && v->start == address) return SymbolHit{v->name, v->shortName, v->start, 0, v->size};
     }
     return std::nullopt;
 }

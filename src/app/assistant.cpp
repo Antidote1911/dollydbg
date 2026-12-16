@@ -2436,6 +2436,14 @@ QJsonArray Assistant::toolSchemas()
              "app.rs:212 give the source file and line found in the panic messages of the function.",
              {{"filter", filter}}),
         tool("list_strings", "Text strings found in the program, with their address. At most 200; use 'filter' to narrow.", {{"filter", filter}}),
+        tool("cpp_classes",
+             "C++ classes of the analyzed modules, read from the type information (RTTI) the compiler leaves even in stripped programs: base classes, "
+             "object size when known, virtual methods with their address. Without arguments: the list of classes. With 'class' (exact or partial name): its full "
+             "virtual tables, the code that constructs or destroys it, and the address of live objects. With 'object' (the address held by a register or "
+             "variable, such as rcx or [rsp+20]): the class of that object. Use it to resolve an indirect call such as call [rax+18]: method virt_0x18 of the "
+             "object's class. Unnamed virtual methods are called Class::virt_0x18 after their place in the table; these names work wherever an address is expected.",
+             {{"class", param("string", "Optional: class name, or part of it.")},
+              {"object", param("string", "Optional: address of an object. Same forms as 'address'.")}}),
         tool("delphi_classes",
              "Classes of a Delphi or C++Builder program, read from its RTTI: VMT address, class name, parent class, unit, instance size. "
              "With 'object' (the address held by a register or variable): the class of that object and its parent chain. At the start "
@@ -3394,6 +3402,73 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
         if (library) out.insert(packedNote.isEmpty() ? 0 : 1, QStringLiteral("%1 recognized library functions not listed (filter 'library')").arg(library));
         if (name == QLatin1String("list_strings"))
             if (const QString note = antiDebugNote(); !note.isEmpty()) out << note;
+        return finish();
+    }
+    if (name == QLatin1String("cpp_classes")) {
+        auto describe = [&](const ModuleAnalysis& an, const CppClass& c) {
+            QStringList bases;
+            for (const CppClass::Base& b : c.bases)
+                bases << QString::fromStdString(b.name) + (b.isVirtual ? QStringLiteral(" (virtual base)") : b.offset ? QStringLiteral(" at +0x%1").arg(b.offset, 0, 16) : QString());
+            out << QStringLiteral("class %1%2%3%4")
+                       .arg(QString::fromStdString(c.name), c.abstract ? QStringLiteral(" (abstract)") : QString(), bases.isEmpty() ? QString() : QStringLiteral(" : ") + bases.join(QStringLiteral(", ")),
+                            c.size ? QStringLiteral(", object size 0x%1").arg(c.size, 0, 16) : QString());
+            int64_t last = -1;
+            for (const CppClass::Table& t : c.tables) {
+                if (t.offset == last) continue;
+                last = t.offset;
+                out << QStringLiteral("  virtual table %1, pointer at +0x%2 of the object:").arg(hex(t.address)).arg(t.offset, 0, 16);
+                for (size_t i = 0; i < t.methods.size() && i < 100; ++i) {
+                    const std::string code = t.methods[i] ? symbolicName(symbols, &an, t.methods[i]) : std::string();
+                    out << QStringLiteral("    +0x%1  %2  %3").arg(i * (proc.codeIs64(an.module.base) ? 8 : 4), 0, 16).arg(t.methods[i] ? hex(t.methods[i]) : QStringLiteral("-"), t.methods[i] ? QString::fromStdString(code) : QStringLiteral("(pure virtual)"));
+                }
+            }
+        };
+        if (args.contains(QLatin1String("object"))) {
+            const auto obj = address("object");
+            if (!obj) return error;
+            const auto found = ws_.cppObject(*obj);
+            if (!found) return QStringLiteral("no known C++ class at %1: its first pointer is not the virtual table of a class of the analyzed modules").arg(hex(*obj));
+            out << QStringLiteral("object at %1%2").arg(hex(*obj), found->offset ? QStringLiteral(" (base subobject; the complete object starts at %1)").arg(hex(*obj - static_cast<uint64_t>(found->offset))) : QString());
+            describe(*found->analysis, *found->type);
+            return finish();
+        }
+        const QString wanted = args.value(QLatin1String("class")).toString().trimmed();
+        int total = 0, kept = 0;
+        QList<std::pair<std::shared_ptr<const ModuleAnalysis>, const CppClass*>> matches;
+        for (const auto& an : analyses)
+            for (const CppClass& c : an->classes) {
+                ++total;
+                const QString n = QString::fromStdString(c.name);
+                if (n == wanted) {
+                    matches = {{an, &c}};
+                    break;
+                }
+                if (wanted.isEmpty() ? !c.library() : n.contains(wanted, Qt::CaseInsensitive)) matches.append({an, &c});
+            }
+        if (!total) return QStringLiteral("no C++ class found: the analyzed modules have no type information (RTTI), or no class with virtual methods");
+        if (matches.isEmpty()) return wanted.isEmpty() ? QStringLiteral("only %1 classes of the C++ library; name one with 'class'").arg(total) : QStringLiteral("no class matches '%1' (%2 classes in total)").arg(wanted).arg(total);
+        for (const auto& [an, c] : std::as_const(matches)) {
+            if (++kept > (wanted.isEmpty() || matches.size() > 3 ? 200 : 3)) continue;
+            if (wanted.isEmpty() || matches.size() > 3) {
+                QStringList bases;
+                for (const CppClass::Base& b : c->bases) bases << QString::fromStdString(b.name);
+                out << QStringLiteral("%1%2  methods=%3  table=%4%5").arg(QString::fromStdString(c->name), bases.isEmpty() ? QString() : QStringLiteral(" : ") + bases.join(QStringLiteral(", ")))
+                           .arg(c->tables.empty() ? 0 : c->tables.front().methods.size()).arg(c->tables.empty() ? QStringLiteral("-") : hex(c->tables.front().address), c->size ? QStringLiteral("  size=0x%1").arg(c->size, 0, 16) : QString());
+                continue;
+            }
+            describe(*an, *c);
+            if (c->tables.empty()) continue;
+            QStringList users;
+            for (const CodeRef& ref : an->refsTo(c->tables.front().address))
+                if (const QString at = QString::fromStdString(symbolicName(symbols, an.get(), ref.from)); users.size() < 12) users << QStringLiteral("%1 (%2)").arg(hex(ref.from), at);
+            if (!users.isEmpty()) out << QStringLiteral("  constructed or destroyed at: ") + users.join(QStringLiteral(", "));
+            const auto objects = ws_.objectsOf(an->module.base, QString::fromStdString(c->name), std::atomic<bool>(false));
+            QStringList places;
+            for (const auto& [at, type] : objects)
+                if (places.size() < 20) places << (type == QString::fromStdString(c->name) ? hex(at) : QStringLiteral("%1 (%2)").arg(hex(at), type));
+            out << (places.isEmpty() ? QStringLiteral("  no object in memory now") : QStringLiteral("  %1 object(s) in memory, some possibly already destroyed: ").arg(objects.size()) + places.join(QStringLiteral(", ")));
+        }
+        if (kept > 200) out << QStringLiteral("… %1 more not shown; use 'class'").arg(kept - 200);
         return finish();
     }
     // Classes Delphi / C++Builder (RTTI des VMT, lue par SymbolTable) : liste, ou classe d'un objet.

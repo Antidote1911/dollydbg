@@ -221,6 +221,22 @@ void Workspace::programReplaced()
     log(tr("Le processus exécute maintenant %1.").arg(processLabel()));
     reportDebugInfo();
     emit processChanged();
+    analyzeAtEntry();
+}
+
+// Programme qui démarre : ses pointeurs (tables des classes, cases d'importation) ne sont en place qu'au point d'entrée. S'il
+// ne s'y arrête pas, l'analyse part quand même.
+void Workspace::analyzeAtEntry()
+{
+    awaitingEntry_ = true;
+    QTimer::singleShot(3000, this, [this, session = currentDebugSession()] {
+        if (session == currentDebugSession()) entryReached();
+    });
+}
+
+void Workspace::entryReached()
+{
+    if (!std::exchange(awaitingEntry_, false) || !proc_->isOpen()) return;
     if (auto m = proc_->mainModule()) analyze(m->base);
 }
 
@@ -275,7 +291,7 @@ bool Workspace::launch(const QString& path, QString* error, const LaunchOptions&
     loadSession();
     emit processChanged();
     emit debugStateChanged();
-    if (auto m = proc_->mainModule()) analyze(m->base);
+    analyzeAtEntry();
     debugger_->runToEntry(); // l'arrêt au point d'entrée est signalé par un événement
     return true;
 }
@@ -578,6 +594,7 @@ void Workspace::onEvent(StopEvent e, uint64_t session)
         if (session == currentDebugSession()) debugger_->runToEntry();
         return;
     }
+    entryReached();
     // Programme qui s'est décompressé en mémoire depuis le dernier arrêt : son image est analysée.
     if (proc_->isOpen())
         if (auto m = proc_->mainModule(); m && m->path.empty()) {
@@ -740,6 +757,16 @@ QList<std::shared_ptr<const ModuleAnalysis>> Workspace::analyses() const
     return out;
 }
 
+std::optional<Workspace::CppObject> Workspace::cppObject(uint64_t object) const
+{
+    for (const auto& [base, a] : analyses_) {
+        uint64_t table = 0;
+        if (a->classes.empty() || !proc_->readExact(object, &table, proc_->codeIs64(base) ? 8 : 4)) continue;
+        if (const auto [c, t] = a->classTableAt(table); c) return CppObject{a, c, t->offset};
+    }
+    return std::nullopt;
+}
+
 void Workspace::analyze(uint64_t address, bool force)
 {
     if (!proc_->isOpen() || !address) return;
@@ -766,6 +793,7 @@ void Workspace::analyze(uint64_t address, bool force)
         auto result = analyzeModule(*proc, syms, info, opt);
         const LibraryFunctions library = result ? nameLibraryFunctions(*proc, *result, *cancel) : LibraryFunctions{};
         const RustFunctions rust = result ? locateRustFunctions(*proc, *result) : RustFunctions{};
+        if (result) nameCppMethods(*proc, syms, *result);
         const qint64 ms = t.elapsed();
         QMetaObject::invokeMethod(qApp, [=] {
             if (!self || *cancel) return;
@@ -789,6 +817,8 @@ void Workspace::analyze(uint64_t address, bool force)
                     self->log(tr("Noms appris retrouvés dans %1 : %2 fonctions (%3)").arg(name).arg(library.learned).arg(library.bases));
                 if (library.mainStart)
                     self->log(tr("Fonction principale de %1 : %2").arg(name, QString::fromStdString(proc->describeAddress(library.mainStart))));
+                if (!result->classes.empty())
+                    self->log(tr("Classes C++ de %1 : %2 (%3 méthodes virtuelles)").arg(name).arg(result->classes.size()).arg(result->methods.size()));
                 if (rust.located || rust.library)
                     self->log(tr("Programme Rust %1 : %2 fonctions situées dans leur fichier source, %3 de bibliothèque").arg(name).arg(rust.located).arg(rust.library));
                 if (!library.error.isEmpty()) self->log(tr("Fonctions de bibliothèque non recherchées : %1").arg(library.error));
@@ -823,6 +853,54 @@ bool Workspace::findHiddenTexts(uint64_t place, uint64_t function)
     return true;
 }
 
+QList<std::pair<uint64_t, QString>> Workspace::objectsOf(uint64_t place, const QString& className, const std::atomic<bool>& cancel) const
+{
+    QList<std::pair<uint64_t, QString>> out;
+    const auto a = analysis(place);
+    if (!a) return out;
+    std::map<uint64_t, QString> tables; // table de méthodes → classe
+    std::set<std::string> family{className.toStdString()};
+    for (bool more = true; more;) {
+        more = false;
+        for (const CppClass& c : a->classes)
+            if (!family.count(c.name) && std::any_of(c.bases.begin(), c.bases.end(), [&](const auto& b) { return family.count(b.name) != 0; })) more = family.insert(c.name).second;
+    }
+    for (const CppClass& c : a->classes)
+        if (family.count(c.name))
+            for (const CppClass::Table& t : c.tables)
+                if (t.offset == c.tables.front().offset) tables.emplace(t.address, QString::fromStdString(c.name));
+    const auto delphi = symbols_->delphiClasses(place);
+    std::set<uint64_t> heirs;
+    for (bool more = true; more;) {
+        more = false;
+        for (const DelphiClass& c : delphi)
+            if (!heirs.count(c.vmt) && (c.name == className.toStdString() || heirs.count(c.parentVmt))) more = heirs.insert(c.vmt).second;
+    }
+    for (const DelphiClass& c : delphi)
+        if (heirs.count(c.vmt)) tables.emplace(c.vmt, QString::fromStdString(c.name));
+    std::vector<uint64_t> values;
+    for (const auto& [at, name] : tables) values.push_back(at);
+    for (const auto& [at, table] : findPointers(*proc_, values, proc_->codeIs64(a->module.base), kMostObjects, cancel)) out.append({at, tables[table]});
+    return out;
+}
+
+bool Workspace::findObjects(uint64_t place, const QString& className)
+{
+    if (!analysis(place) || objectsJob_.isRunning()) return false;
+    auto cancel = analysisCancel_;
+    QPointer<Workspace> self(this);
+    objectsJob_ = QtConcurrent::run([=, this] {
+        const auto found = objectsOf(place, className, *cancel);
+        QMetaObject::invokeMethod(qApp, [=] {
+            if (!self || *cancel) return;
+            QList<ResultRow> rows;
+            for (const auto& [at, name] : found) rows.append({at, name});
+            self->showResults(tr("Objets %1 en mémoire").arg(className), rows);
+        }, Qt::QueuedConnection);
+    });
+    return true;
+}
+
 int Workspace::learnFunctions(uint64_t address, const QString& name, bool library, QString& error)
 {
     const auto a = analysis(address);
@@ -842,6 +920,7 @@ void Workspace::publishFunctions(const ModuleAnalysis& a)
 {
     symbols_->setFunctionRanges(a.module.base, a.functionRanges());
     symbols_->setDeducedFunctions(a.module.base, a.deducedFunctions());
+    symbols_->setDeducedVariables(a.module.base, a.classVariables());
 }
 
 void Workspace::cancelAnalyses()
@@ -849,6 +928,7 @@ void Workspace::cancelAnalyses()
     *analysisCancel_ = true;
     for (auto& f : analysisJobs_) f.waitForFinished();
     hiddenTextsJob_.waitForFinished();
+    objectsJob_.waitForFinished();
     analysisJobs_.clear();
     analyses_.clear();
     // Les résultats encore en file d'attente voient l'ancien drapeau ; les analyses suivantes un nouveau.

@@ -93,6 +93,8 @@ public:
     // Fonctions du module chargé à 'base' dont l'analyse a déduit le nom (bibliothèque reconnue, main, point d'entrée), triées par
     // début : elles nomment le code que ni un symbole ni une étiquette ne nomme. Oubliées par clear().
     void setDeducedFunctions(uint64_t base, std::vector<FunctionSymbol> functions);
+    // Données que l'analyse a reconnues (tables des classes C++) : elles nomment ce qu'aucun symbole ne nomme. Oubliées par clear().
+    void setDeducedVariables(uint64_t base, std::vector<FunctionSymbol> variables);
     // Étiquettes de l'utilisateur (adresse -> nom) : prioritaires sur les symboles du module, elles
     // nomment le code qui les suit jusqu'à la fin de leur fonction, au prochain symbole ou à la prochaine étiquette.
     void setUserLabels(std::map<uint64_t, std::string> labels);
@@ -108,6 +110,7 @@ private:
     std::map<uint64_t, std::string> labels_;
     std::map<uint64_t, std::vector<std::pair<uint64_t, uint64_t>>> functionRanges_; // base du module → fonctions
     std::map<uint64_t, std::vector<FunctionSymbol>> deduced_;                       // base du module → fonctions
+    std::map<uint64_t, std::vector<FunctionSymbol>> deducedVariables_;              // base du module → données
 };
 
 // Nom lisible d'un symbole décoré (Rust v0 « _R… », Rust ancien « _ZN…17h…E », C++ Itanium, C++ MSVC « ?… »,

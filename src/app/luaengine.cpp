@@ -936,6 +936,90 @@ int l_functions(lua_State* L)
     return 1;
 }
 
+// Classe en table Lua : {name, size, abstract, library, bases = {{name, offset, virtual}…}, tables = {{address, offset, methods = {{address, name}…}}…}}.
+void pushClass(lua_State* L, const CppClass& c)
+{
+    auto text = [L](const char* key, const std::string& v) { lua_pushstring(L, v.c_str()), lua_setfield(L, -2, key); };
+    auto number = [L](const char* key, uint64_t v) { lua_pushinteger(L, lua_Integer(v)), lua_setfield(L, -2, key); };
+    auto flag = [L](const char* key, bool v) { lua_pushboolean(L, v), lua_setfield(L, -2, key); };
+    lua_createtable(L, 0, 7);
+    text("name", c.name);
+    number("typeinfo", c.typeInfo);
+    if (c.size) number("size", c.size);
+    flag("abstract", c.abstract);
+    flag("library", c.library());
+    lua_createtable(L, int(c.bases.size()), 0);
+    for (size_t i = 0; i < c.bases.size(); ++i) {
+        lua_createtable(L, 0, 3);
+        text("name", c.bases[i].name);
+        if (c.bases[i].offset >= 0) number("offset", uint64_t(c.bases[i].offset));
+        flag("virtual", c.bases[i].isVirtual);
+        lua_rawseti(L, -2, lua_Integer(i + 1));
+    }
+    lua_setfield(L, -2, "bases");
+    lua_createtable(L, int(c.tables.size()), 0);
+    for (size_t i = 0; i < c.tables.size(); ++i) {
+        const CppClass::Table& t = c.tables[i];
+        lua_createtable(L, 0, 3);
+        number("address", t.address);
+        number("offset", uint64_t(t.offset));
+        lua_createtable(L, int(t.methods.size()), 0);
+        for (size_t k = 0; k < t.methods.size(); ++k) {
+            lua_createtable(L, 0, 2);
+            number("address", t.methods[k]);
+            text("name", k < t.names.size() ? t.names[k] : std::string());
+            lua_rawseti(L, -2, lua_Integer(k + 1));
+        }
+        lua_setfield(L, -2, "methods");
+        lua_rawseti(L, -2, lua_Integer(i + 1));
+    }
+    lua_setfield(L, -2, "tables");
+}
+
+// classes([a]) → classes C++ du module de 'a' (programme sans symboles compris).
+int l_classes(lua_State* L)
+{
+    auto an = ws(L).analysis(lua_isnoneornil(L, 1) ? ws(L).defaultCodeAddress() : checkAddress(L, 1));
+    if (!an) return luaL_error(L, T("module non analysé (Analyse › Analyser le module du CPU)"));
+    lua_createtable(L, int(an->classes.size()), 0);
+    for (size_t i = 0; i < an->classes.size(); ++i) {
+        pushClass(L, an->classes[i]);
+        lua_rawseti(L, -2, lua_Integer(i + 1));
+    }
+    return 1;
+}
+
+// classOf(objet) → classe C++ de l'objet, d'après son premier pointeur ; nil s'il n'en a pas. En second : place dans l'objet complet.
+int l_classOf(lua_State* L)
+{
+    openProcess(L);
+    const auto object = ws(L).cppObject(checkAddress(L, 1));
+    if (!object) return 0;
+    pushClass(L, *object->type);
+    lua_pushinteger(L, lua_Integer(object->offset));
+    return 2;
+}
+
+// objects(classe[, a]) → {{address, class}…} : objets de la classe (et de celles qui en héritent) présents en mémoire.
+int l_objects(lua_State* L)
+{
+    const QString name = QString::fromUtf8(luaL_checkstring(L, 1));
+    openProcess(L);
+    const uint64_t a = lua_isnoneornil(L, 2) ? ws(L).defaultCodeAddress() : checkAddress(L, 2);
+    if (!ws(L).analysis(a)) return luaL_error(L, T("module non analysé (Analyse › Analyser le module du CPU)"));
+    const auto found = ws(L).objectsOf(a, name, std::atomic<bool>(false));
+    lua_createtable(L, int(found.size()), 0);
+    for (qsizetype i = 0; i < found.size(); ++i) {
+        lua_createtable(L, 0, 2);
+        lua_pushinteger(L, lua_Integer(found[i].first));
+        lua_setfield(L, -2, "address");
+        lua_pushstring(L, found[i].second.toUtf8().constData());
+        lua_setfield(L, -2, "class");
+        lua_rawseti(L, -2, lua_Integer(i + 1));
+    }
+    return 1;
+}
+
 // learnFunctions(nom[, a[, bibliothèque]]) → nombre : retient les noms du module de 'a', pour les retrouver dans d'autres programmes.
 int l_learnFunctions(lua_State* L)
 {
@@ -1590,6 +1674,8 @@ int l_help(lua_State* L)
         "            dbg.catchSyscall(nom | numéro | \"*\"[, arrêter]), dbg.uncatchSyscall([nom]), dbg.syscallCatches()",
         "            dbg.onSyscall(function(appel, regs) … return true pour continuer end) ; appel : {name, nr, exit, text, thread}",
         "            dbg.signal(nom | code[, {stop, pass}]) → {name, code, stop, pass} ; dbg.signal() → tous les signaux",
+        "Classes     classes([a]) → classes C++ du module, classOf(objet) → classe de l'objet : {name, size, bases, tables…},",
+        "            objects(classe) → {{address, class}…} : ses objets en mémoire",
         "Analyse     functions([a]), xrefs(a), fieldUses(décalage[, a]), constants([a]) → {{address, name, data}…}",
         "            learnFunctions(nom[, a[, bibliothèque]]) → nombre : retient les noms du module pour les retrouver ailleurs",
         "            dataTables([a]) → {{address, elementSize, count, users, template}…} : tableaux indexés par le code",
@@ -1964,6 +2050,9 @@ void LuaEngine::open()
         {"repatch", l_repatch},
         {"patches", l_patches},
         {"functions", l_functions},
+        {"classes", l_classes},
+        {"classOf", l_classOf},
+        {"objects", l_objects},
         {"learnFunctions", l_learnFunctions},
         {"xrefs", l_xrefs},
         {"fieldUses", l_fieldUses},

@@ -971,6 +971,36 @@ void setVariable(Funcdata& fd, LiveArchitecture& arch, const QString& place, Dat
     if (symbol) scope->setAttribute(symbol, Varnode::typelock);
 }
 
+// Méthode dont l'objet est connu : la fonction, déjà décompilée une fois, garde les arguments trouvés ; le premier devient
+// « this », avec son type. Faux si l'utilisateur a choisi un autre type.
+bool setSelf(Funcdata& fd, LiveArchitecture& arch, Datatype* type, bool thiscall)
+{
+    if (!type || type->getMetatype() != TYPE_PTR) return false;
+    FuncProto& proto = fd.getFuncProto();
+    if (proto.isInputLocked()) return false;
+    PrototypePieces p;
+    p.model = thiscall && arch.hasModel("__thiscall") ? arch.getModel("__thiscall") : arch.defaultfp;
+    p.name = fd.getName();
+    p.outtype = proto.getOutputType();
+    p.firstVarArgSlot = -1;
+    p.intypes.push_back(type);
+    p.innames.push_back("this");
+    // Le moteur a pu reconnaître lui-même la convention d'une méthode : le premier argument est alors déjà l'objet.
+    for (int4 i = thiscall && proto.getModelName() != "__thiscall" && proto.getModelName() != "__fastcall" ? 0 : 1; i < proto.numParams(); ++i) {
+        p.intypes.push_back(proto.getParam(i)->getType());
+        p.innames.push_back("param_" + std::to_string(p.intypes.size()));
+    }
+    ScopeLocal* scope = fd.getScopeLocal();
+    vector<ParameterPieces> places;
+    p.model->assignParameterStorage(p, places, true);
+    if (places.size() < 2) return false;
+    if (const SymbolEntry* e = scope->findOverlap(places[1].addr, type->getSize()); e && e->getSymbol()->isTypeLocked()) return false;
+    arch.clearAnalysis(&fd);
+    proto.setPieces(p);
+    proto.setOutputLock(false);
+    return true;
+}
+
 // ------------------------------------------------------------------ structure déduite de l'usage d'un pointeur
 class UsedFields {
 public:
@@ -1455,12 +1485,14 @@ QJsonObject decompile(const QJsonObject& q)
             } catch (const Invalid&) { // type supprimé depuis
             } catch (const LowlevelError&) {}
         }
+        Datatype* self = q.contains(QLatin1String("this")) ? arch.typeOf(q.value("this").toString()) : nullptr;
         Action* action = arch.allacts.getCurrent();
         auto perform = [&] {
             action->reset(*fd);
             if (action->perform(*fd) < 0) throw LowlevelError("interrupted");
         };
         perform();
+        if (self && setSelf(*fd, arch, self, q.value("thiscall").toBool())) perform();
         if (applyFormats(*fd, arch)) {
             arch.clearAnalysis(fd);
             perform();

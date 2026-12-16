@@ -59,6 +59,8 @@ std::optional<QStringList> argumentsFromName(const QString& full)
     return out;
 }
 
+QString tableSuffix(int64_t offset) { return offset ? QStringLiteral("::vtable_0x%1").arg(offset, 0, 16) : QStringLiteral("::vtable"); }
+
 QString identifier(QString text)
 {
     for (QChar& c : text)
@@ -121,8 +123,17 @@ QJsonObject DecompilerFacts::query(uint64_t start)
     QJsonArray variables;
     const auto types = ws_.localTypes(start);
     for (auto it = types.cbegin(); it != types.cend(); ++it) variables.append(QJsonArray{it.key(), it.value()});
-    return {{"at", number(start)}, {"bits", is64_ ? 64 : 32}, {"windows", windows_}, {"readonly", constant}, {"locals", locals},
-            {"types", ws_.programTypes()}, {"variables", variables}};
+    QJsonObject out{{"at", number(start)}, {"bits", is64_ ? 64 : 32}, {"windows", windows_}, {"readonly", constant}, {"locals", locals},
+                    {"types", ws_.programTypes()}, {"variables", variables}};
+    // Méthode virtuelle d'une classe connue par ses informations de type : son premier argument est l'objet.
+    if (const auto analysis = ws_.analysis(start); analysis && ws_.typeAt(start).isEmpty() && !ws_.sources()->functionInfo(start))
+        if (const CppClass* c = analysis->classOfMethod(start)) {
+            out.insert("this", QString::fromStdString(c->name) + QLatin1String(" *"));
+            uint8_t magic[2] = {};
+            // Visual C++ en 32 bits passe l'objet dans ecx ; GCC, sur la pile, sauf sous Windows.
+            if (!is64_ && windows_ && ws_.process().read(analysis->module.base, magic, 2) == 2) out.insert("thiscall", true);
+        }
+    return out;
 }
 
 QJsonObject DecompilerFacts::answer(const QJsonObject& question)
@@ -288,6 +299,12 @@ QJsonObject DecompilerFacts::data(uint64_t at, bool guess)
                 {"size", static_cast<int>(v->size)}};
     }
     const auto analysis = ws_.analysis(at);
+    if (!guess && analysis)
+        if (const auto [c, t] = analysis->classTableAt(at); t && !t->methods.empty()) {
+            const QString name = QString::fromStdString(c->name) + tableSuffix(t->offset);
+            return {{"kind", "data"}, {"name", label.isEmpty() ? name : label}, {"type", name}, {"start", number(at)},
+                    {"size", static_cast<int>(t->methods.size() * (is64_ ? 8 : 4))}};
+        }
     if (const FoundString* s = analysis ? analysis->stringAt(at) : nullptr; s && s->address <= at && s->length > 0) {
         const uint32_t unit = s->wide ? 2 : 1;
         const uint32_t count = s->length / unit + 1;
@@ -319,6 +336,43 @@ QJsonObject DecompilerFacts::data(uint64_t at, bool guess)
 }
 
 // ------------------------------------------------------------------ types
+// Classe C++ connue par ses informations de type, ou table de ses méthodes virtuelles (« Player::vtable »). Les autres champs
+// ne sont pas connus : le moteur les nomme d'après leur place.
+QJsonObject DecompilerFacts::classType(const QString& name) const
+{
+    const auto analysis = ws_.analysis(start_);
+    if (!analysis) return {};
+    const int pointer = is64_ ? 8 : 4;
+    const qsizetype mark = name.lastIndexOf(QLatin1String("::vtable"));
+    const CppClass* c = analysis->classNamed((mark > 0 ? name.left(mark) : name).toStdString());
+    if (!c) return {};
+    QJsonArray fields;
+    if (mark > 0) {
+        for (const CppClass::Table& t : c->tables) {
+            if (name.mid(mark) != tableSuffix(t.offset)) continue;
+            for (size_t i = 0; i < t.methods.size(); ++i) {
+                QString method = i < t.names.size() ? QString::fromStdString(t.names[i]) : QString();
+                if (method == QLatin1String("~")) method = QStringLiteral("destroy");
+                if (method == QLatin1String("~delete")) method = QStringLiteral("destroy_delete");
+                if (!method.isEmpty()) fields.append(QJsonObject{{"name", method}, {"type", "code*"}, {"at", static_cast<int>(i) * pointer}, {"size", pointer}});
+            }
+            return {{"kind", "struct"}, {"size", static_cast<int>(t.methods.size()) * pointer}, {"fields", fields}};
+        }
+        return {};
+    }
+    constexpr int kUnknownSize = 0x1000; // de quoi désigner les champs par leur place
+    int last = -1, end = pointer;
+    for (const CppClass::Table& t : c->tables) {
+        if (t.offset == last || t.methods.empty()) continue;
+        last = static_cast<int>(t.offset);
+        end = last + pointer;
+        fields.append(QJsonObject{{"name", last ? QStringLiteral("vtable_0x%1").arg(last, 0, 16) : QStringLiteral("vtable")},
+                                  {"type", name + tableSuffix(t.offset) + QLatin1String(" *")}, {"at", last}, {"size", pointer}});
+    }
+    if (fields.isEmpty()) return {};
+    return {{"kind", "struct"}, {"size", std::max(end, c->size ? static_cast<int>(c->size) : kUnknownSize)}, {"fields", fields}};
+}
+
 QJsonObject DecompilerFacts::type(const QString& name)
 {
     const std::string id = name.toStdString();
@@ -342,6 +396,7 @@ QJsonObject DecompilerFacts::type(const QString& name)
         o.insert("fields", fields);
         return o;
     }
+    if (const QJsonObject c = classType(name); !c.isEmpty()) return c;
     const Library& lib = library(windows_, is64_);
     const auto it = lib.types.constFind(name.toLatin1());
     return it == lib.types.cend() ? QJsonObject() : libraryType(*it);

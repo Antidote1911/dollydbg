@@ -168,6 +168,7 @@ qt_add_executable(dollydbg WIN32
     src/tools/builtins.cpp
     src/tools/codetools.cpp src/tools/codetools.h
     src/tools/analysistools.cpp src/tools/analysistools.h
+    src/tools/classestool.cpp src/tools/classestool.h
     src/tools/historytool.cpp src/tools/historytool.h
     src/tools/graphtool.cpp src/tools/graphtool.h
     src/tools/labtool.cpp src/tools/labtool.h
@@ -553,6 +554,60 @@ if(DOLLYDBG_BUILD_TESTS)
                                      $<TARGET_FILE:dollydbg> --headless --clean-settings --no-plugins --script ${CMAKE_SOURCE_DIR}/tests/hidden_texts.lua)
                     set_tests_properties(hidden_texts_windows PROPERTIES TIMEOUT 60)
                 endif()
+                # Classes C++ sans symboles : GCC ou Clang en 64 et 32 bits, MinGW.
+                include(CheckCXXSourceCompiles)
+                set(CMAKE_REQUIRED_FLAGS -m32)
+                check_cxx_source_compiles("#include <string>\nint main() { return std::string(\"a\").size() != 1; }" DD_CXX32)
+                unset(CMAKE_REQUIRED_FLAGS)
+                set(DD_CLASSES classes_stripped)
+                if(DD_CXX32)
+                    list(APPEND DD_CLASSES classes_32)
+                endif()
+                foreach(name IN LISTS DD_CLASSES)
+                    add_executable(${name} tests/classes.cpp)
+                    target_compile_options(${name} PRIVATE -O2 -fno-devirtualize -fno-devirtualize-speculatively -fno-sanitize=all)
+                    target_link_options(${name} PRIVATE -s -fno-sanitize=all)
+                    add_test(NAME ${name}
+                             COMMAND ${CMAKE_COMMAND} -E env QT_QPA_PLATFORM=offscreen TARGET=$<TARGET_FILE:${name}>
+                                     $<TARGET_FILE:dollydbg> --headless --clean-settings --no-plugins --script ${CMAKE_SOURCE_DIR}/tests/classes.lua)
+                    set_tests_properties(${name} PROPERTIES TIMEOUT 60)
+                endforeach()
+                if(DD_CXX32)
+                    target_compile_options(classes_32 PRIVATE -m32)
+                    target_link_options(classes_32 PRIVATE -m32)
+                endif()
+                find_program(DD_MINGWXX x86_64-w64-mingw32-g++)
+                if(DD_MINGWXX AND DD_WINE)
+                    add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/classes_w64.exe
+                        COMMAND ${DD_MINGWXX} -O2 -fno-devirtualize -fno-devirtualize-speculatively -s -static ${CMAKE_SOURCE_DIR}/tests/classes.cpp -o ${CMAKE_BINARY_DIR}/classes_w64.exe
+                        DEPENDS tests/classes.cpp VERBATIM)
+                    add_custom_target(classes_exe ALL DEPENDS ${CMAKE_BINARY_DIR}/classes_w64.exe)
+                    add_test(NAME classes_windows
+                             COMMAND ${CMAKE_COMMAND} -E env QT_QPA_PLATFORM=offscreen WINEDEBUG=-all TARGET=${CMAKE_BINARY_DIR}/classes_w64.exe
+                                     $<TARGET_FILE:dollydbg> --headless --clean-settings --no-plugins --script ${CMAKE_SOURCE_DIR}/tests/classes.lua)
+                    set_tests_properties(classes_windows PROPERTIES TIMEOUT 60)
+                endif()
+                # Format de Visual C++ : clang et lld le produisent sans Windows.
+                find_program(DD_CLANGXX clang++)
+                find_program(DD_LLD_LINK lld-link)
+                foreach(target x86_64:x64 i686:x86)
+                    string(REPLACE ":" ";" target ${target})
+                    list(GET target 0 arch)
+                    list(GET target 1 machine)
+                    find_library(DD_KERNEL32_${machine} NAMES libkernel32.a PATHS /usr/${arch}-w64-mingw32/lib NO_DEFAULT_PATH)
+                    if(DD_CLANGXX AND DD_LLD_LINK AND DD_WINE AND DD_KERNEL32_${machine})
+                        set(exe ${CMAKE_BINARY_DIR}/classes_msvc_${machine})
+                        add_custom_command(OUTPUT ${exe}.exe
+                            COMMAND ${DD_CLANGXX} --target=${arch}-pc-windows-msvc -O1 -fno-exceptions -c ${CMAKE_SOURCE_DIR}/tests/classes_msvc.cpp -o ${exe}.obj
+                            COMMAND ${DD_LLD_LINK} /nologo /machine:${machine} /safeseh:no /subsystem:console /entry:start /nodefaultlib /dynamicbase /out:${exe}.exe ${exe}.obj ${DD_KERNEL32_${machine}}
+                            DEPENDS tests/classes_msvc.cpp VERBATIM)
+                        add_custom_target(classes_msvc_${machine}_exe ALL DEPENDS ${exe}.exe)
+                        add_test(NAME classes_msvc_${machine}
+                                 COMMAND ${CMAKE_COMMAND} -E env QT_QPA_PLATFORM=offscreen WINEDEBUG=-all TARGET=${exe}.exe
+                                         $<TARGET_FILE:dollydbg> --headless --clean-settings --no-plugins --script ${CMAKE_SOURCE_DIR}/tests/classes_msvc.lua)
+                        set_tests_properties(classes_msvc_${machine} PROPERTIES TIMEOUT 60)
+                    endif()
+                endforeach()
             endif()
             # Programme Rust sans symboles : fonctions situées d'après les messages de panic.
             find_program(DD_RUSTC rustc)

@@ -11,6 +11,7 @@
 //     chaînes terminées par un zéro des sections de données, ASCII / UTF-8 et UTF-16.
 #pragma once
 
+#include "cppclasses.hpp"
 #include "disasm.hpp"
 #include "process.hpp"
 
@@ -19,6 +20,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace cm {
@@ -117,6 +119,8 @@ public:
     std::vector<FoundString> strings;        // triées par adresse
     std::vector<KnownConstant> constants;    // triées par adresse
     std::vector<DataTable> dataTables;       // triées par adresse
+    std::vector<CppClass> classes;           // classes C++ (RTTI), triées par nom
+    std::unordered_map<uint64_t, size_t> methods; // méthode virtuelle → la classe qui l'introduit ou la redéfinit
 
     bool contains(uint64_t a) const { return a >= module.base && a < module.end(); }
     const AnalyzedFunction* functionAt(uint64_t address) const;
@@ -135,6 +139,13 @@ public:
     // Table indexée par l'instruction 'user', s'il y en a une.
     const DataTable* dataTableUsedBy(uint64_t user) const;
     const DataTable* dataTableAt(uint64_t address) const; // table qui commence à 'address'
+    // Table de méthodes virtuelles qui commence à 'address' (premier pointeur d'un objet), et sa classe.
+    std::pair<const CppClass*, const CppClass::Table*> classTableAt(uint64_t address) const;
+    const CppClass* classNamed(const std::string& name) const;
+    // Classe d'une méthode virtuelle appelée avec l'objet lui-même (pas un relais), nulle sinon.
+    const CppClass* classOfMethod(uint64_t start) const;
+    // Tables et descriptions de type des classes, pour SymbolTable::setDeducedVariables.
+    std::vector<FunctionSymbol> classVariables() const;
 
 private:
     friend std::shared_ptr<ModuleAnalysis> analyzeModule(const Process&, SymbolTable*, const ModuleInfo&,

@@ -89,8 +89,10 @@ Ordre conseillé ; les deux premiers sont faits.
       textes qu'il ne contient que chiffrés (`src/decompiler/emulator`, `emulation`). Outils `emulate` et `hidden_strings` de
       l'assistant. Tests : `hidden_texts*`.
 - [ ] Émulateur, suite possible : instructions AVX, page dans l'interface.
-- [ ] **5. Classes C++** (effort élevé) : classes, héritage et méthodes virtuelles d'après le RTTI ; à réécrire, c'est du
-      Java chez Ghidra. Les appels virtuels s'affichent aujourd'hui par leur rang dans la table.
+- [x] **5. Classes C++** : classes, héritage, méthodes virtuelles et taille des objets d'après le RTTI, formats Itanium et Visual
+      C++ (`src/engine/cppclasses`, réécrit) ; panneau Classes, `this` typé dans le décompilateur, objets en mémoire, outil
+      `cpp_classes` de l'assistant. Tests : `classes_*`.
+- [ ] Classes C++, suite possible : constructeurs nommés, type des objets reçus en argument, champs déduits de toutes les méthodes.
 - [ ] **6. Autres processeurs** (effort élevé) : ARM, MIPS… en lecture seule, sans débogage.
 
 Défauts vus au passage :

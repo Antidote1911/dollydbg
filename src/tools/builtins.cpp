@@ -1,5 +1,6 @@
 // Outils fournis avec DollyDbg. Un nouvel outil = une entrée ici (et un panneau dans le menu Affichage).
 #include "analysistools.h"
+#include "classestool.h"
 #include "assistanttool.h"
 #include "cheattools.h"
 #include "codetools.h"
@@ -30,6 +31,7 @@ void registerBuiltins()
     add({"threads", tr("Threads"), "threads", debug, createThreadsTool});
     add({"functions", tr("Fonctions"), "function", analysis, [](Workspace& ws) { return new FunctionsTool(ws); }});
     add({"strings", tr("Chaînes"), "string", analysis, [](Workspace& ws) { return new StringsTool(ws); }});
+    add({"classes", tr("Classes"), "struct", analysis, [](Workspace& ws) { return new ClassesTool(ws); }});
     add({"results", tr("Résultats"), "results", analysis, [](Workspace& ws) { return new ResultsTool(ws); }});
     add({"graph", tr("Graphe"), "graph", analysis, createGraphTool});
     add({"decompiler", tr("Décompilateur"), "decompiler", analysis, createDecompilerTool});

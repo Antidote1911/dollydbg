@@ -22,6 +22,7 @@ add_library(cmcore STATIC
     ${ENGINE_DIR}/patcher.cpp
     ${ENGINE_DIR}/watcher.cpp
     ${ENGINE_DIR}/pdb.cpp
+    ${ENGINE_DIR}/cppclasses.cpp
     ${ENGINE_DIR}/delphi.cpp
     ${ENGINE_DIR}/syscalls.cpp
 )

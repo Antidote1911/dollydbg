@@ -567,6 +567,7 @@ void ResultsTool::show(const QString& title, const QList<Workspace::ResultRow>& 
     list_->setSortingEnabled(false);
     list_->clear();
     QList<QTreeWidgetItem*> items;
+    const auto regions = ws_.process().regions();
     for (auto& r : rows) {
         auto* it = new SortItem;
         it->setText(0, QString::fromStdString(ws_.process().describeAddress(r.address)));
@@ -575,7 +576,8 @@ void ResultsTool::show(const QString& title, const QList<Workspace::ResultRow>& 
         it->setText(1, codeLocation(ws_, r.address));
         it->setText(2, r.kind);
         if (r.kind == tr("écriture") || r.kind.startsWith(tr("écrit"))) it->setForeground(2, Colors::Changed);
-        it->setText(3, instructionText(ws_, r.address));
+        const auto region = std::find_if(regions.begin(), regions.end(), [&](const MemoryRegion& x) { return r.address >= x.base && r.address < x.end(); });
+        if (region != regions.end() && region->executable) it->setText(3, instructionText(ws_, r.address));
         items << it;
     }
     list_->addTopLevelItems(items);

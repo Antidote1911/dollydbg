@@ -176,6 +176,23 @@ arguments sont passés par la pile, sauf si la fonction lit `ecx`, `edx` ou `eax
 se trompe, cocher « Passer tous les arguments par la pile » sur la page, ou donner l'option `stack = true` en Lua. Un entier de 64 bits compte pour deux arguments, moitié basse
 d'abord.
 
+### Classes C++
+
+Un compilateur C++ laisse dans le programme la description de ses classes à méthodes virtuelles, même sans symboles.
+Le panneau **Classes** (page Analyse, ou **Analyse › Classes**) les liste, avec leurs classes de base et la taille d'un
+objet quand elle est connue ; les classes Delphi y sont aussi. Ouvrir une classe montre ses méthodes virtuelles :
+double-clic pour voir leur code. Formats reconnus : GCC, Clang, MinGW et Visual C++, en 32 et 64 bits.
+
+- Une méthode sans nom porte celui de sa classe et sa place dans la table : `Player::virt_0x18` est celle qu'appelle
+  `call [rax+0x18]`. Si elle redéfinit une méthode au nom connu, elle le reprend : `Player::what`. Ces noms s'utilisent
+  partout ; la table s'appelle `Player::vtable`.
+- Le décompilateur connaît l'objet : `this`, avec le type de la classe, dans ses méthodes virtuelles.
+- Clic droit sur une classe › « Objets de cette classe en mémoire » : les objets présents, classes dérivées comprises. Un
+  objet détruit peut y figurer encore.
+- En Lua : `classes()`, `classOf(objet)`, `objects("Player")`.
+
+Un programme compilé sans ces informations (`-fno-rtti`, `/GR-`) ne montre rien, une classe sans méthode virtuelle non plus.
+
 ### Textes cachés et exécution simulée
 
 Beaucoup de programmes gardent leurs textes chiffrés et ne les déchiffrent qu'au moment de s'en servir : le panneau

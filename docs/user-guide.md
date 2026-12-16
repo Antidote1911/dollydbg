@@ -172,6 +172,23 @@ object (`this`). This is deduced from the code; if it is wrong, tick "Pass every
 the option `stack = true` in Lua.
 A 64-bit integer counts as two arguments, low half first.
 
+### C++ classes
+
+A C++ compiler leaves in the program the description of its classes with virtual methods, even without symbols. The
+**Classes** panel (Analysis page, or **Analysis › Classes**) lists them, with their base classes and the size of an object
+when known; Delphi classes are there too. Opening a class shows its virtual methods: double-click to see their code.
+Supported formats: GCC, Clang, MinGW and Visual C++, 32- and 64-bit.
+
+- A method without a name gets that of its class and its place in the table: `Player::virt_0x18` is the one called by
+  `call [rax+0x18]`. If it overrides a method with a known name, it takes that name: `Player::what`. These names work
+  everywhere; the table is called `Player::vtable`.
+- The decompiler knows the object: `this`, with the type of the class, in its virtual methods.
+- Right-click a class › “Objects of this class in memory”: the objects present, derived classes included. A destroyed object
+  may still appear.
+- In Lua: `classes()`, `classOf(object)`, `objects("Player")`.
+
+A program compiled without this information (`-fno-rtti`, `/GR-`) shows nothing, nor does a class without virtual methods.
+
 ### Hidden texts and simulated execution
 
 Many programs keep their texts encrypted and only decode them when needed: the Strings panel does not show them.
