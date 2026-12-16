@@ -51,6 +51,10 @@ résultat est comparé. Le programme d'origine n'est jamais touché. Linux 64 bi
 ## Fait récemment
 - [x] **Sortie du programme** (Linux) : sorties standard et d'erreur du programme lancé sur un pseudo-terminal, dans
       le panneau « Sortie du programme » (séquences de terminal et messages de Wine retirés) ; `dbg.output()` en Lua.
+- [x] **Tables de sauts dans le code** (Visual C++) : sautées par le balayage de l'analyse ; décodées comme des
+      instructions, elles pouvaient masquer le début de la fonction suivante selon l'adresse de chargement
+      (`msvc_switch32` échouait environ une fois sur deux).
+- [x] **`ui_plugins` sans stub Windows** : ne reste plus bloqué sur le message « Stub introuvable ».
 - [x] **Défauts relevés par les tutoriels** (31) : modules de données (`ld.so.cache`), code de sortie, raison d'un
       lancement refusé, `offscreen` non transmis, code UPX en memfd (points d'arrêt, patchs, F8, Ctrl+F9) ; taille
       des fonctions et de `_fini`, tableaux bornés, chaînes stables et sans doublon, noms `@plt` et symboles de

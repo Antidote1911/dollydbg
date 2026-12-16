@@ -571,13 +571,40 @@ void sweepCode(const Process& proc, const std::string& module, const SweepOption
             if (got == 0) break;
             const bool last = a + got >= end;
             uint64_t next = a + got;
-            for (auto& ins : disassemble(buf.data(), got, a, proc.codeIs64(a), ~size_t(0))) {
+            const bool is64 = proc.codeIs64(a);
+            const auto stream = disassemble(buf.data(), got, a, is64, ~size_t(0));
+            // Après des données sautées, le décodage d'ensemble peut être décalé : quelques instructions sont alors
+            // décodées à part, jusqu'à ce que les deux se rejoignent.
+            std::vector<Instruction> local;
+            size_t k = 0, l = 0;
+            for (uint64_t pos = a; pos < a + got;) {
+                while (k < stream.size() && stream[k].address < pos) ++k;
+                const Instruction* ins = nullptr;
+                if (k < stream.size() && stream[k].address == pos) ins = &stream[k];
+                else {
+                    while (l < local.size() && local[l].address < pos) ++l;
+                    if (l >= local.size() || local[l].address != pos) {
+                        local = disassemble(buf.data() + (pos - a), got - static_cast<size_t>(pos - a), pos, is64, 32);
+                        l = 0;
+                    }
+                    if (local.empty()) break;
+                    ins = &local[l];
+                }
                 // Une instruction près de la fin du morceau peut être coupée : elle sera relue au suivant.
-                if (!last && ins.address + kTail > a + got) {
-                    next = ins.address;
+                if (!last && pos + kTail > a + got) {
+                    next = pos;
                     break;
                 }
-                if (!visit(ins)) return;
+                if (opt.data && !opt.data->empty()) {
+                    const auto span = opt.data->lower_bound(ins->end()); // la première qui commence après l'instruction
+                    if (span != opt.data->begin() && std::prev(span)->second > pos) {
+                        pos = std::prev(span)->second;
+                        next = std::max(next, pos);
+                        continue;
+                    }
+                }
+                pos = ins->end();
+                if (!visit(*ins)) return;
             }
             done += next - a;
             if (opt.progress && total) opt.progress(static_cast<double>(done) / static_cast<double>(total), opt.progressData);

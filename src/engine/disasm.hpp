@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -126,6 +127,9 @@ struct SweepOptions {
     const std::atomic<bool>* cancel = nullptr;
     void (*progress)(double, void*) = nullptr;
     void* progressData = nullptr;
+    // Données au milieu du code (tables de sauts de Visual C++) : début -> fin. Sautées ; 'visit' peut en ajouter en
+    // chemin, devant lui.
+    const std::map<uint64_t, uint64_t>* data = nullptr;
 };
 void sweepCode(const Process& proc, const std::string& module, const SweepOptions& options,
                const std::function<bool(const Instruction&)>& visit);

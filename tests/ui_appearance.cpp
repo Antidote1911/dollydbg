@@ -3208,12 +3208,11 @@ static bool testUpxCompression()
     cfg.title = "Essai UPX";
     cfg.processName = "game";
     for (const bool windows : {false, true}) {
+        // Stub Windows non construit (sans MinGW) : form.stub() ouvrirait un message que personne ne fermerait.
+        if (windows && !QFileInfo::exists(StubForm::stubDirectory() + "/trainer-stub-windows.exe")) continue;
         form.setWindows(windows);
         const std::string stub = form.stub();
-        if (stub.empty()) {
-            if (windows) continue; // stub Windows non construit (sans MinGW)
-            return fail("stub");
-        }
+        if (stub.empty()) return fail("stub");
         const QString out = dir.filePath(windows ? QStringLiteral("t.exe") : QStringLiteral("t"));
         std::string err;
         if (!cm::buildTrainer(stub, QDir::toNativeSeparators(out).toStdString(), cfg, &err)) return fail(err.c_str());

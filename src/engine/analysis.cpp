@@ -692,8 +692,29 @@ std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* 
     // fin réelle d'une fonction de taille inconnue est la première que n'enjambe aucun de ses sauts.
     std::vector<uint64_t> pathEnds;
     bool inZeros = false;
+    // Tables de sauts rangées dans le code, après leur fonction (Visual C++) : leurs octets ne sont pas des
+    // instructions. Décodés, ils décaleraient la suite, selon l'adresse de chargement.
+    std::map<uint64_t, uint64_t> codeData;
+    auto skipTable = [&](const TableCandidate& c) {
+        if (c.table <= c.jump || !inCode(c.table) || c.bound > 4096) return;
+        const uint64_t listEnd = c.indexTable ? c.indexTable : c.bound ? c.table + uint64_t(c.bound) * c.entrySize : 0;
+        if (listEnd && (listEnd <= c.table || listEnd - c.table > 4096 * 8)) return;
+        uint64_t at = c.table;
+        for (; listEnd ? at < listEnd : at < c.table + 512 * 8; at += c.entrySize) {
+            uint64_t target = 0;
+            if (!proc.readExact(at, &target, c.entrySize)) break;
+            if (c.relative) target = c.base + static_cast<uint64_t>(static_cast<int64_t>(static_cast<int32_t>(target)));
+            if (!inCode(target) || (!listEnd && at > c.table && codeData.count(at))) break;
+        }
+        // Une seule entrée qui ne mène pas au code : ce n'est pas une table, ou sa taille est fausse.
+        if (listEnd ? at != listEnd : at < c.table + 2 * c.entrySize) return;
+        uint64_t& end = codeData[c.table];
+        end = std::max(end, c.indexTable ? c.indexTable + static_cast<uint64_t>(std::max(c.bound, 0)) : at);
+    };
+    SweepOptions sweep = options;
+    sweep.data = &codeData;
 
-    sweepCode(proc, module.name, options, [&](const Instruction& i) {
+    sweepCode(proc, module.name, sweep, [&](const Instruction& i) {
         if (options.cancel && *options.cancel) {
             cancelled = true;
             return false;
@@ -720,7 +741,9 @@ std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* 
             if (padding) padded = afterEnd;
             else {
                 // endbr64 juste après la fin d'une fonction : début de la suivante, même sans alignement (_fini).
-                if (afterEnd && ((padded && (i.address & 0xF) == 0) || i.mnemonic == "endbr64" || i.mnemonic == "endbr32"))
+                // Des zéros (fin de la zone exécutable) n'en commencent pas une.
+                const bool blank = i.bytes.size() == 2 && !i.bytes[0] && !i.bytes[1];
+                if (afterEnd && !blank && ((padded && (i.address & 0xF) == 0) || i.mnemonic == "endbr64" || i.mnemonic == "endbr32"))
                     alignedStarts.push_back(i.address);
                 afterEnd = i.isRet || (i.isJump && !i.isCall && !i.conditional) || i.mnemonic == "ud2" || i.mnemonic == "hlt";
                 padded = false;
@@ -765,7 +788,10 @@ std::shared_ptr<ModuleAnalysis> analyzeModule(const Process& proc, SymbolTable* 
             a->fields.push_back({i.address, i.mem.disp, i.mem.base, i.mem.size, i.mem.write});
         }
         if (i.isJump && !i.target && !i.isCall)
-            if (auto c = matchJumpTable(prev, i, is64, leaBase, image, module.end())) tables.push_back(*c);
+            if (auto c = matchJumpTable(prev, i, is64, leaBase, image, module.end())) {
+                tables.push_back(*c);
+                skipTable(*c);
+            }
         // Accès indexé à un tableau de données : base fixe (adresse absolue, ou registre chargé par
         // « lea reg, [rip + T] » plus haut ; à -O0, l'adresse est parfois dans le registre d'indice, « [rax + rdx] »).
         if (i.mem.present && i.mem.index != kNoReg && !i.mem.segment && !i.isJump && !i.isCall && i.mem.base != kRegRip &&
