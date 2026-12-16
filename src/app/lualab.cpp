@@ -179,7 +179,7 @@ private:
     bool late_ = false;
 };
 
-// lab.call(f[, {arguments}[, {timeout = s, out = octets}]]) : un texte est passé par l'adresse d'une copie.
+// lab.call(f[, {arguments}[, {timeout = s, out = octets, stack = vrai : 32 bits, rien en registres}]]) : un texte est passé par l'adresse d'une copie.
 int call(lua_State* L, Workspace& ws, std::string& error)
 {
     const auto f = addressAt(L, 1, ws, error);
@@ -190,6 +190,11 @@ int call(lua_State* L, Workspace& ws, std::string& error)
     if (!lab) return 0;
     LabRun run;
     run.call = LabCall{*f, {}, labquery::abiAt(ws, *f)};
+    if (lua_istable(L, 3)) {
+        lua_getfield(L, 3, "stack");
+        run.call->stackOnly = lua_toboolean(L, -1);
+        lua_pop(L, 1);
+    }
     run.limits.milliseconds = limit.milliseconds(3600000);
     const size_t outSize = size_t(std::clamp(numberField(L, 3, "out", 256), 1.0, double(Lab::kBuffer)));
     uint64_t at = lab->input();

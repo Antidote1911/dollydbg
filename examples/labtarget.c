@@ -53,6 +53,17 @@ NI int crashes(int v) { return *(volatile int*)(uintptr_t)(v & 0xFFF); }
 NI int loops(int v) { for (volatile int i = 0; ; i++) if (i < 0) return v; }
 NI int allocates(int v) { char* p = malloc(1 << 22); memset(p, v, 1 << 22); int r = p[1000]; free(p); return r; }
 
+#ifdef __i386__
+// Arguments en registres des programmes 32 bits : ecx ; ecx, edx ; eax, edx, ecx ; puis la suite sur la pile.
+NI __attribute__((thiscall)) int this_sum(const int* self, int v) { return self[0] * 10 + v; }
+NI __attribute__((fastcall)) int fast_sum(int a, int b, int c) { return a + 10 * b + 100 * c; }
+NI __attribute__((regparm(3))) int reg_sum(int a, int b, int c, int d) { return a + 10 * b + 100 * c + 1000 * d; }
+// Transmet ecx sans le lire lui-même.
+NI __attribute__((thiscall)) int this_forward(const int* self, int v) { return this_sum(self, v + 1); }
+// Pile seulement, malgré des instructions qui nomment ecx, edx et eax avant de les écrire.
+NI int stack_sum(int a, int b) { __asm__ volatile("push %%ecx\n pop %%ecx\n or $-1, %%ecx\n sbb %%edx, %%edx\n and $0, %%eax" ::: "eax", "ecx", "edx"); return a + 10 * b; }
+#endif
+
 NI void ready(void) { __asm__ volatile("nop"); }
 
 int main(void)

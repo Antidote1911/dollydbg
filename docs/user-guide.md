@@ -108,9 +108,10 @@ Double-click an address in the results to show it in the CPU.
 
 **Limits.** A system call that would act outside the copy (file, network, another process) stops the experiment before it
 is executed, and shared memory is read-only. Only the stopped thread exists in a copy: a lock held by another thread makes
-the experiment run out of time. In a 32-bit program, arguments are passed on the stack (`cdecl`, `stdcall`): a function
-that expects some in `ecx` or `edx` (`thiscall`, `fastcall`) does not receive them, and a 64-bit integer counts as two
-arguments, low half first.
+the experiment run out of time. In a 32-bit program, arguments are passed on the stack, unless the function
+reads `ecx`, `edx` or `eax` before writing them (`thiscall`, `fastcall`): the first ones then go there, starting with the
+object (`this`). This is deduced from the code; in Lua, `lab.call(f, {…}, {stack = true})` passes everything on the stack.
+A 64-bit integer counts as two arguments, low half first.
 
 ## Hex editor
 

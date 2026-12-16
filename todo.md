@@ -39,7 +39,8 @@ résultat est comparé. Le programme d'origine n'est jamais touché. Linux, prog
 - [x] **Programmes 32 bits** et **.exe sous Wine** (64 et 32 bits) : arguments sur la pile, registres `eax…esp`, appels
       système i386 filtrés selon leur propre numérotation (y compris `int 0x80` depuis du code 64 bits). Le détournement
       des appels système par Wine 11 est suspendu pendant ceux de DollyDbg. Tests : `lab_lua32`, `lab_wine64`, `lab_wine32`.
-- [ ] **Arguments en registres des programmes 32 bits** (`__thiscall`, `__fastcall`) : non passés par `lab.call`.
+- [x] **Arguments en registres des programmes 32 bits** (`thiscall`, `fastcall`, `regparm`) : reconnus d'après les
+      registres que la fonction lit sans les avoir écrits ; `stack = true` dans `lab.call` pour s'en passer.
 - [ ] **Symboles COFF des .exe MinGW** : pas lus (seuls les exports et les PDB le sont).
 - [ ] **Windows** : pas d'équivalent simple du clonage ; essayer la restauration de la mémoire après chaque essai.
 

@@ -109,9 +109,11 @@ Double-clic sur une adresse des résultats : elle s'affiche dans le CPU.
 
 **Limites.** Un appel système qui agirait hors du double (fichier, réseau, autre processus) arrête l'expérience avant
 d'être exécuté, et la mémoire partagée est en lecture seule. Seul le thread arrêté existe dans un double : un verrou
-tenu par un autre thread fait dépasser le temps accordé. Dans un programme 32 bits, les arguments sont passés par la pile
-(`cdecl`, `stdcall`) : une fonction qui en attend dans `ecx` ou `edx` (`thiscall`, `fastcall`) ne les reçoit pas, et un
-entier de 64 bits compte pour deux arguments, moitié basse d'abord.
+tenu par un autre thread fait dépasser le temps accordé. Dans un programme 32 bits, les
+arguments sont passés par la pile, sauf si la fonction lit `ecx`, `edx` ou `eax` avant de les écrire (`thiscall`,
+`fastcall`) : les premiers y sont alors mis, l'objet (`this`) d'abord. C'est une déduction d'après le code ; en Lua,
+`lab.call(f, {…}, {stack = true})` passe tout par la pile. Un entier de 64 bits compte pour deux arguments, moitié basse
+d'abord.
 
 ## Éditeur hexadécimal
 

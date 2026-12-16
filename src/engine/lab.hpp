@@ -16,6 +16,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -46,6 +47,8 @@ struct LabCall {
     uint64_t function = 0;
     std::vector<uint64_t> args; // programme 32 bits : un mot de 4 octets chacun
     LabAbi abi = LabAbi::SystemV;
+    // Programme 32 bits : ne pas chercher d'arguments en registres (voir labRegisterArguments), tout passer par la pile.
+    bool stackOnly = false;
 };
 
 struct LabLimits {
@@ -111,7 +114,12 @@ private:
     uint64_t sessionId_ = 0;
     std::vector<std::pair<uint64_t, uint64_t>> shared_; // zones partagées, protégées dans le modèle
     size_t runs_ = 0;
+    std::map<uint64_t, std::vector<uint8_t>> registerArguments_; // par fonction, programmes 32 bits
 };
+
+// Programme 32 bits : registres (familles) où la fonction attend ses premiers arguments, d'après ceux qu'elle lit sans
+// les avoir écrits. ecx (thiscall), ecx et edx (fastcall), ou eax, edx, ecx (fonctions internes de GCC). Vide : pile.
+std::vector<uint8_t> labRegisterArguments(const Lab& lab, uint64_t function);
 
 // Avancement de 0 à 1 ; faux : arrêter.
 using LabProgress = std::function<bool(double)>;

@@ -293,12 +293,19 @@ LabOutcome Lab::run(const LabRun& run)
             uint64_t sp = win ? (r.rsp - 0x2000) & ~0xFull : arena_ + kArena - 0x100;
             unsigned long long* const sysv[] = {&r.rdi, &r.rsi, &r.rdx, &r.rcx, &r.r8, &r.r9};
             unsigned long long* const ms[] = {&r.rcx, &r.rdx, &r.r8, &r.r9};
-            const size_t inRegs = !is64_ ? 0 : win ? 4 : 6;
+            std::vector<uint8_t> known; // 32 bits : registres que la fonction lit d'emblée
+            if (!is64_ && !run.call->stackOnly) {
+                auto [it, fresh] = registerArguments_.try_emplace(run.call->function);
+                if (fresh) it->second = labRegisterArguments(*this, run.call->function);
+                known = it->second;
+            }
+            const size_t inRegs = !is64_ ? known.size() : win ? 4 : 6;
+            r.rax = 0; // fonctions à nombre variable d'arguments : aucun registre vectoriel
             std::vector<uint64_t> frame{arena_}; // adresse de retour : la page inaccessible
             if (win && is64_) frame.resize(5);   // et les 32 octets réservés aux arguments
             for (size_t i = 0; i < std::max(args.size(), inRegs); ++i) {
                 const uint64_t v = i < args.size() ? args[i] : 0;
-                if (i < inRegs) *(win ? ms[i] : sysv[i]) = v;
+                if (i < inRegs) *(!is64_ ? generalRegister(r, known[i]) : win ? ms[i] : sysv[i]) = is64_ ? v : static_cast<uint32_t>(v);
                 else frame.push_back(v);
             }
             sp = ((sp - frame.size() * word) & ~0xFull) - word; // alignée sur 16 avant l'appel
@@ -307,7 +314,6 @@ LabOutcome Lab::run(const LabRun& run)
             if (!writeMemory(c, sp, raw.data(), raw.size())) return;
             r.rsp = sp;
             r.rip = run.call->function;
-            r.rax = 0; // fonctions à nombre variable d'arguments : aucun registre vectoriel
             r.eflags &= ~0x500ull; // sens direct, pas de pas à pas
             stop = arena_;
         } else {
@@ -444,6 +450,70 @@ LabOutcome Lab::run(const LabRun& run)
 }
 
 #endif
+
+// ====================================================================== arguments en registres (32 bits)
+
+namespace {
+
+// Registres (bits des familles) lus avant d'être écrits, sur tous les chemins depuis 'start' où 'fresh' ne l'est pas encore.
+uint64_t readFirst(const Lab& lab, uint64_t start, uint64_t fresh, int depth)
+{
+    constexpr uint64_t kVolatile = 1 << 0 | 1 << 2 | 1 << 3; // eax, ecx, edx : perdus après un appel
+    uint64_t found = 0;
+    std::vector<std::pair<uint64_t, uint64_t>> paths{{start, fresh}};
+    std::map<uint64_t, uint64_t> seen; // adresse : registres pas encore écrits lors des passages précédents
+    for (int budget = 600; !paths.empty() && budget > 0;) {
+        auto [at, left] = paths.back();
+        paths.pop_back();
+        while ((left &= ~found) && budget-- > 0) {
+            uint64_t& before = seen[at];
+            if (!(left & ~before)) break;
+            before |= left;
+            uint8_t code[15];
+            size_t n = sizeof code;
+            while (n && !lab.read(at, code, n)) --n;
+            const auto list = disassemble(code, n, at, false, 1);
+            if (list.empty()) break;
+            const Instruction& ins = list[0];
+            const RegAccess access = registerAccess(code, n, at, false);
+            const auto comma = ins.operands.find(", ");
+            const std::string first = ins.operands.substr(0, comma), second = comma == std::string::npos ? "" : ins.operands.substr(comma + 2);
+            // Résultat indépendant de l'ancienne valeur : sbb r, r ; or r, -1 ; and r, 0.
+            const bool constant = access.clears || (ins.mnemonic == "sbb" && first == second) ||
+                                  (!ins.mem.present && ins.imm && ((ins.mnemonic == "or" && static_cast<int32_t>(*ins.imm) == -1) || (ins.mnemonic == "and" && !*ins.imm)));
+            // « push ecx » : sauvegarde, ou place pour une variable locale (Visual C++).
+            const bool saved = ins.mnemonic == "push" && !ins.mem.present;
+            if (!constant && !saved) found |= access.read & left;
+            left &= ~access.written;
+            if (ins.isRet || (ins.isJump && !ins.target)) break;
+            if (ins.isCall) {
+                if (ins.target && depth > 0 && *ins.target != ins.end()) found |= readFirst(lab, *ins.target, left & kVolatile, depth - 1);
+                left &= ~kVolatile;
+            }
+            if (ins.isJump) {
+                if (ins.conditional) paths.push_back({ins.end(), left});
+                at = *ins.target;
+            } else {
+                at = ins.end();
+            }
+        }
+    }
+    return found & fresh;
+}
+
+} // namespace
+
+std::vector<uint8_t> labRegisterArguments(const Lab& lab, uint64_t function)
+{
+    if (lab.is64()) return {};
+    constexpr uint8_t kEax = 0, kEcx = 2, kEdx = 3;
+    const uint64_t read = readFirst(lab, function, 1u << kEax | 1u << kEcx | 1u << kEdx, 3);
+    auto has = [&](uint8_t family) { return (read >> family & 1) != 0; };
+    if (has(kEax)) return has(kEcx) ? std::vector{kEax, kEdx, kEcx} : has(kEdx) ? std::vector{kEax, kEdx} : std::vector{kEax};
+    if (has(kEdx)) return {kEcx, kEdx};
+    if (has(kEcx)) return {kEcx};
+    return {};
+}
 
 // ====================================================================== quelle fonction transforme ceci en cela ?
 
