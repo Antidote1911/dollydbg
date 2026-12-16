@@ -32,8 +32,10 @@ résultat est comparé. Le programme d'origine n'est jamais touché. Linux 64 bi
 - [x] **Où agit chaque octet ?** : première instruction touchée, premier saut qui bascule, effet sur le résultat.
 - [x] **Que calcule cette fonction déguisée ?** : expression retrouvée par essais, vérifiée sur d'autres valeurs.
 - [x] **Quelle entrée va le plus loin ?** : escalade octet par octet des contrôles qui s'arrêtent à la première erreur.
-- [ ] **Lua et assistant** : lancer une expérience depuis un script, ou laisser l'assistant vérifier une hypothèse.
-- [ ] **Influence dans le CPU** : instructions touchées marquées dans la marge du désassembleur.
+- [x] **Lua et assistant** : table `lab` (call, whatIf, formula, influence, climb, find) et outils `lab_*` de l'assistant,
+      sans accord à donner (le programme n'avance pas) ; `lab_what_if` reprend la fonction en cours avec un registre ou
+      une variable changés. Tests : `lab_lua`, `assistant_lab_session`.
+- [x] **Influence dans le CPU** : instructions touchées marquées dans la marge du désassembleur, avec les octets.
 - [ ] **Programmes 32 bits** ; **.exe 64 bits sous Wine** (convention d'appel Windows) à valider.
 - [ ] **Windows** : pas d'équivalent simple du clonage ; essayer la restauration de la mémoire après chaque essai.
 
@@ -49,12 +51,12 @@ résultat est comparé. Le programme d'origine n'est jamais touché. Linux 64 bi
       qui le suit. Avant la fin de l'analyse : symbole suivant, 64 Kio au plus. Test : `core_test`.
 
 ## Fait récemment
-- [x] **Sortie du programme** (Linux) : sorties standard et d'erreur du programme lancé sur un pseudo-terminal, dans
-      le panneau « Sortie du programme » (séquences de terminal et messages de Wine retirés) ; `dbg.output()` en Lua.
 - [x] **Tables de sauts dans le code** (Visual C++) : sautées par le balayage de l'analyse ; décodées comme des
       instructions, elles pouvaient masquer le début de la fonction suivante selon l'adresse de chargement
       (`msvc_switch32` échouait environ une fois sur deux).
 - [x] **`ui_plugins` sans stub Windows** : ne reste plus bloqué sur le message « Stub introuvable ».
+- [x] **Sortie du programme** (Linux) : sorties standard et d'erreur du programme lancé sur un pseudo-terminal, dans
+      le panneau « Sortie du programme » (séquences de terminal et messages de Wine retirés) ; `dbg.output()` en Lua.
 - [x] **Défauts relevés par les tutoriels** (31) : modules de données (`ld.so.cache`), code de sortie, raison d'un
       lancement refusé, `offscreen` non transmis, code UPX en memfd (points d'arrêt, patchs, F8, Ctrl+F9) ; taille
       des fonctions et de `_fini`, tableaux bornés, chaînes stables et sans doublon, noms `@plt` et symboles de

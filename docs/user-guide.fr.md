@@ -74,13 +74,36 @@ n'avance pas et sa mémoire ne change pas. Clic droit › « Étudier cette fonc
 - **Où agit chaque octet ?** Chaque octet de l'entrée est changé à son tour : instruction qui le lit, première
   instruction qu'il influence, saut qu'il fait basculer, effet sur le résultat. On donne l'entrée, ou on part de l'arrêt
   actuel avec l'adresse des octets (`rdi`, par exemple) ; l'exécution va alors jusqu'au retour de la fonction. Trois
-  valeurs au plus sont essayées par octet : « sans effet » vaut pour celles-là.
+  valeurs au plus sont essayées par octet : « sans effet » vaut pour celles-là. Les instructions touchées sont marquées
+  dans le CPU, avec les numéros des octets (`◆ octets 0-3`) ; clic droit › « Effacer les marques du Labo ».
 - **Quelle entrée va le plus loin ?** Pour une fonction qui compare un texte caractère par caractère et s'arrête à la
   première erreur : le texte attendu se découvre caractère par caractère, dans n'importe quel ordre. Une comparaison
   d'un bloc, ou d'un hachage, ne révèle rien, et le Labo le dit.
 - **Quelle fonction transforme ceci en cela ?** Une entrée et le résultat attendu (texte, octets ou nombre) : toutes les
   fonctions du module analysé sont essayées avec plusieurs ordres d'arguments. Un deuxième exemple écarte les
   coïncidences ; une clé ou une graine se donne dans « Autres arguments ».
+
+**Depuis un script Lua**, la table `lab` fait les mêmes essais (l'interface attend la fin de chacun, 30 s au plus ;
+`timeout = secondes` change cette limite) :
+
+```lua
+lab.call("fnv1a", {"hello", 5}).result            -- appelle la fonction dans un double
+lab.call("encode", {lab.output, "ABC", 3}).output -- lab.output : tampon de sortie
+lab.whatIf({registers = {rdi = 0}})               -- continue depuis l'arrêt avec rdi = 0 : plante-t-elle encore ?
+lab.whatIf({memory = {counter = string.pack("<i4", 5)}})
+lab.formula("mba_add", 2)                         -- "x + y"
+lab.influence("check", "LabX!7", {mark = true})   -- mark : marque les instructions touchées dans le CPU
+lab.climb("check", {length = 6})
+lab.find({{"hello", 0x4F9F2CAB}})[1].name         -- "fnv1a"
+```
+
+`lab.call` et `lab.whatIf` rendent une table dont `status` vaut `returned`, `crashed` (avec `signal`, `fault` et `pc`),
+`blocked` (appel système refusé : `syscall`), `shared`, `timeout` ou `lost`.
+
+**L'assistant** dispose des mêmes essais quand le programme est arrêté : il peut appeler une fonction, reprendre la
+fonction en cours avec un registre ou une variable changés, chercher une formule, l'effet de chaque octet ou une
+fonction par l'exemple. Il vérifie ainsi une hypothèse au lieu de la supposer. Aucun accord n'est demandé, puisque le
+programme n'avance pas.
 
 Double-clic sur une adresse des résultats : elle s'affiche dans le CPU.
 

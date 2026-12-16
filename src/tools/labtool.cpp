@@ -1,7 +1,6 @@
 #include "labtool.h"
 
 #include "analysis.hpp"
-#include "callstack.hpp"
 #include "process.hpp"
 #include "symbols.hpp"
 #include "syscalls.hpp"
@@ -29,8 +28,6 @@
 #include <QVBoxLayout>
 #include <QtConcurrent>
 
-#include <csignal>
-
 using namespace cm;
 
 namespace {
@@ -45,21 +42,6 @@ QString byteText(uint8_t b)
 {
     const QString code = QString::number(b, 16).toUpper().rightJustified(2, QLatin1Char('0'));
     return b > 32 && b < 127 ? QStringLiteral("%1  %2").arg(code, QChar::fromLatin1(char(b))) : code;
-}
-
-QString signalText(int sig)
-{
-    switch (sig) {
-    case SIGSEGV: return QStringLiteral("SIGSEGV");
-    case SIGILL: return QStringLiteral("SIGILL");
-    case SIGFPE: return QStringLiteral("SIGFPE");
-    case SIGABRT: return QStringLiteral("SIGABRT");
-#ifndef _WIN32
-    case SIGTRAP: return QStringLiteral("SIGTRAP");
-    case SIGBUS: return QStringLiteral("SIGBUS");
-#endif
-    default: return QStringLiteral("signal %1").arg(sig);
-    }
 }
 
 QLabel* note(const QString& text)
@@ -386,14 +368,6 @@ void LabTool::setFunction(uint64_t address)
     function_->setText(text);
 }
 
-LabAbi LabTool::abiAt(uint64_t address) const
-{
-    // Programme Windows sous Wine : image PE, convention d'appel de Microsoft.
-    uint8_t mz[2] = {};
-    const auto mod = ws_.process().moduleAt(address);
-    return mod && ws_.process().read(mod->base, mz, 2) && mz[0] == 'M' && mz[1] == 'Z' ? LabAbi::Windows : LabAbi::SystemV;
-}
-
 std::optional<LabTool::Target> LabTool::target()
 {
     const QString text = function_->text().trimmed();
@@ -407,20 +381,7 @@ std::optional<LabTool::Target> LabTool::target()
         answer(tr("Fonction introuvable"), tr("« %1 » n'est ni un nom connu ni une adresse.").arg(text), false);
         return std::nullopt;
     }
-    Target t{*a, 0, abiAt(*a), text};
-    if (auto an = ws_.analysis(*a)) {
-        if (const AnalyzedFunction* f = an->functionAt(*a); f && f->size) {
-            t.start = f->start;
-            t.end = f->start + f->size;
-        }
-    } else if (auto* sym = ws_.symbols()) {
-        if (auto hit = sym->lookup(*a); hit && hit->size) {
-            t.start = hit->start;
-            t.end = hit->start + hit->size;
-        }
-    }
-    if (!t.end) t.end = t.start + 0x400;
-    return t;
+    return labquery::target(ws_, *a);
 }
 
 std::optional<LabValue> LabTool::value(const QComboBox* kind, const QLineEdit* field)
@@ -597,20 +558,13 @@ void LabTool::addRow(const QStringList& cells, const std::vector<uint64_t>& addr
     }
 }
 
-QString LabTool::place(uint64_t address) const
-{
-    if (!address || !ws_.isOpen()) return QStringLiteral("—");
-    if (auto* sym = ws_.symbols())
-        if (auto hit = sym->lookup(address))
-            return hit->offset ? QStringLiteral("%1+%2").arg(QString::fromStdString(hit->shortName), hexa(hit->offset)) : QString::fromStdString(hit->shortName);
-    return QString::fromStdString(ws_.process().describeAddress(address));
-}
+QString LabTool::place(uint64_t address) const { return labquery::place(ws_, address); }
 
 QString LabTool::describe(const LabOutcome& o) const
 {
     switch (o.end) {
     case LabEnd::Returned: return tr("renvoie %1").arg(hexa(o.result));
-    case LabEnd::Crashed: return tr("plante (%1, adresse %2)").arg(signalText(o.signal), hexa(o.fault));
+    case LabEnd::Crashed: return tr("plante (%1, adresse %2)").arg(labquery::signalName(o.signal), hexa(o.fault));
     case LabEnd::Blocked: return tr("est arrêtée avant l'appel système %1, qui agirait hors du Labo").arg(QString::fromStdString(syscallName(o.syscall)));
     case LabEnd::Shared: return tr("est arrêtée avant d'écrire dans une mémoire partagée");
     case LabEnd::Timeout: return tr("ne se termine pas à temps (boucle, ou verrou tenu par un autre thread)");
@@ -672,22 +626,15 @@ LabTool::Job LabTool::influenceJob()
     size_t size = 0;
     const int order = influenceOrder_->currentIndex();
     if (here) {
-        const auto a = ws_.resolve(influenceAddress_->text().trimmed());
+        const auto at = labquery::resolve(ws_, influenceAddress_->text()); // registres compris
         uint8_t probe = 0;
-        // Registres acceptés : l'arrêt en cours donne leur valeur.
-        const auto regs = ws_.stopped() ? ws_.debugger()->registers(ws_.debugger()->currentThread()) : std::nullopt;
-        std::optional<uint64_t> at = a;
-        static const char* const names[] = {"rax", "rbx", "rcx", "rdx", "rsi", "rdi", "rbp", "rsp", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15"};
-        for (uint8_t i = 0; regs && i < 16; ++i)
-            if (influenceAddress_->text().trimmed().compare(QLatin1String(names[i]), Qt::CaseInsensitive) == 0) at = registerValue(*regs, i);
         if (!at || !ws_.process().read(*at, &probe, 1)) {
             answer(tr("Adresse illisible"), tr("« %1 » : donnez l'adresse des octets à étudier, ou le registre qui la contient.").arg(influenceAddress_->text()), false);
             return {};
         }
         address = *at;
         size = size_t(influenceSize_->value());
-        if (regs)
-            if (const auto frames = callStack(ws_.process(), ws_.symbols(), *regs); frames.size() > 1) until = frames[1].address;
+        until = labquery::returnAddress(ws_).value_or(0);
         if (!until) {
             answer(tr("Retour de la fonction introuvable"), tr("La pile d'appels ne donne pas l'adresse où la fonction revient."), false);
             return {};
@@ -723,14 +670,14 @@ LabTool::Job LabTool::influenceJob()
                 answer(tr("Expérience impossible"), tr("L'exécution de référence n'a pas pu être suivie."), false);
                 return;
             }
-            static const char* const names[] = {"rax", "rbx", "rcx", "rdx", "rsi", "rdi", "rbp", "rsp", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15"};
+            ws_.setLabMarks(labquery::marks(*map));
             size_t active = 0, inert = 0;
             setColumns({tr("Octet"), tr("Valeur"), tr("Lu par"), tr("Premier effet"), tr("Ce qui change"), tr("Saut basculé"), tr("Résultat")});
             for (const LabInfluence& b : map->bytes) {
                 QString change = QStringLiteral("—");
                 if (b.effectRegister == 16) change = tr("drapeaux");
                 else if (b.effectRegister >= 0)
-                    change = QStringLiteral("%1 : %2 → %3").arg(QLatin1String(names[b.effectRegister]), hexa(b.effectBefore), hexa(b.effectAfter));
+                    change = QStringLiteral("%1 : %2 → %3").arg(QLatin1String(labquery::registerNames[b.effectRegister]), hexa(b.effectBefore), hexa(b.effectAfter));
                 active += b.changesResult;
                 const bool none = !b.effectAt && !b.changesResult;
                 inert += none;
@@ -743,7 +690,8 @@ LabTool::Job LabTool::influenceJob()
             answer(tr("Octets qui changent le résultat : %1 sur %2").arg(qulonglong(active)).arg(qulonglong(map->bytes.size())),
                    tr("Sans changement, la fonction %1 (%L2 instructions). Octets sans aucun effet avec les valeurs essayées : %3.")
                        .arg(describe(map->base))
-                       .arg(qulonglong(map->base.steps)).arg(qulonglong(inert)),
+                       .arg(qulonglong(map->base.steps)).arg(qulonglong(inert)) +
+                       (ws_.labMarks().empty() ? QString() : QLatin1Char('\n') + tr("Les instructions touchées sont marquées dans le CPU (clic droit pour effacer).")),
                    active > 0);
         };
     };
@@ -836,10 +784,8 @@ LabTool::Job LabTool::findJob()
         }
         extra.push_back(v);
     }
-    std::vector<uint64_t> functions;
-    for (const auto& f : an->functions)
-        if (f.name.size() < 4 || f.name.compare(f.name.size() - 4, 4, "@plt") != 0) functions.push_back(f.start);
-    const LabAbi abi = abiAt(an->module.base);
+    const std::vector<uint64_t> functions = labquery::candidates(*an);
+    const LabAbi abi = labquery::abiAt(ws_, an->module.base);
     return [=, this](Lab& lab, const LabProgress& progress) -> Answer {
         const auto found = labFindFunctions(lab, functions, examples, extra, abi, progress);
         const bool number = examples[0].in.number, single = examples.size() == 1;

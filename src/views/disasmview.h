@@ -35,6 +35,9 @@ public:
     void setTable(CheatTableModel* table);
     // Patchs partagés (session) ; par défaut, propres à la vue.
     void setPatchMap(PatchMap* patches) { patched_ = patches ? patches : &ownPatches_; }
+    // Instructions touchées par les octets étudiés dans le Labo : adresse -> numéros d'octets.
+    using LabMarks = std::map<uint64_t, std::vector<int>>;
+    void setLabMarks(const LabMarks* marks) { labMarks_ = marks; }
     // Registres vus au dernier passage sur une instruction (adresse visée affichée en commentaire).
     void setLastRegisters(uint64_t ip, const cm::CpuRegisters& regs);
     cm::SymbolTable* symbols() const { return symbols_; }
@@ -75,6 +78,7 @@ signals:
     void fieldAccesses(uint64_t address, int64_t disp, uint8_t size);
     void searchInFunction(uint64_t address, const QString& text);
     void analyzeRequested(uint64_t address);
+    void clearLabMarksRequested();
     void labRequested(uint64_t address);   // étudier la fonction qui contient cette adresse
     void graphRequested(uint64_t address); // graphe de la fonction qui contient cette adresse
 
@@ -133,6 +137,7 @@ private:
     std::vector<uint64_t> history_;
     PatchMap ownPatches_;
     PatchMap* patched_ = &ownPatches_; // octets d'origine des zones modifiées à la main
+    const LabMarks* labMarks_ = nullptr;
     std::map<uint64_t, cm::CpuRegisters> lastRegs_;
     std::optional<uint64_t> redirectFrom_; // saut dont on choisit la destination par clic droit
     std::optional<std::pair<uint64_t, bool>> ipBranch_; // saut conditionnel courant : adresse, pris

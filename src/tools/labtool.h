@@ -3,6 +3,7 @@
 #pragma once
 
 #include "lab.hpp"
+#include "labquery.h"
 
 #include <QElapsedTimer>
 #include <QFutureWatcher>
@@ -44,13 +45,8 @@ private:
     // Travail mené hors du fil de l'interface ; il renvoie de quoi afficher la réponse.
     using Answer = std::function<void()>;
     using Job = std::function<Answer(cm::Lab&, const cm::LabProgress&)>;
-    struct Target {
-        uint64_t start = 0, end = 0;
-        cm::LabAbi abi = cm::LabAbi::SystemV;
-        QString name;
-    };
+    using Target = labquery::Target;
     std::optional<Target> target(); // fonction saisie ; sinon affiche pourquoi
-    cm::LabAbi abiAt(uint64_t address) const;
     std::optional<cm::LabValue> value(const QComboBox* kind, const QLineEdit* field);
     Job formulaJob();
     Job influenceJob();

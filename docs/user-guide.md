@@ -74,13 +74,35 @@ function list.
 - **Where does each byte act?** Each input byte is changed in turn: instruction that reads it, first instruction it
   influences, jump it flips, effect on the result. Give the input, or start from the current stop with the address of the
   bytes (`rdi`, for example); the run then goes on until the function returns. At most three values are tried per byte:
-  "no effect" holds for those.
+  "no effect" holds for those. The instructions affected are marked in the CPU with the byte numbers (`◆ bytes 0-3`);
+  right-click › "Clear the Lab marks".
 - **Which input goes furthest?** For a function that compares a text one character at a time and stops at the first
   mistake: the expected text is discovered character by character, in any order. A comparison made in one block, or on a
   hash, reveals nothing, and the Lab says so.
 - **Which function turns this into that?** An input and the expected result (text, bytes or number): every function of
   the analysed module is tried with several argument orders. A second example rules out coincidences; a key or a seed goes
   into "Other arguments".
+
+**From a Lua script**, the `lab` table runs the same experiments (the interface waits for each one, 30 s at most;
+`timeout = seconds` changes that limit):
+
+```lua
+lab.call("fnv1a", {"hello", 5}).result            -- calls the function in a copy
+lab.call("encode", {lab.output, "ABC", 3}).output -- lab.output: output buffer
+lab.whatIf({registers = {rdi = 0}})               -- goes on from the stop with rdi = 0: does it still crash?
+lab.whatIf({memory = {counter = string.pack("<i4", 5)}})
+lab.formula("mba_add", 2)                         -- "x + y"
+lab.influence("check", "LabX!7", {mark = true})   -- mark: marks the instructions affected in the CPU
+lab.climb("check", {length = 6})
+lab.find({{"hello", 0x4F9F2CAB}})[1].name         -- "fnv1a"
+```
+
+`lab.call` and `lab.whatIf` return a table whose `status` is `returned`, `crashed` (with `signal`, `fault` and `pc`),
+`blocked` (refused system call: `syscall`), `shared`, `timeout` or `lost`.
+
+**The assistant** has the same experiments when the program is stopped: it can call a function, rerun the current
+function with a register or a variable changed, look for a formula, the effect of each byte or a function by example. It
+can thus check a hypothesis instead of assuming it. No approval is asked, since the program does not move.
 
 Double-click an address in the results to show it in the CPU.
 

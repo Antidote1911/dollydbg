@@ -169,6 +169,8 @@ qt_add_executable(dollydbg WIN32
     src/tools/labtool.cpp src/tools/labtool.h
     src/tools/consoletool.cpp src/tools/consoletool.h
     src/app/luaengine.cpp src/app/luaengine.h
+    src/app/lualab.cpp src/app/lualab.h
+    src/app/labquery.cpp src/app/labquery.h
     src/app/assistant.cpp src/app/assistant.h
     src/app/localmodels.cpp src/app/localmodels.h
     src/app/packer.cpp src/app/packer.h src/app/upx.cpp src/app/upx.h
@@ -499,6 +501,18 @@ if(DOLLYDBG_BUILD_TESTS)
             add_test(NAME lab COMMAND lab_test $<TARGET_FILE:labtarget>)
             set_tests_properties(lab PROPERTIES TIMEOUT 120)
             set_property(TEST ui_plugins APPEND PROPERTY ENVIRONMENT "LABTARGET=$<TARGET_FILE:labtarget>")
+            # Labo depuis Lua et par les outils de l'assistant, puis pendant une question (faux serveur).
+            add_test(NAME lab_lua
+                     COMMAND ${CMAKE_COMMAND} -E env QT_QPA_PLATFORM=offscreen TARGET=$<TARGET_FILE:labtarget>
+                             $<TARGET_FILE:dollydbg> --headless --clean-settings --no-plugins --script ${CMAKE_SOURCE_DIR}/tests/lab.lua)
+            set_tests_properties(lab_lua PROPERTIES TIMEOUT 60)
+            find_package(Python3 QUIET COMPONENTS Interpreter)
+            if(Python3_Interpreter_FOUND)
+                add_test(NAME assistant_lab_session
+                         COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/assistant/lab_session.py
+                                 $<TARGET_FILE:dollydbg> $<TARGET_FILE:labtarget>)
+                set_tests_properties(assistant_lab_session PROPERTIES TIMEOUT 60)
+            endif()
         endif()
 
         # PDB : testgame.exe compilé par clang + lld (format CodeView), si la cible MinGW est disponible.

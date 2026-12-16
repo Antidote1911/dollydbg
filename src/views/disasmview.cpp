@@ -63,6 +63,18 @@ QString addrText(const Process& proc, uint64_t a)
 
 namespace {
 constexpr int kMaxLanes = 6;
+// Numéros croissants, suites abrégées : « 0-3, 7 ».
+QString ranges(const std::vector<int>& numbers)
+{
+    QStringList parts;
+    for (size_t i = 0; i < numbers.size();) {
+        size_t k = i;
+        while (k + 1 < numbers.size() && numbers[k + 1] == numbers[k] + 1) ++k;
+        parts << (k == i ? QString::number(numbers[i]) : QStringLiteral("%1-%2").arg(numbers[i]).arg(numbers[k]));
+        i = k + 1;
+    }
+    return parts.join(QStringLiteral(", "));
+}
 // Mots (lettres et chiffres) d'un texte d'opérandes, avec leur position.
 template <class F> void forEachWord(const std::string& s, F&& f)
 {
@@ -499,6 +511,11 @@ void DisasmView::paintEvent(QPaintEvent*)
             p.fillRect(0, top, 4, lineH_, patchColor);
         }
         if (bookmarks.count(ins.address)) p.fillRect(addrX_ - 4, top + 2, 3, lineH_ - 4, Colors::Accent);
+        // Labo : instruction touchée par des octets de l'entrée.
+        const std::vector<int>* labBytes = nullptr;
+        if (labMarks_)
+            if (const auto it = labMarks_->find(ins.address); it != labMarks_->end()) labBytes = &it->second;
+        if (labBytes) p.fillRect(arrowsW_ - 2, top, 3, lineH_, Colors::Call);
         // Point d'arrêt (pastille) et instruction courante (triangle) du débogueur.
         if (auto bp = bpMarks.find(ins.address); bp != bpMarks.end()) {
             p.save();
@@ -563,6 +580,12 @@ void DisasmView::paintEvent(QPaintEvent*)
         if (ipBranch_ && ipBranch_->first == ins.address) {
             const QString tag = ipBranch_->second ? tr("▶ saut pris  ") : tr("✕ saut non pris  ");
             p.setPen(ipBranch_->second ? theme::Good : theme::Bad);
+            p.drawText(noteX, y, tag);
+            noteX += fm.horizontalAdvance(tag);
+        }
+        if (labBytes) {
+            const QString tag = (labBytes->size() > 1 ? tr("◆ octets %1  ") : tr("◆ octet %1  ")).arg(ranges(*labBytes));
+            p.setPen(Colors::Call);
             p.drawText(noteX, y, tag);
             noteX += fm.horizontalAdvance(tag);
         }
@@ -997,6 +1020,7 @@ void DisasmView::contextMenuEvent(QContextMenuEvent* e)
     auto* graph = m.addAction(icon("graph"), tr("Graphe de la fonction"), this, [this, a] { emit graphRequested(a); });
     graph->setShortcut(Qt::Key_G);
     m.addAction(icon("lab"), tr("Étudier cette fonction dans le Labo"), this, [this, a] { emit labRequested(a); });
+    if (labMarks_ && !labMarks_->empty()) m.addAction(tr("Effacer les marques du Labo"), this, &DisasmView::clearLabMarksRequested);
     if (!analysisAt(a) && proc_.moduleAt(a))
         m.addAction(icon("analysis"), tr("Analyser ce module"), this, [this, a] { emit analyzeRequested(a); });
     m.addSeparator();

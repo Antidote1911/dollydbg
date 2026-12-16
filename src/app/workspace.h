@@ -196,7 +196,19 @@ public:
     uint64_t codeCursor() const { return codeCursor_; }
     void setCodeCursor(uint64_t address) { codeCursor_ = address; }
 
+    // Instructions touchées par les octets étudiés dans le Labo (adresse -> numéros d'octets), marquées dans le CPU.
+    // Oubliées à la fermeture du programme.
+    using LabMarks = std::map<uint64_t, std::vector<int>>;
+    const LabMarks& labMarks() const { return labMarks_; }
+    void setLabMarks(LabMarks marks)
+    {
+        if (marks.empty() && labMarks_.empty()) return;
+        labMarks_ = std::move(marks);
+        emit labMarksChanged();
+    }
+
 signals:
+    void labMarksChanged();
     void processChanged();       // ouvert, fermé ou terminé
     void debugStateChanged();    // attaché, détaché, en cours, arrêté
     void debugEvent(const cm::StopEvent& e);
@@ -292,6 +304,7 @@ private:
     // quand le programme se termine avant d'être fermé (fenêtre fermée, plantage, Terminer).
     std::map<uint64_t, std::vector<uint8_t>> patchedBytes_;
     uint64_t codeCursor_ = 0;
+    LabMarks labMarks_;
     // État vu au dernier relevé : les commandes (continuer, pas…) sont asynchrones et un départ en
     // exécution n'est pas un événement du moteur. Un minuteur signale chaque changement.
     bool seenAttached_ = false, seenStopped_ = false;

@@ -13,6 +13,7 @@
 #include "disasm.hpp"
 #include "expression.hpp"
 #include "i18n.hpp"
+#include "labquery.h"
 #include "process.hpp"
 #include "sourcelines.hpp"
 #include "symbols.hpp"
@@ -42,6 +43,7 @@
 #include <QHostAddress>
 #include <QSettings>
 #include <QUrl>
+#include <QtConcurrent>
 
 #include <algorithm>
 #include <cstdio>
@@ -410,6 +412,12 @@ Assistant::Assistant(Workspace& ws, QObject* parent)
     : QObject(parent), actionTimeout_(new QTimer(this)), ws_(ws), net_(new QNetworkAccessManager(this))
 {
     studyDispatch_.setSingleShot(true);
+    // Le programme se ferme : l'expérience s'arrête d'abord ; son résultat (interrompue) est rendu ensuite au modèle.
+    connect(&ws, &Workspace::aboutToCloseProcess, this, [this] {
+        if (!experiment_) return;
+        experimentCancel_ = true;
+        experiment_->waitForFinished();
+    });
     connect(&studyDispatch_, &QTimer::timeout, this, &Assistant::runPendingCalls);
     // Journal de séance : les signaux de la conversation y sont recopiés quand un fichier est ouvert.
     enum Part { None, Thinking, Text };
@@ -812,6 +820,7 @@ void Assistant::stop()
     awaiting_ = Awaiting::None;
     QObject::disconnect(traceConn_);
     actionTimeout_->stop();
+    cancelExperiment();
     startingServer_ = false; // le modèle finit de se charger, pour la question suivante
     if (frameProcess_) {
         frameProcess_->disconnect(this);
@@ -1098,6 +1107,10 @@ QString Assistant::context() const
                 : QStringLiteral("The requested step has already run for this turn. Answer follow-up details from the step result and read-only tools.\n");
         }
         if (auto stop = ws_.debugger()->lastStop()) s += stopSummary(*stop) + QLatin1Char('\n');
+        if (LabExperiment::available(ws_))
+            s += QStringLiteral("When the cause you suspect can be tested, test it before stating it: lab_what_if reruns the current function with a register "
+                                "or a variable changed, lab_call calls a function with chosen arguments. These experiments run in disposable copies: "
+                                "the program does not move and no permission is needed. Report what was measured, and say when an experiment contradicts you.\n");
         if (!FrameLookup::executable("ghidra_signature").isEmpty())
             s += QStringLiteral("For a question about a stopped function's declared signature, parameter types or return type, "
                                 "use ghidra_signature once for that frame. Its DWARF declaration describes types and names. "
@@ -1198,6 +1211,7 @@ void Assistant::send()
         if (!stopped && (name == QLatin1String("thread_stacks") || name == QLatin1String("frame_variables"))) continue;
         if (!traced && name.startsWith(QLatin1String("trace_"))) continue;
         if (!actions && isAction(name)) continue;
+        if (LabExperiment::supports(name) && (!stopped || !LabExperiment::available(ws_))) continue;
         if (name == QLatin1String("open_folder") && !receivers(SIGNAL(actionRequested(QString)))) continue;
         if ((WorkFolder::isRead(name) || WorkFolder::isWrite(name)) && !folder_.isOpen()) continue;
         if (WorkFolder::isWrite(name) && !folderWrites_ && !receivers(SIGNAL(actionRequested(QString)))) continue;
@@ -1673,6 +1687,17 @@ void Assistant::runPendingCalls()
             toolDone(name, args, error);
             continue;
         }
+        if (LabExperiment::supports(name)) {
+            LabExperiment experiment;
+            const QString error = experiment.prepare(ws_, name, args);
+            if (error.isEmpty()) {
+                startExperiment(name, args, experiment);
+                return;
+            }
+            pendingCalls_.removeFirst();
+            toolDone(name, args, error);
+            continue;
+        }
         if (name == QLatin1String("open_folder") || WorkFolder::isWrite(name)) {
             startFileRequest(name, args);
             return;
@@ -1724,6 +1749,35 @@ void Assistant::startLookup(const QString& name, const QJsonObject& args, const 
     });
     QTimer::singleShot(lookup.timeoutMs(), process, [complete, name] { complete("error: " + name + " timed out"); });
     process->start();
+}
+
+void Assistant::startExperiment(const QString& name, const QJsonObject& args, const LabExperiment& experiment)
+{
+    auto* watcher = new QFutureWatcher<LabExperiment::Report>(this);
+    experiment_ = watcher;
+    experimentCancel_ = false;
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, name, args] {
+        if (experiment_ != watcher) return;
+        experiment_ = nullptr;
+        watcher->deleteLater();
+        // Programme fermé entre-temps : les noms des adresses n'existent plus.
+        const QString result = experimentCancel_ ? QStringLiteral("error: the program was closed during the experiment") : watcher->result()();
+        pendingCalls_.removeFirst();
+        toolDone(name, args, result.size() > kMaxToolText ? result.left(kMaxToolText) + QStringLiteral("\n(truncated)") : result);
+        runPendingCalls();
+    });
+    watcher->setFuture(QtConcurrent::run([this, experiment] { return experiment.execute(experimentCancel_, 60); }));
+}
+
+void Assistant::cancelExperiment()
+{
+    if (!experiment_) return;
+    auto* watcher = experiment_;
+    experiment_ = nullptr;
+    experimentCancel_ = true;
+    watcher->disconnect(this);
+    watcher->waitForFinished();
+    watcher->deleteLater();
 }
 
 void Assistant::finishAction(const QString& result)
@@ -2275,7 +2329,7 @@ QJsonArray Assistant::toolSchemas()
     const QJsonObject address = param("string", kAddressHelp);
     const QJsonObject filter = param("string", "Optional: keep only the entries whose text contains this (case-insensitive).");
     const QJsonObject tid = param("integer", "Optional: decimal thread ID from thread_stacks.");
-    return {
+    QJsonArray tools{
         tool("debug_state", "State of the debugged program: why it stopped, registers of the current thread, the instruction about to run and the call stack. Call this first for a crash or a stop.", {}),
         tool("list_breakpoints", "Read configured breakpoints and watchpoints, including their ID, location and condition. "
              "hit_count counts encounters before the condition is checked. "
@@ -2478,6 +2532,8 @@ QJsonArray Assistant::toolSchemas()
               {"new_text", param("string", "Text that replaces it (empty to delete).")},
               {"replace_all", param("boolean", "Replace every occurrence. Default false.")}}, {"path", "old_text", "new_text"}),
     };
+    for (const auto& t : LabExperiment::toolSchemas()) tools.append(t);
+    return tools;
 }
 
 // Table d'enregistrements de taille fixe au début de 'data' : même octet à la même place dans chaque enregistrement
@@ -2755,6 +2811,13 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
         QString error;
         if (!lookup.prepare(ws_, name, args, error)) return error;
         return run(lookup);
+    }
+    if (LabExperiment::supports(name)) { // ai.tool : sur place
+        LabExperiment experiment;
+        const QString error = experiment.prepare(ws_, name, args);
+        if (!error.isEmpty()) return error;
+        const std::atomic<bool> cancel{false};
+        return experiment.execute(cancel, 30)();
     }
     SymbolTable* symbols = ws_.symbols();
     const auto analyses = ws_.analyses();

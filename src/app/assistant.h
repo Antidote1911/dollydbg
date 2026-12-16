@@ -7,6 +7,7 @@
 
 #include "programstudy.h"
 #include "workfolder.h"
+#include <atomic>
 #include <functional>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -22,6 +23,9 @@ class QNetworkReply;
 class QProcess;
 class Workspace;
 namespace cm { struct StopEvent; }
+
+class LabExperiment;
+template <class T> class QFutureWatcher;
 
 class Assistant : public QObject {
     Q_OBJECT
@@ -140,6 +144,11 @@ private:
     QString coreFile_;
     QJsonObject elfInstruction_;
     QProcess* frameProcess_ = nullptr;
+    // Expérience du Labo en cours (outils lab_*), menée hors du fil de l'interface.
+    void startExperiment(const QString& name, const QJsonObject& args, const LabExperiment& experiment);
+    void cancelExperiment(); // attend la fin du dernier essai
+    QFutureWatcher<std::function<QString()>>* experiment_ = nullptr;
+    std::atomic<bool> experimentCancel_{false};
     void toolDone(const QString& name, const QJsonObject& args, const QString& result);
     static bool isAction(const QString& name); // record_trace, run_to, step : font avancer le programme
     QString packer() const;          // compresseur du module principal tant qu'il n'est pas décompressé en mémoire

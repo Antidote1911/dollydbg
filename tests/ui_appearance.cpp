@@ -1432,6 +1432,13 @@ static bool testLab(MainWindow& window)
     if (!ask(LabTool::Formula, "touches_file", "write")) return fail("appel système non signalé");
     lab->findChild<QLineEdit*>("LabInput")->setText("Labo!7");
     if (!ask(LabTool::Influence, "check", "check+") || table->rowCount() != 6) return fail("influence");
+    // Instructions touchées : marquées dans le CPU, toutes dans check(), jusqu'à la fermeture du programme.
+    const auto check = ws->resolve("check");
+    if (!check || ws->labMarks().empty() || ws->labMarks().begin()->first < *check || ws->labMarks().rbegin()->first > *check + 0x200) return fail("marques du CPU");
+    emit ws->codeRequested(*check);
+    QApplication::processEvents();
+    if (const QByteArray dir = qgetenv("DOLLYDBG_GRAB"); !dir.isEmpty())
+        if (auto* cpu = window.toolWidget("cpu")) cpu->grab().save(QString::fromLocal8Bit(dir) + QStringLiteral("/labcpu.png"));
     if (!ask(LabTool::Climb, "check", "Labo!7")) return fail("escalade");
     lab->findChild<QLineEdit*>("LabIn0")->setText("hello");
     lab->findChild<QLineEdit*>("LabOut0")->setText("0x4F9F2CAB");
@@ -1444,6 +1451,7 @@ static bool testLab(MainWindow& window)
     ws->terminateProgram();
     if (!waitFor([&] { return !ws->isOpen() && !lab->running(); }) || run->isEnabled()) return fail("fermeture pendant une expérience");
     if (!waitFor([&] { return ::kill(static_cast<pid_t>(pid), 0) != 0; })) return fail("programme encore là");
+    if (!ws->labMarks().empty()) return fail("marques gardées après la fermeture");
     return true;
 }
 

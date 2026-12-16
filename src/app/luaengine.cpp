@@ -10,6 +10,7 @@
 #include "disasm.hpp"
 #include "expression.hpp"
 #include "i18n.hpp"
+#include "lualab.h"
 #include "patchdialog.h"
 #include "process.hpp"
 #include "symbols.hpp"
@@ -1540,6 +1541,13 @@ int l_help(lua_State* L)
         "Analyse     functions([a]), xrefs(a), fieldUses(décalage[, a]), constants([a]) → {{address, name, data}…}",
         "            dataTables([a]) → {{address, elementSize, count, users, template}…} : tableaux indexés par le code",
         "            hexTemplate(a, texte) : mémoire du processus sur a dans l'éditeur hexa, modèle appliqué avec a pour base (« u32 K[8] @ 0; »)",
+        "Labo        (programme 64 bits arrêté, Linux) essais dans des doubles jetables : le programme n'avance pas",
+        "            lab.call(f[, {arguments}[, {timeout = s, out = octets}]]) → {status, result, signal, fault, pc, syscall, output, buffers}",
+        "            argument : entier, texte (adresse d'une copie), lab.output (tampon de sortie) ; status : returned, crashed, blocked…",
+        "            lab.whatIf({registers = {rax = 1}, memory = {[a] = octets}, stop = a, read = {{a, n}…}}) → {status, result, memory…}",
+        "            lab.formula(f[, arguments]) → formule ou nil, détails ; lab.climb(f[, {length, alphabet}]) → texte ou nil, détails",
+        "            lab.influence(f, entrée[, {args, mark}]) ou lab.influence({address, size}) → {{index, readAt, effectAt, branchAt, touched…}…}",
+        "            lab.find({{entrée, résultat}…}[, {module, extra}]) → {{address, name, args, where}…} : fonction par l'exemple",
         "Assistant   ai.ask(question, function(réponse, erreur) … end[, options]) : question au modèle (serveur du panneau)",
         "            options : {panel = true} dans le panneau Assistant (réflexion, outils, accords visibles), timeout = secondes,",
         "            onAction = function(description) return true / false end ; ai.confirm(oui) : répond à la demande d'accord",
@@ -1969,6 +1977,9 @@ void LuaEngine::open()
     };
     luaL_newlib(L_, scan);
     lua_setglobal(L_, "scan");
+    openLabLibrary(L_, ws_, [] {
+        if (deadline().isValid()) deadline().start();
+    });
 }
 
 LuaEngine::UiHooks& LuaEngine::uiHooks()

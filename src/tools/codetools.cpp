@@ -90,6 +90,9 @@ CpuTool::CpuTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws)
     connect(view_, &DisasmView::analyzeRequested, &ws, [&ws](uint64_t a) { ws.analyze(a); });
     connect(view_, &DisasmView::graphRequested, &ws, &Workspace::graphRequested);
     connect(view_, &DisasmView::labRequested, &ws, &Workspace::labRequested);
+    view_->setLabMarks(&ws.labMarks());
+    connect(view_, &DisasmView::clearLabMarksRequested, &ws, [&ws] { ws.setLabMarks({}); });
+    connect(&ws, &Workspace::labMarksChanged, view_->viewport(), qOverload<>(&QWidget::update));
     connect(view_, &DisasmView::fieldAccesses, this, [this](uint64_t a, int64_t disp, uint8_t size) {
         if (!analysisqueries::fieldAccesses(ws_, a, disp, size)) needAnalysis(a);
     });

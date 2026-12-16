@@ -4,6 +4,7 @@
 #include "lab.hpp"
 #include "symbols.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <csignal>
@@ -119,6 +120,16 @@ int main(int argc, char** argv)
         CHECK(lab->run(run).end == LabEnd::Returned); // sans trace : int3 à l'arrivée
         const auto map = labInfluence(*lab, run, regs->rdi, 6);
         CHECK(map && map->base.end == LabEnd::Returned && static_cast<int>(map->base.result) == 0 && map->bytes[3].readAt >= check && map->bytes[3].effectAt);
+        // Et si… ? L'entrée changée en mémoire, puis le pointeur lui-même.
+        run.writes = {{regs->rdi, text("Labo!7")}};
+        CHECK(static_cast<int>(lab->run(run).result) == 1);
+        run.writes = {{lab->input(), text("Labo!7")}};
+        CHECK(static_cast<int>(lab->run(run).result) == 0);
+        run.registers = {{uint8_t(5), lab->input()}}; // rdi
+        CHECK(static_cast<int>(lab->run(run).result) == 1);
+        run.registers = {{uint8_t(5), 0x10}};
+        const auto bad = lab->run(run);
+        CHECK(bad.end == LabEnd::Crashed && bad.fault >= 0x10 && bad.fault < 0x20 && bad.pc);
     } else {
         CHECK(!"clone à l'entrée de check()");
     }
@@ -194,12 +205,27 @@ int main(int argc, char** argv)
     if (map) {
         CHECK(map->bytes[3].readAt && map->bytes[3].effectAt); // comparé en premier
         CHECK(!map->bytes[0].changesResult && !map->bytes[2].branchAt); // jamais atteint
+        const auto& t = map->bytes[3].touched;
+        CHECK(std::find(t.begin(), t.end(), map->bytes[3].effectAt) != t.end());
     }
     run.writes[0].bytes = text("Labo!7");
     map = labInfluence(*lab, run, lab->input(), 6);
     CHECK(map && map->base.result == 1);
     if (map)
+        for (const auto& b : map->bytes) {
+            CHECK(std::is_sorted(b.touched.begin(), b.touched.end()));
+            CHECK(std::binary_search(b.touched.begin(), b.touched.end(), b.branchAt) && std::binary_search(b.touched.begin(), b.touched.end(), b.effectAt));
+        }
+    if (map)
         for (const auto& b : map->bytes) CHECK(b.readAt >= check && b.readAt < check + 0x100 && b.branchAt && b.changesResult && b.outcome.result == 0);
+
+    // Octet transformé puis rangé en mémoire : le calcul et l'écriture sont touchés.
+    LabRun store;
+    store.call = LabCall{encode, {lab->output(), lab->input(), 3}, LabAbi::SystemV};
+    store.writes.push_back({lab->input(), text("ABC")});
+    store.read = {{lab->output(), 3}};
+    map = labInfluence(*lab, store, lab->input(), 3);
+    CHECK(map && map->bytes[0].changesResult && !map->bytes[0].branchAt && map->bytes[0].touched.size() >= 2);
 
     std::printf("== formule\n");
     auto law = [&](const char* name, int n) {

@@ -6,6 +6,7 @@
 #include "process_impl.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <map>
 #include <set>
@@ -51,6 +52,14 @@ bool readMemory(pid_t pid, uint64_t address, void* out, size_t n)
 {
     iovec local{out, n}, remote{reinterpret_cast<void*>(address), n};
     return ::process_vm_readv(pid, &local, 1, &remote, 1, 0) == static_cast<ssize_t>(n);
+}
+
+// Registre général par famille (ordre de registerValue).
+unsigned long long* generalRegister(user_regs_struct& r, uint8_t family)
+{
+    unsigned long long* const all[] = {&r.rax, &r.rbx, &r.rcx, &r.rdx, &r.rsi, &r.rdi, &r.rbp, &r.rsp,
+                                       &r.r8,  &r.r9,  &r.r10, &r.r11, &r.r12, &r.r13, &r.r14, &r.r15};
+    return family < 16 ? all[family] : nullptr;
 }
 
 bool writeMemory(pid_t pid, uint64_t address, const void* data, size_t n)
@@ -216,6 +225,8 @@ LabOutcome Lab::run(const LabRun& run)
             stop = arena_;
         } else {
             if (!stop) return;
+            for (const auto& [family, value] : run.registers)
+                if (auto* reg = generalRegister(r, family)) *reg = value;
             const uint8_t int3 = 0xCC;
             if (!run.onStep && !writeMemory(c, stop, &int3, 1)) return;
         }
@@ -331,6 +342,7 @@ LabOutcome Lab::run(const LabRun& run)
             if (!run.onStep(toRegisters(r))) stepping = false;
         }
         out.result = r.rax;
+        out.pc = r.rip;
         for (const auto& [address, size] : run.read) {
             out.memory.emplace_back(size);
             if (!readMemory(c, address, out.memory.back().data(), size)) out.memory.back().clear();
@@ -504,7 +516,17 @@ std::optional<LabInfluenceMap> labInfluence(Lab& lab, const LabRun& run, uint64_
     }
 
     constexpr uint64_t kStatus = 0x8D5; // CF PF AF ZF SF OF
+    // Instruction qui range en mémoire un registre changé : l'effet ne se voit pas dans les registres.
+    auto storesChanged = [&](const CpuRegisters& before, const CpuRegisters& reference) {
+        const auto it = decoded.find(before.rip);
+        if (it == decoded.end() || !it->second || !it->second->mem.write) return false;
+        const auto comma = it->second->operands.rfind(", ");
+        if (comma == std::string::npos) return false;
+        const int f = registerFamily(std::string_view(it->second->operands).substr(comma + 2));
+        return f >= 0 && f < 16 && registerValue(before, static_cast<uint8_t>(f)) != registerValue(reference, static_cast<uint8_t>(f));
+    };
     for (size_t i = 0; i < size; ++i) {
+        std::set<uint64_t> touched;
         LabInfluence best;
         best.index = i;
         best.value = bytes[i];
@@ -514,6 +536,7 @@ std::optional<LabInfluenceMap> labInfluence(Lab& lab, const LabRun& run, uint64_
             LabInfluence now = best;
             size_t k = 0, at = 0;
             bool effect = false, branch = false;
+            std::array<uint64_t, 17> gap{}; // écart avec la référence avant l'instruction en cours : registres, drapeaux
             LabRun changed = run;
             changed.writes.push_back({address + i, {static_cast<uint8_t>(bytes[i] ^ flip)}});
             changed.onStep = [&](const CpuRegisters& r) {
@@ -522,6 +545,7 @@ std::optional<LabInfluenceMap> labInfluence(Lab& lab, const LabRun& run, uint64_
                 if (r.rip != b.rip) {
                     branch = true;
                     now.branchAt = k >= 2 ? base[k - 2].rip : 0;
+                    if (now.branchAt) touched.insert(now.branchAt);
                     if (!effect) {
                         now.effectAt = now.branchAt;
                         at = k;
@@ -547,6 +571,13 @@ std::optional<LabInfluenceMap> labInfluence(Lab& lab, const LabRun& run, uint64_
                         at = k;
                     }
                 }
+                // Un écart nouveau vient de l'instruction qui vient de s'exécuter.
+                for (uint8_t f = 0; f < 17; ++f) {
+                    const uint64_t d = f < 16 ? registerValue(r, f) ^ registerValue(b, f) : (r.rflags ^ b.rflags) & kStatus;
+                    if (d && d != gap[f] && k >= 2) touched.insert(base[k - 2].rip);
+                    gap[f] = d;
+                }
+                if (storesChanged(r, b)) touched.insert(r.rip);
                 return true;
             };
             now.outcome = lab.run(changed);
@@ -564,6 +595,7 @@ std::optional<LabInfluenceMap> labInfluence(Lab& lab, const LabRun& run, uint64_
         if (!reads[i].empty()) best.readAt = reads[i].front().second;
         for (const auto& [step, rip] : reads[i])
             if (step + 2 <= effectStep) best.readAt = rip;
+        best.touched.assign(touched.begin(), touched.end());
         map.bytes.push_back(std::move(best));
     }
     return map;

@@ -56,6 +56,7 @@ struct LabLimits {
 
 struct LabRun {
     std::vector<LabWrite> writes;
+    std::vector<std::pair<uint8_t, uint64_t>> registers; // sans appel : famille (0 à 15, rax…r15) et valeur
     std::optional<LabCall> call; // sinon : continue depuis l'arrêt…
     uint64_t until = 0;          // … jusqu'à cette adresse
     // Pas à pas : appelé avant chaque instruction, depuis le fil du débogueur. Faux : finir sans pas à pas.
@@ -73,6 +74,7 @@ struct LabOutcome {
     uint64_t result = 0; // rax
     int signal = 0;
     uint64_t fault = 0;  // adresse fautive, ou instruction en cours
+    uint64_t pc = 0;     // instruction où l'essai s'est arrêté (0 : inconnue, durée dépassée en continu)
     long syscall = -1;
     size_t steps = 0;
     std::vector<std::vector<uint8_t>> memory; // une entrée par zone de LabRun::read (vide : illisible)
@@ -145,6 +147,9 @@ struct LabInfluence {
     uint64_t effectBefore = 0, effectAfter = 0;
     uint64_t branchAt = 0; // premier saut qu'il fait basculer (0 : même chemin)
     bool changesResult = false;
+    // Instructions dont l'effet change avec cet octet (registre, drapeaux, valeur écrite, saut), tous essais réunis,
+    // jusqu'à ce que les chemins se séparent. Par adresse croissante.
+    std::vector<uint64_t> touched;
     LabOutcome outcome;    // de l'essai le plus parlant
 };
 struct LabInfluenceMap {

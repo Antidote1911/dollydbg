@@ -1,0 +1,72 @@
+// Labo hors de sa page : ce que partagent la page Labo, la table Lua « lab » et les outils lab_* de l'assistant
+// (fonction visée, convention d'appel, noms des issues), puis l'expérience demandée par l'assistant.
+#pragma once
+
+#include "lab.hpp"
+#include "workspace.h"
+
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QString>
+
+#include <atomic>
+#include <functional>
+#include <optional>
+#include <vector>
+
+namespace cm {
+class ModuleAnalysis;
+}
+
+namespace labquery {
+
+struct Target {
+    uint64_t start = 0, end = 0; // end : estimée si la taille est inconnue
+    cm::LabAbi abi = cm::LabAbi::SystemV;
+};
+
+// Programme Windows sous Wine : image PE, convention d'appel de Microsoft.
+cm::LabAbi abiAt(Workspace& ws, uint64_t address);
+Target target(Workspace& ws, uint64_t address);
+// Fonctions à essayer dans un module (sans les souches @plt).
+std::vector<uint64_t> candidates(const cm::ModuleAnalysis& analysis);
+// Adresse où revient la fonction en cours ; nullopt : pas d'arrêt, ou pile illisible.
+std::optional<uint64_t> returnAddress(Workspace& ws);
+// Adresse, symbole, nom donné par l'analyse (sub_…) ou registre de l'arrêt (« rdi », « rsp+0x10 »).
+std::optional<uint64_t> resolve(Workspace& ws, const QString& text);
+// fonction+décalage, sinon module+décalage.
+QString place(Workspace& ws, uint64_t address);
+// « SIGSEGV », sinon « signal 64 ».
+QString signalName(int signal);
+// Instructions touchées par chaque octet, pour les marques du CPU.
+Workspace::LabMarks marks(const cm::LabInfluenceMap& map);
+
+// Nom d'un registre général 64 bits par famille (0 à 15).
+extern const char* const registerNames[16];
+
+} // namespace labquery
+
+// Une expérience demandée par l'assistant (outils lab_*). prepare() et le compte rendu s'exécutent dans le fil de
+// l'interface ; execute() peut tourner ailleurs. Textes en anglais, comme les autres outils.
+class LabExperiment {
+public:
+    using Report = std::function<QString()>;
+    static bool supports(const QString& name);
+    static bool available(Workspace& ws); // programme 64 bits arrêté, sous Linux
+    static QJsonArray toolSchemas();
+
+    // Texte d'erreur ; vide : prête.
+    QString prepare(Workspace& ws, const QString& name, const QJsonObject& args);
+    // cancel : arrêter. Au-delà de 'seconds', l'expérience s'arrête aussi et le compte rendu le dit.
+    Report execute(const std::atomic<bool>& cancel, int seconds) const;
+
+private:
+    using Job = std::function<Report(cm::Lab&, const cm::LabProgress&)>;
+    QString prepareCall(Workspace& ws, const QJsonObject& args);
+    QString prepareWhatIf(Workspace& ws, const QJsonObject& args);
+    QString prepareFormula(Workspace& ws, const QJsonObject& args);
+    QString prepareInfluence(Workspace& ws, const QJsonObject& args);
+    QString prepareFind(Workspace& ws, const QJsonObject& args);
+    cm::DebugSession* session_ = nullptr;
+    Job job_;
+};
