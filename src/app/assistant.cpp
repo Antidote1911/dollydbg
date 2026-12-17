@@ -547,6 +547,40 @@ QHash<QString, int>& serverContexts()
     return contexts;
 }
 QString contextKey(const QString& model) { return Assistant::serverUrl() + QLatin1Char('\n') + model; }
+// Modèles gratuits du serveur courant, d'après la dernière liste lue.
+QSet<QString>& freeModels()
+{
+    static QSet<QString> models;
+    return models;
+}
+// Prix des modèles du serveur courant, en dollars par million de jetons (entrée, sortie).
+QHash<QString, std::pair<double, double>>& modelPrices()
+{
+    static QHash<QString, std::pair<double, double>> prices;
+    return prices;
+}
+// Prix annoncé (OpenRouter : pricing.prompt et pricing.completion, en dollars par jeton, en texte). Un prix négatif
+// (routeur automatique : selon le modèle choisi) n'est pas un prix.
+std::optional<std::pair<double, double>> announcedPrice(const QJsonObject& m)
+{
+    const QJsonObject pricing = m.value("pricing").toObject();
+    double both[2] = {};
+    int i = 0;
+    for (const char* key : {"prompt", "completion"}) {
+        const QJsonValue v = pricing.value(QLatin1String(key));
+        bool ok = v.isDouble();
+        const double perToken = v.isString() ? v.toString().toDouble(&ok) : v.toDouble();
+        if (!ok || perToken < 0) return std::nullopt;
+        both[i++] = perToken * 1e6;
+    }
+    return std::pair{both[0], both[1]};
+}
+bool announcedFree(const QJsonObject& m)
+{
+    if (m.value("id").toString().endsWith(QLatin1String(":free"))) return true;
+    const auto p = announcedPrice(m);
+    return p && p->first == 0 && p->second == 0;
+}
 void recordContexts(const QJsonObject& list)
 {
     for (const auto& m : list.value("data").toArray())
@@ -790,11 +824,25 @@ void Assistant::listModels()
         QStringList names;
         const QJsonObject list = QJsonDocument::fromJson(reply->readAll()).object();
         if (openAi) recordContexts(list);
-        for (const auto& m : list.value(openAi ? "data" : "models").toArray())
+        freeModels().clear();
+        modelPrices().clear();
+        for (const auto& m : list.value(openAi ? "data" : "models").toArray()) {
             names << m.toObject().value(openAi ? "id" : "name").toString();
+            if (!openAi) continue;
+            if (announcedFree(m.toObject())) freeModels().insert(names.back());
+            if (const auto p = announcedPrice(m.toObject())) modelPrices().insert(names.back(), *p);
+        }
         names.sort();
         emit modelsListed(names);
     });
+}
+
+bool Assistant::isFree(const QString& model) { return freeModels().contains(model); }
+std::optional<std::pair<double, double>> Assistant::price(const QString& model)
+{
+    const auto it = modelPrices().constFind(model);
+    if (it == modelPrices().constEnd()) return std::nullopt;
+    return *it;
 }
 
 QString Assistant::selectCore(const QString& path)

@@ -3746,6 +3746,84 @@ static bool testDialogNames(MainWindow& window)
 
 // Même dialogue avec un serveur compatible OpenAI (llama-server) sur un socket local : refus de l'API d'Ollama,
 // flux « data: », arguments d'outil en fragments, résultat rattaché à son appel, erreur sous forme d'objet.
+// Prix des modèles (OpenRouter) : affichés dans la liste, filtre « gratuits », classement par prix dans les deux sens.
+static bool testModelPrices()
+{
+    auto fail = [](const QString& why) {
+        std::fprintf(stderr, "Model prices: %s\n", qPrintable(why));
+        return false;
+    };
+    auto* panel = assistantPanel();
+    auto* assistant = panel ? panel->findChild<Assistant*>() : nullptr;
+    QComboBox *models = nullptr, *order = nullptr;
+    if (panel)
+        for (auto* box : panel->findChildren<QComboBox*>()) {
+            if (box->accessibleName() == QObject::tr("Modèle")) models = box;
+            if (box->accessibleName() == QObject::tr("Classement des modèles")) order = box;
+        }
+    if (!assistant || !models || !order) return fail("panneau incomplet");
+    // Prix par jeton, en texte ; un routeur à prix négatif ; un modèle sans prix.
+    const QByteArray list = R"({"data":[
+        {"id":"b/cher","pricing":{"prompt":"0.000015","completion":"0.000075"}},
+        {"id":"a/moyen","pricing":{"prompt":"0.000001","completion":"0.000002"}},
+        {"id":"c/libre:free","pricing":{"prompt":"0","completion":"0"}},
+        {"id":"openrouter/auto","pricing":{"prompt":"-1","completion":"-1"}},
+        {"id":"d/inconnu"}]})";
+    QTcpServer server;
+    if (!server.listen(QHostAddress::LocalHost)) return fail("écoute");
+    QObject::connect(&server, &QTcpServer::newConnection, &server, [&] {
+        QTcpSocket* socket = server.nextPendingConnection();
+        QObject::connect(socket, &QTcpSocket::readyRead, socket, [&, socket] {
+            const QByteArray head = socket->readAll();
+            const bool models = head.startsWith("GET /v1/models");
+            const QByteArray body = models ? list : QByteArray("{}");
+            socket->write((models ? "HTTP/1.1 200 OK" : "HTTP/1.1 404 Not Found") + QByteArray("\r\nConnection: close\r\nContent-Length: ") +
+                          QByteArray::number(body.size()) + "\r\n\r\n" + body);
+            socket->disconnectFromHost();
+        });
+        QObject::connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+    });
+    const QString savedUrl = Assistant::serverUrl(), savedModel = Assistant::model();
+    const QVariant savedOrder = QSettings().value(QStringLiteral("assistant/modelOrder"));
+    const auto restore = qScopeGuard([&] {
+        Assistant::setServerUrl(savedUrl);
+        Assistant::setModel(savedModel);
+        QSettings().setValue(QStringLiteral("assistant/modelOrder"), savedOrder);
+        assistant->listModels();
+    });
+    Assistant::setServerUrl(QStringLiteral("http://127.0.0.1:%1").arg(server.serverPort()));
+    Assistant::setModel(QStringLiteral("a/moyen"));
+    bool listed = false;
+    const auto connection = QObject::connect(assistant, &Assistant::modelsListed, &server, [&] { listed = true; });
+    assistant->listModels();
+    QElapsedTimer t;
+    t.start();
+    while (!listed && t.elapsed() < 10000) QApplication::processEvents(QEventLoop::AllEvents, 20);
+    QObject::disconnect(connection);
+    QApplication::processEvents();
+    if (!listed || order->isHidden()) return fail("liste non lue ou classement caché");
+    auto shown = [&] {
+        QStringList names;
+        for (int i = 0; i < models->count(); ++i)
+            if (!models->itemData(i).toString().isEmpty()) names << models->itemData(i).toString();
+        return names.join(' ');
+    };
+    auto price = [&](const QString& name) { return models->itemData(models->findData(name), Qt::UserRole + 1).toString(); };
+    if (price("a/moyen") != "$1 / $2" || price("b/cher") != "$15 / $75" || price("c/libre:free") != QObject::tr("gratuit") ||
+        !price("openrouter/auto").isEmpty() || !price("d/inconnu").isEmpty())
+        return fail("prix : " + price("a/moyen") + " | " + price("b/cher") + " | " + price("c/libre:free"));
+    const QStringList expected = {QString(), "c/libre:free", "c/libre:free a/moyen b/cher d/inconnu openrouter/auto",
+                                  "b/cher a/moyen c/libre:free d/inconnu openrouter/auto"};
+    for (int i = 1; i < 4; ++i) {
+        order->setCurrentIndex(i);
+        emit order->activated(i);
+        if (shown() != expected[i]) return fail(QStringLiteral("classement %1 : %2").arg(i).arg(shown()));
+    }
+    if (models->currentText() != "a/moyen") return fail("modèle choisi perdu : " + models->currentText());
+    std::printf("Prix des modèles : affichés, gratuits filtrés, classés dans les deux sens.\n");
+    return true;
+}
+
 static bool testAssistantOpenAi(MainWindow& window)
 {
 #if QT_VERSION < QT_VERSION_CHECK(6, 8, 0)
@@ -4311,6 +4389,7 @@ int runUiAppearanceTest(QApplication& app, const QString& elfPath)
             {"testLargeHexFile", [&] { return testLargeHexFile(window); }},
             {"testAssistantOpenAi", [&] { return testAssistantOpenAi(window); }},
             {"testServerDialog", [&] { return testServerDialog(); }},
+            {"testModelPrices", [&] { return testModelPrices(); }},
             {"testAssistantPanel", [&] { return testAssistantPanel(window); }},
             {"testAssistantLoop", [&] { return testAssistantLoop(window); }},
             {"testScriptAssistant", [&] { return testScriptAssistant(window); }},

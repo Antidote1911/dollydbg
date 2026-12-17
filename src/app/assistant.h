@@ -42,6 +42,10 @@ public:
     static QString serverUrl();
     static void setServerUrl(const QString& url);
     static QString model();
+    // Modèle gratuit selon le serveur (OpenRouter : prix nuls, ou nom en « :free ») ; OpenAI ne donne pas de prix.
+    static bool isFree(const QString& model);
+    // Prix annoncé par le serveur, en dollars par million de jetons (entrée, sortie) ; vide s'il n'en donne pas.
+    static std::optional<std::pair<double, double>> price(const QString& model);
     static void setModel(const QString& name);
     // Clé d'API du serveur actuel (service en ligne : OpenRouter, OpenAI, Anthropic, DeepSeek…), envoyée en
     // « Authorization: Bearer » à ce serveur seulement. Rangée par adresse dans un fichier à part (DollyDbg-keys.ini,

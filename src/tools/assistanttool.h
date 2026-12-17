@@ -37,6 +37,8 @@ private:
     // Liste des modèles : récents en tête, puis par fournisseur (« anthropic/… ») sous un titre ; recherche par
     // fragment de nom dans le champ.
     void fillModels(const QStringList& names);
+    QStringList listed_;  // dernière liste du serveur, reclassée par order_
+    QComboBox* order_;    // par fournisseur, gratuits seuls, du moins cher au plus cher, l'inverse
     void chooseModel(int index);
     void activateLink(const QUrl& link);
     void linkInstructions(int from);

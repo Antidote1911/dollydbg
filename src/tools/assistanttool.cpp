@@ -19,7 +19,10 @@
 #include <QLineEdit>
 #include <QSettings>
 #include <QSpinBox>
+#include <QPainter>
 #include <QStandardItemModel>
+#include <QStyledItemDelegate>
+#include <QAbstractItemView>
 #include <QStringListModel>
 #include <QGuiApplication>
 #include <QDialog>
@@ -64,6 +67,47 @@ QString cpuLink(int session, quint64 address)
 }
 } // namespace
 
+namespace {
+
+constexpr int kPriceRole = Qt::UserRole + 1;
+
+// Prix d'un modèle tel que la liste l'affiche : « gratuit », ou dollars par million de jetons, entrée / sortie.
+QString priceText(const QString& model)
+{
+    if (Assistant::isFree(model)) return AssistantTool::tr("gratuit");
+    const auto p = Assistant::price(model);
+    if (!p) return {};
+    auto dollars = [](double v) { return QStringLiteral("$") + QString::number(v, 'g', 3); };
+    return dollars(p->first) + QStringLiteral(" / ") + dollars(p->second);
+}
+
+// Ligne de la liste des modèles : le nom, et son prix aligné à droite, plus discret.
+class PriceDelegate : public QStyledItemDelegate {
+public:
+    using QStyledItemDelegate::QStyledItemDelegate;
+    void paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const override
+    {
+        QStyledItemDelegate::paint(painter, option, index);
+        const QString price = index.data(kPriceRole).toString();
+        if (price.isEmpty()) return;
+        painter->save();
+        QColor color = option.palette.color(option.state & QStyle::State_Selected ? QPalette::HighlightedText : QPalette::Text);
+        color.setAlphaF(0.6);
+        painter->setPen(color);
+        painter->drawText(option.rect.adjusted(0, 0, -6, 0), Qt::AlignRight | Qt::AlignVCenter, price);
+        painter->restore();
+    }
+    QSize sizeHint(const QStyleOptionViewItem& option, const QModelIndex& index) const override
+    {
+        QSize size = QStyledItemDelegate::sizeHint(option, index);
+        if (const QString price = index.data(kPriceRole).toString(); !price.isEmpty())
+            size.rwidth() += option.fontMetrics.horizontalAdvance(price) + 24;
+        return size;
+    }
+};
+
+} // namespace
+
 AssistantTool::AssistantTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws), assistant_(new Assistant(ws, this))
 {
     setObjectName("AssistantTool");
@@ -79,6 +123,25 @@ AssistantTool::AssistantTool(Workspace& ws, QWidget* parent) : QWidget(parent), 
     models_->setInsertPolicy(QComboBox::NoInsert);
     models_->setMaxVisibleItems(20);
     models_->lineEdit()->setPlaceholderText(tr("Rechercher un modèle…"));
+    models_->setItemDelegate(new PriceDelegate(models_));
+    // Classement de la liste, quand le service donne ses prix (OpenRouter).
+    order_ = new QComboBox;
+    order_->setAccessibleName(tr("Classement des modèles"));
+    order_->setToolTip(tr("Classement des modèles. Prix annoncés par le service, en dollars par million de jetons : entrée / sortie"));
+    order_->addItems({tr("Par fournisseur"), tr("Gratuits seulement"), tr("Moins chers d'abord"), tr("Plus chers d'abord")});
+    order_->setCurrentIndex(std::clamp(QSettings().value(QStringLiteral("assistant/modelOrder")).toInt(), 0, 3));
+    order_->setVisible(false);
+    connect(order_, &QComboBox::activated, this, [this](int index) {
+        QSettings().setValue(QStringLiteral("assistant/modelOrder"), index);
+        fillModels(listed_);
+        if (const int at = models_->findData(Assistant::model()); at >= 0) {
+            models_->blockSignals(true);
+            models_->setCurrentIndex(at);
+            models_->blockSignals(false);
+        } else {
+            models_->setEditText(Assistant::model());
+        }
+    });
     auto* finder = new QCompleter(new QStringListModel(models_), models_);
     finder->setCaseSensitivity(Qt::CaseInsensitive);
     finder->setFilterMode(Qt::MatchContains);
@@ -129,6 +192,7 @@ AssistantTool::AssistantTool(Workspace& ws, QWidget* parent) : QWidget(parent), 
     status_->setObjectName("Dim");
     // Deux rangées : le panneau reste utilisable dans une colonne étroite.
     bar->addWidget(models_, 1);
+    bar->addWidget(order_);
     bar->addWidget(refreshBtn);
     bar->addWidget(serverBtn);
     bar->addWidget(localBtn);
@@ -768,7 +832,45 @@ void AssistantTool::fillModels(const QStringList& names)
         item->setFont(bold);
         model->appendRow(item);
     };
-    auto entry = [&](const QString& name) { models_->addItem(name, name); };
+    auto entry = [&](const QString& name) {
+        models_->addItem(name, name);
+        if (const QString price = priceText(name); !price.isEmpty()) {
+            models_->setItemData(models_->count() - 1, price, kPriceRole);
+            models_->setItemData(models_->count() - 1,
+                                 Assistant::isFree(name) ? tr("Gratuit (d'après le service)")
+                                                         : tr("%1 par million de jetons (entrée / sortie)").arg(price),
+                                 Qt::ToolTipRole);
+        }
+    };
+    listed_ = names;
+    QStringList free;
+    bool priced = false;
+    for (const QString& name : names) {
+        if (Assistant::isFree(name)) free << name;
+        priced = priced || Assistant::price(name) || Assistant::isFree(name);
+    }
+    order_->setVisible(priced);
+    const int order = priced ? order_->currentIndex() : 0;
+    if (order > 0) { // gratuits seuls, ou par prix (inconnus à la fin)
+        QStringList shown = order == 1 ? free : names;
+        auto cost = [](const QString& name) {
+            if (Assistant::isFree(name)) return 0.0;
+            const auto p = Assistant::price(name);
+            return p ? p->first + p->second : -1.0;
+        };
+        std::stable_sort(shown.begin(), shown.end(), [&](const QString& a, const QString& b) {
+            const double x = cost(a), y = cost(b);
+            if ((x < 0) != (y < 0)) return y < 0;
+            if (x != y) return order == 3 ? x > y : x < y;
+            return a.compare(b, Qt::CaseInsensitive) < 0;
+        });
+        if (shown.isEmpty()) header(tr("aucun modèle gratuit"));
+        for (const QString& name : std::as_const(shown)) entry(name);
+        if (auto* list = qobject_cast<QStringListModel*>(models_->lineEdit()->completer()->model())) list->setStringList(shown);
+        models_->blockSignals(false);
+        models_->view()->setMinimumWidth(models_->view()->sizeHintForColumn(0) + 24);
+        return;
+    }
     // Fournisseurs : « fournisseur/modèle » (OpenRouter). Une courte liste (Ollama, llama.cpp) reste telle quelle.
     QMap<QString, QStringList> providers;
     for (const QString& name : names) {
@@ -782,6 +884,11 @@ void AssistantTool::fillModels(const QStringList& names)
             header(tr("Récents"));
             for (const QString& name : std::as_const(recent)) entry(name);
         }
+        if (!free.isEmpty()) {
+            free.sort(Qt::CaseInsensitive);
+            header(tr("Gratuits — %n modèle(s)", nullptr, int(free.size())));
+            for (const QString& name : std::as_const(free)) entry(name);
+        }
         for (auto it = providers.begin(); it != providers.end(); ++it) {
             QStringList list = it.value();
             list.sort(Qt::CaseInsensitive);
@@ -791,6 +898,8 @@ void AssistantTool::fillModels(const QStringList& names)
     }
     if (auto* list = qobject_cast<QStringListModel*>(models_->lineEdit()->completer()->model())) list->setStringList(names);
     models_->blockSignals(false);
+    // Liste assez large pour le nom et le prix.
+    models_->view()->setMinimumWidth(models_->view()->sizeHintForColumn(0) + 24);
 }
 
 void AssistantTool::chooseModel(int index)
