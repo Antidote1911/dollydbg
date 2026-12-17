@@ -3576,6 +3576,38 @@ static bool testPatchList(Workspace& ws, uint64_t address)
         qCritical("Forgotten patch: still listed or not restored");
         return false;
     }
+    // Passé à la table de triche : un script qui applique le patch et remet l'origine, pour un trainer. Appliqué, il
+    // quitte la liste et son script le reprend (mémoire inchangée) ; désactivé, son script attend, inactif.
+    auto* table = ws.table();
+    auto toggle = [&](int r, bool on) {
+        QString why;
+        return table->setActive(r, on, &why) && bytes() == (on ? nops : original);
+    };
+    if (!writeCodePatch(ws.process(), *ws.patches(), address, nops, &error)) return false;
+    ws.notifyPatchesChanged();
+    settle();
+    const int rowsBefore = table->rowCount();
+    if (!ws.patchToTable({}, address, &error) || ws.patches()->count(address) || row() || table->rowCount() != rowsBefore + 1 ||
+        table->entry(rowsBefore).kind != CheatEntry::Script || !table->entry(rowsBefore).active || bytes() != nops ||
+        !table->entry(rowsBefore).script.contains("[DISABLE]")) {
+        qCritical("Applied patch to cheat table: %s", qPrintable(error));
+        return false;
+    }
+    if (!toggle(rowsBefore, false) || !toggle(rowsBefore, true) || !toggle(rowsBefore, false)) {
+        qCritical("Script of an applied patch does not toggle");
+        return false;
+    }
+    if (!writeCodePatch(ws.process(), *ws.patches(), address, nops, &error)) return false;
+    ws.notifyPatchesChanged();
+    settle();
+    if (!ws.restorePatch(address, &error) || ws.savedPatches().size() != savedBefore + 1) return false;
+    const QString expr = ws.savedPatches().back().address;
+    if (!ws.patchToTable(expr, 0, &error) || ws.savedPatches().size() != savedBefore || row() || table->rowCount() != rowsBefore + 2 ||
+        table->entry(rowsBefore + 1).active || bytes() != original || !toggle(rowsBefore + 1, true) || !toggle(rowsBefore + 1, false)) {
+        qCritical("Disabled patch to cheat table: %s", qPrintable(error));
+        return false;
+    }
+    table->removeEntries({rowsBefore, rowsBefore + 1});
     return true;
 }
 

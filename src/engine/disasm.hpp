@@ -102,9 +102,10 @@ std::vector<Instruction> disassemble(const Process& proc, uint64_t address, size
 std::optional<Instruction> disassembleOne(const Process& proc, uint64_t address);
 // Retrouve l'instruction qui se termine juste avant 'address' (heuristique de décodage arrière).
 std::optional<Instruction> previousInstruction(const Process& proc, uint64_t address);
-// Signature AOB unique pour l'instruction (décalages/adresses relatives remplacés par ??).
+// Signature AOB unique pour l'instruction (décalages/adresses relatives remplacés par ??). 'original' : octets
+// d'origine à 'address', à la place de ceux d'un patch en mémoire.
 std::optional<std::string> makeSignature(const Process& proc, uint64_t address, std::string* moduleName,
-                                         std::string* error);
+                                         std::string* error, const std::vector<uint8_t>* original = nullptr);
 
 // Modèle de script d'injection de code à 'address' : les instructions recouvertes par un « jmp »
 // de 5 octets sont recopiées dans une zone allouée (sauts et accès rip relogés en adresses
@@ -121,8 +122,11 @@ enum class JumpPatch { Invert, Always, Never, Redirect };
 std::optional<std::vector<uint8_t>> jumpPatchBytes(const Instruction& ins, JumpPatch kind, std::string* error, uint64_t to = 0);
 // Script de table qui remplace les octets de l'instruction à 'address' par 'bytes' (même taille ou
 // moins), retrouvée par une signature unique, et remet les octets d'origine à la désactivation.
+// 'original' : octets d'origine à 'address' quand la mémoire porte déjà un patch ; la signature et la désactivation
+// portent sur eux, comme dans un programme qui vient d'être lancé.
 std::optional<std::string> replaceScript(const Process& proc, uint64_t address, const std::vector<uint8_t>& bytes,
-                                         const std::string& comment, std::string* error);
+                                         const std::string& comment, std::string* error,
+                                         const std::vector<uint8_t>* original = nullptr);
 // Nom 64 bits d'un registre général (r13d → r13, eax → rax), vide s'il n'en est pas un.
 std::string register64Name(std::string_view name);
 

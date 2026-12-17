@@ -143,6 +143,11 @@ public:
     // Remet le code d'origine de la zone modifiée qui contient 'address'. keep : le patch reste dans la liste,
     // désactivé (enregistré, réactivable), au lieu d'être oublié.
     bool restorePatch(uint64_t address, QString* error, bool keep = true);
+    // Passe un patch à la table de triche : un script (signature du code d'origine, octets modifiés à l'activation,
+    // d'origine à la désactivation), qu'un trainer active par une touche. Le patch quitte la liste ; appliqué, il est
+    // réactivé par son script (même mémoire, un seul maître). 'savedAddress' : expression d'un patch désactivé ; vide :
+    // le patch appliqué qui commence à 'address'.
+    bool patchToTable(const QString& savedAddress, uint64_t address, QString* error);
     // À appeler après une écriture de code : un patch désactivé que recouvre un patch appliqué est oublié.
     void notifyPatchesChanged();
 

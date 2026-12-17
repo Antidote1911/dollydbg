@@ -37,6 +37,10 @@ Every feature of DollyDbg in detail. To build it from source, see [building.md](
 - From the Patches tab, a **standalone patcher or loader** for Linux or Windows: the patcher writes the patches
   into the module's file, the loader launches the program and writes them in memory (packed program, several
   modules), only where the original bytes are found.
+- Right-click in the Patches tab › **Add to the cheat table** (or **Add all**): each patch becomes a table script,
+  found by a signature of the original code, that applies the patch when enabled and puts the original code back
+  when disabled; a trainer can then toggle it with a key. The patch leaves the list: an applied patch stays in
+  place, taken over by its script.
 
 ## Analysis
 

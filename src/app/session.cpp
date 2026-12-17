@@ -3,6 +3,7 @@
 #include "workspace.h"
 
 #include "cheattable.h"
+#include "disasm.hpp"
 #include "debugger.hpp"
 #include "expression.hpp"
 #include "patchdialog.h"
@@ -529,6 +530,45 @@ bool Workspace::restorePatch(uint64_t address, QString* error, bool keep)
         savedPatches_ << SavedPatch{expr, toBytes(original), toBytes(current)};
     }
     emit patchesChanged();
+    return true;
+}
+
+bool Workspace::patchToTable(const QString& savedAddress, uint64_t address, QString* error)
+{
+    auto fail = [error](const QString& why) {
+        if (error) *error = why;
+        return false;
+    };
+    std::vector<uint8_t> original, patched;
+    uint64_t at = address;
+    int saved = -1;
+    for (int i = 0; i < savedPatches_.size() && !savedAddress.isEmpty(); ++i)
+        if (savedPatches_[i].address == savedAddress) saved = i;
+    if (!savedAddress.isEmpty() && saved < 0) return fail(tr("Patch introuvable."));
+    if (saved < 0) {
+        const auto it = patches_.find(address);
+        if (it == patches_.end()) return fail(tr("Patch introuvable."));
+        original = it->second;
+        patched.resize(original.size());
+        if (!proc_->readExact(address, patched.data(), patched.size())) return fail(tr("Mémoire illisible."));
+    } else {
+        const SavedPatch& p = savedPatches_.at(saved);
+        const auto a = resolve(p.address);
+        if (!a) return fail(tr("%1 : module absent.").arg(p.address));
+        at = *a;
+        original.assign(p.original.begin(), p.original.end());
+        patched.assign(p.patched.begin(), p.patched.end());
+    }
+    const QString where = QString::fromStdString(proc_->describeAddress(at));
+    const QString description = tr("Patch %1").arg(where);
+    std::string err;
+    const auto script = cm::replaceScript(*proc_, at, patched, description.toStdString(), &err, &original);
+    if (!script) return fail(where + QStringLiteral(" : ") + QString::fromStdString(err));
+    QString why;
+    if (saved < 0 && !restorePatch(address, &why, false)) return fail(where + QStringLiteral(" : ") + why);
+    addScript(description, QString::fromStdString(*script));
+    if (saved < 0 && !table_->setActive(table_->rowCount() - 1, true, &why)) return fail(where + QStringLiteral(" : ") + why);
+    if (saved >= 0) forgetSavedPatch(saved);
     return true;
 }
 

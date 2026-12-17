@@ -427,21 +427,26 @@ std::optional<std::vector<uint8_t>> jumpPatchBytes(const Instruction& ins, JumpP
     return fail("Forme de saut non prise en charge (jcxz, loop ou préfixe).");
 }
 
+static std::vector<Instruction> originalCode(const Process& proc, uint64_t address, size_t count, const std::vector<uint8_t>* original);
+
 std::optional<std::string> replaceScript(const Process& proc, uint64_t address, const std::vector<uint8_t>& bytes,
-                                         const std::string& comment, std::string* error)
+                                         const std::string& comment, std::string* error, const std::vector<uint8_t>* original)
 {
-    auto ins = disassembleOne(proc, address);
+    const auto code = originalCode(proc, address, 1, original);
+    const std::optional<Instruction> ins = code.empty() ? std::nullopt : std::optional<Instruction>(code.front());
     if (!ins || ins->mnemonic == "db") {
         if (error) *error = T("Code illisible ou invalide à cette adresse.");
         return std::nullopt;
     }
     std::vector<uint8_t> orig(bytes.size());
-    if (!proc.readExact(address, orig.data(), orig.size())) {
+    if (original && original->size() >= bytes.size()) {
+        std::copy_n(original->begin(), bytes.size(), orig.begin());
+    } else if (!proc.readExact(address, orig.data(), orig.size())) {
         if (error) *error = T("Code illisible ou invalide à cette adresse.");
         return std::nullopt;
     }
     std::string modName;
-    auto sig = makeSignature(proc, address, &modName, error);
+    auto sig = makeSignature(proc, address, &modName, error, original);
     if (!sig) return std::nullopt;
     const std::string name = "cm_patch_" + moduleOffsetName(proc, address);
     // Cible d'un saut ou d'un appel nommée (symbole ou module+décalage) : commentaire stable d'un lancement à l'autre.
@@ -663,13 +668,23 @@ std::optional<Instruction> previousInstruction(const Process& proc, uint64_t add
     return byAddr[best->first];
 }
 
+// Code à 'address' tel qu'avant un patch : octets lus, les premiers remplacés par 'original'.
+static std::vector<Instruction> originalCode(const Process& proc, uint64_t address, size_t count, const std::vector<uint8_t>* original)
+{
+    if (!original) return disassemble(proc, address, count);
+    std::vector<uint8_t> buf(count * 16 + 16);
+    const size_t got = std::max(proc.read(address, buf.data(), buf.size()), std::min(original->size(), buf.size()));
+    std::copy_n(original->begin(), std::min(original->size(), buf.size()), buf.begin());
+    return disassemble(buf.data(), got, address, proc.codeIs64(address), count);
+}
+
 std::optional<std::string> makeSignature(const Process& proc, uint64_t address, std::string* moduleName,
-                                         std::string* error)
+                                         std::string* error, const std::vector<uint8_t>* original)
 {
     auto mod = proc.moduleAt(address);
     uint64_t s = mod ? mod->base : 0, e = mod ? mod->end() : ~0ull;
     if (moduleName) *moduleName = mod ? mod->name : "";
-    auto insns = disassemble(proc, address, 24);
+    auto insns = originalCode(proc, address, 24, original);
     std::string pattern;
     for (auto& i : insns) {
         for (size_t k = 0; k < i.bytes.size(); ++k) {
@@ -682,6 +697,8 @@ std::optional<std::string> makeSignature(const Process& proc, uint64_t address, 
         if (pattern.size() >= 8) {
             auto hits = aobScan(proc, pattern, s, e, 2);
             if (hits.size() == 1 && hits[0] == address) return pattern;
+            // Code d'origine sous un patch : la mémoire ne le montre plus à 'address' ; unique s'il n'est nulle part ailleurs.
+            if (original && hits.empty()) return pattern;
         }
         if (pattern.size() > 64 * 3) break;
     }

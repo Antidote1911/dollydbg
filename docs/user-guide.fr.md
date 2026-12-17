@@ -37,6 +37,10 @@ Toutes les fonctions de DollyDbg en détail. Pour le compiler, voir [building.fr
 - Depuis l'onglet Patchs, **patcher ou loader autonome** Linux ou Windows : le patcher reporte les patchs dans le
   fichier du module, le loader lance le programme et les écrit en mémoire (programme compressé, plusieurs
   modules), seulement si les octets d'origine y sont.
+- Clic droit dans l'onglet Patchs › **Ajouter à la table de triche** (ou **Tout ajouter**) : chaque patch devient un
+  script de la table, retrouvé par une signature du code d'origine, qui applique le patch à l'activation et remet le
+  code d'origine à la désactivation ; un trainer l'active alors par une touche. Le patch quitte la liste : un patch
+  appliqué reste en place, repris par son script.
 
 ## Analyse
 

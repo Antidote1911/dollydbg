@@ -594,6 +594,25 @@ QWidget* createPatchesTool(Workspace& ws)
         const int n = ws.importPatches(path, &err);
         reportImport(ws, w, title, n, err, QObject::tr("%n patch(s) importé(s).", nullptr, n));
     };
+    auto addRows = [w, t, &ws](QList<int> rows) {
+        // Relevés d'abord : chaque patch passé à la table reconstruit la liste.
+        std::vector<std::pair<QString, uint64_t>> chosen;
+        for (const int row : rows)
+            if (const auto* ad = t->item(row, 1)) {
+                const int saved = ad->data(Qt::UserRole + 1).toInt();
+                chosen.emplace_back(saved >= 0 ? ws.savedPatches().at(saved).address : QString(), ad->data(Qt::UserRole).toULongLong());
+            }
+        QStringList errors;
+        int added = 0;
+        for (const auto& [savedAddress, address] : chosen) {
+            QString err;
+            if (ws.patchToTable(savedAddress, address, &err)) ++added;
+            else errors << err;
+        }
+        if (!errors.isEmpty())
+            QMessageBox::warning(w, QObject::tr("Table de triche"),
+                                 QObject::tr("%n patch(s) ajouté(s) à la table de triche.", nullptr, added) + QStringLiteral("\n\n") + errors.join('\n'));
+    };
     QObject::connect(t, &QTableWidget::cellClicked, t, [forget](int row, int c) {
         if (c == 0) forget(row);
     });
@@ -606,7 +625,7 @@ QWidget* createPatchesTool(Workspace& ws)
     });
     t->setContextMenuPolicy(Qt::CustomContextMenu);
     QObject::connect(t, &QWidget::customContextMenuRequested, t,
-                     [w, t, forget, applyAll, exportList, importList, &ws](const QPoint& pos) {
+                     [w, t, forget, applyAll, exportList, importList, addRows, &ws](const QPoint& pos) {
         const QModelIndex idx = t->indexAt(pos);
         const int row = idx.isValid() ? idx.row() : -1;
         QMenu m(w);
@@ -622,9 +641,19 @@ QWidget* createPatchesTool(Workspace& ws)
             })->setEnabled(a != 0);
             m.addAction(theme::icon(QStringLiteral("trash")), QObject::tr("Oublier"), t, [forget, row] { forget(row); })
                 ->setToolTip(QObject::tr("Retire le patch de la liste (le code d'origine est d'abord remis s'il est appliqué)."));
+            m.addAction(theme::icon(QStringLiteral("table")), QObject::tr("Ajouter à la table de triche"), t, [addRows, row] { addRows({row}); })
+                ->setToolTip(QObject::tr("Script qui applique ce patch à l'activation et remet le code d'origine à la désactivation : "
+                                         "un trainer peut l'activer par une touche."));
             m.addSeparator();
         }
         const bool any = !ws.patches()->empty() || !ws.savedPatches().isEmpty();
+        auto* all = m.addAction(QObject::tr("Tout ajouter à la table de triche"), t, [addRows, t] {
+            QList<int> rows;
+            for (int r = 0; r < t->rowCount(); ++r) rows << r;
+            addRows(rows);
+        });
+        all->setToolTip(QObject::tr("Un script par patch, à activer depuis la table ou par une touche dans un trainer."));
+        all->setEnabled(any && ws.isOpen());
         m.addAction(QObject::tr("Tout réappliquer"), t, applyAll)->setEnabled(!ws.savedPatches().isEmpty() && ws.isOpen());
         m.addSeparator();
         auto* imp = m.addAction(QObject::tr("Importer…"), t, importList);
