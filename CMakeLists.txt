@@ -831,8 +831,11 @@ if(DOLLYDBG_BUILD_TESTS)
                     set_tests_properties(solver${form} PROPERTIES TIMEOUT 300)
                 endforeach()
                 set_property(TEST ui_plugins APPEND PROPERTY ENVIRONMENT "CRACKTARGET=$<TARGET_FILE:crack_fgets2>")
-                # Chef d'orchestre : défis complets (saisie, scanf, argument du programme, getchar), réponse vérifiée.
-                set(DD_CRACKS fgets:0rch3str scanf:sc4nner argv: getchar:abcdez)
+                # Chef d'orchestre : défis complets (saisie, scanf, argument du programme, getchar), réponse vérifiée. Puis
+                # plus durs : numéro de série lu par scanf("%u") et mélangé, deux nombres par sscanf, nombre négatif par
+                # atoi, empreinte FNV-1a, machine virtuelle, anti-débogage (ptrace, LD_PRELOAD), fonctions de libc
+                # exécutées ou modélisées. Sans réponse attendue : plusieurs conviennent.
+                set(DD_CRACKS fgets:0rch3str scanf:sc4nner argv: getchar:abcdez number: hash: vm:VM-r0cks ptrace:n0-d3bug libc:lib-c4ll sscanf: atoi:-331)
                 foreach(crack IN LISTS DD_CRACKS)
                     string(REPLACE ":" ";" parts "${crack}")
                     list(GET parts 0 name)
