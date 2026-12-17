@@ -1,4 +1,5 @@
-// Défi du chef d'orchestre : nombre négatif donné en argument du programme, lu par atoi. Réponse : « -331 ».
+// Défi du chef d'orchestre : nombre négatif donné en argument du programme, lu par atoi. Réponse : « -331 » (ou
+// « -0331 », « -00331 »… : toute réponse vérifiée convient).
 #include <stdio.h>
 #include <stdlib.h>
 
