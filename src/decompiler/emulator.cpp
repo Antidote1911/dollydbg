@@ -1905,11 +1905,22 @@ private:
             return sym_->pool[it->second.whole].extract(it->second.index * 8u + 7, it->second.index * 8u);
         };
         try {
-            // Calcul sur 128 bits : le dépassement se voit (jusqu'à 38 chiffres décimaux), puis la règle de strtol.
-            constexpr unsigned kWide = 128;
+            // Le chemin a fixé le nombre de chiffres : le plus grand nombre qu'ils peuvent écrire dit la largeur utile du
+            // calcul (64 bits, ou 128 au-delà de 19 chiffres décimaux) et si le dépassement de 'bits' est possible. Sans
+            // dépassement possible, pas de test : l'équation reste petite (vieux Z3 compris).
+            const uint64_t count = std::min<uint64_t>(end - first, 38);
+            unsigned __int128 largest = 1;
+            bool huge = false;
+            for (uint64_t k = 0; k < count && !huge; ++k) {
+                largest *= static_cast<unsigned>(base);
+                huge = largest >> 120;
+            }
+            const unsigned kWide = !huge && !(largest >> 64) ? 64 : 128;
+            const uint64_t all64 = bits >= 64 ? ~uint64_t(0) : (uint64_t(1) << bits) - 1;
+            const bool overflows = huge || largest - 1 > all64 / (isSigned ? 2 : 1);
             bool any = false;
             z3::expr v = c.bv_val(0, kWide);
-            for (uint64_t k = first; k < end && k - first < 38; ++k) {
+            for (uint64_t k = first; k < first + count; ++k) {
                 const auto s = at(k);
                 any = any || s.has_value();
                 const z3::expr b = s ? *s : c.bv_val(byteAt(k), 8);
@@ -1919,25 +1930,29 @@ private:
                 v = v * c.bv_val(base, kWide) + d;
             }
             z3::expr minus = c.bool_val(false);
-            if (first != start) {
-                const auto sign = at(start);
-                any = any || sign.has_value();
-                minus = sign ? *sign == '-' : c.bool_val(byteAt(start) == '-');
+            const bool sign = first != start;
+            if (sign) {
+                const auto at0 = at(start);
+                any = any || at0.has_value();
+                minus = at0 ? *at0 == '-' : c.bool_val(byteAt(start) == '-');
             }
             if (!any) return;
-            const z3::expr all = c.bv_val(bits >= 64 ? ~uint64_t(0) : (uint64_t(1) << bits) - 1, 64);
+            const z3::expr all = c.bv_val(all64, 64);
             const uint64_t top = uint64_t(1) << (bits - 1);
-            const z3::expr low = v.extract(63, 0), negated = (-low) & all;
+            const z3::expr low = kWide == 64 ? v : v.extract(63, 0), negated = (-low) & all;
             auto widen = [&](const z3::expr& x) { // vers 64 bits selon le signe
                 if (!isSigned || bits >= 64) return x;
                 return z3::ite((x & c.bv_val(top, 64)) != 0, x | ~all, x);
             };
+            auto wide = [&](uint64_t x) { return c.bv_val(x, kWide); };
             z3::expr r(c);
             if (isSigned) {
-                const z3::expr most = c.bv_val(top - 1, kWide), least = c.bv_val(top, kWide);
-                r = z3::ite(minus, z3::ite(z3::ugt(v, least), widen(c.bv_val(top, 64)), widen(negated)), z3::ite(z3::ugt(v, most), c.bv_val(top - 1, 64), low));
+                const z3::expr negative = overflows ? z3::ite(z3::ugt(v, wide(top)), widen(c.bv_val(top, 64)), widen(negated)) : widen(negated);
+                const z3::expr positive = overflows ? z3::ite(z3::ugt(v, wide(top - 1)), c.bv_val(top - 1, 64), low) : low;
+                r = sign ? z3::ite(minus, negative, positive) : positive;
             } else {
-                r = z3::ite(z3::ugt(v, z3::zext(all, kWide - 64)), all, z3::ite(minus, negated, low));
+                const z3::expr plain = sign ? z3::ite(minus, negated, low & all) : low & all;
+                r = overflows ? z3::ite(z3::ugt(v, kWide == 64 ? all : z3::zext(all, kWide - 64)), all, plain) : plain;
             }
             sym_->number = r.simplify();
         } catch (const z3::exception&) {
