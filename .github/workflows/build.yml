@@ -154,6 +154,34 @@ jobs:
           path: dist/DollyDbg-windows-x64-setup.exe
           if-no-files-found: error
 
+  # Modèle de trainer Windows seul (ni Qt ni interface) : le job Linux l'embarque dans l'AppImage sans attendre tout
+  # le build Windows ; les deux tournent en parallèle.
+  windows-stub:
+    name: Windows trainer stub
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          pacboy: >-
+            gcc:p cmake:p ninja:p pkgconf:p capstone:p
+
+      - name: Build
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDOLLYDBG_BUILD_GUI=OFF -DDOLLYDBG_BUILD_TESTS=OFF \
+            -DDOLLYDBG_BUNDLED_LUA=ON
+          cmake --build build --target trainer-stub
+          # Le modèle de trainer doit rester autonome : aucune DLL hors du système.
+          if ldd build/stubs/trainer-stub-windows.exe | grep -i ucrt64; then
+            echo "le modèle de trainer dépend de DLL MSYS2" >&2; exit 1
+          fi
+
       - uses: actions/upload-artifact@v5
         with:
           name: trainer-stub-windows
@@ -163,9 +191,9 @@ jobs:
   linux:
     name: Linux (Ubuntu 24.04, AppImage)
     runs-on: ubuntu-24.04
-    # Le modèle de trainer Windows vient du job précédent : le MinGW d'Ubuntu 24.04 (GCC 13) est trop
+    # Le modèle de trainer Windows vient du job windows-stub : le MinGW d'Ubuntu 24.04 (GCC 13) est trop
     # ancien pour le lecteur de musique, écrit en C23.
-    needs: windows
+    needs: windows-stub
     env:
       CC: gcc-14
       CXX: g++-14
