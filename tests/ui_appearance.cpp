@@ -3789,7 +3789,7 @@ static bool testModelPrices()
         Assistant::setServerUrl(savedUrl);
         Assistant::setModel(savedModel);
         QSettings().setValue(QStringLiteral("assistant/modelOrder"), savedOrder);
-        assistant->listModels();
+        // Pas de nouvelle demande de liste : sa réponse (ou son échec, sans serveur) arriverait pendant un test suivant.
     });
     Assistant::setServerUrl(QStringLiteral("http://127.0.0.1:%1").arg(server.serverPort()));
     Assistant::setModel(QStringLiteral("a/moyen"));
