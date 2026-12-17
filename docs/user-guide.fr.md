@@ -327,6 +327,13 @@ fenêtre n'est pas pilotée : la réponse est dite « vérifiée en simulation �
 cette réponse a affiché la réussite ; il reste à la taper dans le champ pour la confirmer. Le programme doit déjà être analysé ; `timeout` (secondes, 120 par défaut)
 et `size` (réponse la plus longue, 32) peuvent être donnés.
 
+Le solveur suit aussi les nombres (`scanf("%d")`, `%u`, `%x`, `sscanf`, `atoi`, `strtol`, avec la règle de dépassement
+de la bibliothèque C), les fonctions de texte et de caractères courantes (`strchr`, `strstr`, `strpbrk`, `toupper`,
+`isdigit`…) et exécute les autres fonctions de la bibliothèque C dans la vraie (Linux 64 bits). Le programme simulé se
+croit lancé sans débogueur : `ptrace(PTRACE_TRACEME)` réussit, `getenv` ne trouve ni `LD_PRELOAD` ni `LINES`,
+`IsDebuggerPresent` répond non. La réponse donnée est le plus court début de celle du solveur que le vrai programme
+accepte.
+
 ## Éditeur hexadécimal
 
 - Fichiers de toute taille et mémoire vivante du processus débogué : annuler / rétablir, modes insertion et

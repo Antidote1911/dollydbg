@@ -55,7 +55,15 @@ progrès : une échelle de défis écrits exprès (`tests/assistant`), jamais la
       sans saut), vérification hors du débogueur ; défis `tests/solver/crack_*.c` en -O0, -O2, 32 bits.
       Fenêtres Qt : texte d'un champ (`QLineEdit::text` → `toStdString`) et `QLabel::setText`, relais de signal ou lambda,
       messages littéraux ou convertis par `QString::fromUtf8`, vérifié en simulation (défis `crack_window*.cpp`) ; textes UTF-16 accentués et emoji reconnus par l'analyse.
-      Reste : nombres (`scanf("%d")`, `atoi`, `strtol`), C++ (`std::cin`), autres conversions Qt (`toUtf8`, `toLatin1`,
+      Nombres : `scanf`/`sscanf` (`%d %i %u %x %o %s %c`, tailles, `%*`, texte littéral), `atoi`, `strtol`… avec la règle
+      de dépassement de la bibliothèque C ; chiffres, signe, blancs et littéraux sont des décisions du chemin. Fonctions de
+      libc inconnues exécutées dans la vraie libc (entrée PLT résolue par nom, sélecteur IFUNC appelé une fois, vrai bloc
+      du fil sous Linux 64 bits) ; fonctions de texte et de caractères modélisées (`strchr`, `strrchr`, `strstr`,
+      `strpbrk`, `strspn`, `toupper`, `isalpha`…), dont libc a des versions vectorielles que le solveur ne suit pas. Après
+      vérification, la réponse est raccourcie au plus court début que le vrai programme accepte. Défis `crack_number`,
+      `crack_sscanf`, `crack_atoi`, `crack_hash`, `crack_vm`, `crack_ptrace`, `crack_libc`.
+      Reste : 32 bits sous Linux, bloc du fil (base de `gs` à lire par `PTRACE_GET_THREAD_AREA`) ; instructions AVX2 des
+      fonctions de libc non modélisées ; `sscanf` lent (plusieurs centaines d'essais) ; C++ (`std::cin`), autres conversions Qt (`toUtf8`, `toLatin1`,
       `QString::operator==`), autres bibliothèques de fenêtres (Win32 `GetWindowText`, GTK), vérification dans la vraie
       fenêtre, et les autres attaques quand l'émulation s'arrête (comparaisons du Labo, textes cachés, recherche
       caractère par caractère).
@@ -68,6 +76,9 @@ progrès : une échelle de défis écrits exprès (`tests/assistant`), jamais la
       aléatoire derrière un vrai hachage ne se retrouve pas : le dire, et montrer ce que fait le programme après.
 - [ ] **7. Anti-débogage automatique** : contre-mesures de DollyDbg, puis comparer deux exécutions (avec et sans débogueur)
       pour trouver le test qui les distingue, et le neutraliser.
+      Fait (solveur) : la simulation vit dans un environnement sans débogueur : `ptrace(PTRACE_TRACEME)` réussit, `getenv`
+      ne trouve rien (ni `LD_PRELOAD`, ni `LINES`/`COLUMNS` de gdb), `IsDebuggerPresent` et `CheckRemoteDebuggerPresent`
+      disent non, PEB factice à zéro, appels système d'identité (getpid, getppid, getuid…) rendus (défi `crack_ptrace`).
 - [ ] **8. Nom et numéro de série** : générateur de clés à partir de l'équation trouvée par le solveur.
 - [ ] **10. Fuzzing en complément** (idée reprise d'une discussion avec ChatGPT) : quand les équations deviennent trop
       grosses pour le solveur, essayer très vite beaucoup d'entrées dans les doubles du Labo ou l'émulateur, guidé par la

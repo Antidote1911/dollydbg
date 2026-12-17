@@ -57,6 +57,7 @@ struct SolveOptions {
     // D'où vient l'entrée : "argument" (de la fonction), "stdin" (ligne tapée : fgets, scanf, getchar, read),
     // "argv" (premier argument du programme). Avec stdin et argv, la fonction est appelée comme main(argc, argv, envp).
     QString from = QStringLiteral("argument");
+    uint64_t thread = 0; // base du vrai bloc propre au fil (Linux) : ses variables (ctype, errno…) ; 0 : bloc factice
     // Messages affichés (puts, printf…) : adresse et taille. wins non vide : le but est d'afficher l'un d'eux.
     QList<std::pair<uint64_t, uint64_t>> wins, losses;
 };

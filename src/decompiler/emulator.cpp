@@ -207,17 +207,28 @@ struct Builtin {
 constexpr Builtin kBuiltins[] = {
     {"malloc", 0}, {"calloc", 0}, {"realloc", 0}, {"free", 0}, {"operator new", 0}, {"operator delete", 0}, {"memcpy", 0}, {"memmove", 0}, {"memset", 0},
     {"memcmp", 0}, {"memchr", 0}, {"strlen", 0}, {"strnlen", 0}, {"wcslen", 0}, {"strcpy", 0}, {"strncpy", 0}, {"strcat", 0}, {"strcmp", 0}, {"strncmp", 0},
-    {"strchr", 0}, {"HeapAlloc", 12}, {"RtlAllocateHeap", 12}, {"HeapFree", 12}, {"RtlFreeHeap", 12}, {"GetProcessHeap", 0}, {"VirtualAlloc", 16},
+    {"strchr", 0}, {"strrchr", 0}, {"strstr", 0}, {"HeapAlloc", 12}, {"RtlAllocateHeap", 12}, {"HeapFree", 12}, {"RtlFreeHeap", 12}, {"GetProcessHeap", 0}, {"VirtualAlloc", 16},
     {"VirtualFree", 12}, {"LocalAlloc", 8}, {"GlobalAlloc", 8}, {"LocalFree", 4}, {"GlobalFree", 4}, {"lstrlenA", 4}, {"lstrlenW", 4},
     {"EnterCriticalSection", 4}, {"LeaveCriticalSection", 4}, {"RtlEnterCriticalSection", 4}, {"RtlLeaveCriticalSection", 4}, {"Sleep", 4},
     {"OutputDebugStringA", 4}, {"OutputDebugStringW", 4}, {"pthread_mutex_lock", 0}, {"pthread_mutex_unlock", 0}, {"puts", 0}, {"printf", 0}, {"putchar", 0},
     {"fprintf", 0}, {"fputs", 0}, {"fwrite", 0}, {"fflush", 0}, {"printf_chk", 0}, {"fprintf_chk", 0},
     // Saisie (seulement pendant une résolution), sortie et fin du programme.
     {"fgets", 0}, {"gets", 0}, {"read", 0}, {"scanf", 0}, {"isoc99_scanf", 0}, {"isoc23_scanf", 0}, {"getchar", 0}, {"fgetc", 0}, {"getc", 0},
-    {"IO_getc", 0}, {"write", 0}, {"exit", 0}, {"strcspn", 0}, {"setvbuf", 0}, {"setbuf", 0},
+    {"IO_getc", 0}, {"write", 0}, {"exit", 0}, {"strcspn", 0}, {"strspn", 0}, {"strpbrk", 0}, {"setvbuf", 0}, {"setbuf", 0},
     // Programmes à fenêtre (Qt) : champ de saisie lu, texte converti, résultat affiché ; seulement pendant une résolution.
     {"QLineEdit::text", 0}, {"QString::toStdString", 0}, {"QLabel::setText", 0}, {"basic_string::_M_dispose", 0},
     {"QString::fromUtf8", 0}, {"QString::fromLatin1", 0}, {"QString::fromLocal8Bit", 0},
+    // Nombres lus dans un texte : leur valeur suit les caractères de l'entrée.
+    {"atoi", 0}, {"atol", 0}, {"atoll", 0}, {"strtol", 0}, {"strtoul", 0}, {"strtoll", 0}, {"strtoull", 0},
+    {"isoc23_strtol", 0}, {"isoc23_strtoul", 0}, {"isoc23_strtoll", 0}, {"isoc23_strtoull", 0},
+    {"sscanf", 0}, {"isoc99_sscanf", 0}, {"isoc23_sscanf", 0},
+    // Environnement d'un programme lancé normalement, sans débogueur : ptrace(PTRACE_TRACEME) réussit, aucune variable
+    // d'environnement (ni LD_PRELOAD, ni LINES et COLUMNS que gdb pose), pas de débogueur présent ni distant.
+    // Classes de caractères et casse (paramètres régionaux « C ») : simples tests, que le solveur suit.
+    {"toupper", 0}, {"tolower", 0}, {"isalpha", 0}, {"isdigit", 0}, {"isalnum", 0}, {"isspace", 0}, {"isupper", 0}, {"islower", 0},
+    {"isxdigit", 0}, {"isprint", 0}, {"ispunct", 0},
+    {"ptrace", 0}, {"getenv", 0}, {"secure_getenv", 0}, {"getpid", 0}, {"getppid", 0}, {"prctl", 0},
+    {"IsDebuggerPresent", 0}, {"CheckRemoteDebuggerPresent", 8},
 };
 
 const Builtin* builtinNamed(std::string_view name)
@@ -335,10 +346,16 @@ private:
     }
 
     // ---------------------------------------------------------------- départ
-    void initial()
+    // 'real' : base du vrai bloc du fil arrêté (Linux). La bibliothèque C y range ses variables par fil (tables de
+    // toupper, errno…) : lues telles quelles, écrites dans la copie de l'émulation seulement.
+    void initial(uint64_t real = 0)
     {
-        const uint64_t thread = arena_ + kThread;
+        const uint64_t thread = real ? real : arena_ + kThread;
         for (const char* segment : {"FS_OFFSET", "GS_OFFSET"}) set(named(segment), thread);
+        if (real) {
+            set(sp_, arena_ + kStackEnd - 0x40000);
+            return;
+        }
         auto store = [&](uint64_t at, uint64_t v) { memory_.write(thread + at, reinterpret_cast<const uint8_t*>(&v), word_, false); };
         if (!windows_) {
             store(0, thread);
@@ -346,12 +363,14 @@ private:
             store(is64_ ? 0x28 : 0x14, 0x5bd1e995a7c3f100 & (is64_ ? ~uint64_t(0) : 0xffffffff)); // témoin de pile
         } else {
             store(is64_ ? 0x30 : 0x18, thread);
+            // PEB factice, vide : BeingDebugged et NtGlobalFlag à 0, comme pour un programme lancé sans débogueur.
+            store(is64_ ? 0x60 : 0x30, thread + 0x2000);
         }
         set(sp_, arena_ + kStackEnd - 0x40000);
     }
     uint64_t enter(const QJsonObject& job)
     {
-        initial();
+        initial(jsonUnsigned(job.value("thread")));
         for (const QJsonValue& b : job.value("buffers").toArray()) {
             const QByteArray bytes = QByteArray::fromBase64(b.toArray().at(1).toString().toLatin1());
             memory_.write(jsonUnsigned(b.toArray().at(0)), reinterpret_cast<const uint8_t*>(bytes.constData()), static_cast<size_t>(bytes.size()), false);
@@ -813,6 +832,30 @@ private:
         }
     }
 
+    // Appels système de Linux x86-64 qui ne font que renseigner : l'environnement est celui d'un programme lancé
+    // normalement, sans débogueur (voir ptrace dans les fonctions rendues). Les autres arrêtent l'essai.
+    static constexpr uint64_t kPid = 4242;
+    enum class ByteTest { Blank, Equal };
+    void systemCall()
+    {
+        const auto number = static_cast<uint64_t>(value(named("RAX")));
+        uint64_t r = 0;
+        switch (number) {
+        case 101: // ptrace : PTRACE_TRACEME réussit
+        case 157: // prctl
+            r = 0;
+            break;
+        case 39:  // getpid
+        case 186: // gettid
+            r = kPid;
+            break;
+        case 110: r = kPid - 1; break; // getppid
+        case 102: case 104: case 107: case 108: r = 1000; break; // getuid, getgid, geteuid, getegid
+        default: throw Stop{"syscall", pc_, "syscall " + std::to_string(number)};
+        }
+        set(named("RAX"), r);
+    }
+
     // Instructions que Ghidra nomme sans les décrire.
     void special(const Operation& o)
     {
@@ -821,6 +864,7 @@ private:
         if (const auto suffix = name.find("_avx"); suffix != name.npos && name.starts_with('v')) name = name.substr(1, suffix - 1);
         auto starts = [&](const char* s) { return name.starts_with(s); };
         if (name == "LOCK" || name == "UNLOCK" || starts("XACQUIRE") || starts("XRELEASE") || starts("Prefetch") || name == "endbr64" || name == "pause") return;
+        if (name == "syscall" && is64_ && !windows_) return systemCall();
         if (name == "syscall" || name == "sysenter" || name == "swi") throw Stop{name == "swi" && value(o.in.at(1)) == 3 ? "trap" : "syscall", pc_, name};
         if (name == "rdtsc") return set(o.out, steps_);
         if (name == "invalidInstructionException") throw Stop{"trap", pc_, name};
@@ -875,21 +919,64 @@ private:
     void arrive(uint64_t to, bool call)
     {
         if (!is64_) to &= 0xffffffff;
-        if (call && to != function_)
+        if (call && to != function_) {
             if (const Builtin* b = builtin(to)) return perform(*b);
+            if (const auto r = redirects_.find(to); r != redirects_.end()) {
+                if (r->second.resolver) r->second = {chosen(r->second.at), false};
+                to = r->second.at;
+            }
+        }
         pc_ = to;
     }
     const Builtin* builtin(uint64_t at)
     {
         const auto [it, added] = builtins_.try_emplace(at, nullptr);
-        if (added) it->second = builtinNamed(askDebugger({{"need", "name"}, {"at", jsonNumber(at)}}).value("name").toString().toStdString());
+        if (added) {
+            const QJsonObject a = askDebugger({{"need", "name"}, {"at", jsonNumber(at)}});
+            it->second = builtinNamed(a.value("name").toString().toStdString());
+            if (!it->second && a.contains("target")) redirects_[at] = {jsonUnsigned(a.value("target")), a.value("resolver").toBool()};
+        }
         return it->second;
     }
+    // Appelle le sélecteur d'une fonction IFUNC et rend la fonction qu'il choisit. L'état des registres est rendu tel
+    // qu'avant : la fonction choisie reçoit les arguments de l'appel.
+    uint64_t chosen(uint64_t resolver)
+    {
+        const auto registers = registers_;
+#ifdef DOLLYDBG_SOLVER
+        std::optional<std::unordered_map<uint64_t, Sym>> shadow;
+        if (sym_) shadow = sym_->registers;
+#endif
+        const uint64_t back = pc_, sentinel = arena_ + 0x10;
+        const uint64_t sp = ((static_cast<uint64_t>(value(sp_)) - 0x400) & ~uint64_t(15)) - word_;
+        memory_.write(sp, reinterpret_cast<const uint8_t*>(&sentinel), word_, false);
+        set(sp_, sp);
+        pc_ = resolver;
+        for (int steps = 0; pc_ != sentinel; ++steps) {
+            if (steps > 200000) throw Stop{"unsupported", resolver, "IFUNC"};
+            step();
+        }
+        const auto r = static_cast<uint64_t>(value(result_));
+        registers_ = registers;
+#ifdef DOLLYDBG_SOLVER
+        if (shadow) sym_->registers = std::move(*shadow);
+#endif
+        pc_ = back;
+        return r;
+    }
+    // Adresse d'un argument passé sur la pile, juste après l'appel (adresse de retour au sommet).
+    uint64_t stackArgument(size_t i)
+    {
+        const auto sp = static_cast<uint64_t>(value(sp_));
+        if (!is64_) return sp + 4 * (i + 1);
+        return sp + 8 * (1 + (windows_ ? i : i - 6)); // Windows : 4 places réservées aux registres
+    }
+    bool inRegister(size_t i) const { return is64_ && i < (windows_ ? 4u : 6u); }
     uint64_t argument(size_t i)
     {
-        if (is64_) return static_cast<uint64_t>(value(named(argumentRegister(i))));
-        uint32_t v = 0;
-        memory_.load(static_cast<uint64_t>(value(sp_)) + 4 * (i + 1), reinterpret_cast<uint8_t*>(&v), 4);
+        if (inRegister(i)) return static_cast<uint64_t>(value(named(argumentRegister(i))));
+        uint64_t v = 0;
+        memory_.load(stackArgument(i), reinterpret_cast<uint8_t*>(&v), word_);
         return v;
     }
     uint64_t allocate(uint64_t size)
@@ -934,6 +1021,27 @@ private:
         }
         return 0;
     }
+    // Classes de caractères du C (« C ») ; toupper et tolower rendent le caractère changé. Hors 0…255 : inchangé ou faux.
+    static uint64_t characterClass(std::string_view n, int64_t v)
+    {
+        if (v < 0 || v > 255) return n == "toupper" || n == "tolower" ? static_cast<uint64_t>(v) : 0;
+        const int c = static_cast<int>(v);
+        const bool upper = c >= 'A' && c <= 'Z', lower = c >= 'a' && c <= 'z', digit = c >= '0' && c <= '9';
+        const bool space = c == ' ' || (c >= '\t' && c <= '\r'), print = c >= 0x20 && c < 0x7f;
+        if (n == "toupper") return static_cast<uint64_t>(lower ? c - 32 : c);
+        if (n == "tolower") return static_cast<uint64_t>(upper ? c + 32 : c);
+        bool r = false;
+        if (n == "isalpha") r = upper || lower;
+        else if (n == "isdigit") r = digit;
+        else if (n == "isalnum") r = upper || lower || digit;
+        else if (n == "isspace") r = space;
+        else if (n == "isupper") r = upper;
+        else if (n == "islower") r = lower;
+        else if (n == "isxdigit") r = digit || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+        else if (n == "isprint") r = print;
+        else if (n == "ispunct") r = print && c != ' ' && !upper && !lower && !digit;
+        return r ? 1 : 0;
+    }
     uint64_t find(uint64_t at, uint8_t c, uint64_t size, bool text)
     {
         for (uint64_t i = 0; i < std::min<uint64_t>(size, 1u << 20); ++i) {
@@ -951,23 +1059,163 @@ private:
         bool window = false; // l'entrée est le texte d'un champ de fenêtre, pas une ligne tapée
     };
     static bool blank(uint8_t b) { return b == ' ' || (b >= '\t' && b <= '\r'); }
+    // Saute les blancs en 'at' ; chaque octet examiné est une décision du chemin (blanc ou non).
+    void skipBlanks(uint64_t& at)
+    {
+        for (;; ++at) {
+            const bool b = blank(byteAt(at));
+            symbolicByteIs(at, ByteTest::Blank, 0, b);
+            if (!b) return;
+        }
+    }
+    // L'octet en 'at' vaut-il 'c' ? Décision du chemin.
+    bool byteMatches(uint64_t at, uint8_t c)
+    {
+        const bool same = byteAt(at) == c;
+        symbolicByteIs(at, ByteTest::Equal, c, same);
+        return same;
+    }
     // Copie en 'to' les octets de la saisie jusqu'au premier qui arrête (fin, retour à la ligne, blanc pour un mot), au
     // plus 'most' ; rend le nombre copié. Chaque octet examiné devient une décision du chemin.
     uint64_t take(uint64_t to, uint64_t most, bool word)
     {
         Feed& f = *feed_;
-        if (word)
-            while (blank(byteAt(f.at + f.pos))) ++f.pos;
+        uint64_t from = f.at + f.pos;
+        const uint64_t k = takeAt(from, to, most, word);
+        f.pos = from - f.at;
+        return k;
+    }
+    // Même chose depuis n'importe quel texte en mémoire (sscanf) ; 'from' avance.
+    uint64_t takeAt(uint64_t& from, uint64_t to, uint64_t most, bool word)
+    {
+        if (word) skipBlanks(from);
         uint64_t k = 0;
         for (; k < most; ++k) {
-            const uint8_t b = byteAt(f.at + f.pos + k);
+            const uint8_t b = byteAt(from + k);
             const bool stop = !b || b == '\n' || (word && blank(b));
-            symbolicFeed(f.at + f.pos + k, stop, word, false);
+            symbolicFeed(from + k, stop, word, false);
             if (stop) break;
         }
-        copy(to, f.at + f.pos, k);
-        f.pos += k;
+        copy(to, from, k);
+        from += k;
         return k;
+    }
+    static int digitOf(uint8_t c, int base)
+    {
+        const int d = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'z' ? c - 'a' + 10 : c >= 'A' && c <= 'Z' ? c - 'A' + 10 : 99;
+        return d < base ? d : -1;
+    }
+    // Nombre écrit en 'at' (blancs, signe, 0x pour la base 16 ou 0) ; 'at' avance après ses chiffres. Faux : aucun chiffre.
+    // Converti comme strtol (signé) ou strtoul sur 'bits' : trop grand, il vaut le plus grand ou le plus petit possible.
+    // 'value' est étendu à 64 bits selon le signe.
+    bool number(uint64_t& at, int base, uint64_t& value, unsigned bits, bool isSigned)
+    {
+        skipBlanks(at);
+        const uint64_t start = at;
+        bool negative = false;
+        const bool signed_ = byteAt(at) == '-' || byteAt(at) == '+';
+        symbolicSign(at, signed_);
+        if (signed_) negative = byteAt(at++) == '-';
+        if ((base == 16 || base == 0) && byteAt(at) == '0' && (byteAt(at + 1) | 0x20) == 'x' && digitOf(byteAt(at + 2), 16) >= 0) at += 2, base = 16;
+        else if (base == 0) base = byteAt(at) == '0' ? 8 : 10;
+        const uint64_t first = at;
+        uint64_t magnitude = 0;
+        bool over = false;
+        for (; at - first < 64; ++at) { // chaque caractère examiné, chiffre ou non, est une décision du chemin
+            const int d = digitOf(byteAt(at), base);
+            symbolicDigit(at, base, d >= 0);
+            if (d < 0) break;
+            const unsigned __int128 next = static_cast<unsigned __int128>(magnitude) * static_cast<unsigned>(base) + static_cast<unsigned>(d);
+            over = over || next >> 64;
+            magnitude = static_cast<uint64_t>(next);
+        }
+        if (at == first) {
+            at = start;
+            return false;
+        }
+        const uint64_t all = bits >= 64 ? ~uint64_t(0) : (uint64_t(1) << bits) - 1, top = uint64_t(1) << (bits - 1);
+        auto widen = [&](uint64_t v) { return isSigned && (v & top) ? v | ~all : v & all; };
+        if (isSigned) {
+            if (negative) value = over || magnitude > top ? widen(top) : widen((~magnitude + 1) & all);
+            else value = over || magnitude > top - 1 ? top - 1 : magnitude;
+        } else {
+            value = over || magnitude > all ? all : negative ? (~magnitude + 1) & all : magnitude;
+        }
+        symbolicNumber(start, first, at, base, bits, isSigned);
+        return true;
+    }
+    // Lecture formatée (scanf, sscanf) : blancs, texte littéral, conversions %s %c %d %i %u %x %o (tailles hh h l ll z j t),
+    // %* pour lire sans ranger. Rend le nombre de valeurs rangées ; -1 si le texte est fini avant la première.
+    int64_t scan(uint64_t& from, const std::string& format, size_t first)
+    {
+        int64_t count = 0;
+        size_t argumentIndex = first;
+        for (size_t i = 0; i < format.size(); ++i) {
+            const char c = format[i];
+            if (blank(static_cast<uint8_t>(c))) {
+                skipBlanks(from);
+                continue;
+            }
+            if (c != '%' || (i + 1 < format.size() && format[i + 1] == '%')) {
+                i += c == '%';
+                if (c == '%') skipBlanks(from);
+                if (!byteMatches(from, static_cast<uint8_t>(format[i]))) return count || byteAt(from) ? count : -1;
+                ++from;
+                continue;
+            }
+            ++i;
+            const bool keep = i >= format.size() || format[i] != '*';
+            if (!keep) ++i;
+            uint64_t width = 0;
+            for (; i < format.size() && format[i] >= '0' && format[i] <= '9'; ++i) width = width * 10 + static_cast<uint64_t>(format[i] - '0');
+            size_t size = 4;
+            if (format.compare(i, 2, "hh") == 0) size = 1, i += 2;
+            else if (format.compare(i, 2, "ll") == 0) size = 8, i += 2;
+            else if (i < format.size() && format[i] == 'h') size = 2, ++i;
+            else if (i < format.size() && (format[i] == 'l' || format[i] == 'z' || format[i] == 't')) size = windows_ && format[i] == 'l' ? 4 : word_, ++i;
+            else if (i < format.size() && (format[i] == 'j' || format[i] == 'q' || format[i] == 'L')) size = 8, ++i;
+            if (i >= format.size()) break;
+            const char kind = format[i];
+            if (kind != 'c') skipBlanks(from);
+            if (byteMatches(from, 0)) return count ? count : -1;
+            const uint64_t to = keep ? argument(argumentIndex++) : 0;
+            if (kind == 's') {
+                const uint64_t scratch = arena_ + kBuffers + 0x3000; // %*s : lu, pas rangé
+                const uint64_t k = takeAt(from, keep ? to : scratch, width ? width : 4096, true);
+                if (!k) return count;
+                const uint8_t zero = 0;
+                memory_.write((keep ? to : scratch) + k, &zero, 1);
+                symbolicForget((keep ? to : scratch) + k, 1);
+            } else if (kind == 'c') {
+                const uint64_t k = width ? width : 1;
+                if (keep) copy(to, from, k);
+                from += k;
+            } else if (kind == 'd' || kind == 'i' || kind == 'u' || kind == 'x' || kind == 'X' || kind == 'o') {
+                uint64_t value = 0;
+                const int base = kind == 'x' || kind == 'X' ? 16 : kind == 'o' ? 8 : kind == 'i' ? 0 : 10;
+                // La bibliothèque C convertit par strtol ou strtoul (long), strtoll pour « ll » : puis la valeur est tronquée.
+                const unsigned bits = size == 8 || (is64_ && !windows_) ? 64 : 32;
+                if (!number(from, base, value, bits, kind == 'd' || kind == 'i')) return count;
+                if (keep) {
+                    memory_.write(to, reinterpret_cast<const uint8_t*>(&value), size);
+                    symbolicStoreNumber(to, size);
+                }
+            } else {
+                throw Stop{"unsupported", pc_, "scanf %" + std::string(1, kind)};
+            }
+            count += keep;
+        }
+        return count;
+    }
+    std::string formatAt(uint64_t at)
+    {
+        std::string format;
+        for (; format.size() < 256; ++at) {
+            const uint8_t c = byteAt(at);
+            if (!c) break;
+            format += static_cast<char>(c);
+        }
+        return format;
     }
     // Champ de fenêtre pendant une résolution : son texte est l'entrée cherchée. QLineEdit::text rend un QString vide,
     // la conversion qui suit (toStdString) donne un std::string qui pointe sur l'entrée, de longueur jusqu'au premier zéro.
@@ -1034,22 +1282,12 @@ private:
             return b;
         }
         if (n == "scanf" || n == "isoc99_scanf" || n == "isoc23_scanf") {
-            // Seulement un mot : « %s », « %31s ».
-            std::string format;
-            for (uint64_t a = argument(0); format.size() < 32; ++a) {
-                const uint8_t c = byteAt(a);
-                if (!c) break;
-                if (!blank(c)) format += static_cast<char>(c);
-            }
-            uint64_t most = 0;
-            size_t i = 1;
-            for (; i < format.size() && format[i] >= '0' && format[i] <= '9'; ++i) most = most * 10 + static_cast<uint64_t>(format[i] - '0');
-            if (format.size() < 2 || format[0] != '%' || i + 1 != format.size() || format[i] != 's') throw Stop{"unsupported", pc_, "scanf " + format};
             if (f.done) return kEnd;
-            const uint64_t to = argument(1), k = take(to, most ? most : 4096, true);
-            put(to + k, 0);
-            if (!byteAt(f.at + f.pos)) f.done = true;
-            return k ? 1 : kEnd;
+            uint64_t from = f.at + f.pos;
+            const int64_t count = scan(from, formatAt(argument(0)), 1);
+            f.pos = from - f.at;
+            if (!byteAt(from)) f.done = true;
+            return static_cast<uint64_t>(count) & kEnd;
         }
         uint64_t to = 0, most = 0;
         if (n == "fgets") {
@@ -1087,16 +1325,44 @@ private:
                  n == "QString::fromLatin1" || n == "QString::fromLocal8Bit")
             r = widget(n);
         else if (n == "basic_string::_M_dispose") {} // le texte de l'entrée n'est pas à libérer
+        else if (n == "sscanf" || n == "isoc99_sscanf" || n == "isoc23_sscanf") {
+            uint64_t from = argument(0);
+            r = static_cast<uint64_t>(scan(from, formatAt(argument(1)), 2)) & 0xffffffff;
+        } else if (n.starts_with("ato") || n.find("strto") != n.npos) {
+            const bool ascii = n.starts_with("ato");
+            uint64_t at = argument(0), value = 0;
+            const int base = ascii ? 10 : static_cast<int>(argument(2) & 0xffffffff);
+            if (base != 0 && (base < 2 || base > 36)) throw Stop{"unsupported", pc_, std::string(n)};
+            const bool longLong = n.ends_with("ll") || n.ends_with("ull") || n == "atoll";
+            const unsigned bits = longLong || (is64_ && !windows_) ? 64 : 32;
+            if (!number(at, base, value, bits, !n.ends_with("ul") && !n.ends_with("ull"))) at = argument(0);
+            if (!ascii && argument(1)) memory_.write(argument(1), reinterpret_cast<const uint8_t*>(&at), word_);
+            const bool narrow = n == "atoi" || bits == 32; // atoi : (int) strtol
+            r = narrow ? static_cast<uint64_t>(static_cast<int64_t>(static_cast<int32_t>(value))) : value;
+            symbolicNumberResult(narrow);
+        }
         else if (n == "exit") throw Stop{"exit", pc_, {}};
+        else if (n == "ptrace" || n == "getenv" || n == "secure_getenv" || n == "prctl" || n == "IsDebuggerPresent") r = 0;
+        else if (n == "getpid") r = kPid;
+        else if (n == "getppid") r = kPid - 1;
+        else if (n == "CheckRemoteDebuggerPresent") {
+            const uint32_t no = 0;
+            if (argument(1)) memory_.write(argument(1), reinterpret_cast<const uint8_t*>(&no), 4);
+            r = 1;
+        }
         else if (n == "write") r = argument(2);
-        else if (n == "strcspn") {
-            const uint64_t at = argument(0), reject = argument(1);
-            const uint64_t rejected = length(reject, 1);
+        else if (n == "strcspn" || n == "strspn" || n == "strpbrk") {
+            // strcspn : longueur du début sans aucun de ces caractères ; strspn : fait seulement d'eux ; strpbrk : place
+            // du premier d'entre eux, ou 0.
+            const uint64_t at = argument(0), set = argument(1);
+            const uint64_t size = length(set, 1);
+            const bool inside = n == "strspn";
             for (r = 0;; ++r) {
                 const uint8_t c = byteAt(at + r);
-                if (!c || find(reject, c, rejected, false)) break;
+                if (!c || (find(set, c, size, false) != 0) != inside) break;
                 if (r > (1u << 20)) throw Stop{"limit", at, {}};
             }
+            if (n == "strpbrk") r = byteAt(at + r) ? at + r : 0;
         } else if (n == "malloc" || n == "operator new") r = allocate(argument(0));
         else if (n == "calloc") r = argument(1) && argument(0) > kArena / argument(1) ? 0 : allocate(argument(0) * argument(1));
         else if (n == "realloc") {
@@ -1140,6 +1406,20 @@ private:
         else if (n == "memcmp") r = static_cast<uint64_t>(compare(argument(0), argument(1), argument(2), false));
         else if (n == "strchr") r = find(argument(0), static_cast<uint8_t>(argument(1)), ~uint64_t(0), true);
         else if (n == "memchr") r = find(argument(0), static_cast<uint8_t>(argument(1)), argument(2), false);
+        else if (n == "strrchr") {
+            const uint64_t at = argument(0), size = length(at, 1);
+            const auto c = static_cast<uint8_t>(argument(1));
+            r = 0;
+            for (uint64_t i = 0; i <= size; ++i)
+                if (byteAt(at + i) == c) r = at + i;
+        } else if (n == "strstr") {
+            const uint64_t h = argument(0), needle = argument(1), hs = length(h, 1), ns = length(needle, 1);
+            r = 0;
+            for (uint64_t k = 0; k + ns <= hs && !r; ++k)
+                if (!compare(h + k, needle, ns, false)) r = h + k;
+        } else if (n.starts_with("is") || n == "toupper" || n == "tolower") {
+            r = characterClass(n, static_cast<int64_t>(static_cast<int32_t>(argument(0))));
+        }
         // Le reste (affichage, verrous, libération) est sans effet ici.
         symbolicCall(n);
         set(result_, r);
@@ -1172,6 +1452,7 @@ private:
         std::vector<Branch> path;
         std::unordered_map<uint64_t, uint32_t> seen;
         std::optional<z3::expr> pending; // valeur de la prochaine écriture
+        std::optional<z3::expr> number;  // dernier nombre lu (atoi, strtol, scanf) en fonction de l'entrée
         std::optional<z3::expr> hope;    // le message de réussite aurait été affiché si cette condition était vraie
         size_t hopeAt = 0;               // décisions du chemin qui la précèdent
         std::vector<std::pair<size_t, std::pair<Place, z3::expr>>> guarded; // opérations d'un cmov exécutées : leur valeur
@@ -1610,6 +1891,106 @@ private:
             ++sym_->lost;
         }
     }
+    // Valeur du dernier nombre lu, en fonction des caractères de l'entrée : signe éventuel en 'start', chiffres de 'first'
+    // à 'end'. Le chemin a fixé quels caractères sont des chiffres (symbolicDigit, symbolicSign) : seuls ceux-là comptent.
+    void symbolicNumber(uint64_t start, uint64_t first, uint64_t end, int base, unsigned bits, bool isSigned)
+    {
+        if (!sym_) return;
+        sym_->number.reset();
+        if (sym_->memory.empty()) return;
+        z3::context& c = sym_->c;
+        auto at = [&](uint64_t a) -> std::optional<z3::expr> {
+            const auto it = sym_->memory.find(masked(a));
+            if (it == sym_->memory.end()) return std::nullopt;
+            return sym_->pool[it->second.whole].extract(it->second.index * 8u + 7, it->second.index * 8u);
+        };
+        try {
+            // Calcul sur 128 bits : le dépassement se voit (jusqu'à 38 chiffres décimaux), puis la règle de strtol.
+            constexpr unsigned kWide = 128;
+            bool any = false;
+            z3::expr v = c.bv_val(0, kWide);
+            for (uint64_t k = first; k < end && k - first < 38; ++k) {
+                const auto s = at(k);
+                any = any || s.has_value();
+                const z3::expr b = s ? *s : c.bv_val(byteAt(k), 8);
+                z3::expr d = z3::zext(b - '0', kWide - 8);
+                if (base > 10)
+                    d = z3::ite(z3::uge(b, 'a'), z3::zext(b - 'a' + 10, kWide - 8), z3::ite(z3::uge(b, 'A'), z3::zext(b - 'A' + 10, kWide - 8), d));
+                v = v * c.bv_val(base, kWide) + d;
+            }
+            z3::expr minus = c.bool_val(false);
+            if (first != start) {
+                const auto sign = at(start);
+                any = any || sign.has_value();
+                minus = sign ? *sign == '-' : c.bool_val(byteAt(start) == '-');
+            }
+            if (!any) return;
+            const z3::expr all = c.bv_val(bits >= 64 ? ~uint64_t(0) : (uint64_t(1) << bits) - 1, 64);
+            const uint64_t top = uint64_t(1) << (bits - 1);
+            const z3::expr low = v.extract(63, 0), negated = (-low) & all;
+            auto widen = [&](const z3::expr& x) { // vers 64 bits selon le signe
+                if (!isSigned || bits >= 64) return x;
+                return z3::ite((x & c.bv_val(top, 64)) != 0, x | ~all, x);
+            };
+            z3::expr r(c);
+            if (isSigned) {
+                const z3::expr most = c.bv_val(top - 1, kWide), least = c.bv_val(top, kWide);
+                r = z3::ite(minus, z3::ite(z3::ugt(v, least), widen(c.bv_val(top, 64)), widen(negated)), z3::ite(z3::ugt(v, most), c.bv_val(top - 1, 64), low));
+            } else {
+                r = z3::ite(z3::ugt(v, z3::zext(all, kWide - 64)), all, z3::ite(minus, negated, low));
+            }
+            sym_->number = r.simplify();
+        } catch (const z3::exception&) {
+            ++sym_->lost;
+        }
+    }
+    void symbolicByteIs(uint64_t at, ByteTest test, uint8_t c, bool taken)
+    {
+        if (!sym_) return;
+        const auto it = sym_->memory.find(masked(at));
+        if (it == sym_->memory.end()) return;
+        const z3::expr b = sym_->pool[it->second.whole].extract(it->second.index * 8u + 7, it->second.index * 8u);
+        const z3::expr t = test == ByteTest::Blank ? b == ' ' || (z3::uge(b, '\t') && z3::ule(b, '\r')) : b == c;
+        // Ajouter ou retirer un blanc ne mène nulle part de neuf : le saut des blancs n'est pas une branche à explorer.
+        record(taken ? t : !t, test != ByteTest::Blank, taken);
+    }
+    void symbolicSign(uint64_t at, bool sign)
+    {
+        if (!sym_) return;
+        const auto it = sym_->memory.find(masked(at));
+        if (it == sym_->memory.end()) return;
+        const z3::expr b = sym_->pool[it->second.whole].extract(it->second.index * 8u + 7, it->second.index * 8u);
+        record(sign ? (b == '-' || b == '+') : !(b == '-' || b == '+'), true, sign);
+    }
+    void symbolicDigit(uint64_t at, int base, bool digit)
+    {
+        if (!sym_) return;
+        const auto it = sym_->memory.find(masked(at));
+        if (it == sym_->memory.end()) return;
+        try {
+            const z3::expr b = sym_->pool[it->second.whole].extract(it->second.index * 8u + 7, it->second.index * 8u);
+            z3::expr valid = z3::uge(b, '0') && z3::ule(b, std::min(base, 10) - 1 + '0');
+            if (base > 10) valid = valid || (z3::uge(b, 'a') && z3::ule(b, base - 11 + 'a')) || (z3::uge(b, 'A') && z3::ule(b, base - 11 + 'A'));
+            record(digit ? valid : !valid, true, digit);
+        } catch (const z3::exception&) {
+            ++sym_->lost;
+        }
+    }
+    void symbolicNumberResult(bool narrow)
+    {
+        if (!sym_ || !sym_->number) return;
+        const unsigned bits = result_.size * 8;
+        const z3::expr v = narrow ? z3::sext(sym_->number->extract(31, 0), 32) : *sym_->number;
+        sym_->pending = fit(v, bits);
+        sym_->number.reset();
+    }
+    void symbolicStoreNumber(uint64_t at, size_t size)
+    {
+        if (!sym_) return;
+        if (sym_->number) remember(Place{Place::Ram, static_cast<uint32_t>(size), at}, sym_->number->extract(static_cast<unsigned>(size * 8 - 1), 0));
+        else symbolicForget(at, size);
+        sym_->number.reset();
+    }
     // Argument 'i' recopié en mémoire à 'at', avec sa dépendance à l'entrée (pointeur de message choisi sans saut).
     void symbolicMove(size_t i, uint64_t at)
     {
@@ -1640,8 +2021,8 @@ private:
     std::optional<z3::expr> symbolicArgument(size_t i)
     {
         if (!sym_) return std::nullopt;
-        if (is64_) return symbolic(named(argumentRegister(i)));
-        return symbolic(Place{Place::Ram, 4, static_cast<uint64_t>(value(sp_)) + 4 * (i + 1)});
+        if (inRegister(i)) return symbolic(named(argumentRegister(i)));
+        return symbolic(Place{Place::Ram, static_cast<uint32_t>(word_), stackArgument(i)});
     }
     // Texte affiché : message de réussite (le but) ou d'échec (chemin abandonné). Un pointeur qui dépend de l'entrée
     // (message choisi sans saut) laisse l'espoir : la condition qui l'aurait fait pointer sur la réussite.
@@ -1728,28 +2109,126 @@ private:
                     r = z3::ite(x != y, z3::zext(x, 24) - z3::zext(y, 24), text ? z3::ite(x == 0, c.bv_val(0, 32), r) : r);
                 }
                 sym_->pending = bits > 32 ? z3::sext(r, bits - 32) : r;
-            } else if (n == "strcspn") {
-                const uint64_t s = argument(0), reject = argument(1);
-                if (at(reject)) return void(++sym_->lost);
-                std::vector<uint8_t> stops{0};
-                for (uint64_t k = 0; k < 256 && byteAt(reject + k); ++k) stops.push_back(byteAt(reject + k));
+            } else if (n == "strcspn" || n == "strspn" || n == "strpbrk") {
+                const uint64_t s = argument(0), set = argument(1);
+                std::vector<uint8_t> members;
+                for (uint64_t k = 0; k < 256 && byteAt(set + k); ++k) {
+                    if (at(set + k)) return void(++sym_->lost);
+                    members.push_back(byteAt(set + k));
+                }
+                const bool inside = n == "strspn", place = n == "strpbrk";
+                // Arrêt en k : fin du texte, ou caractère dans l'ensemble (strcspn, strpbrk) ou hors de lui (strspn).
+                auto stopsAt = [&](const z3::expr& b) {
+                    z3::expr member = c.bool_val(false);
+                    for (const uint8_t x : members) member = member || b == x;
+                    return b == 0 || (inside ? !member : member);
+                };
+                auto stopsConcrete = [&](uint8_t b) { return !b || (std::find(members.begin(), members.end(), b) != members.end()) != inside; };
                 std::vector<std::pair<z3::expr, uint64_t>> tests;
                 uint64_t k = 0;
                 for (; k < kLongest; ++k) {
                     if (const auto b = at(s + k)) {
-                        z3::expr hit = c.bool_val(false);
-                        for (const uint8_t x : stops) hit = hit || *b == x;
-                        tests.emplace_back(hit, k);
-                    } else if (std::find(stops.begin(), stops.end(), byteAt(s + k)) != stops.end()) {
+                        // strpbrk : un zéro rend 0, un membre rend sa place.
+                        tests.emplace_back(stopsAt(*b), k);
+                    } else if (stopsConcrete(byteAt(s + k))) {
                         break;
                     }
                 }
                 if (tests.empty()) return;
-                z3::expr r = c.bv_val(k, bits);
-                for (auto t = tests.rbegin(); t != tests.rend(); ++t) r = z3::ite(t->first, c.bv_val(t->second, bits), r);
+                if (!place) {
+                    z3::expr r = c.bv_val(k, bits);
+                    for (auto t = tests.rbegin(); t != tests.rend(); ++t) r = z3::ite(t->first, c.bv_val(t->second, bits), r);
+                    sym_->pending = r;
+                } else {
+                    z3::expr r = c.bv_val(byteAt(s + k) ? s + k : 0, bits);
+                    for (auto t = tests.rbegin(); t != tests.rend(); ++t) {
+                        const z3::expr b = *at(s + t->second);
+                        r = z3::ite(t->first, z3::ite(b == 0, c.bv_val(0, bits), c.bv_val(s + t->second, bits)), r);
+                    }
+                    sym_->pending = r;
+                }
+            } else if (n == "strchr" || n == "strrchr" || n == "memchr") {
+                // Première (dernière) place du caractère : chaque octet suivi est un test. Le caractère cherché est connu.
+                const uint64_t s = argument(0), limit = n == "memchr" ? std::min(argument(2), kLongest) : kLongest;
+                const auto wanted = static_cast<uint8_t>(argument(1));
+                if (symbolicArgument(1)) return void(++sym_->lost);
+                const bool text = n != "memchr", last = n == "strrchr";
+                z3::expr alive = c.bool_val(true), r = c.bv_val(0, bits);
+                std::vector<std::pair<z3::expr, uint64_t>> hits; // (trouvé ici, encore dans le texte) dans l'ordre
+                bool any = false;
+                uint64_t k = 0;
+                for (; k < limit; ++k) {
+                    const auto b = at(s + k);
+                    any = any || b.has_value();
+                    const z3::expr x = b ? *b : c.bv_val(byteAt(s + k), 8);
+                    hits.emplace_back(alive && x == wanted, k);
+                    if (text) alive = alive && x != 0;
+                    if (!b && (byteAt(s + k) == wanted && !last)) break;
+                    if (!b && text && !byteAt(s + k)) break;
+                }
+                if (!any) return;
+                if (last)
+                    for (const auto& [hit, at] : hits) r = z3::ite(hit, c.bv_val(s + at, bits), r);
+                else
+                    for (auto h = hits.rbegin(); h != hits.rend(); ++h) r = z3::ite(h->first, c.bv_val(s + h->second, bits), r);
                 sym_->pending = r;
-            } else if (n == "strchr" || n == "memchr" || n == "strnlen" || n == "strcpy" || n == "strcat") {
-                ++sym_->lost; // longueur ou position prise telle quelle
+            } else if (n == "strstr") {
+                const uint64_t h = argument(0), needle = argument(1);
+                std::vector<uint8_t> wanted;
+                for (uint64_t k = 0; k < kLongest; ++k) {
+                    if (at(needle + k)) return void(++sym_->lost); // texte cherché venu de l'entrée : non suivi
+                    if (!byteAt(needle + k)) break;
+                    wanted.push_back(byteAt(needle + k));
+                }
+                if (wanted.empty()) return;
+                std::vector<z3::expr> bytes;
+                bool any = false;
+                for (uint64_t k = 0; k < kLongest; ++k) {
+                    const auto b = at(h + k);
+                    any = any || b.has_value();
+                    bytes.push_back(b ? *b : c.bv_val(byteAt(h + k), 8));
+                    if (!b && !byteAt(h + k)) break;
+                }
+                if (!any) return;
+                // Trouvé en k : les octets d'avant ne finissent pas le texte, ceux de k… sont le texte cherché (non nul).
+                std::vector<z3::expr> found;
+                z3::expr alive = c.bool_val(true);
+                for (size_t k = 0; k + wanted.size() <= bytes.size(); ++k) {
+                    z3::expr match = alive;
+                    for (size_t j = 0; j < wanted.size(); ++j) match = match && bytes[k + j] == wanted[j];
+                    found.push_back(match);
+                    alive = alive && bytes[k] != 0;
+                }
+                z3::expr r = c.bv_val(0, bits);
+                for (size_t k = found.size(); k-- > 0;) r = z3::ite(found[k], c.bv_val(h + k, bits), r);
+                sym_->pending = r;
+            } else if (n.starts_with("is") || n == "toupper" || n == "tolower") {
+                const auto a = symbolicArgument(0);
+                if (!a) return;
+                const z3::expr v = a->extract(31, 0), x = v.extract(7, 0);
+                const z3::expr inside = z3::ule(v, 255);
+                auto range = [&](char lo, char hi) { return z3::uge(x, lo) && z3::ule(x, hi); };
+                const z3::expr upper = range('A', 'Z'), lower = range('a', 'z'), digit = range('0', '9');
+                const z3::expr space = x == ' ' || range('\t', '\r'), print = z3::uge(x, 0x20) && z3::ult(x, 0x7f);
+                z3::expr r = c.bv_val(0, 32);
+                if (n == "toupper") r = z3::ite(inside && lower, v - 32, v);
+                else if (n == "tolower") r = z3::ite(inside && upper, v + 32, v);
+                else {
+                    z3::expr t = c.bool_val(false);
+                    if (n == "isalpha") t = upper || lower;
+                    else if (n == "isdigit") t = digit;
+                    else if (n == "isalnum") t = upper || lower || digit;
+                    else if (n == "isspace") t = space;
+                    else if (n == "isupper") t = upper;
+                    else if (n == "islower") t = lower;
+                    else if (n == "isxdigit") t = digit || range('a', 'f') || range('A', 'F');
+                    else if (n == "isprint") t = print;
+                    else if (n == "ispunct") t = print && x != ' ' && !upper && !lower && !digit;
+                    r = z3::ite(inside && t, c.bv_val(1, 32), c.bv_val(0, 32));
+                }
+                sym_->pending = bits > 32 ? z3::sext(r, bits - 32) : r.extract(bits - 1, 0);
+            } else if (n == "strnlen" || n == "strcpy" || n == "strcat") {
+                ++sym_->lost; // longueur prise telle quelle
             }
         } catch (const z3::exception&) {
             sym_->pending.reset();
@@ -1764,7 +2243,7 @@ private:
         std::optional<z3::expr> symbolicResult;
     };
     struct Setup {
-        uint64_t function = 0, input = 0, goal = 0;
+        uint64_t function = 0, input = 0, goal = 0, thread = 0;
         QJsonArray args;
         int inputArgument = 0;
         size_t size = 0;
@@ -1821,7 +2300,7 @@ private:
             buffers.append(QJsonArray{jsonNumber(name), QString::fromLatin1(QByteArray("./programme\0", 12).toBase64())});
             if (s.from == Setup::From::Stdin) feed_ = Feed{s.input, 0, false};
         }
-        const QJsonObject job{{"function", jsonNumber(s.function)}, {"args", args}, {"buffers", buffers}};
+        const QJsonObject job{{"function", jsonNumber(s.function)}, {"args", args}, {"buffers", buffers}, {"thread", jsonNumber(s.thread)}};
         Attempt a;
         try {
             const uint64_t back = enter(job);
@@ -1852,6 +2331,7 @@ private:
             if (const auto r = symbolic(result_)) a.symbolicResult = fit(*r, s.resultBits).simplify();
         } catch (const Stop& e) {
             a.status = QString::fromLatin1(e.status);
+if (const char* t = getenv("DDSOLVE")) if (FILE* f = fopen(t, "a")) { fprintf(f, "STOP %s at %lx pc %lx what %s\n", e.status, e.at, pc_, e.what.c_str()); fclose(f); }
             a.success = a.status == QLatin1String("goal");
         } catch (const UnimplError&) {
             a.status = QStringLiteral("unsupported");
@@ -1872,6 +2352,7 @@ public:
         Setup s;
         s.function = jsonUnsigned(job.value("function"));
         s.goal = jsonUnsigned(job.value("goal"));
+        s.thread = jsonUnsigned(job.value("thread"));
         s.args = job.value("args").toArray();
         s.inputArgument = std::max(0, job.value("input").toInt());
         s.size = static_cast<size_t>(std::clamp<qint64>(job.value("size").toInteger(32), 1, 1024));
@@ -1947,6 +2428,7 @@ public:
             }
             if (!sym_) continue;
             const std::vector<Branch> path = sym_->path;
+if (const char* t = getenv("DDSOLVE")) if (FILE* f = fopen(t, "a")) { std::string in(next.bytes.begin(), next.bytes.end()); fprintf(f, "run %d [%s] %s res=%lx sym=%d lost=%zu path=%zu\n", runs, in.c_str(), a.status.toUtf8().constData(), a.result, a.symbolicResult ? 1 : 0, sym_->lost, path.size()); for (const Branch& b : path) fprintf(f, "  %lx #%u %s %s %.300s\n", b.at & 0xfff, b.occurrence, b.flippable ? "F" : "-", b.taken ? "T" : "N", b.condition.to_string().c_str()); if (a.symbolicResult) fprintf(f, "  result %.600s\n", a.symbolicResult->to_string().c_str()); fclose(f); }
             for (const Branch& b : path) covered.emplace(b.at, b.taken);
             auto child = [&](size_t bound, int priority) {
                 std::vector<uint8_t> bytes(s.size);
@@ -1977,6 +2459,7 @@ public:
                     if (b.flippable && i >= next.bound && tried.emplace(before, b.at ^ (uint64_t(!b.taken) << 63)).second) {
                         prefix.push_back(!b.condition);
                         const auto verdict = ask(prefix);
+if (const char* t = getenv("DDSOLVE")) if (FILE* f = fopen(t, "a")) { fprintf(f, "  flip %zu -> %d\n", i, int(verdict)); fclose(f); }
                         if (verdict == z3::sat) child(i + 1, covered.count({b.at, !b.taken}) ? 1 : 2);
                         prefix.pop_back();
                     }
@@ -2013,6 +2496,12 @@ private:
     void symbolicFeed(uint64_t, bool, bool, bool) {}
     void symbolicLength(uint64_t, uint64_t) {}
     void symbolicMove(size_t, uint64_t) {}
+    void symbolicNumber(uint64_t, uint64_t, uint64_t, int, unsigned, bool) {}
+    void symbolicSign(uint64_t, bool) {}
+    void symbolicByteIs(uint64_t, ByteTest, uint8_t, bool) {}
+    void symbolicNumberResult(bool) {}
+    void symbolicDigit(uint64_t, int, bool) {}
+    void symbolicStoreNumber(uint64_t, size_t) {}
     void watchOutput(std::string_view) {}
 #endif
 
@@ -2128,6 +2617,11 @@ private:
     std::vector<uint8_t> temporaries_;
     std::unordered_map<uint64_t, std::unique_ptr<Decoded>> instructions_;
     std::unordered_map<uint64_t, const Builtin*> builtins_;
+    struct Redirect {
+        uint64_t at = 0;
+        bool resolver = false; // 'at' est le sélecteur d'une IFUNC, pas encore appelé
+    };
+    std::unordered_map<uint64_t, Redirect> redirects_; // entrée PLT → fonction de la bibliothèque
     std::unordered_map<uint64_t, uint64_t> sizes_;
     Decoded* decoding_ = nullptr;
     Place sp_, result_;

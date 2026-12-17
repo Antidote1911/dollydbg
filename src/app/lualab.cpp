@@ -805,6 +805,7 @@ int solve(lua_State* L, Workspace& ws, std::string& error)
         }
         lua_pop(L, 1);
     }
+    o.thread = ws.threadBase();
     const SolveResult r = Emulation(ws.process(), ws.symbols(), *f).solve(*f, o);
     if (gExtend) gExtend();
     if (r.status == QLatin1String("error")) return error = r.error.toStdString(), 0;

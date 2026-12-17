@@ -54,6 +54,8 @@ public:
     bool isOpen() const;
     bool attached() const;
     bool stopped() const;
+    // Base du bloc propre au fil courant (fs sous Linux 64 bits, gs en 32 bits) ; 0 sous Windows ou s'il ne tourne pas.
+    uint64_t threadBase() const;
     bool refreshProgramIdentity(); // un exec peut garder le PID et le chemin
     QString processLabel() const;
     // Symboles et lignes relus (dossiers de symboles changés, PDB ajouté) ; les vues se redessinent.

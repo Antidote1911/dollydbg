@@ -318,6 +318,12 @@ is not driven: the answer is said to be "verified in simulation", because a conc
 printed the success message; type it in the field to confirm. The program must already be analyzed; `timeout` (seconds, 120 by
 default) and `size` (longest answer, 32) can be given.
 
+The solver also follows numbers (`scanf("%d")`, `%u`, `%x`, `sscanf`, `atoi`, `strtol`, with the C library's overflow
+rule) and the common text and character functions (`strchr`, `strstr`, `strpbrk`, `toupper`, `isdigit`…), and runs
+the other C library functions in the real one (64-bit Linux). The simulated program believes it runs without a
+debugger: `ptrace(PTRACE_TRACEME)` succeeds, `getenv` finds neither `LD_PRELOAD` nor `LINES`, `IsDebuggerPresent` says
+no. The answer given is the shortest start of the solver's answer that the real program accepts.
+
 ## Hex editor
 
 - Files of any size and the live memory of the debugged process, with undo/redo, insert and overwrite modes,

@@ -101,7 +101,9 @@ CrackResult crackProgram(Workspace& ws, const CrackOptions& o, const std::atomic
         return r;
     }
     const auto module = ws.process().mainModule();
-    return crackProgram(ws.process(), ws.symbols(), module ? ws.analysis(module->base) : nullptr, o, cancel, step);
+    CrackOptions withThread = o;
+    withThread.thread = ws.threadBase();
+    return crackProgram(ws.process(), ws.symbols(), module ? ws.analysis(module->base) : nullptr, withThread, cancel, step);
 }
 
 CrackResult crackProgram(const Process& process, SymbolTable* symbols, std::shared_ptr<const ModuleAnalysis> an, const CrackOptions& o,
@@ -152,6 +154,7 @@ CrackResult crackProgram(const Process& process, SymbolTable* symbols, std::shar
             s.wins = m.wins;
             s.losses = m.losses;
             s.size = o.size;
+            s.thread = o.thread;
             s.runs = 5000;
             s.ms = int(std::min<qint64>(left, std::max(o.ms / 3, 5000)));
             const SolveResult got = Emulation(process, symbols, f).solve(f, s, cancel);
@@ -187,12 +190,23 @@ CrackResult crackProgram(const Process& process, SymbolTable* symbols, std::shar
                 for (const QByteArray& input : tries) {
                     QString out;
                     if (input.isEmpty() || !verify(exe, input, how, m, out)) continue;
+                    // Le solveur remplit toute la zone : le reste n'est souvent pas lu (après un nombre, un mot…). Le plus
+                    // court début que le vrai programme accepte encore est la réponse à donner.
+                    QByteArray best = input;
+                    for (qsizetype k = 1; k < input.size(); ++k) {
+                        QString shorter;
+                        if (verify(exe, input.left(k), how, m, shorter)) {
+                            best = input.left(k);
+                            out = shorter;
+                            break;
+                        }
+                    }
                     r.found = true;
-                    r.input = input;
+                    r.input = best;
                     r.from = how;
                     r.function = f;
                     r.output = out;
-                    say(said("Vérifié : lancé avec « %1 » (%2), le programme affiche la réussite.").arg(QString::fromLocal8Bit(input), origin(how)));
+                    say(said("Vérifié : lancé avec « %1 » (%2), le programme affiche la réussite.").arg(QString::fromLocal8Bit(best), origin(how)));
                     return r;
                 }
             }

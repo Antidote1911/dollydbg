@@ -201,6 +201,17 @@ bool Workspace::isOpen() const { return proc_->isOpen(); }
 bool Workspace::attached() const { return debugger_ && debugger_->attached(); }
 bool Workspace::stopped() const { return attached() && debugger_->stopped(); }
 
+uint64_t Workspace::threadBase() const
+{
+#ifdef _WIN32
+    return 0;
+#else
+    const auto regs = stopped() ? debugger_->registers(debugger_->currentThread()) : std::nullopt;
+    if (!regs) return 0;
+    return proc_->is64Bit() ? regs->fsBase : regs->gsBase;
+#endif
+}
+
 QString Workspace::processLabel() const
 {
     if (!proc_->isOpen()) return tr("Aucun processus");

@@ -105,7 +105,18 @@ QJsonObject Emulation::engine(const QJsonObject& question, int ms, const std::at
         const auto at = static_cast<uint64_t>(question.value("at").toInteger()), size = static_cast<uint64_t>(question.value("size").toInteger());
         if (question.value("need").toString() == QLatin1String("name")) {
             const auto hit = symbols_ ? symbols_->lookup(at) : std::nullopt;
-            return {{"name", hit && !hit->offset ? QString::fromStdString(hit->name) : QString()}};
+            QJsonObject o{{"name", hit && !hit->offset ? QString::fromStdString(hit->name) : QString()}};
+            // Entrée PLT : la vraie fonction, dans sa bibliothèque. Le premier appel passerait sinon par le résolveur de
+            // liens (_dl_runtime_resolve), qui sauve l'état du processeur par des instructions que l'émulation ignore.
+            if (hit && !hit->offset)
+                if (const auto plt = hit->name.find("@plt"); plt != std::string::npos && plt)
+                    if (const auto target = symbols_->addressOf(std::string_view(hit->name).substr(0, plt)); target && *target != at) {
+                        o["target"] = static_cast<qint64>(*target);
+                        // IFUNC : le symbole est le sélecteur, qui rend la version adaptée au processeur.
+                        const auto exports = symbols_->moduleExports(*target);
+                        o["resolver"] = std::any_of(exports.begin(), exports.end(), [&](const ExportedSymbol& e) { return e.address == *target && e.resolver; });
+                    }
+            return o;
         }
         if (size > (1u << 20)) return {};
         QJsonArray pages;
@@ -134,7 +145,7 @@ SolveResult Emulation::solve(uint64_t function, const SolveOptions& o, const std
     const QJsonObject job{{"function", static_cast<qint64>(function)}, {"args", args}, {"input", o.input}, {"size", o.size},
                           {"start", QString::fromLatin1(o.start.toBase64())}, {"printable", o.printable}, {"goal", static_cast<qint64>(o.goal)},
                           {"avoid", avoid}, {"runs", o.runs}, {"resultBits", o.resultBits}, {"from", o.from}, {"wins", wins},
-                          {"losses", losses}};
+                          {"losses", losses}, {"thread", static_cast<qint64>(o.thread)}};
     // Le moteur a sa limite ; la réponse peut arriver un peu après.
     const QJsonObject answer = engine({{"solve", job}, {"steps", static_cast<qint64>(20000000)}, {"ms", o.ms}}, o.ms + 15000, cancel);
     SolveResult r;

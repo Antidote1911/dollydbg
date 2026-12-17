@@ -30,6 +30,7 @@ CrackMessages crackMessages(const cm::ModuleAnalysis& analysis);
 struct CrackOptions {
     int ms = 120000; // pour tout
     int size = 32;   // longueur de la réponse, au plus
+    uint64_t thread = 0; // Workspace::threadBase()
 };
 struct CrackResult {
     bool found = false;

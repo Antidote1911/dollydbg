@@ -735,6 +735,7 @@ void LabTool::launchCrack()
     CrackOptions o;
     o.ms = crackTime_->value() * 1000;
     o.size = crackSize_->value();
+    o.thread = ws_.threadBase();
     // Le récit s'affiche au fil de la recherche.
     QPointer<LabTool> self(this);
     CrackStep step = [self](const QString& line) {
