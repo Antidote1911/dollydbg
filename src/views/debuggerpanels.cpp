@@ -36,6 +36,7 @@
 #include <QTextStream>
 #include <QVBoxLayout>
 
+#include <algorithm>
 #include <cstring>
 #include <map>
 #include <optional>
@@ -141,7 +142,15 @@ QString describeValue(const Process& proc, SymbolTable* symbols, const AnalysisL
     if (v > 0x10000 && proc.read(v, buf, 32) > 0) {
         int n = 0;
         while (n < 32 && static_cast<unsigned char>(buf[n]) >= 0x20 && static_cast<unsigned char>(buf[n]) < 0x7F) ++n;
-        if (n >= 4 && (n == 32 || buf[n] == 0))
+        // Un pointeur peut avoir l'air d'un texte court : 0x0000556551467060 s'écrit « `pFQeU » suivi de zéros. Si les
+        // caractères tiennent dans un mot de la taille d'un pointeur et que ce mot mène à de la mémoire du programme,
+        // c'est un pointeur.
+        const size_t word = proc.is64Bit() ? 8 : 4;
+        uint64_t asPointer = 0;
+        std::memcpy(&asPointer, buf, word);
+        const auto regions = n < static_cast<int>(word) ? proc.regions() : std::vector<MemoryRegion>{};
+        const bool pointer = std::any_of(regions.begin(), regions.end(), [&](const MemoryRegion& r) { return r.readable && asPointer >= r.base && asPointer < r.end(); });
+        if (n >= 4 && (n == 32 || buf[n] == 0) && !pointer)
             return QStringLiteral("\"%1%2\"").arg(QString::fromLatin1(buf, n), n == 32 ? QStringLiteral("…") : QString());
     }
     return {};
