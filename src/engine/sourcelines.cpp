@@ -286,6 +286,20 @@ std::optional<SourceLines::RegisterSet> unwindEbp(const Process& proc, uint64_t 
 }
 
 #ifdef DD_HAVE_LIBDW
+// Clang peut omettre .debug_aranges. Les versions anciennes de libdw ne cherchent alors
+// pas dans les plages des unités de compilation, même si les portées DWARF sont complètes.
+bool compilationUnitAt(Dwarf* dw, Dwarf_Addr pc, Dwarf_Die& cu)
+{
+    if (dwarf_addrdie(dw, pc, &cu)) return true;
+    Dwarf_Off off = 0, next = 0;
+    size_t header = 0;
+    while (dwarf_nextcu(dw, off, &next, &header, nullptr, nullptr, nullptr) == 0 && next > off) {
+        if (dwarf_offdie(dw, off + header, &cu) && dwarf_haspc(&cu, pc) == 1) return true;
+        off = next;
+    }
+    return false;
+}
+
 // Lit la table des lignes d'un fichier ELF ou d'un programme MinGW (ou de son fichier de débogage séparé).
 bool loadLines(const std::string& path, SourceLines::ModuleLines& out, int depth = 0)
 {
@@ -770,7 +784,7 @@ std::optional<std::vector<std::pair<uint8_t, uint64_t>>> SourceLines::callSiteVa
     withDwarf(mod->path, [&](Dwarf* dw, uint64_t low) {
         const Dwarf_Addr pc = returnAddress - mod->base + low;
         Dwarf_Die cu;
-        if (!dwarf_addrdie(dw, pc - 1, &cu)) return false;
+        if (!compilationUnitAt(dw, pc - 1, cu)) return false;
         Dwarf_Die* scopes = nullptr;
         const int n = dwarf_getscopes(&cu, pc - 1, &scopes);
         // Fonction qui contient l'appel : la portée la plus extérieure de type subprogram.
@@ -939,7 +953,7 @@ std::optional<FrameVariables> SourceLines::variablesAt(uint64_t address)
         const Dwarf_Addr pc = address - mod->base + low;
         const uint64_t bias = mod->base - low;
         Dwarf_Die cu;
-        if (!dwarf_addrdie(dw, pc, &cu)) return false;
+        if (!compilationUnitAt(dw, pc, cu)) return false;
         Dwarf_Die* scopes = nullptr;
         const int n = dwarf_getscopes(&cu, pc, &scopes);
         if (n <= 0) return false;

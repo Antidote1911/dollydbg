@@ -1897,7 +1897,7 @@ static bool testReadingAids(MainWindow& window)
     const int x = bar->position(tally);
     if (!bar->description(x).contains(".text") || !bar->description(x).contains("tally")) return fail("section et symbole de la bande");
     if (!bar->description(x).contains("mon repère") || bar->addressAt(x) != tally) return fail("repère absent");
-    if (!ws->toggleBreakpoint(tally) || !bar->description(x).contains("Point d'arrêt") || !ws->toggleBreakpoint(tally))
+    if (!ws->toggleBreakpoint(tally) || !bar->description(x).contains(QObject::tr("Point d'arrêt")) || !ws->toggleBreakpoint(tally))
         return fail("point d'arrêt absent de la bande");
     if (!(bar->focusPolicy() & Qt::TabFocus) || !view->accessibleDescription().contains(QString::number(printf, 16)))
         return fail("description accessible du désassembleur");
@@ -2783,7 +2783,9 @@ static bool testOtherPages(MainWindow& window)
     if (!ws->process().write(*stats, bytes)) return fail("changement du dernier octet");
     b->click();
     if (changes->rowCount() != 1 || changes->index(0, 1).data().toInt() != 1 ||
-        !diff->findChild<QLabel*>()->text().startsWith("1 octet modifié ")) return fail("différence isolée en fin de plage");
+        changes->index(0, 0).data().toString() != QString::fromStdString(cm::hexAddress(*stats + 31)) ||
+        diff->findChild<QLabel*>()->text() != QObject::tr("1 octet modifié sur %1. Double-cliquez pour le voir dans l'hexa.").arg(32))
+        return fail("différence isolée en fin de plage");
     reset->click();
     if (!a->isEnabled() || b->isEnabled() || promote->isEnabled()) return fail("effacement des relevés");
     if (!ws->process().write(*stats, original)) return fail("restauration de g_stats");
