@@ -29,6 +29,11 @@ void setNameResolver(NameResolver resolver);
 std::optional<uint64_t> evaluateAddress(const Process* proc, std::string_view expr, std::string* error = nullptr,
                                         const SymbolMap* extra = nullptr);
 
+// Calculatrice uniquement. Chaque opération porte sur un mot de 8, 16, 32 ou 64 bits.
+// La base s'applique aux littéraux sans préfixe. Les adresses dans [ ] restent entières.
+std::optional<uint64_t> evaluateCalculation(const Process* proc, std::string_view expr, unsigned bits, int base,
+                                            std::string* error = nullptr, const SymbolMap* extra = nullptr);
+
 // Champs « Aller à » : « +1F00 » vaut pour le module qui contient `near` (la position affichée), à défaut
 // pour le module principal. Toute autre expression passe telle quelle à evaluateAddress().
 std::optional<uint64_t> evaluateAddressNear(const Process& proc, std::string_view expr, uint64_t near,

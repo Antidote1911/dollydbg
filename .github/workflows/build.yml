@@ -44,7 +44,7 @@ jobs:
       - name: Build
         # Le trainer autonome est volontairement lié en statique (-static),
         # ce qui est incompatible avec le runtime AddressSanitizer.
-        run: cmake --build build-sanitized --parallel --target testgame stealthprobe timeprobe core_test hex_test labtarget lab_test
+        run: cmake --build build-sanitized --parallel --target testgame stealthprobe timeprobe core_test hex_test labtarget lab_test calculator_test heap_test
 
       - name: Test
         env:

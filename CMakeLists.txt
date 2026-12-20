@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(DollyDbg VERSION 0.5.17 LANGUAGES C CXX)
+project(DollyDbg VERSION 0.5.18 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -19,6 +19,18 @@ find_package(Threads REQUIRED)
 
 include(cmake/engine.cmake)
 include(cmake/trainer.cmake)
+
+if(DOLLYDBG_BUILD_TESTS AND (DOLLYDBG_BUILD_GUI OR DOLLYDBG_ENGINE_TESTS_ONLY) AND NOT WIN32)
+    enable_testing()
+    add_executable(calculator_test tests/calculator_test.cpp)
+    target_link_libraries(calculator_test PRIVATE cmcore)
+    add_test(NAME calculator COMMAND calculator_test)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_executable(heap_test tests/heap_test.cpp)
+        target_link_libraries(heap_test PRIVATE cmcore)
+        add_test(NAME heap COMMAND heap_test)
+    endif()
+endif()
 
 if(NOT DOLLYDBG_BUILD_GUI AND DOLLYDBG_ENGINE_TESTS_ONLY AND DOLLYDBG_BUILD_TESTS)
     enable_testing()
@@ -153,6 +165,7 @@ qt_add_executable(dollydbg WIN32
     src/ui/processdialog.cpp src/ui/processdialog.h
     src/ui/toolregistry.cpp src/ui/toolregistry.h
     src/ui/pluginloader.cpp src/ui/pluginloader.h src/plugin/dollydbgplugin.h
+    src/views/modulebar.cpp src/views/modulebar.h
     src/views/disasmview.cpp src/views/disasmview.h
     src/views/debuggerpanels.cpp src/views/debuggerpanels.h
     src/views/valuepreview.cpp src/views/valuepreview.h
@@ -171,8 +184,10 @@ qt_add_executable(dollydbg WIN32
     src/views/datatools.cpp src/views/datatools.h
     src/tools/builtins.cpp
     src/tools/codetools.cpp src/tools/codetools.h
+    src/tools/calltree.cpp
     src/tools/analysistools.cpp src/tools/analysistools.h
     src/tools/classestool.cpp src/tools/classestool.h
+    src/tools/programstudytool.cpp
     src/tools/importstool.cpp src/tools/importstool.h
     src/tools/sourcetool.cpp src/tools/sourcetool.h
     src/tools/watchestool.cpp src/tools/watchestool.h
@@ -213,6 +228,8 @@ qt_add_executable(dollydbg WIN32
     src/tools/assistanttool.cpp src/tools/assistanttool.h
     src/tools/localmodelsdialog.cpp src/tools/localmodelsdialog.h
     src/tools/debugtools.cpp src/tools/debugtools.h
+    src/tools/heaptool.cpp
+    src/tools/memorydiff.cpp
     src/tools/processtools.cpp src/tools/processtools.h
     src/hex/hexeditor.cpp src/hex/hexeditor.h
     src/hex/hextools.cpp src/hex/hextools.h
@@ -452,6 +469,12 @@ if(DOLLYDBG_BUILD_TESTS)
             find_program(GDB_EXECUTABLE gdb)
             find_package(Python3 QUIET COMPONENTS Interpreter)
             if(Python3_Interpreter_FOUND)
+                add_test(NAME lua_lifecycle
+                         COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/lifecycle.py $<TARGET_FILE:dollydbg>)
+                set_tests_properties(lua_lifecycle PROPERTIES TIMEOUT 150)
+                add_test(NAME assistant_benchmark
+                         COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_SOURCE_DIR}/tests/assistant/benchmark.py $<TARGET_FILE:dollydbg>)
+                set_tests_properties(assistant_benchmark PROPERTIES TIMEOUT 65)
                 add_test(NAME assistant_folder_session
                          COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/assistant/folder_session.py $<TARGET_FILE:dollydbg>)
                 set_tests_properties(assistant_folder_session PROPERTIES TIMEOUT 60)
@@ -558,6 +581,14 @@ if(DOLLYDBG_BUILD_TESTS)
                 set(CMAKE_REQUIRED_FLAGS -m32)
                 check_c_source_compiles("#include <stdio.h>\nint main(void) { return puts(\"\") < 0; }" DD_C32)
                 unset(CMAKE_REQUIRED_FLAGS)
+                add_executable(signed_compare tests/signed_compare.c)
+                target_compile_options(signed_compare PRIVATE -O2 -g -fno-lto -fno-sanitize=all)
+                target_link_options(signed_compare PRIVATE -fno-lto -fno-sanitize=all)
+                add_test(NAME signed_compare_values COMMAND signed_compare)
+                add_test(NAME signed_compare_decompile
+                         COMMAND ${CMAKE_COMMAND} -E env QT_QPA_PLATFORM=offscreen TARGET=$<TARGET_FILE:signed_compare>
+                                 $<TARGET_FILE:dollydbg> --headless --clean-settings --no-plugins --script ${CMAKE_SOURCE_DIR}/tests/signed_compare.lua)
+                set_tests_properties(signed_compare_decompile PROPERTIES TIMEOUT 60)
                 set(DD_HIDDEN hidden_texts hidden_texts_stripped)
                 if(DD_C32)
                     list(APPEND DD_HIDDEN hidden_texts_32)
@@ -633,6 +664,35 @@ if(DOLLYDBG_BUILD_TESTS)
                     target_compile_options(linestep_32 PRIVATE -m32)
                     target_link_options(linestep_32 PRIVATE -m32)
                 endif()
+                if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+                    add_executable(callertypes tests/callertypes.cpp)
+                    target_compile_options(callertypes PRIVATE -O2 -g -fno-lto -fno-sanitize=all)
+                    target_link_options(callertypes PRIVATE -fno-lto -fno-sanitize=all)
+                    add_test(NAME callertypes
+                             COMMAND ${CMAKE_COMMAND} -E env QT_QPA_PLATFORM=offscreen TARGET=$<TARGET_FILE:callertypes>
+                                     $<TARGET_FILE:dollydbg> --headless --clean-settings --no-plugins --script ${CMAKE_SOURCE_DIR}/tests/callertypes.lua)
+                    set_tests_properties(callertypes PROPERTIES TIMEOUT 45)
+                    add_executable(registervars tests/registervars.cpp)
+                    target_compile_options(registervars PRIVATE -O2 -g -fno-lto -fno-sanitize=all)
+                    target_link_options(registervars PRIVATE -fno-lto -fno-sanitize=all)
+                    add_test(NAME registervars
+                             COMMAND ${CMAKE_COMMAND} -E env QT_QPA_PLATFORM=offscreen TARGET=$<TARGET_FILE:registervars>
+                                     $<TARGET_FILE:dollydbg> --headless --clean-settings --no-plugins --script ${CMAKE_SOURCE_DIR}/tests/registervars.lua)
+                    set_tests_properties(registervars PROPERTIES TIMEOUT 45)
+                    # Clang laisse parfois un morceau sans emplacement le temps de quelques instructions.
+                    find_program(DD_CLANGXX clang++)
+                    if(DD_CLANGXX AND NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+                        set(clang_fixture ${CMAKE_BINARY_DIR}/registervars_clang)
+                        add_custom_command(OUTPUT ${clang_fixture}
+                            COMMAND ${DD_CLANGXX} -O2 -g ${CMAKE_SOURCE_DIR}/tests/registervars.cpp -o ${clang_fixture}
+                            DEPENDS tests/registervars.cpp VERBATIM)
+                        add_custom_target(registervars_clang_exe ALL DEPENDS ${clang_fixture})
+                        add_test(NAME registervars_clang
+                                 COMMAND ${CMAKE_COMMAND} -E env QT_QPA_PLATFORM=offscreen TARGET=${clang_fixture}
+                                         $<TARGET_FILE:dollydbg> --headless --clean-settings --no-plugins --script ${CMAKE_SOURCE_DIR}/tests/registervars.lua)
+                        set_tests_properties(registervars_clang PROPERTIES TIMEOUT 45)
+                    endif()
+                endif()
                 # Accès aux champs (joueur->vie) : DWARF en 64 et 32 bits, PDB plus bas.
                 set(DD_MEMBERS members)
                 if(DD_C32)
@@ -648,17 +708,50 @@ if(DOLLYDBG_BUILD_TESTS)
                     set_tests_properties(${name} PROPERTIES TIMEOUT 60)
                 endforeach()
                 if(DD_C32)
-                    target_compile_options(members_32 PRIVATE -m32)
+                    target_compile_options(members_32 PRIVATE -m32 -gdwarf-4)
                     target_link_options(members_32 PRIVATE -m32)
                 endif()
                 # Les deux mêmes programmes compilés par MinGW : DWARF dans un .exe.
                 find_program(DD_WINE_RUN wine)
+                find_program(DD_DLLTOOL llvm-dlltool)
+                find_program(DD_CLANG clang)
+                find_program(DD_LLD ld.lld)
                 foreach(arch x86_64 i686)
                     find_program(DD_MINGW_GCC_${arch} ${arch}-w64-mingw32-gcc)
                     if(DD_MINGW_GCC_${arch} AND DD_WINE_RUN)
                         set(suffix mingw)
                         if(arch STREQUAL "i686")
                             set(suffix mingw32)
+                        endif()
+                        set(delphi ${CMAKE_BINARY_DIR}/delphi_${suffix}.exe)
+                        add_custom_command(OUTPUT ${delphi}
+                            COMMAND ${DD_MINGW_GCC_${arch}} -O0 ${CMAKE_SOURCE_DIR}/tests/delphi_fixture.c -o ${delphi}
+                            DEPENDS tests/delphi_fixture.c VERBATIM)
+                        add_custom_target(delphi_${suffix}_exe ALL DEPENDS ${delphi})
+                        set_property(TEST ui_plugins APPEND PROPERTY ENVIRONMENT "DOLLYDBG_TEST_DELPHI_${suffix}=${delphi}")
+                        # Une bibliothèque d'import courte permet à lld de créer une vraie table de liaison différée.
+                        if(DD_DLLTOOL AND DD_CLANG AND DD_LLD)
+                            set(delay ${CMAKE_BINARY_DIR}/delay_import_${suffix})
+                            set(machine i386:x86-64)
+                            set(stdcall "")
+                            if(arch STREQUAL "i686")
+                                set(machine i386)
+                                set(stdcall "@8")
+                            endif()
+                            file(CONFIGURE OUTPUT ${delay}.def CONTENT "LIBRARY version.dll\nEXPORTS\nGetFileVersionInfoSizeA${stdcall}\n")
+                            add_custom_command(OUTPUT ${delay}.exe
+                                COMMAND ${DD_DLLTOOL} -d ${delay}.def -m ${machine} -k -l ${delay}.lib
+                                COMMAND ${DD_CLANG} --target=${arch}-w64-windows-gnu -O0 -fuse-ld=lld -Wl,--delayload=version.dll
+                                        ${CMAKE_SOURCE_DIR}/tests/delay_import.c -o ${delay}.exe ${delay}.lib
+                                DEPENDS tests/delay_import.c ${delay}.def VERBATIM)
+                            add_custom_target(delay_import_${suffix}_exe ALL DEPENDS ${delay}.exe)
+                            if(arch STREQUAL "x86_64")
+                                set_property(TEST ui_plugins APPEND PROPERTY ENVIRONMENT "DOLLYDBG_TEST_DELAY_IMPORT=${delay}.exe")
+                            endif()
+                            add_test(NAME delay_import_${suffix}
+                                     COMMAND ${CMAKE_COMMAND} -E env QT_QPA_PLATFORM=offscreen WINEDEBUG=-all TARGET=${delay}.exe
+                                             $<TARGET_FILE:dollydbg> --headless --clean-settings --no-plugins --script ${CMAKE_SOURCE_DIR}/tests/delay_import.lua)
+                            set_tests_properties(delay_import_${suffix} PROPERTIES TIMEOUT 60)
                         endif()
                         foreach(program linestep.c members.cpp)
                             get_filename_component(name ${program} NAME_WE)
@@ -675,6 +768,15 @@ if(DOLLYDBG_BUILD_TESTS)
                                      COMMAND ${CMAKE_COMMAND} -E env QT_QPA_PLATFORM=offscreen WINEDEBUG=-all TARGET=${exe} SOURCE=${CMAKE_SOURCE_DIR}/tests/${program}
                                              $<TARGET_FILE:dollydbg> --headless --clean-settings --no-plugins --script ${CMAKE_SOURCE_DIR}/tests/${name}.lua)
                             set_tests_properties(${name}_${suffix} PROPERTIES TIMEOUT 60)
+                            if(name STREQUAL "members" AND Python3_Interpreter_FOUND)
+                                find_program(DD_OBJCOPY_${arch} ${arch}-w64-mingw32-objcopy)
+                                if(DD_OBJCOPY_${arch})
+                                    add_test(NAME debuglink_${suffix}
+                                        COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/debuglink.py
+                                                $<TARGET_FILE:dollydbg> ${DD_OBJCOPY_${arch}} ${exe})
+                                    set_tests_properties(debuglink_${suffix} PROPERTIES TIMEOUT 150)
+                                endif()
+                            endif()
                         endforeach()
                     endif()
                 endforeach()
@@ -683,6 +785,24 @@ if(DOLLYDBG_BUILD_TESTS)
                 set(CMAKE_REQUIRED_FLAGS -m32)
                 check_cxx_source_compiles("#include <string>\nint main() { return std::string(\"a\").size() != 1; }" DD_CXX32)
                 unset(CMAKE_REQUIRED_FLAGS)
+                set(DD_DETAILS class_details)
+                if(DD_CXX32)
+                    list(APPEND DD_DETAILS class_details_32)
+                endif()
+                foreach(name IN LISTS DD_DETAILS)
+                    add_executable(${name} tests/class_details.cpp)
+                    target_compile_options(${name} PRIVATE -O2 -g0 -fno-inline -fno-lto -fno-sanitize=all)
+                    target_link_options(${name} PRIVATE -fno-lto -fno-sanitize=all)
+                    if(name STREQUAL "class_details_32")
+                        target_compile_options(${name} PRIVATE -m32)
+                        target_link_options(${name} PRIVATE -m32)
+                    endif()
+                    add_test(NAME ${name}
+                             COMMAND ${CMAKE_COMMAND} -E env QT_QPA_PLATFORM=offscreen TARGET=$<TARGET_FILE:${name}>
+                                     $<TARGET_FILE:dollydbg> --headless --clean-settings --no-plugins --script ${CMAKE_SOURCE_DIR}/tests/class_details.lua)
+                    set_tests_properties(${name} PROPERTIES TIMEOUT 40)
+                endforeach()
+                set_property(TEST ui_plugins APPEND PROPERTY ENVIRONMENT "DOLLYDBG_TEST_CLASS_DETAILS=$<TARGET_FILE:class_details>")
                 set(DD_CLASSES classes_stripped)
                 if(DD_CXX32)
                     list(APPEND DD_CLASSES classes_32)
@@ -737,6 +857,55 @@ if(DOLLYDBG_BUILD_TESTS)
                         add_test(NAME classes_msvc_${machine}
                                  COMMAND ${CMAKE_COMMAND} -E env QT_QPA_PLATFORM=offscreen WINEDEBUG=-all TARGET=${exe}.exe
                                          $<TARGET_FILE:dollydbg> --headless --clean-settings --no-plugins --script ${CMAKE_SOURCE_DIR}/tests/classes_msvc.lua)
+                        if(machine STREQUAL "x64")
+                            set(exe ${CMAKE_BINARY_DIR}/callertypes_msvc)
+                            add_custom_command(OUTPUT ${exe}.exe ${exe}.pdb
+                                COMMAND ${DD_CLANGXX} --target=${arch}-pc-windows-msvc -O2 -g -gcodeview -c ${CMAKE_SOURCE_DIR}/tests/callertypes.cpp -o ${exe}.obj
+                                COMMAND ${DD_LLD_LINK} /nologo /debug /machine:x64 /subsystem:console /entry:mainCRTStartup /nodefaultlib /out:${exe}.exe ${exe}.obj ${DD_KERNEL32_${machine}}
+                                DEPENDS tests/callertypes.cpp VERBATIM)
+                            add_custom_target(callertypes_msvc_exe ALL DEPENDS ${exe}.exe ${exe}.pdb)
+                            add_test(NAME callertypes_msvc
+                                     COMMAND ${CMAKE_COMMAND} -E env QT_QPA_PLATFORM=offscreen WINEDEBUG=-all TARGET=${exe}.exe
+                                             $<TARGET_FILE:dollydbg> --headless --clean-settings --no-plugins --script ${CMAKE_SOURCE_DIR}/tests/callertypes.lua)
+                            set_tests_properties(callertypes_msvc PROPERTIES TIMEOUT 60)
+                            set(exe ${CMAKE_BINARY_DIR}/registervars_msvc)
+                            add_custom_command(OUTPUT ${exe}.exe ${exe}.pdb
+                                COMMAND ${DD_CLANGXX} --target=${arch}-pc-windows-msvc -O2 -g -gcodeview -c ${CMAKE_SOURCE_DIR}/tests/registervars.cpp -o ${exe}.obj
+                                COMMAND ${DD_LLD_LINK} /nologo /debug /machine:x64 /subsystem:console /entry:mainCRTStartup /nodefaultlib /out:${exe}.exe ${exe}.obj ${DD_KERNEL32_${machine}}
+                                DEPENDS tests/registervars.cpp VERBATIM)
+                            add_custom_target(registervars_msvc_exe ALL DEPENDS ${exe}.exe ${exe}.pdb)
+                            add_test(NAME registervars_msvc
+                                     COMMAND ${CMAKE_COMMAND} -E env QT_QPA_PLATFORM=offscreen WINEDEBUG=-all TARGET=${exe}.exe
+                                             $<TARGET_FILE:dollydbg> --headless --clean-settings --no-plugins --script ${CMAKE_SOURCE_DIR}/tests/registervars.lua)
+                            set_tests_properties(registervars_msvc PROPERTIES TIMEOUT 60)
+                        endif()
+                        if(machine STREQUAL "x86")
+                            set(exe ${CMAKE_BINARY_DIR}/pdb_aligned)
+                            add_custom_command(OUTPUT ${exe}.exe ${exe}.pdb
+                                COMMAND ${DD_CLANGXX} --target=${arch}-pc-windows-msvc -O0 -g -gcodeview -c ${CMAKE_SOURCE_DIR}/tests/pdb_aligned.cpp -o ${exe}.obj
+                                COMMAND ${DD_LLD_LINK} /nologo /debug /machine:x86 /safeseh:no /subsystem:console /entry:mainCRTStartup /nodefaultlib /out:${exe}.exe ${exe}.obj ${DD_KERNEL32_${machine}}
+                                DEPENDS tests/pdb_aligned.cpp VERBATIM)
+                            add_custom_target(pdb_aligned_exe ALL DEPENDS ${exe}.exe ${exe}.pdb)
+                            add_test(NAME pdb_aligned
+                                     COMMAND ${CMAKE_COMMAND} -E env QT_QPA_PLATFORM=offscreen WINEDEBUG=-all TARGET=${exe}.exe SOURCE=${CMAKE_SOURCE_DIR}/tests/pdb_aligned.cpp
+                                             $<TARGET_FILE:dollydbg> --headless --clean-settings --no-plugins --script ${CMAKE_SOURCE_DIR}/tests/pdb_aligned.lua)
+                            set_tests_properties(pdb_aligned PROPERTIES TIMEOUT 60)
+                        endif()
+                        if(Python3_Interpreter_FOUND)
+                            set(exe ${CMAKE_BINARY_DIR}/pdb_regrel_${machine})
+                            set(src ${CMAKE_SOURCE_DIR}/tests/pdb_regrel.cpp)
+                            add_custom_command(OUTPUT ${exe}.exe ${exe}.pdb
+                                COMMAND ${DD_CLANGXX} --target=${arch}-pc-windows-msvc -O0 -g -gcodeview -S ${src} -o ${exe}.s
+                                COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/pdb_regrel.py ${exe}.s ${exe}.regrel.s ${machine}
+                                COMMAND ${DD_CLANGXX} --target=${arch}-pc-windows-msvc -c ${exe}.regrel.s -o ${exe}.obj
+                                COMMAND ${DD_LLD_LINK} /nologo /debug /machine:${machine} /safeseh:no /subsystem:console /entry:mainCRTStartup /nodefaultlib /out:${exe}.exe ${exe}.obj ${DD_KERNEL32_${machine}}
+                                DEPENDS tests/pdb_regrel.cpp tests/pdb_regrel.py VERBATIM)
+                            add_custom_target(pdb_regrel_${machine}_exe ALL DEPENDS ${exe}.exe ${exe}.pdb)
+                            add_test(NAME pdb_regrel_${machine}
+                                     COMMAND ${CMAKE_COMMAND} -E env QT_QPA_PLATFORM=offscreen WINEDEBUG=-all TARGET=${exe}.exe SOURCE=${src}
+                                             $<TARGET_FILE:dollydbg> --headless --clean-settings --no-plugins --script ${CMAKE_SOURCE_DIR}/tests/pdb_regrel.lua)
+                            set_tests_properties(pdb_regrel_${machine} PROPERTIES TIMEOUT 60)
+                        endif()
                         set(exe ${CMAKE_BINARY_DIR}/members_msvc_${machine})
                         add_custom_command(OUTPUT ${exe}.exe
                             COMMAND ${DD_CLANGXX} --target=${arch}-pc-windows-msvc -O0 -g -gcodeview -c ${CMAKE_SOURCE_DIR}/tests/members.cpp -o ${exe}.obj

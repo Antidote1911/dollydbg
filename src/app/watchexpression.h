@@ -12,6 +12,7 @@
 #include <QString>
 
 #include <optional>
+#include <span>
 #include <vector>
 
 class Workspace;
@@ -28,12 +29,14 @@ class WatchEvaluator {
 public:
     struct Term; // valeur intermédiaire d'un accès à la C
     explicit WatchEvaluator(Workspace& ws) : ws_(ws) {}
+    // Affichage à partir d'un emplacement déjà résolu (survol dans le décompilateur).
+    QString valueAt(uint64_t moduleAddress, uint64_t address, const QString& type, uint32_t size, const uint64_t* known = nullptr);
     WatchValue evaluate(const QString& expression, int type = -1); // type : cm::ValueType, -1 = automatique
 
 private:
     friend class PathParser;
     const VariableValue* local(const QString& name);
-    QString typedText(uint64_t address, QString type, uint32_t size, int depth, const uint64_t* known = nullptr); // known : la valeur, si elle n'est pas en mémoire
+    QString typedText(uint64_t address, QString type, uint32_t size, int depth, const uint64_t* known = nullptr, std::span<const uint8_t> bytes = {}); // known : la valeur, si elle n'est pas en mémoire
     QString charText(uint64_t address);
     Workspace& ws_;
     uint64_t types_ = 0; // adresse du module dont les informations de débogage décrivent les types

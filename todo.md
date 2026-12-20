@@ -119,24 +119,41 @@ Fait : `valuepreview`, `callarguments` ; test `testReadingAids`.
       (`DW_OP_addrx`). Tests : `members*`.
 - [x] **DWARF des programmes MinGW** (`DebugFile`) : les sections `.debug_*` du `.exe` sont présentées à libdw dans un ELF en
       mémoire ; lignes, variables, types, déroulement 32 bits. Tests : `linestep_mingw*`, `members_mingw*`.
-- [ ] Suite possible : champs de bits, imports différés des DLL, DWARF de MinGW sous Windows (libdw n'y est pas),
-      fichiers de débogage séparés de MinGW (`.gnu_debuglink`).
+- [x] **Champs de bits C et C++** (DWARF et PDB) dans les variables locales, les expressions et les types de structures
+      du décompilateur. Signe, lecture sur plusieurs octets et refus de la prise d’adresse couverts par `members*`.
+- [x] **Fichiers de débogage séparés de MinGW**. Lecture de `.gnu_debuglink` et vérification du CRC32 à côté du
+      programme ou dans `.debug/`. Tests `debuglink_mingw` et `debuglink_mingw32`, y compris un fichier périmé.
+- [x] **Imports différés des DLL** dans le panneau Imports et exports et en Lua (`delayed`, `pending`).
+      Tests `testDelayedImport`, `delay_import_mingw` et `delay_import_mingw32` avant et après le premier appel sous Wine.
+- [ ] Suite possible : DWARF de MinGW sous Windows (libdw n'y est pas).
 
 **Lot 3**
 - [x] **Décompilateur** (F6) : moteur C++ de Ghidra 12.2 intégré (`third_party/ghidra`, `src/decompiler`), dans un
       processus à part, sous Linux et Windows ; types des informations de débogage et de la libc / de Windows ; types,
       prototypes et structures de l'utilisateur ; `decompile()` en Lua. Ghidra complet facultatif. Test : `testDecompiler`.
-- [ ] Décompilateur, suite possible : valeur des variables au survol. Le reste est dans « Emprunts à Ghidra » ci-dessous.
+- [x] **Décompilateur** : valeur au survol des globales, des arguments et des locales identifiables du cadre
+      courant. Les renommages conservent la valeur. Test `testDecompiler`.
 
 **Ensuite**
-- [ ] **L'assistant en sait plus que l'interface** : montrer aussi le contrôle du tas (`heapCheck`), les classes Delphi
-      (`delphi_classes`) et l'étude Ghidra (`ghidra_program`) dans des panneaux.
-- [ ] **Vue du tas** : blocs alloués et libres.
-- [ ] **Bande de navigation** : tout le module en une barre, position et points d'arrêt.
-- [ ] **Code déjà exécuté** coloré dans le CPU et le graphe.
-- [ ] **Arbre des appels** sur plusieurs niveaux.
-- [ ] **Comparaison de deux états de la mémoire**, avant et après une action.
-- [ ] **Greffons courants plus visibles** : traceur d'appels, protections du programme, gadgets ROP.
+- [ ] **Contrôle du tas** (`heapCheck`) dans l’interface.
+- [x] **Classes Delphi** dans le panneau Classes. Recherche par objet ou VMT, unité et chaîne d’héritage.
+      Test `testDelphiClasses` sur des tables synthétiques PE32 et PE32+ sous Wine.
+- [x] **Étude Ghidra** sous Linux. Panneau Analyse, index filtrable, tailles et prototypes, navigation vers le CPU,
+      annulation et cache partagé avec `ghidra_program`. Tests `testProgramStudy` et `ghidra_program`.
+- [x] **Vue du tas** : blocs occupés et libres, tri, filtre et ouverture dans l'hexa. Tas principal glibc
+      (les blocs en cache peuvent rester marqués occupés) et Toolhelp sous Windows. Tests `heap` et
+      `testOtherPages`. Lecteur Windows compilé avec MinGW, essai sur un vrai Windows à faire.
+- [x] **Bande de navigation** du CPU : régions du module, sélection, instruction courante, points d'arrêt et
+      marque-pages. Le glissement rejoint le code ou les données en un seul geste. Test `testReadingAids`.
+- [x] **Code déjà exécuté** : instructions observées aux arrêts et dans les traces, en turquoise dans le CPU,
+      le graphe et la bande du module. Effacement au menu du CPU et au changement de processus. Test `testReadingAids`.
+- [x] **Arbre des appels** : appelants et fonctions appelées du module, dépliage à la demande sur plusieurs
+      niveaux, cycles signalés, sites d'appel et navigation vers le CPU. Test `testOtherPages`.
+- [x] **Comparaison de deux états de la mémoire** sur une plage (16 Mio au plus), adresse ou sélection hexa,
+      différences avant/après, double-clic dans l'hexa, B devient A. Test `testOtherPages`.
+- [x] **Traceur d'appels plus visible** dans Débogage (Ctrl+Maj+T) et par clic droit dans Fonctions.
+      Le choix prépare la liste sans lancer la trace. Test `testOtherPages`.
+- [ ] **Greffons courants plus visibles** : protections du programme, gadgets ROP.
 - [ ] **Retour en arrière dans l'exécution** : gros chantier, en dernier.
 
 ## Emprunts à Ghidra (inventaire du 16 décembre 2026)
@@ -170,13 +187,22 @@ Ordre conseillé ; les deux premiers sont faits.
 - [x] **5. Classes C++** : classes, héritage, méthodes virtuelles et taille des objets d'après le RTTI, formats Itanium et Visual
       C++ (`src/engine/cppclasses`, réécrit) ; panneau Classes, `this` typé dans le décompilateur, objets en mémoire, outil
       `cpp_classes` de l'assistant. Tests : `classes_*`.
-- [ ] Classes C++, suite possible : constructeurs nommés, type des objets reçus en argument, champs déduits de toutes les méthodes.
+- [x] **Constructeurs C++** repérés par leur nom qualifié dans les symboles. Surcharges distinctes dans Classes,
+      Lua et l’assistant. Tests `class_details` et `class_details_32`.
+- [x] **Arguments C++** du décompilateur. Types qualifiés des pointeurs et références dans les signatures
+      des méthodes virtuelles et des constructeurs. Tests `class_details` et `class_details_32`.
+- [x] **Champs C++ déduits** des accès directs à `this` dans le premier bloc des méthodes virtuelles et des
+      constructeurs identifiés. Décalages, largeurs et méthodes distinctes, sans les chevauchements ambigus.
+      Tests `class_details*` et `testClassDetails`.
 - [ ] **6. Autres processeurs** (effort élevé) : ARM, MIPS… en lecture seule, sans débogage.
 
 Défauts vus au passage :
 - [x] Analyse de `/usr/bin/gdb` : 27 s pour 30 000 fonctions, ramenées à 2,5 s.
-- [ ] C peu lisible pour certaines comparaisons signées : `a == b || SBORROW4(a,b) != a - b < 0` au lieu de `a <= b`.
-- [ ] Tutoriels et captures du site à refaire avec le décompilateur ; essai sur un vrai Windows.
+- [x] **Comparaisons signées** dans le décompilateur. La combinaison du débordement et du bit de signe de la même
+      soustraction se lit directement `a < b`, ou `a <= b` avec le test d’égalité. Tests `signed_compare_*`.
+- [x] **Décompilateur dans les tutoriels** 01, 04 et 08, en français et en anglais. Captures des deux exemples
+      de F6 reproductibles avec `scripts/tutorial-captures.sh docs/tutoriels/captures/04-decompilateur.lua`.
+- [ ] Essai du décompilateur sur un vrai Windows.
 
 ## Labo : expérimenter sur le programme
 
@@ -221,17 +247,20 @@ résultat est comparé. Le programme d'origine n'est jamais touché. Linux, prog
 - [ ] **Windows** : pas d'équivalent simple du clonage ; essayer la restauration de la mémoire après chaque essai.
 
 ## Défauts connus
-- [ ] **`dbg.kill()` pris pour un `execve`** (session rechargée), vu une fois pendant la rédaction des tutoriels :
-      jamais reproduit depuis (32 essais) ; course probable avec le contrôle d'identité pendant la mort du processus,
-      corrigée par précaution (chemin d'exécutable vide ou processus sans projection : pas un `execve`).
-- [ ] **Plantage à `quit()`** (« corrupted double-linked list ») : jamais reproduit ; cause probable corrigée
-      (`quit()` passe par la boucle Qt, sortie `_Exit` en `--headless`, plus de requête réseau sans fenêtre). À
-      surveiller.
+- [x] **`dbg.kill()` et changement de programme**. Lua et l’interface signalent la demande de fin au même endroit.
+      Le contrôle d’identité ignore le PID concerné jusqu’à sa fermeture. La session suivante reprend les contrôles.
+- [x] **Fermeture par `quit()`**. Une seule sortie différée liée à la durée de vie de l’espace de travail.
+      Le premier code est conservé et les rappels de débogage et de minuteur cessent. `lua_lifecycle` vérifie 32
+      exécutions indépendantes, immédiates ou différées. Les deux incidents historiques n’ont pas été reproduits.
 - [x] **Étiquette dans une fonction sans symbole** (`sub_…`) : s'arrête à la fin de la fonction trouvée par l'analyse
       (`SymbolTable::setFunctionRanges`) ; un symbole sans taille au milieu de `.text` ne nomme plus le remplissage
       qui le suit. Avant la fin de l'analyse : symbole suivant, 64 Kio au plus. Test : `core_test`.
 
 ## Fait récemment
+- [x] **Calculatrice de programmeur** : bases 2, 8, 10 et 16, largeur de 8 à 64 bits, opérations logiques,
+      rotations, bits cliquables et historique. Tests `calculator` et `testCalculator`.
+- [x] **Console Lua** : conserver le script et la sélection après exécution, ouvrir et enregistrer un fichier,
+      protéger les modifications à la fermeture. Tests `testLuaConsole` et `testLuaFiles`.
 - [x] **Symboles COFF des .exe et .dll MinGW** : fonctions et variables, y compris internes (`static`), sans export ni
       PDB ; ignorés si le fichier a changé depuis le lancement. Tests : `lab_wine64`, `lab_wine32`.
 - [x] **Tables de sauts dans le code** (Visual C++) : sautées par le balayage de l'analyse ; décodées comme des
@@ -410,7 +439,9 @@ résultat est comparé. Le programme d'origine n'est jamais touché. Linux, prog
       `removeDockContainer()` sur le `CDockManager` déjà à moitié détruit (comportement indéfini signalé par UBSan).
       Le conteneur note à sa construction s'il est le gestionnaire et saute cet appel ; troisième correctif dans
       `cmake/patch-qtads.cmake`. Prend effet à la prochaine compilation.
-- [ ] **Accessibilité** : parcours avec un lecteur d'écran (Orca).
+- [x] **Parcours avec Orca** sous Linux. Vérification des annonces de focus, des onglets, des adresses et instructions
+      du CPU dans le journal d’Orca sous Xvfb. Alt+Page précédente/suivante parcourt les onglets ouverts du panneau.
+      Bande du module accessible par Tab, flèches, pages, Début/Fin, Entrée/Espace et Échap. Tests `ui_plugins`.
 - [x] **Greffons** : activation / désactivation individuelle mémorisée pour le prochain lancement ; le
       déchargement à chaud reste volontairement exclu (les panneaux utilisent le code du greffon).
 
@@ -738,22 +769,34 @@ suit. Classé par ordre d'utilité.
     décalage, taille et type, d'après le DWARF du programme) ;
   - banc d'essai : ~~défis plus durs~~ (c9 tas corrompu, c10 threads et taille en octets ; `debug_state` vérifie le
     tas de la glibc et situe une adresse fautive par rapport au gros bloc malloc le plus proche : c9 0/3 → 3/3,
-    c10 1/3 → environ 2/3), jugement par mots-clés à remplacer par mieux ; défis de débogage seulement ;
+    c10 1/3 → environ 2/3). Pour c2 et c4, contrôle des champs exacts et des observations du débogueur
+    à la place des mots-clés (cadres, calcul, valeurs, piles de threads et indicateur d’attente).
+    Test `assistant_benchmark` avec serveur local simulé, deux diagnostics et treize contre-exemples.
+    Étendre le contrôle aux autres défis de débogage ;
   - ~~programme sans symboles (défi 8)~~ : `debug_state` relit l'emplacement de pile où le code a rangé le
     résultat du dernier appel (« holds 0 now: the call returned NULL ») ; adresse fautive 0 déduite de
     l'opérande (strlen(NULL)) ; banc 16/16 sur deux passes ;
   - variables : ~~membres des structures~~ (fait : `{x = 3, y = 4.5, name = 0x… "abc", tab = {1, 2, 3}}`,
     et pour un pointeur vers une structure `0x… → {…}`, un niveau), ~~variables des programmes optimisés~~
-    (fait : registre + décalage, constante, petit calcul DWARF terminé par `DW_OP_stack_value`, premier morceau ;
+    (fait : registre + décalage, constante, petit calcul DWARF terminé par `DW_OP_stack_value` ;
     -O2 : `p`, `total`, `scaled = rdx*4+1` lus) ; ~~registres des cadres appelants~~ (CFI de .eh_frame :
     rsp = CFA, registres sauvegardés relus dans la pile, rbx / rbp / r12-r15 inchangés sinon ; -O2 : `acc` de
     main lu deux cadres plus haut, comme gdb) ; ~~`DW_OP_entry_value`~~ (valeur d'entrée d'un argument mort,
     retrouvée au site d'appel de l'appelant, `DW_AT_call_value`, avec ses registres déroulés : `n = 21` comme
     gdb) ; ~~variables des PDB~~ (`pdbvars.cpp` : arguments, locales, statiques, structures, `type_layout`, sous
     Windows et sous Wine ; registres des appelants par `.pdata` en 64 bits, par `ebp` en 32 bits ; testé avec clang,
-    optimisé ou non). Restent : registres xmm, structures éclatées en plusieurs registres, locales d'une fonction
-    32 bits qui réaligne sa pile (données FPO) ; enregistrements propres à MSVC (`S_REGREL32`) écrits d'après le
-    format, sans fichier pour les essayer ;
+    optimisé ou non). ~~Registres XMM~~ (DWARF et PDB, cadre courant, tests `registervars` et
+    `registervars_msvc` avec un float et un double). ~~Structures réparties sur plusieurs registres~~
+    (`DW_OP_piece`, registres entiers et XMM, champs connus surveillables même quand une partie manque,
+    tests `registervars` et `registervars_clang`. Lecture des sous-champs
+    CodeView lorsqu’ils correspondent à un membre entier). ~~Locales x86 sur pile réalignée~~ (règles FPO basées sur EBP,
+    décalage puis alignement de VFRAME, arguments sur EBP, tests `pdb` et `pdb_aligned` sous Wine).
+    ~~Validation de `S_REGREL32`~~ (PDB de test générés avec LLVM, symboles CodeView injectés pour un
+    argument et une locale sur EBP en x86 et RSP en x64, tests `pdb_regrel_x86` et `pdb_regrel_x64` sous Wine).
+    À recouper avec un PDB produit par cl.exe sur Windows natif.
+    ~~Typage des cadres appelants~~ (énumérations signées ou non et noms des valeurs en DWARF et PDB,
+    constantes entières DWARF sans emplacement, champs CodeView répartis sur la pile, tests `callertypes`
+    et `callertypes_msvc` en -O2) ;
   - ~~trace~~ : `record_trace` (nombre, sans entrer dans les appels, module seul) fait avancer le programme après
     accord de l'utilisateur (dialogue du panneau ; `ai.allowActions(true)` dans un script, refusé sinon) ;
   - ~~étiquette, commentaire~~ : `set_label`, `set_comment` (annotations seulement, relues par `disassemble`

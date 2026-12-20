@@ -12,6 +12,9 @@ namespace accessibility {
 // Filtre d'événements de l'application : nomme les contrôles de chaque fenêtre quand elle s'affiche.
 void install(QApplication& app);
 
+// Information courante d’une vue dessinée à la main. Annoncée si elle a le focus.
+void describeSelection(QWidget* widget, const QString& text);
+
 // Nomme les contrôles visibles de 'window' restés sans nom ; renvoie le nombre de noms donnés.
 int nameControls(QWidget* window);
 

@@ -40,6 +40,7 @@ struct Row {
     uint64_t slot = 0;    // import : case de la GOT ou de l'IAT
     uint64_t stub = 0;    // import : souche « fonction@plt » du module
     bool code = false;    // un point d'arrêt peut y être posé
+    bool delayed = false;
     bool pending = false; // import pas encore lié : l'adresse est celle de la souche
 };
 } // namespace
@@ -92,7 +93,8 @@ public:
         if (role == Qt::AccessibleTextRole && i.column() == BreakColumn && r.code) return stops ? ImportsTool::tr("Retirer le point d'arrêt") : ImportsTool::tr("Point d'arrêt");
         if (role == Qt::ToolTipRole) {
             if (i.column() == BreakColumn) return r.code ? (stops ? ImportsTool::tr("Retirer le point d'arrêt") : ImportsTool::tr("Point d'arrêt")) : QString();
-            return r.note.isEmpty() ? r.name : r.name + QLatin1Char('\n') + r.note;
+            const QString title = r.delayed ? r.name + QLatin1Char('\n') + r.where : r.name;
+            return r.note.isEmpty() ? title : title + QLatin1Char('\n') + r.note;
         }
         if (role == Qt::ForegroundRole) {
             if (i.column() == BreakColumn) return stops ? theme::Bad : theme::surfaces().TextFaint;
@@ -229,7 +231,7 @@ ImportsTool::ImportsTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(
     // Bibliothèque chargée depuis, ou import lié à son premier appel.
     connect(&ws, &Workspace::stopStateChanged, this, [this](bool newStop) {
         if (!newStop) return;
-        const bool pending = std::any_of(model_->rows.begin(), model_->rows.end(), [](const Row& r) { return r.pending; });
+        const bool pending = std::any_of(model_->rows.begin(), model_->rows.end(), [](const Row& r) { return r.pending || r.delayed; });
         if (pending || static_cast<int>(ws_.process().modules().size()) != module_->count()) invalidate();
     });
     marks();
@@ -300,20 +302,25 @@ void ImportsTool::reload()
                 r.slot = s.slot;
                 r.stub = s.stub;
                 r.where = QString::fromStdString(s.library);
-                const uint64_t target = proc.readPointer(s.slot).value_or(0);
-                const auto owner = target ? proc.moduleAt(target) : std::nullopt;
-                if (owner && owner->base == base && s.stub) { // liaison à la demande : la case mène encore au chargeur
+                const auto binding = s.binding(proc);
+                const uint64_t target = binding.address;
+                r.delayed = s.delayed;
+                if (binding.pending) {
                     r.pending = true;
-                    r.address = s.stub;
-                    r.code = true;
-                    r.where = tr("(pas encore liée)");
+                    r.address = s.stub ? s.stub : target;
+                    r.code = executable(r.address);
+                    if (r.delayed) r.where = tr("différé, en attente · %1").arg(r.where);
+                    else r.where = tr("(pas encore liée)");
                     r.note = tr("La bibliothèque sera cherchée au premier appel. D'ici là, l'adresse est celle de la souche du module.");
                 } else if (target) {
                     r.address = target;
                     r.code = executable(target);
-                    if (r.where.isEmpty() && owner) r.where = QString::fromStdString(owner->name);
+                    if (r.delayed) r.where = tr("différé, lié · %1").arg(r.where);
+                    if (r.where.isEmpty())
+                        if (const auto owner = proc.moduleAt(target)) r.where = QString::fromStdString(owner->name);
                     if (!r.code) r.note = tr("variable");
                 } else {
+                    if (r.delayed) r.where = tr("différé · %1").arg(r.where);
                     if (r.where.isEmpty()) r.where = tr("(absente)");
                     r.note = tr("Aucune bibliothèque chargée ne la fournit.");
                 }

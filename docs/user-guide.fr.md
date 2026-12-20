@@ -19,6 +19,17 @@ Toutes les fonctions de DollyDbg en détail. Pour le compiler, voir [building.fr
 - Lancer un programme sous le débogueur (arrêt au point d'entrée) ou s'attacher à un processus en cours,
   sans l'arrêter.
 - Continuer, pause, pas à pas détaillé, principal et sortant, exécuter jusqu'au curseur.
+- La **bande du CPU** représente le module affiché. Le bleu indique le code, le violet les données modifiables,
+  le gris les données en lecture seule et les hachures les zones inaccessibles. Le trait indique la sélection,
+  le triangle orange l'instruction courante, les repères rouges les points d'arrêt actifs et les verts les marque-pages.
+  Survolez la bande pour lire l'adresse, la section et le symbole disponibles. Cliquez ou faites glisser pour rejoindre le code ou ouvrir
+  les données dans l'hexa. Alt+Gauche revient à l'emplacement précédent dans le CPU.
+  Avec Tab, placez le focus sur la bande. Gauche et Droite déplacent le curseur, Haut et Bas sautent entre les
+  repères, Page précédente et Page suivante entre les zones lisibles. Début et Fin rejoignent les bornes du module.
+  Entrée ou Espace ouvre la destination. Échap revient au désassembleur sans se déplacer.
+- Les **marques turquoise** du CPU, de la bande et du graphe indiquent les instructions rencontrées aux arrêts
+  et dans les traces. Une exécution libre ne renseigne pas les instructions entre deux arrêts. Clic droit dans
+  le CPU puis **Effacer les marques d'exécution** pour repartir de zéro. La trace reste consultable.
 - Bandeau d'erreur quand le programme plante : cause, adresse fautive, bouton vers l'appel fautif dans votre code.
 - Points d'arrêt logiciels, matériels, conditionnels, sur les données, « modifier les registres ici », trace.
 - Signaux et exceptions (SIGSEGV, violation d'accès…) avec l'adresse fautive, réglables un par un.
@@ -42,6 +53,28 @@ Toutes les fonctions de DollyDbg en détail. Pour le compiler, voir [building.fr
   code d'origine à la désactivation ; un trainer l'active alors par une touche. Le patch quitte la liste : un patch
   appliqué reste en place, repris par son script.
 
+### Tas
+
+**Mémoire › Tas** relève les blocs à l'ouverture du panneau et à chaque arrêt visible. Filtrez les blocs
+occupés ou libres, triez-les par taille et double-cliquez sur une ligne pour voir ses données dans l'hexa.
+Si le processus tourne sans débogueur, utilisez le bouton de rafraîchissement. Les données peuvent alors évoluer
+pendant la lecture. Le panneau signale un relevé incomplet ou la limite de 200 000 blocs.
+
+Sous Linux, la vue couvre le tas principal `[heap]` de la glibc. Les tailles incluent les en-têtes.
+Les blocs libérés mais conservés dans un cache peuvent encore apparaître comme occupés. Les autres arènes
+et les allocations séparées par `mmap` sont hors de cette vue. Sous Windows, les blocs viennent de Toolhelp.
+
+### Comparer la mémoire
+
+Dans **Mémoire › Comparer la mémoire**, indiquez une adresse ou une expression et un nombre d'octets en décimal
+(jusqu'à 16 Mio). Le bouton Hexa reprend la sélection de la vue mémoire. Cliquez sur **Capturer A**, effectuez
+une action dans le programme, puis cliquez sur **Comparer à A**. Pour des relevés stables, mettez le programme
+en pause à chaque capture. Le second relevé lit la même adresse, même si l'expression a changé de valeur.
+
+Chaque ligne réunit jusqu'à 16 octets modifiés consécutifs. Double-cliquez pour les sélectionner dans l'hexa.
+Vous pouvez comparer plusieurs fois à A ou choisir **B devient A** pour prendre le dernier relevé comme référence.
+La corbeille libère la plage pour une autre capture. Fermer le processus efface les relevés.
+
 ## Analyse
 
 - Analyse statique du module en une fraction de seconde : fonctions, chaînes, références croisées.
@@ -49,9 +82,16 @@ Toutes les fonctions de DollyDbg en détail. Pour le compiler, voir [building.fr
   lignes de code source.
 - « Accès au même champ (+0x190) » : toutes les lectures et écritures d'un champ de structure.
 - Graphe de fonction : blocs de base, branches prises ou non, boucles.
+- **Analyse › Arbre des appels** prend la fonction du CPU comme racine. Vous pouvez aussi partir du clic droit
+  sur une fonction. Choisissez **Appelées** ou **Appelants**, puis dépliez les branches. L'arbre présente les
+  appels directs trouvés dans le module. Une branche s'arrête en cas de récursion. Le nombre après × indique
+  plusieurs sites d'appel. Le clic droit permet de les ouvrir ou de changer de racine. Double-cliquez sur
+  une fonction pour la voir dans le CPU.
 - Dans le CPU, les flèches ← → (Alt+Gauche, Alt+Droite, boutons latéraux de la souris) reviennent et avancent ; la
   liste à côté donne les endroits visités.
 - **Décompilateur** (F6) : la fonction montrée par le CPU, traduite en C. Voir [plus bas](#décompilateur).
+- Sous Linux, pour un exécutable MinGW avec une section `.gnu_debuglink`, placer le fichier de débogage à côté du
+  `.exe` ou dans son sous-dossier `.debug/`. DollyDbg vérifie le CRC32 avant de lire les lignes et les variables.
 - Symboles ELF et COFF (`.exe` MinGW), lignes, variables et types DWARF (ELF, et `.exe` MinGW sous Linux), symboles, lignes, variables locales et types **PDB** ; noms Rust et C++ lisibles.
 - Programmes **Delphi et C++Builder** sans symboles : classes et méthodes retrouvées dans la RTTI (TClasse.Methode),
   classe d'un objet, exceptions Delphi transmises sans arrêt.
@@ -96,6 +136,9 @@ mémoire du programme ; vos patchs et le code d'un programme décompressé en m�
   est surlignée, celles des points d'arrêt sont en rouge ; F5 et « Exécuter jusqu'ici » s'utilisent depuis le C.
 - Les noms, les structures et les prototypes viennent des informations de débogage (DWARF, PDB) quand elles existent, et
   d'une base des fonctions de la libc et de Windows.
+- À l'arrêt, **survolez une variable** pour lire sa valeur. Les globales conservent aussi leur aperçu mémoire.
+  Les arguments et les locales sont lus dans la fonction en cours. Si l'emplacement est inconnu ou si vous
+  regardez une autre fonction, l'infobulle le signale. Renommer une variable conserve le lien avec sa valeur.
 - **N** renomme une fonction, une variable globale (c'est une étiquette, visible partout) ou locale. Double-clic : aller à
   la fonction, ou à la variable dans l'hexa.
 - **Y** change le type d'une variable ou le prototype d'une fonction, écrit en C : `Joueur *`, `int[8]`,
@@ -242,6 +285,11 @@ d'abord.
 
 ### Expressions, imports et code source
 
+**Variables locales** affiche les arguments et les variables des cadres appelants avec leur propre type.
+Pour une énumération, le nombre conserve le signe du type sous-jacent et le nom connu apparaît entre parenthèses,
+par exemple `255 (Complete)`. Un champ optimisé sans emplacement connu reste affiché avec `?`.
+Sous Windows et Wine, le lecteur PDB tient compte des règles FPO qui réalignent la pile x86 à partir d’EBP.
+
 **Expressions** (page Débogage, à côté des variables locales). Écrire une expression et valider :
 
 - `rax`, `rbx+10` : le nombre, et ce qu'il désigne. Les nombres sont en hexadécimal, `#16` pour le décimal.
@@ -252,8 +300,12 @@ d'abord.
   se valent. L'indice est lui aussi en hexadécimal : `tab[#10]` pour le onzième élément.
 - `((Player*)rdi)->vie` : quand seul un registre, ou une case mémoire (`((Player*)[rsp+8])->vie`), tient l'adresse.
 
-Dans le code source, un clic droit sur `vie` de `joueur->vie` propose de surveiller l'ensemble. Les champs de bits ne sont
-pas lus.
+Dans le code source, un clic droit sur `vie` de `joueur->vie` propose de surveiller l'ensemble. Les champs de bits de 1 à 64 bits
+sont lus avec leur signe. On peut surveiller `joueur->flags.actif`, mais un champ de bits n’a pas d’adresse propre.
+
+À l’arrêt, le cadre courant donne accès aux flottants des registres XMM. Si le compilateur répartit une structure
+entre plusieurs registres, on peut lire ses membres disponibles avec `.`. Un `?` indique un champ manquant. Les registres
+XMM du cadre courant ne sont jamais réutilisés pour deviner les variables d’un appelant.
 
 La liste à droite du champ impose une lecture : `[rbx+10]` en Float, `rdi` en Texte (la chaîne à cette adresse). Une valeur
 changée depuis l'arrêt précédent est en rouge. Pendant l'exécution, ce qui ne dépend pas des registres est relu deux fois
@@ -261,7 +313,10 @@ par seconde. Les expressions sont enregistrées avec la session.
 
 **Imports et exports** (page Analyse). Un clic dans le rond de gauche pose ou retire un point d'arrêt sur la fonction. Clic
 droit sur un import › « Appels dans ce module ». Sous Linux, un import « pas encore lié » le sera à son premier appel :
-d'ici là, le point d'arrêt est posé sur la souche du module. En Lua : `imports([a])`, `exports([a])`.
+d'ici là, le point d'arrêt est posé sur la souche du module. Pour les DLL Windows à chargement différé, le panneau
+indique « différé, en attente » tant que la case mène à la souche locale, puis « différé, lié » dès l’arrêt suivant
+la résolution. En Lua, `imports([a])` expose `delayed` pour ce mode de chargement et `pending` pour l’état courant.
+La liste des exports reste accessible avec `exports([a])`.
 
 **Code source**. Le panneau suit l'instruction courante ; dans une bibliothèque, il montre l'appel qui y a mené. Un clic sur
 une ligne montre son code dans le CPU, un clic dans la marge pose un point d'arrêt, dans chaque copie de la fonction si le
@@ -281,6 +336,23 @@ Un compilateur C++ laisse dans le programme la description de ses classes à mé
 Le panneau **Classes** (page Analyse, ou **Analyse › Classes**) les liste, avec leurs classes de base et la taille d'un
 objet quand elle est connue ; les classes Delphi y sont aussi. Ouvrir une classe montre ses méthodes virtuelles :
 double-clic pour voir leur code. Formats reconnus : GCC, Clang, MinGW et Visual C++, en 32 et 64 bits.
+
+Lorsque les symboles C++ sont disponibles, chaque constructeur apparaît avec sa signature avant les méthodes
+virtuelles. Filtrez sur `Item::Item(int)` pour retrouver une surcharge. Un double-clic ouvre son code dans le CPU.
+En Lua, `classes()` fournit les noms et adresses dans `constructors`.
+Sans informations de débogage, le décompilateur peut retrouver dans la signature d’un constructeur ou d’une méthode
+virtuelle les types des objets passés par pointeur ou par référence. Il affiche les références C++ sous forme de pointeurs C.
+
+Le panneau regroupe les accès directs à `this` au début des constructeurs et des méthodes virtuelles.
+Un champ comme `field_0xC` correspond au décalage 12 dans l’objet. La ligne donne sa largeur en octets et le
+nombre de méthodes qui l’utilisent. Un double-clic ouvre le premier accès repéré dans le CPU. Les accès de tailles
+incompatibles et les pointeurs de tables virtuelles sont écartés. Ces indices figurent aussi dans `classes()[i].fields`.
+Les types de débogage et vos déclarations restent prioritaires dans le décompilateur.
+
+Pour une classe Delphi, la colonne **Unité** précise où elle est définie. Le filtre accepte aussi l’unité et l’adresse
+de la table des méthodes virtuelles (VMT). Saisissez l’adresse d’un objet ou de sa VMT dans le second champ et
+appuyez sur **Entrée**. Le panneau sélectionne la classe du module choisi et montre ses parents jusqu’à la racine.
+La VMT permet de distinguer deux classes de même nom.
 
 - Une méthode sans nom porte celui de sa classe et sa place dans la table : `Player::virt_0x18` est celle qu'appelle
   `call [rax+0x18]`. Si elle redéfinit une méthode au nom connu, elle le reprend : `Player::what`. Ces noms s'utilisent
@@ -633,6 +705,13 @@ en arrière-plan pour lire la déclaration DWARF du cadre sélectionné par l’
 Ghidra dans le `PATH` ou sous `/opt/ghidra`. Pour une autre installation, définis
 `GHIDRA_INSTALL_DIR` sur sa racine. `DOLLYDBG_AI_NOGHIDRA=1` désactive cet outil.
 
+Dans **Analyse › Étude Ghidra** sous Linux, clique sur **Analyser** pour étudier le fichier du programme principal.
+Le panneau affiche le format, l’architecture, un extrait des bibliothèques et des imports, puis jusqu’à 8 192 fonctions.
+Trie les fonctions par taille en octets ou filtre par nom, identifiant (`#12`) ou prototype. Un double-clic ou **Entrée**
+ouvre le code dans le CPU si l’adresse est exécutable. Une étude partielle est signalée quand le délai est atteint.
+**Relancer** demande une nouvelle analyse. **Annuler** conserve le dernier résultat affiché. L’assistant et le
+panneau partagent le résultat tant que le même programme est ouvert et que son fichier n’a pas changé.
+
 Pour une vue d’ensemble, ouvre la cible dans DollyDbg et demande par exemple **« Étudie dollytest01 »**.
 Ghidra analyse le fichier du module principal et relève son format, son architecture, ses bibliothèques,
 ses imports et ses fonctions. Tu peux ensuite demander **« Et quelle taille fait `entry` ? »**,
@@ -649,7 +728,33 @@ avec Python pour lire le signal enregistré, le PID, le TID sélectionné et le 
 **Fermer le core** ramène la conversation au débogueur. En Lua, utilise `ai.core(chemin)`,
 `ai.tool("gdb_core_summary")` puis `ai.core(nil)`.
 
+### Calculatrice de programmeur
+
+Ouvre **Affichage › Greffons › Calculatrice**. Tu peux faire un calcul sans ouvrir de programme.
+Choisis **8, 16, 32 ou 64 bits** et une base de saisie. Seuls les nombres sans préfixe suivent cette base.
+Le même nombre s’écrit `0x10`, `#16`, `0b10000` ou `0o20`. Chaque opération garde les bits de poids faible
+selon la largeur choisie. En 8 bits, `0xFF + 1` donne donc zéro.
+
+- En mode **HEX, 8 bits**, tape `80`, clique sur **XOR** et tape `A`. Laisse le compteur à **1 b** et clique
+  sur **ROL**. Le résultat passe de `0x8A` à `0x15`. **ROR** effectue la rotation inverse. Le compteur à gauche
+  de **ROL** est toujours décimal. Les boutons agissent sur la sélection ou sur la formule entière.
+- Dans la formule, tu peux aussi écrire `rol(0x80 ^ 0xA, #1)`. Les décalages **SHL** et **SHR** insèrent des
+  zéros, **SAR** conserve le signe. Les rotations réintroduisent les bits sortants à l’autre bout du mot.
+  Les opérateurs `& | ^ ~ << >>`, les parenthèses, `+ - * / %`, `bswap(x)` et `popcnt(x)` sont disponibles.
+  La division et le reste utilisent les valeurs non signées.
+- La ligne **BIN** présente les bits du poids fort au poids faible. Clique sur un bit pour remplacer la formule
+  par la valeur modifiée. **Ctrl+Z** restaure la formule. L’icône à droite de chaque ligne copie la valeur.
+- **Entrée** ou **=** conserve le calcul dans **Historique**. Ce menu rappelle les 30 derniers calculs de la
+  fenêtre avec leur base et leur largeur. Une formule rappelée est recalculée avec les registres actuels.
+- À l’arrêt, **Registres** insère un nom dans la formule. Les expressions d’adresse comme `[rsp + 8]` restent
+  disponibles. **CPU** et **Hexa** ouvrent le résultat dans la vue correspondante.
+
 ## Lua, greffons et interface
+
+Dans l’éditeur de la **Console Lua**, **Ouvrir** (Ctrl+O) charge un fichier sans l’exécuter.
+**Enregistrer** (Ctrl+S) écrit le script en UTF-8. La flèche du bouton propose **Enregistrer sous…**.
+Saisis ton code en haut et clique sur **Exécuter** juste sous l’éditeur (Ctrl+Entrée).
+Le code reste modifiable. Les résultats et les erreurs s’ajoutent en bas. **Effacer** vide uniquement la sortie.
 
 - Console **Lua** : mémoire, symboles, désassemblage, table de triche, débogueur, analyse ; complétion par Tab,
   scripts de démarrage (dossier `autorun`, `--script`). La table `ui` pilote l'interface : `ui.page("analysis")`,
@@ -691,13 +796,16 @@ avec Python pour lire le signal enregistré, le PID, le TID sélectionné et le 
   des scripts de démarrage) : `~/.local/share/DollyDbg/autorun` sous Linux, `%LOCALAPPDATA%\DollyDbg\autorun` sous
   Windows. Les scripts de l'ancien dossier (`~/.local/share/DollyDbg/DollyDbg/autorun`, ou
   `%APPDATA%\DollyDbg\DollyDbg\autorun`) y sont déplacés au premier lancement.
-- **Greffons** Qt qui ajoutent leurs propres panneaux. Quatre sont fournis :
+- **Greffons** Qt qui ajoutent leurs propres panneaux. Les greffons fournis dépendent des options de compilation.
+  - **Calculatrice** — opérations sur les bits et conversions, si le greffon d’exemple est activé.
   - **UPX Unpack** — choisir un exécutable compressé avec UPX pour obtenir une copie décompressée à côté
     de l’original (par exemple `jeu.unpacked.exe`). Utilise l'UPX fourni, téléchargé ou installé (voir plus haut).
     Une signature UPX modifiée (ELF, PE) ou effacée (PE) et des sections `UPX0` / `UPX1` renommées (PE), que `upx -d`
     refuse, sont réparées sur une copie.
-  - **Traceur d'appels** — note les appels à des fonctions choisies (malloc, fopen, CreateFileW…) avec leurs
-    arguments et l'appelant, sans arrêter le programme.
+  - **Traceur d'appels** — ouvrez **Débogage → Traceur d'appels** avec `Ctrl+Maj+T`. Dans **Fonctions**,
+    un clic droit puis **Ajouter au traceur d'appels** propose l’adresse sélectionnée. La première sélection
+    remplace la liste par défaut et conserve les noms saisis à la main. Cliquez sur **Tracer** pour enregistrer
+    les appels, leurs arguments, leur valeur de retour et l’appelant.
   - **Fiche de sécurité** — les protections d'un module (PIE, NX, RELRO, canari, FORTIFY, CET ; ASLR, DEP, CFG,
     SafeSEH), et ses segments avec leurs droits et leur entropie.
   - **Gadgets ROP** — cherche les gadgets ROP du code exécutable, avec filtre, exclusion d'octets interdits et
@@ -752,7 +860,10 @@ ligne. En Lua, `dbg.output()` renvoie ce texte.
 
 | Action | Raccourci |
 |---|---|
-| Ouvrir un processus / lancer un programme | Ctrl+O / Ctrl+L |
+| Panneau visible suivant ou précédent | Ctrl+Tab / Ctrl+Maj+Tab |
+| Onglet ouvert suivant ou précédent dans ce panneau | Alt+Page suivante / Alt+Page précédente |
+| Palette de commandes / aide du panneau | Ctrl+K / F1 |
+| Ouvrir un processus (un script dans l’éditeur Lua) / lancer un programme | Ctrl+O / Ctrl+L |
 | Continuer / continuer sans le signal / pause | F9 / Maj+F9 / F12 |
 | Pas à pas détaillé / principal / sortant | F7 / F8 / Maj+F8 |
 | Ligne de source suivante / entrer dans la ligne | F10 / F11 |
@@ -765,13 +876,13 @@ ligne. En Lua, `dbg.output()` renvoie ce texte.
 | Références à la ligne choisie (panneaux Fonctions et Chaînes) | X |
 | Analyser le module du CPU (Analyse) | Ctrl+Maj+A |
 | Ouvrir un fichier dans l'éditeur hexa / exécuter un modèle | Ctrl+Maj+H / F5 |
-| Enregistrer la table de triche, ou le fichier hexa quand l'éditeur hexa a le focus | Ctrl+S |
+| Enregistrer le script dans l’éditeur Lua, le fichier dans l’éditeur hexa ou la table de triche ailleurs | Ctrl+S |
 
 En ligne de commande : `dollydbg --run <programme>`, `--attach <pid>`, `--table <fichier.cmt>`,
 `--script <fichier.lua>`, `--lang fr|en|auto`, `--no-plugins`, `--hex <fichier>` (ou simplement les noms de fichiers).
 
 `--headless` exécute les scripts sans fenêtre (`print()` et le journal sur la sortie standard, le script finit par
-`quit([code])`). Il lit les réglages de l'utilisateur (serveur et clé de l'assistant…) mais ce que le script change
+`quit([code])`). En cas d’appels répétés, le premier code de sortie est conservé. Il lit les réglages de l'utilisateur (serveur et clé de l'assistant…) mais ce que le script change
 part dans un dossier temporaire. `--clean-settings` part de réglages vierges (ni disposition, ni journal, ni serveur
 ou clé de l'assistant, ni scripts autorun ou greffons de l'utilisateur), dans un dossier temporaire supprimé à la fin :
 utile pour des captures ou des tests reproductibles. `--ai-url <adresse>` et `--ai-model <nom>` choisissent le serveur

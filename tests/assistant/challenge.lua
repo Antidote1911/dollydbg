@@ -6,6 +6,7 @@
 --            (la réponse doit contenir au moins une variante de chaque groupe, casse ignorée)
 --   CHECK_FAULT=1 vérifie le champ « Adresse fautive » de la réponse contre l’événement du moteur
 --   CHECK_REGISTER vérifie la valeur hexadécimale d’un registre relevée avant la question
+--   DIAGNOSIS   verdict calculé par check_tools.py sur les observations et la réponse délimitée
 --   MODEL    modèle (facultatif)
 -- Écrit « RESULT PASS » ou « RESULT FAIL », puis la réponse.
 local mode, asked = os.getenv("MODE") or "crash", false
@@ -57,6 +58,16 @@ local function ask()
   asked = true
   local t0 = os.time()
   ai.ask(os.getenv("QUESTION"), function(answer, err)
+    if (os.getenv("DIAGNOSIS") or "") ~= "" then
+      if answer and answer:find("%S") and not err then
+        print("RÉPONSE")
+        print(answer)
+      else
+        print("RESULT FAIL — " .. tostring(err or "réponse vide"))
+      end
+      dbg.kill(); quit(0)
+      return
+    end
     local ok, missing = score(answer)
     print(("RESULT %s (%d s)%s"):format(ok and "PASS" or "FAIL", os.time() - t0, missing and (" — manque : " .. missing) or ""))
     print(answer or ("ERREUR : " .. tostring(err)))
@@ -86,6 +97,10 @@ dbg.onStop(function(ev)
   if register ~= "" then
     local regs = dbg.registers()
     facts[register] = {expected = regs and regs[register]}
+  end
+  if os.getenv("DIAGNOSIS") == "c4_hang" then
+    local ready = address("g_ready") or address("_ZL7g_ready")
+    print("G_READY " .. tostring(ready and readByte(ready)))
   end
   -- Laisse l'analyse du module finir avant la question.
   every(1500, ask)

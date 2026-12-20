@@ -84,6 +84,7 @@ public:
     void beginAsk(Assistant* a, bool panel, int timeoutMs);
     bool asking() const { return aiGuard_ != nullptr; }
     bool stopTimer(int id);
+    void requestQuit(int code);
 
 private:
     void open();
@@ -92,6 +93,7 @@ private:
     lua_State* L_ = nullptr;
     std::map<int, std::pair<QTimer*, int>> timers_; // id -> (minuteur, référence de la fonction)
     int nextTimer_ = 1;
+    bool quitRequested_ = false;
     Assistant* assistant_ = nullptr;
     std::unique_ptr<QuickDecompiler> decompiler_;
     QString aiAnswer_;            // réponse en cours de ai.ask

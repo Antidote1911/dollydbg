@@ -346,7 +346,7 @@ std::optional<DebugType> DwarfTypes::type(const std::string& name)
             continue;
         }
         if (kind != DW_TAG_member && kind != DW_TAG_inheritance) continue;
-        if (dwarf_hasattr(&child, DW_AT_bit_size) || dwarf_hasattr(&child, DW_AT_external) || !Impl::typeOf(&child, &inner)) continue;
+        if (dwarf_hasattr(&child, DW_AT_external) || !Impl::typeOf(&child, &inner)) continue;
         Dwarf_Attribute a;
         Dwarf_Word at = 0;
         if (dwarf_attr(&child, DW_AT_data_member_location, &a) && dwarf_formudata(&a, &at) != 0) continue; // base virtuelle : place calculée
@@ -354,6 +354,7 @@ std::optional<DebugType> DwarfTypes::type(const std::string& name)
         f.type = d->text(&inner);
         f.offset = static_cast<uint32_t>(at);
         f.size = static_cast<uint32_t>(Impl::sizeOf(&inner));
+        if (!dwarfBitField(&child, &inner, f.offset, f.size, f.bits)) continue;
         if (const char* n = dwarf_diename(&child)) f.name = n;
         else if (kind == DW_TAG_inheritance) {
             const std::string base = f.type.substr(0, f.type.find('<')); // « std::_Vector_base<int> » → « super__Vector_base »

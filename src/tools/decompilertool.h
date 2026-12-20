@@ -33,6 +33,7 @@ public:
     ~DecompilerTool() override;
     // Nom montré pour un élément du code : étiquette de l'utilisateur, symbole de DollyDbg, sinon celui de Ghidra.
     QString displayed(const DecompiledToken& token) const;
+    QString tooltip(const DecompiledToken& token) const;
     void rename(const DecompiledToken& token, const QString& name);
     const DecompiledToken* tokenAt(int position) const;
     // Déduit la structure que désigne une variable et la lui donne pour type ; rend l'erreur, vide si c'est fait.
@@ -67,7 +68,7 @@ private:
     void createStructure(const DecompiledToken& token);
     QuickDecompiler& quick();
     void open(const DecompiledToken& token); // va à la fonction ou à la variable
-    QString tooltip(const DecompiledToken& token) const;
+    QString localValue(const DecompiledToken& token) const;
     std::vector<int> linesOf(uint64_t address) const;
     std::optional<uint64_t> addressAt(int position) const;
 

@@ -81,6 +81,7 @@ struct RegAccess {
     uint64_t partial = 0;    // parmi 'written' : registres écrits en partie seulement (al, ax…)
     uint64_t addressing = 0; // parmi 'read' : registres qui ne servent qu'au calcul d'une adresse mémoire
     bool memRead = false, memWritten = false; // opérande mémoire explicite
+    bool pointerMove = false; // mov vers un registre entier de la largeur d’une adresse
     bool clears = false;     // xor r, r / sub r, r / pxor x, x : le résultat ne dépend pas de l'opérande
 };
 constexpr uint64_t kAccessFlags = 1ull << 16;

@@ -5,7 +5,6 @@
 // annotations et des actions de débogage confirmées depuis le panneau.
 #pragma once
 
-#include "programstudy.h"
 #include "workfolder.h"
 #include <atomic>
 #include <functional>
@@ -142,7 +141,6 @@ private:
     void runPendingCalls();          // appels d'outils de la réponse, un à un ; puis envoi des résultats
     template<class Lookup>
     void startLookup(const QString& name, const QJsonObject& args, const Lookup& lookup);
-    mutable ProgramStudyCache programStudy_;
     bool mazeQuestion_ = false;
     QString studyReplyInstruction_; // consigne de réponse pour la commande « étudie <cible> »
     QLocale::Language studySizeLanguage_ = QLocale::AnyLanguage;

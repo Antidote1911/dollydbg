@@ -5,6 +5,7 @@
 
 #include "cheattable.h"
 #include "cheattools.h"
+#include "consoletool.h"
 #include "datatools.h"
 #include "debugger.hpp"
 #include "expression.hpp"
@@ -422,6 +423,12 @@ void MainWindow::createActions()
     auto* executionMenu = dbgMenu->addMenu(tr("Exécution"));
     auto* steppingMenu = dbgMenu->addMenu(tr("Pas à pas"));
     auto* breakpointMenu = dbgMenu->addMenu(tr("Points d'arrêt"));
+    if (dock("calltrace")) {
+        auto* calls = dbgMenu->addAction(theme::icon("trace"), tr("Traceur d'appels"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_T),
+                                         this, [this] { showDock("calltrace"); });
+        calls->setObjectName("openCallTrace");
+        calls->setStatusTip(tr("Choisir les fonctions dont les appels seront enregistrés."));
+    }
     auto add = [&](QMenu* menu, const char* ic, const QString& text, const QKeySequence& key, const QString& tip, auto fn) {
         auto* a = menu->addAction(theme::icon(ic), text, this, fn);
         a->setShortcut(key);
@@ -596,11 +603,17 @@ void MainWindow::createActions()
         if (ws_->isOpen() && ws_->codeCursor()) emit ws_->graphRequested(ws_->codeCursor());
         else showDock("graph");
     });
+    anMenu->addAction(theme::icon("callstack"), tr("Arbre des appels"), this, [this] {
+        emit ws_->callTreeRequested(ws_->codeCursor() ? ws_->codeCursor() : ws_->defaultCodeAddress());
+    });
     auto* decompile = anMenu->addAction(theme::icon("decompiler"), tr("Décompiler la fonction"), QKeySequence(Qt::Key_F6), this, [this] { showDock("decompiler"); });
     decompile->setStatusTip(tr("La fonction montrée par le CPU, traduite en C ; les deux vues se suivent."));
     decompile->setToolTip(decompile->statusTip());
     anMenu->addAction(theme::icon("string"), tr("Chaînes"), this, [this] { showDock("strings"); });
     anMenu->addAction(theme::icon("struct"), tr("Classes (C++, Delphi)"), this, [this] { showDock("classes"); });
+#ifdef Q_OS_LINUX
+    anMenu->addAction(theme::icon("analysis"), tr("Étude Ghidra"), this, [this] { showDock("programstudy"); });
+#endif
     anMenu->addAction(theme::icon("library"), tr("Imports et exports"), this, [this] { showDock("imports"); });
     anMenu->addAction(theme::icon("file"), tr("Code source"), this, [this] { showDock("source"); })
         ->setStatusTip(tr("Les fichiers source du programme, s'il a des informations de débogage ; suit l'instruction courante"));
@@ -708,7 +721,7 @@ void MainWindow::createActions()
 
     auto* memoryMenu = menuBar()->addMenu(tr("&Mémoire"));
     memoryMenu->setObjectName(QStringLiteral("memoryMenu"));
-    for (const char* id : {"hex", "memorymap", "modules"})
+    for (const char* id : {"hex", "memorymap", "modules", "heap", "memorydiff"})
         for (const ToolInfo& t : tools::all())
             if (t.id == QLatin1String(id)) memoryMenu->addAction(theme::icon(t.icon), t.title, this, [this, id = t.id] { showDock(id); });
     memoryMenu->addSeparator();
@@ -800,6 +813,13 @@ void MainWindow::createActions()
     previousDock->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Tab));
     connect(previousDock, &QAction::triggered, this, [this] { cycleDockFocus(-1); });
 
+    auto* nextTab = viewMenu->addAction(tr("Onglet suivant du panneau"));
+    nextTab->setShortcut(QKeySequence(Qt::ALT | Qt::Key_PageDown));
+    connect(nextTab, &QAction::triggered, this, [this] { cycleDockTab(1); });
+    auto* previousTab = viewMenu->addAction(tr("Onglet précédent du panneau"));
+    previousTab->setShortcut(QKeySequence(Qt::ALT | Qt::Key_PageUp));
+    connect(previousTab, &QAction::triggered, this, [this] { cycleDockTab(-1); });
+
     auto* help = menuBar()->addMenu(tr("&Aide"));
     help->addAction(theme::icon("info"), tr("Tutoriels…"), this, [this] { openGuide(); });
     help->addAction(theme::icon("modules"), tr("Greffons…"), this, [this] { showPluginsDialog(); });
@@ -873,8 +893,9 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event)
         static const QSet<QString> documented = {QStringLiteral("cpu"), QStringLiteral("breakpoints"), QStringLiteral("hexsearch"),
                                                  QStringLiteral("hexcompare"), QStringLiteral("templates"), QStringLiteral("graph"),
                                                  QStringLiteral("log"), QStringLiteral("calltrace"), QStringLiteral("decompiler"),
-                                                 QStringLiteral("functions"), QStringLiteral("watches"),
-                                                 QStringLiteral("imports"), QStringLiteral("source")};
+                                                 QStringLiteral("functions"), QStringLiteral("watches"), QStringLiteral("calltree"),
+                                                 QStringLiteral("heap"), QStringLiteral("memorydiff"),
+                                                 QStringLiteral("imports"), QStringLiteral("source"), QStringLiteral("classes"), QStringLiteral("programstudy")};
         openGuide(documented.contains(id) ? QStringLiteral("outil-%1").arg(id) : QStringLiteral("outils"));
         return true;
     }
@@ -899,26 +920,48 @@ void MainWindow::openGuide(const QString& fragment)
     QMessageBox::warning(this, tr("Guide"), tr("Les tutoriels et l'aide sont introuvables (dossier docs)."));
 }
 
+static QWidget* panelFocusTarget(QWidget* root)
+{
+    if (!root || !root->isVisible()) return nullptr;
+    auto acceptsTab = [](QWidget* w) {
+        return w && w->isVisible() && w->isEnabled() && (w->focusPolicy() & Qt::TabFocus);
+    };
+    QWidget* last = root->focusWidget();
+    if (acceptsTab(last) && (last == root || root->isAncestorOf(last))) return last;
+    QWidget* target = root;
+    do {
+        if ((target == root || root->isAncestorOf(target)) && acceptsTab(target)) return target;
+        target = target->nextInFocusChain();
+    } while (target != root);
+    return nullptr;
+}
+
+void MainWindow::cycleDockTab(int direction)
+{
+    for (QWidget* w = QApplication::focusWidget(); w; w = w->parentWidget()) {
+        auto* area = qobject_cast<ads::CDockAreaWidget*>(w);
+        if (!area) continue;
+        const auto tabs = area->openedDockWidgets();
+        const auto current = tabs.indexOf(area->currentDockWidget());
+        if (tabs.size() < 2 || current < 0) return;
+        auto* tab = tabs[(current + direction + tabs.size()) % tabs.size()];
+        area->setCurrentDockWidget(tab);
+        QWidget* target = panelFocusTarget(tab->widget());
+        if (!target) target = tab->widget(); // un onglet en lecture seule doit aussi pouvoir être quitté
+        if (target) target->setFocus(Qt::ShortcutFocusReason);
+        return;
+    }
+}
+
 void MainWindow::cycleDockFocus(int direction)
 {
     QList<QWidget*> targets;
     QWidget* focus = QApplication::focusWidget();
     int current = -1;
-    auto acceptsTab = [](QWidget* w) {
-        return w && w->isVisible() && w->isEnabled() && (w->focusPolicy() & Qt::TabFocus);
-    };
     for (const ToolInfo& info : tools::all()) {
         QWidget* root = toolWidget(info.id); // dans son panneau ou au centre
-        if (!root || !root->isVisible()) continue;
-        QWidget* target = root->focusWidget();
-        if (!acceptsTab(target) || (target != root && !root->isAncestorOf(target))) {
-            target = root;
-            do {
-                if ((target == root || root->isAncestorOf(target)) && acceptsTab(target)) break;
-                target = target->nextInFocusChain();
-            } while (target != root);
-        }
-        if (!acceptsTab(target)) continue;
+        QWidget* target = panelFocusTarget(root);
+        if (!target) continue;
         if (focus == root || root->isAncestorOf(focus)) current = targets.size();
         targets << target;
     }
@@ -1156,6 +1199,8 @@ void MainWindow::applyDefaultLayout(Page page)
         ads::CDockAreaWidget* regs = add(ads::RightDockWidgetArea, "registers");
         ads::CDockAreaWidget* stack = add(ads::BottomDockWidgetArea, "stack", regs);
         tabs(stack, {"callstack", "locals", "watches", "notes"});
+        // La calculatrice reste accessible sous les registres, même sans fenêtre flottante.
+        if (auto* calculator = dock("calculator")) dm_->addDockWidgetTabToArea(calculator, stack);
         ads::CDockAreaWidget* hex = add(ads::BottomDockWidgetArea, "hex", center);
         ads::CDockAreaWidget* bps = add(ads::RightDockWidgetArea, "breakpoints", hex);
         tabs(bps, {"threads", "log", "console", "assistant", "output"});
@@ -1166,12 +1211,12 @@ void MainWindow::applyDefaultLayout(Page page)
     case PageMemory: {
         // À gauche la carte mémoire et les modules au-dessus du journal ; au centre l'hexa au-dessus du CPU.
         ads::CDockAreaWidget* map = add(ads::LeftDockWidgetArea, "memorymap");
-        tabs(map, {"modules"});
-        add(ads::BottomDockWidgetArea, "cpu", center);
+        tabs(map, {"modules", "heap"});
+        tabs(add(ads::BottomDockWidgetArea, "cpu", center), {"memorydiff"});
         ads::CDockAreaWidget* log = add(ads::BottomDockWidgetArea, "log", map);
         tabs(log, {"console", "patches", "notes", "registers", "stack", "breakpoints", "threads"});
         tabs(map, {"inspector", "bookmarks", "templates", "hexsearch"});
-        visible = {"memorymap", "modules", "cpu", "log", "console", "patches", "notes", "inspector", "bookmarks", "templates", "hexsearch"};
+        visible = {"memorymap", "modules", "heap", "cpu", "memorydiff", "log", "console", "patches", "notes", "inspector", "bookmarks", "templates", "hexsearch"};
         break;
     }
     case PageCheat: {
@@ -1200,11 +1245,12 @@ void MainWindow::applyDefaultLayout(Page page)
         // À gauche les fonctions (et les chaînes) ; au centre le graphe au-dessus des résultats, de l'hexa et du
         // journal ; à droite le CPU sur toute la hauteur.
         ads::CDockAreaWidget* fns = add(ads::LeftDockWidgetArea, "functions");
-        tabs(fns, {"strings", "classes", "imports"});
+        tabs(fns, {"calltree", "strings", "classes", "imports"});
+        if (dock("programstudy")) tabs(fns, {"programstudy"});
         tabs(add(ads::RightDockWidgetArea, "cpu"), {"decompiler", "source"});
         ads::CDockAreaWidget* res = add(ads::BottomDockWidgetArea, "results", center);
         tabs(res, {"hex", "log", "console", "assistant", "notes"});
-        visible = {"functions", "strings", "classes", "imports", "cpu", "decompiler", "source", "results", "hex", "log", "console", "assistant", "notes"};
+        visible = {"functions", "calltree", "strings", "classes", "imports", "programstudy", "cpu", "decompiler", "source", "results", "hex", "log", "console", "assistant", "notes"};
         break;
     }
     case PageLab: {
@@ -1311,8 +1357,8 @@ void MainWindow::showDock(const QString& id)
     ads::CDockWidget* d = dock(id);
     if (!d) return;
     // Panneau absent de la page courante mais qui a sa page : y aller plutôt que de l'ajouter ici.
-    static const QHash<QString, Page> home{{"scanner", PageCheat},   {"cheattable", PageCheat}, {"history", PageCheat},
-                                           {"speedhack", PageCheat}, {"functions", PageAnalysis}, {"strings", PageAnalysis}, {"classes", PageAnalysis}, {"imports", PageAnalysis},
+    static const QHash<QString, Page> home{{"heap", PageMemory}, {"memorydiff", PageMemory}, {"scanner", PageCheat},   {"cheattable", PageCheat}, {"history", PageCheat},
+                                           {"speedhack", PageCheat}, {"calltree", PageAnalysis}, {"functions", PageAnalysis}, {"strings", PageAnalysis}, {"classes", PageAnalysis}, {"imports", PageAnalysis}, {"programstudy", PageAnalysis},
                                            {"results", PageAnalysis}, {"graph", PageAnalysis}, {"lab", PageLab}, {"hexfiles", PageHex},
                                            {"inspector", PageHex},  {"templates", PageHex},   {"bookmarks", PageHex},
                                            {"hexsearch", PageHex},  {"hexinfo", PageHex},     {"hexcompare", PageHex}};
@@ -1347,7 +1393,7 @@ void MainWindow::showDock(const QString& id)
             setSplitSizes(center, Qt::Horizontal, {width * 11 / 20, width - width * 11 / 20});
         } else {
             // Panneau plus récent que la disposition enregistrée : avec les fonctions, pas dans une fenêtre à part.
-            static const QHash<QString, QString> neighbour{{"classes", "functions"}, {"imports", "functions"}, {"watches", "locals"}, {"source", "cpu"}};
+            static const QHash<QString, QString> neighbour{{"heap", "memorymap"}, {"memorydiff", "cpu"}, {"calltrace", "log"}, {"calltree", "functions"}, {"classes", "functions"}, {"imports", "functions"}, {"programstudy", "functions"}, {"watches", "locals"}, {"source", "cpu"}};
             if (const QString near = neighbour.value(id); !near.isEmpty() && !area)
                 if (ads::CDockAreaWidget* home = dock(near)->dockAreaWidget()) dm_->addDockWidgetTabToArea(d, home);
             d->toggleView(true);
@@ -1669,7 +1715,8 @@ void MainWindow::showEvent(QShowEvent* e)
 
 void MainWindow::closeEvent(QCloseEvent* e)
 {
-    if (!maybeSave() || !HexHub::of(*ws_)->confirmCloseAll(this)) {
+    auto* console = qobject_cast<ConsoleTool*>(toolWidget("console"));
+    if ((console && !console->confirmClose()) || !maybeSave() || !HexHub::of(*ws_)->confirmCloseAll(this)) {
         e->ignore();
         return;
     }

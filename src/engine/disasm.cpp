@@ -157,6 +157,8 @@ RegAccess registerAccess(const uint8_t* data, size_t len, uint64_t address, bool
                 if (isPartial(written[i])) out.partial |= bit(written[i]);
             }
             const cs_x86& x = insn->detail->x86;
+            out.pointerMove = insn->id == X86_INS_MOV && x.op_count == 2 && x.operands[0].type == X86_OP_REG &&
+                              x.operands[0].size == (is64 ? 8 : 4) && (out.written & 0xFFFF);
             uint64_t data = 0, address = 0;
             for (uint8_t i = 0; i < x.op_count; ++i) {
                 const cs_x86_op& op = x.operands[i];

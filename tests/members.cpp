@@ -5,6 +5,7 @@
 #define NOINLINE __attribute__((noinline))
 #endif
 
+struct Flags { unsigned enabled : 1; signed delta : 6; unsigned count : 10; };
 struct Position { float x, y; };
 struct Entity { int id; Position at; };
 struct Player : Entity {
@@ -16,6 +17,7 @@ struct Player : Entity {
     };
     short bag[2][3];
     Player* next;
+    Flags flags;
 };
 typedef Player* PlayerRef;
 struct World {
@@ -28,8 +30,11 @@ World world;
 Player hero, rival;
 volatile int sink;
 
+NOINLINE int countFlags(const Flags* flags) { return flags->count; }
+
 NOINLINE void inspect(Player* player, Player& other, int i, int* numbers)
 {
+    Flags localFlags = player->flags;
     int grid[2][3];
     for (int n = 0; n < 6; ++n) grid[n / 3][n % 3] = n + 20;
     sink = player->health + other.health + numbers[i] + grid[i & 1][0]; // arret
@@ -39,6 +44,8 @@ int run()
 {
     int numbers[20];
     for (int n = 0; n < 20; ++n) numbers[n] = n * n;
+    hero.flags = {1, -17, 777};
+    sink = countFlags(&hero.flags);
     hero.id = 7;
     hero.at.x = 1.5f;
     hero.name = "Heros";

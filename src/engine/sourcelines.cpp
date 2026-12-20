@@ -377,6 +377,18 @@ Dwarf_Die* coreType(Dwarf_Die* die, Dwarf_Die* out)
     return nullptr;
 }
 
+// Garder les bits de la constante. Le type de la variable détermine le signe à l'affichage.
+std::optional<uint64_t> integerConstant(Dwarf_Die* die)
+{
+    Dwarf_Attribute attr;
+    if (!dwarf_attr_integrate(die, DW_AT_const_value, &attr)) return std::nullopt;
+    Dwarf_Word u;
+    Dwarf_Sword s;
+    if (dwarf_whatform(&attr) != DW_FORM_sdata && dwarf_formudata(&attr, &u) == 0) return u;
+    if (dwarf_formsdata(&attr, &s) == 0) return static_cast<uint64_t>(s);
+    return std::nullopt;
+}
+
 // Genre, taille (d'un élément) et nombre d'éléments d'une valeur de ce type ; membres d'une structure.
 thread_local int fieldsDepth = 0; // membres relevés sur un seul niveau
 void describeType(Dwarf_Die* type, SourceVariable& v)
@@ -399,8 +411,22 @@ void describeType(Dwarf_Die* type, SourceVariable& v)
     }
     case DW_TAG_enumeration_type: {
         const int size = dwarf_bytesize(&core);
-        v.size = size > 0 ? uint32_t(size) : 4;
-        v.kind = SourceVariable::Kind::Signed;
+        Dwarf_Die underlying, base;
+        if (dwarf_attr_integrate(&core, DW_AT_type, &a) && dwarf_formref_die(&a, &underlying) && coreType(&underlying, &base)) {
+            if (size <= 0 && dwarf_bytesize(&base) > 0) v.size = uint32_t(dwarf_bytesize(&base));
+            if (dwarf_attr_integrate(&base, DW_AT_encoding, &a)) dwarf_formudata(&a, &enc);
+        }
+        if (dwarf_attr_integrate(&core, DW_AT_encoding, &a)) dwarf_formudata(&a, &enc);
+        if (size > 0) v.size = uint32_t(size);
+        if (!v.size) v.size = 4;
+        v.kind = enc == DW_ATE_unsigned || enc == DW_ATE_unsigned_char ? SourceVariable::Kind::Unsigned : SourceVariable::Kind::Signed;
+        Dwarf_Die item;
+        if (dwarf_child(&core, &item) == 0)
+            do {
+                if (dwarf_tag(&item) != DW_TAG_enumerator) continue;
+                const char* name = dwarf_diename(&item);
+                if (auto value = integerConstant(&item); value && name) v.enumerators.emplace_back(*value, name);
+            } while (v.enumerators.size() < 256 && dwarf_siblingof(&item, &item) == 0);
         break;
     }
     case DW_TAG_pointer_type:
@@ -440,6 +466,7 @@ void describeType(Dwarf_Die* type, SourceVariable& v)
                 v.kind = e.kind;
                 v.size = e.size;
                 v.count = uint32_t(total / e.size);
+                v.enumerators = std::move(e.enumerators);
             }
         }
         break;
@@ -453,7 +480,6 @@ void describeType(Dwarf_Die* type, SourceVariable& v)
             if (dwarf_child(&core, &child) == 0)
                 do {
                     if (dwarf_tag(&child) != DW_TAG_member || v.fields.size() >= 64) continue;
-                    if (dwarf_hasattr_integrate(&child, DW_AT_bit_size)) continue;
                     const char* name = dwarf_diename(&child);
                     Dwarf_Word offset = 0;
                     Dwarf_Attribute m;
@@ -464,7 +490,9 @@ void describeType(Dwarf_Die* type, SourceVariable& v)
                     ++fieldsDepth;
                     describeType(&ft, f);
                     --fieldsDepth;
-                    v.fields.push_back({name ? name : "", typeName(&ft), static_cast<uint32_t>(offset), f.kind, f.size, f.count});
+                    SourceVariable::Field field{name ? name : "", typeName(&ft), static_cast<uint32_t>(offset), f.kind, f.size, f.count};
+                    field.enumerators = std::move(f.enumerators);
+                    if (dwarfBitField(&child, &ft, field.offset, field.size, field.bits)) v.fields.push_back(std::move(field));
                 } while (dwarf_siblingof(&child, &child) == 0);
         }
         break;
@@ -476,6 +504,7 @@ void describeType(Dwarf_Die* type, SourceVariable& v)
 // DollyDbg suit ceux du x86-64 (6 = rbp, 7 = rsp, 16 = rip). -1 : registre absent (drapeaux, pile flottante).
 int fromI386(int reg)
 {
+    if (reg >= 21 && reg <= 28) return 17 + reg - 21; // xmm0…xmm7
     static constexpr int map[] = {0, 2, 1, 3, 7, 6, 4, 5, 16};
     return reg >= 0 && reg < 9 ? map[reg] : -1;
 }
@@ -498,17 +527,50 @@ void fromI386(std::vector<std::pair<uint8_t, uint64_t>>& expr)
             }
 }
 
+int locationRegister(const Dwarf_Op& op)
+{
+    if (op.atom >= DW_OP_reg0 && op.atom <= DW_OP_reg31) return op.atom - DW_OP_reg0;
+    if (op.atom == DW_OP_regx && op.number <= 32) return int(op.number);
+    return -1;
+}
+
 // Emplacement d'une variable à 'pc' (listes de localisation comprises) : une opération (programme non
 // optimisé), ou les formes courantes des programmes optimisés : registre + décalage, valeur calculée
-// (… DW_OP_stack_value), constante, premier morceau d'une variable en plusieurs registres (DW_OP_piece).
+// (… DW_OP_stack_value), constante, variable en plusieurs registres (DW_OP_piece).
 void locate(Dwarf_Die* die, Dwarf_Addr pc, uint64_t loadBias, SourceVariable& v)
 {
     Dwarf_Attribute a;
     Dwarf_Op* ops = nullptr;
     size_t len = 0;
-    if (!dwarf_attr_integrate(die, DW_AT_location, &a) || dwarf_getlocation_addr(&a, pc, &ops, &len, 1) != 1 || len == 0) return;
-    // Premier morceau seulement : « reg, piece n, … » se lit comme le registre.
-    if (len >= 2 && ops[1].atom == DW_OP_piece) len = 1;
+    if (!dwarf_attr_integrate(die, DW_AT_location, &a)) {
+        // Une constante optimisée peut n'avoir ni emplacement ni registre, même dans un appelant.
+        if (!v.count && v.size && v.size <= 8 && (v.kind == SourceVariable::Kind::Signed ||
+            v.kind == SourceVariable::Kind::Unsigned || v.kind == SourceVariable::Kind::Bool)) {
+            if (auto value = integerConstant(die)) {
+                v.where = SourceVariable::Where::Constant;
+                v.address = *value;
+            }
+        }
+        return;
+    }
+    if (dwarf_getlocation_addr(&a, pc, &ops, &len, 1) != 1 || len == 0) return;
+    if (ops[len - 1].atom == DW_OP_piece) {
+        uint32_t at = 0;
+        for (size_t i = 0; i < len;) {
+            // Un morceau sans emplacement peut décrire du remplissage. Ne jamais inventer un champ manquant.
+            int reg = -1;
+            if (ops[i].atom != DW_OP_piece) {
+                reg = locationRegister(ops[i++]);
+                if (reg < 0) return;
+            }
+            if (i == len || ops[i].atom != DW_OP_piece || !ops[i].number || ops[i].number > 4096 - at) return;
+            const auto bytes = uint32_t(ops[i++].number);
+            if (reg >= 0) v.pieces.push_back({at, bytes, reg});
+            at += bytes;
+        }
+        if (!v.pieces.empty()) v.where = SourceVariable::Where::Pieces;
+        return;
+    }
     const bool stackValue = len >= 2 && ops[len - 1].atom == DW_OP_stack_value;
     if (stackValue && len > 2) {
         // Calcul plus long (« rdx * 4 + 1 ») : gardé pour être évalué avec les registres de l'arrêt.
@@ -554,9 +616,9 @@ void locate(Dwarf_Die* die, Dwarf_Addr pc, uint64_t loadBias, SourceVariable& v)
     if (op.atom == DW_OP_fbreg) {
         v.where = SourceVariable::Where::FrameBase;
         v.offset = int64_t(op.number);
-    } else if (op.atom >= DW_OP_reg0 && op.atom <= DW_OP_reg15) {
+    } else if (const int reg = locationRegister(op); reg >= 0) {
         v.where = SourceVariable::Where::Register;
-        v.reg = op.atom - DW_OP_reg0;
+        v.reg = reg;
     } else if (const auto address = dwarfAddress(&a, op)) {
         v.where = SourceVariable::Where::Static;
         v.address = *address + loadBias;
@@ -933,6 +995,7 @@ std::optional<FrameVariables> SourceLines::variablesAt(uint64_t address)
             if (fv.frameBaseReg >= 0) fv.frameBaseReg = fromI386(fv.frameBaseReg);
             for (SourceVariable& v : fv.variables) {
                 v.reg = fromI386(v.reg);
+                for (auto& piece : v.pieces) piece.reg = fromI386(piece.reg);
                 fromI386(v.expr);
             }
         }

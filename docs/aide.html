@@ -19,6 +19,9 @@
 <h2 id="outils">Référence rapide des outils</h2>
 <p>Placez le curseur dans un panneau puis appuyez sur <kbd>F1</kbd> pour ouvrir directement cette aide. Les mêmes
 commandes restent accessibles par les menus et les menus contextuels.</p>
+<p><kbd>Ctrl+Tab</kbd> et <kbd>Ctrl+Maj+Tab</kbd> passent d’un panneau visible à l’autre.
+<kbd>Alt+Page suivante</kbd> et <kbd>Alt+Page précédente</kbd> changent d’onglet dans le panneau actif.
+<kbd>Ctrl+K</kbd> ouvre la palette de commandes.</p>
 <h3 id="outil-cpu">CPU et désassembleur</h3>
 <p><kbd>F3</kbd> recherche une instruction, <kbd>X</kbd> affiche les références, <kbd>G</kbd> ouvre le graphe et
 <kbd>F5</kbd> pose un point d'arrêt. Les résultats d'analyse disposent de boutons <span class="ui">Précédent</span>
@@ -26,6 +29,13 @@ et <span class="ui">Suivant</span>.</p>
 <p>Quand le programme plante, un bandeau au-dessus du code donne la cause et l'adresse fautive. Si la faute a lieu dans
 une bibliothèque, un bouton <span class="ui">Aller à…</span> montre l'appel dans votre programme. Les registres
 commencent par <code>rip</code> et un bandeau montre toujours les indicateurs (<code>ZF</code>, <code>CF</code>…).</p>
+<p>La bande du CPU situe la sélection, l'instruction courante, les marque-pages et les points d'arrêt dans le module.
+Survolez-la pour lire l'adresse, la section et le symbole. Cliquez ou faites glisser pour rejoindre le code ou les données.
+Au clavier, <kbd>Tab</kbd> atteint la bande. Gauche et Droite déplacent le curseur, Haut et Bas rejoignent les repères,
+Page précédente et Page suivante parcourent les zones lisibles. <kbd>Entrée</kbd> ou <kbd>Espace</kbd> valide,
+<kbd>Échap</kbd> revient au code sans se déplacer.
+Les repères turquoise indiquent les instructions observées aux arrêts et dans les traces. Pour les retirer, faites un clic
+droit dans le CPU et choisissez <span class="ui">Effacer les marques d'exécution</span>.</p>
 <h3 id="outil-breakpoints">Points d'arrêt</h3>
 <p>La colonne <strong>Passages</strong> compte les déclenchements. <span class="ui">Condition…</span> filtre sur les
 registres et la mémoire ; <span class="ui">Journal…</span> continue l'exécution et écrit un message avec
@@ -39,32 +49,63 @@ en JSON ou CSV depuis le panneau des modèles.</p>
 <h3 id="outil-hexcompare">Comparaison hexa</h3>
 <p>Choisissez deux documents, puis utilisez les boutons de différence pour synchroniser les deux vues et naviguer
 entre les plages modifiées.</p>
+<h3 id="outil-memorydiff">Comparer la mémoire</h3>
+<p>Indiquez une adresse et une taille en octets, ou reprenez la sélection de l'hexa. Cliquez sur
+<span class="ui">Capturer A</span>, effectuez une action dans le programme, puis cliquez sur
+<span class="ui">Comparer à A</span>. Double-cliquez sur une différence pour la sélectionner dans l'hexa.
+<span class="ui">B devient A</span> prend le dernier relevé comme nouvelle référence.</p>
+<h3 id="outil-heap">Tas</h3>
+<p>Filtrez les blocs occupés ou libres, triez-les par taille et double-cliquez pour les voir dans l'hexa. Sous Linux,
+la vue couvre le tas principal de la glibc. Les tailles incluent l'en-tête. Les caches peuvent conserver des blocs
+libérés encore marqués occupés.</p>
 <h3 id="outil-functions">Fonctions</h3>
 <p>Le filtre cherche dans les noms, les bibliothèques et les fichiers sources. Dans un programme sans symboles, les
 fonctions de Visual C++ reprennent leur nom et celles de Rust s'appellent d'après leur fichier source
 (<code>app.rs:212</code>) ; le bouton en forme de livres cache ou montre celles des bibliothèques, en bleu.</p>
+<h3 id="outil-calltree">Arbre des appels</h3>
+<p>Choisissez la fonction de départ dans le CPU ou par son nom. Dépliez les branches pour suivre les appels directs
+du module, vers les fonctions appelées ou vers les appelants. Un clic droit montre les sites d'appel et permet
+de changer la racine. Double-cliquez pour ouvrir une fonction dans le CPU.</p>
 <h3 id="outil-graph">Graphe</h3>
 <p>Le graphe montre les branches prises et non prises. Un clic droit permet de poser un point d'arrêt, modifier une
-instruction ou suivre l'adresse courante.</p>
+instruction ou suivre l'adresse courante. Les repères turquoise sont ceux du CPU.</p>
 <h3 id="outil-decompiler">Décompilateur</h3>
 <p>La fonction montrée par le CPU, reconstruite en C ; les deux vues se suivent. <kbd>N</kbd> renomme le mot sous le
 curseur, <kbd>Y</kbd> change le type d'une variable ou le prototype d'une fonction, écrit en C. « Types… » contient les
 structures du programme ; un clic droit sur un pointeur en crée une d'après son usage.</p>
+<p>À l'arrêt, survolez un argument, une variable locale de la fonction active ou une globale pour lire sa valeur.
+Si la variable n'a pas d'emplacement connu à cet arrêt, son nom reste visible.</p>
 <h3 id="outil-watches">Expressions</h3>
 <p>Un registre, un calcul, de la mémoire (<code>[rbx+10]</code>) ou une variable du programme
 (<code>joueur-&gt;vie</code>, <code>((Player*)rdi)-&gt;vie</code>) : la valeur est relue à chaque
-arrêt, en rouge si elle a changé. Les nombres sont en hexadécimal. <kbd>Suppr</kbd> retire la ligne ; un clic droit change la
+arrêt, en rouge si elle a changé. Les champs de bits gardent leur signe. Les paramètres flottants dans les
+registres XMM sont lus dans le cadre courant. Les nombres sont en hexadécimal. <kbd>Suppr</kbd> retire la ligne ; un clic droit change la
 façon de lire la valeur.</p>
+<h3 id="outil-classes">Classes</h3>
+<p>Choisissez le module et ouvrez une classe C++ ou Delphi pour voir ses méthodes virtuelles. Un double-clic sur
+une méthode ouvre son code. Les constructeurs C++ identifiés par leurs symboles sont affichés avec leur signature.
+Les champs déduits des accès à <code>this</code> indiquent leur taille et le nombre de méthodes qui les utilisent.
+Un double-clic ouvre le premier accès repéré dans le CPU. Pour Delphi, le filtre reconnaît aussi l’unité et l’adresse de la table des méthodes
+virtuelles (VMT). Entrez l’adresse d’un objet ou de sa VMT dans le second champ et appuyez sur <kbd>Entrée</kbd>
+pour sélectionner sa classe et voir la chaîne d’héritage.</p>
 <h3 id="outil-imports">Imports et exports</h3>
 <p>Ce que le module prend aux autres, et ce qu'il leur offre. Un clic dans le rond pose ou retire un point d'arrêt ; un
-double-clic montre le code.</p>
+double-clic montre le code. Les imports différés des DLL Windows affichent leur état dans la colonne Bibliothèque.
+Au premier appel, la fonction de la DLL remplace la souche locale. L’adresse est relue à chaque arrêt.</p>
+<h3 id="outil-programstudy">Étude Ghidra</h3>
+<p>Sous Linux, installez Ghidra et indiquez son dossier dans le décompilateur ou dans <code>GHIDRA_INSTALL_DIR</code>.
+Cliquez sur <b>Analyser</b> pour étudier le fichier du programme principal en local. L’index affiche jusqu’à 8 192
+fonctions avec leur taille et, s’il est connu, leur prototype. Filtrez par nom, identifiant ou prototype.
+Un double-clic ou <kbd>Entrée</kbd> montre le code dans le CPU. <b>Relancer</b> refait l’étude et <b>Annuler</b>
+conserve le dernier résultat affiché.</p>
 <h3 id="outil-source">Code source</h3>
 <p>Suit l'instruction courante. Un clic sur une ligne montre son code dans le CPU, un clic dans la marge pose ou retire un
 point d'arrêt. Il faut des informations de débogage (<code>-g</code>, ou un fichier PDB).</p>
 <p>F10 va à la ligne suivante, F11 entre dans les fonctions appelées qui ont un source.</p>
 <h3 id="outil-calltrace">Traceur d'appels</h3>
-<p>Choisissez des fonctions séparées par des espaces. Le journal indique les arguments, l'appelant et la valeur de
-retour ; le profil agrège les appels et peut être exporté.</p>
+<p>Ouvrez <b>Débogage → Traceur d'appels</b> avec <kbd>Ctrl+Maj+T</kbd>. Dans <b>Fonctions</b>, faites un clic droit
+puis <b>Ajouter au traceur d'appels</b>, ou saisissez des noms séparés par des espaces. Cliquez sur <b>Tracer</b>
+pour enregistrer les arguments, l'appelant et la valeur de retour. Le profil des appels peut être exporté.</p>
 <h3 id="outil-log">Journal</h3>
 <p>Le journal conserve les 2000 derniers événements : arrêts, exceptions, points d'arrêt, threads et modules.
 Il est restauré automatiquement au prochain lancement.</p>

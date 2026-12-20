@@ -2,7 +2,11 @@
 
 #ifdef DD_HAVE_LIBDW
 
+#include "patcher.hpp"
+
 #include <algorithm>
+#include <array>
+#include <filesystem>
 #include <cstring>
 
 #include <elf.h>
@@ -83,7 +87,7 @@ DebugFile::DebugFile(const std::string& path)
     char magic[2] = {};
     if (::pread(fd_, magic, 2, 0) == 2 && magic[0] == 'M' && magic[1] == 'Z') {
         pe_ = true;
-        if (wrapPe()) elf_ = elf_memory(image_.data(), image_.size());
+        if (wrapPe(fd_, path)) elf_ = elf_memory(image_.data(), image_.size());
     } else {
         elf_ = elf_begin(fd_, ELF_C_READ_MMAP, nullptr);
     }
@@ -132,12 +136,27 @@ std::string DebugFile::separateFile() const
     return out + ".debug";
 }
 
-bool DebugFile::wrapPe()
+// Le contrôle et la lecture du DWARF portent sur le même fichier ouvert.
+static bool matchesDebugLink(int fd, uint32_t expected)
 {
     struct stat st{};
-    if (::fstat(fd_, &st) != 0 || st.st_size < 0x40) return false;
+    if (::fstat(fd, &st) || !S_ISREG(st.st_mode)) return false;
+    std::array<uint8_t, 65536> block;
+    uint32_t crc = 0;
+    for (;;) {
+        const auto n = ::read(fd, block.data(), block.size());
+        if (n < 0) return false;
+        if (!n) return crc == expected;
+        crc = crc32(block.data(), size_t(n), crc);
+    }
+}
+
+bool DebugFile::wrapPe(int fd, const std::string& path)
+{
+    struct stat st{};
+    if (::fstat(fd, &st) != 0 || st.st_size < 0x40) return false;
     const auto fileSize = static_cast<uint64_t>(st.st_size);
-    auto read = [&](uint64_t at, void* to, size_t n) { return at <= fileSize && n <= fileSize - at && ::pread(fd_, to, n, static_cast<off_t>(at)) == static_cast<ssize_t>(n); };
+    auto read = [&](uint64_t at, void* to, size_t n) { return at <= fileSize && n <= fileSize - at && ::pread(fd, to, n, static_cast<off_t>(at)) == static_cast<ssize_t>(n); };
     auto number = [&](uint64_t at, size_t n) {
         uint64_t v = 0;
         return read(at, &v, n) ? v : 0;
@@ -154,6 +173,8 @@ bool DebugFile::wrapPe()
     const uint64_t strings = symbols + symbolCount * 18;
     std::vector<Section> sections;
     bool info = false;
+    std::string link;
+    uint32_t checksum = 0;
     for (uint64_t i = 0; i < count; ++i) {
         const uint64_t at = table + i * 40;
         char name[9] = {};
@@ -165,14 +186,38 @@ bool DebugFile::wrapPe()
             if (from >= fileSize || !read(from, longName, std::min<uint64_t>(sizeof longName - 1, fileSize - from))) continue;
             full = longName;
         }
-        if (!full.starts_with(".debug_")) continue;
+        if (!full.starts_with(".debug_") && full != ".gnu_debuglink") continue;
         const uint64_t virtualSize = number(at + 8, 4), rawSize = number(at + 16, 4), raw = number(at + 20, 4);
         const uint64_t used = virtualSize ? std::min(virtualSize, rawSize) : rawSize; // sans le remplissage
         if (!used || raw > fileSize || used > fileSize - raw) continue;
+        if (full == ".gnu_debuglink") {
+            if (path.empty() || used < 8 || used > 4096) continue;
+            std::string payload(used, 0);
+            if (!read(raw, payload.data(), payload.size())) continue;
+            const auto end = payload.find('\0');
+            if (end == std::string::npos || !end || end > 255) continue;
+            const auto crcAt = (end + 4) & ~size_t(3);
+            const auto nameOnly = payload.substr(0, end);
+            if (crcAt + 4 > used || nameOnly == "." || nameOnly == ".." || nameOnly.find_first_of("/\\:") != std::string::npos) continue;
+            link = nameOnly;
+            std::memcpy(&checksum, payload.data() + crcAt, 4);
+            continue;
+        }
         Section s{full, std::vector<char>(used)};
         if (!read(raw, s.data.data(), used)) continue;
         info |= full == ".debug_info";
         sections.push_back(std::move(s));
+    }
+    if (!info && !link.empty()) {
+        const auto dir = std::filesystem::path(path).parent_path();
+        for (const auto& candidate : {dir / link, dir / ".debug" / link}) {
+            const int debug = ::open(candidate.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+            if (debug < 0) continue;
+            // Une seule indirection. Le second fichier ne peut pas renvoyer vers le premier.
+            const bool ok = matchesDebugLink(debug, checksum) && wrapPe(debug, {});
+            ::close(debug);
+            if (ok) return true;
+        }
     }
     if (!info) return false;
     image_ = is64 ? wrap<Elf64_Ehdr, Elf64_Phdr, Elf64_Shdr>(sections, base, size, ELFCLASS64, EM_X86_64)

@@ -1,4 +1,5 @@
 #include "assistant.h"
+#include "programstudy.h"
 #include "assistantsettings.h"
 #include "mazeroute.h"
 #include "framevariables.h"
@@ -472,7 +473,6 @@ Assistant::Assistant(Workspace& ws, QObject* parent)
         emit failed(error);
     });
     connect(&ws_, &Workspace::processChanged, this, [this] {
-        programStudy_ = {};
         if (offline()) return;
         const bool interrupted = busy();
         clear();
@@ -941,7 +941,7 @@ void Assistant::ask(const QString& question)
         }
     }
     const bool continuingStudy = !messages_.isEmpty() && !studyReplyInstruction_.isEmpty() &&
-                                 !programStudy_.report.isEmpty();
+                                 !ws_.programStudy().report.isEmpty();
     studyReplyInstruction_.clear();
     const auto previousSizeLanguage = studySizeLanguage_;
     studySizeLanguage_ = QLocale::AnyLanguage;
@@ -1750,7 +1750,7 @@ void Assistant::runPendingCalls()
             continue;
         }
         if (name == "ghidra_program") {
-            ProgramStudy lookup(programStudy_);
+            ProgramStudy lookup(ws_.programStudy());
             const QString ready = lookup.prepare(ws_, args);
             if (ready.isEmpty()) {
                 startLookup(name, args, lookup);
@@ -2854,10 +2854,10 @@ static bool parseBytes(const QString& spec, std::vector<uint8_t>& out, QString& 
 }
 
 // Arguments et variables locales des cadres qui ont des informations de débogage, avec leur valeur.
-static QStringList frameVariablesText(Process& proc, SourceLines* sources, const std::vector<CallFrame>& frames, const CpuRegisters& regs, int frame = -1)
+static QStringList frameVariablesText(Process& proc, SourceLines* sources, const std::vector<CallFrame>& frames, const CpuRegisters& regs, const XmmRegisters& xmm, int frame = -1)
 {
     QStringList out;
-    for (const FrameVariableValues& f : readFrameVariables(proc, sources, frames, regs, frame < 0 ? 4 : frame + 1)) {
+    for (const FrameVariableValues& f : readFrameVariables(proc, sources, frames, regs, xmm, frame < 0 ? 4 : frame + 1)) {
         if (frame >= 0 && f.frame != size_t(frame)) continue;
         out << QStringLiteral("  #%1 %2:").arg(f.frame).arg(f.function);
         for (const VariableValue& v : f.variables) {
@@ -2918,7 +2918,7 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
         return analysis ? mazeRoute(*analysis) : QStringLiteral("error: main module analysis not yet available");
     }
     if (name == "ghidra_program") {
-        ProgramStudy lookup(programStudy_);
+        ProgramStudy lookup(ws_.programStudy());
         const QString ready = lookup.prepare(ws_, args);
         return ready.isEmpty() ? run(lookup) : ready;
     }
@@ -3097,7 +3097,7 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
             const auto frames = callStack(proc, symbols, *regs, frame < 0 ? 24 : frame + 2);
             if (frame >= int(frames.size())) return QStringLiteral("error: frame %1 is absent from thread %2").arg(frame).arg(tid);
             out << QStringLiteral("thread %1").arg(tid);
-            const auto variables = frameVariablesText(proc, sources, frames, *regs, frame);
+            const auto variables = frameVariablesText(proc, sources, frames, *regs, dbg->xmm(tid), frame);
             if (variables.isEmpty()) out << QStringLiteral("no local variables available from debug information for the requested frames");
             else out << variables;
             return finish();
@@ -3397,8 +3397,11 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
         if (!layout) layout = sources->typeLayout(ws_.defaultCodeAddress(), type.toStdString());
         if (!layout) return QStringLiteral("error: type '%1' not found in the debug information of the program").arg(type);
         out << QStringLiteral("%1  size=%2").arg(QString::fromStdString(layout->type)).arg(layout->size);
-        for (const auto& f : layout->fields)
-            out << QStringLiteral("  +0x%1  %2  size=%3  %4").arg(QString::number(f.offset, 16).toUpper(), QString::fromStdString(f.name)).arg(f.count ? f.size * f.count : f.size).arg(QString::fromStdString(f.type));
+        for (const auto& f : layout->fields) {
+            const QString extent = f.bits.width ? QStringLiteral("bit=%1 width=%2").arg(f.bits.first).arg(f.bits.width)
+                                                : QStringLiteral("size=%1").arg(f.count ? f.size * f.count : f.size);
+            out << QStringLiteral("  +0x%1  %2  %3  %4").arg(QString::number(f.offset, 16).toUpper(), QString::fromStdString(f.name), extent, QString::fromStdString(f.type));
+        }
         return finish();
     }
     if (name == QLatin1String("list_functions") || name == QLatin1String("list_strings") || name == QLatin1String("known_constants")) {
@@ -3445,6 +3448,10 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
             out << QStringLiteral("class %1%2%3%4")
                        .arg(QString::fromStdString(c.name), c.abstract ? QStringLiteral(" (abstract)") : QString(), bases.isEmpty() ? QString() : QStringLiteral(" : ") + bases.join(QStringLiteral(", ")),
                             c.size ? QStringLiteral(", object size 0x%1").arg(c.size, 0, 16) : QString());
+            for (const auto& f : c.fields)
+                out << QStringLiteral("  inferred %1, %2 bytes, seen in %3 method(s)").arg(QString::fromStdString(f.name())).arg(f.size).arg(f.methods);
+            for (const auto& ctor : c.constructors)
+                out << QStringLiteral("  constructor %1  %2").arg(hex(ctor.address), QString::fromStdString(ctor.name));
             int64_t last = -1;
             for (const CppClass::Table& t : c.tables) {
                 if (t.offset == last) continue;
@@ -3518,23 +3525,15 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
         if (args.contains(QLatin1String("object"))) {
             auto obj = address("object");
             if (!obj) return error;
-            // Un objet Delphi commence par l'adresse de la VMT de sa classe ; on accepte aussi une VMT donnée directement.
-            // Lecture sur 8 octets, puis 4 : un programme 32 bits sous Wine tourne dans un processus 64 bits.
-            uint64_t vmt = 0;
-            const bool readable = proc.readExact(*obj, &vmt, 8) || proc.readExact(*obj, &vmt, 4);
-            auto c = readable ? symbols->delphiClassAt(vmt) : std::nullopt;
-            if (!c && readable) c = symbols->delphiClassAt(vmt & 0xFFFFFFFFu), vmt = c ? vmt & 0xFFFFFFFFu : vmt;
-            const bool isVmt = !c && (c = symbols->delphiClassAt(*obj)).has_value();
-            if (!c)
-                return readable ? QStringLiteral("not a Delphi object: the pointer at %1 (%2) is not the VMT of a known class").arg(hex(*obj), hex(vmt))
-                                : QStringLiteral("error: memory at %1 is not readable").arg(hex(*obj));
-            out << (isVmt ? QStringLiteral("%1 is the VMT of class %2").arg(hex(*obj), QString::fromStdString(c->name))
-                          : QStringLiteral("object at %1 is an instance of %2").arg(hex(*obj), QString::fromStdString(c->name)));
+            const auto match = symbols->delphiObjectAt(*obj);
+            if (match.hierarchy.empty())
+                return match.pointer ? QStringLiteral("not a Delphi object: the pointer at %1 (%2) is not the VMT of a known class").arg(hex(*obj), hex(*match.pointer))
+                                     : QStringLiteral("error: memory at %1 is not readable").arg(hex(*obj));
+            const QString exact = QString::fromStdString(match.hierarchy.front().name);
+            out << (match.pointer ? QStringLiteral("object at %1 is an instance of %2").arg(hex(*obj), exact)
+                                  : QStringLiteral("%1 is the VMT of class %2").arg(hex(*obj), exact));
             out << QStringLiteral("class and parents:");
-            for (int depth = 0; c && depth < 64; ++depth) {
-                out << QStringLiteral("  ") + line(*c);
-                c = c->parentVmt ? symbols->delphiClassAt(c->parentVmt) : std::nullopt;
-            }
+            for (const auto& c : match.hierarchy) out << QStringLiteral("  ") + line(c);
             return finish();
         }
         // Modules déjà analysés et programme principal (charger la RTTI de toutes les bibliothèques serait inutilement long).
@@ -4539,7 +4538,7 @@ QString Assistant::callTool(const QString& name, const QJsonObject& args) const
                 out << QStringLiteral("  #%1 %2  %3%4").arg(depth).arg(hex(f.address), where(f.address), location.isEmpty() ? QString() : QStringLiteral("    %1:  %2").arg(location, text));
                 ++depth;
             }
-            out << frameVariablesText(proc, sources, frames, *regs);
+            out << frameVariablesText(proc, sources, frames, *regs, dbg->xmm(tid));
             out << QStringLiteral("The cause is often not in frame #0: read the callers (the frames of the program itself) to see which value they passed.");
         }
         return finish();

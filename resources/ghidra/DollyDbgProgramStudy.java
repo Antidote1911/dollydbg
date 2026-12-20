@@ -49,6 +49,8 @@ public class DollyDbgProgramStudy extends HeadlessScript {
             row.addProperty("generated_name", f.getSymbol().getSource() == SourceType.DEFAULT);
             row.addProperty("body_location", "in this binary");
             row.addProperty("body_bytes", f.getBody().getNumAddresses());
+            long offset = f.getEntryPoint().getOffset() - currentProgram.getImageBase().getOffset();
+            if (offset >= 0) row.addProperty("module_offset", offset);
             row.addProperty("thunk", f.isThunk());
             if (f.getSignatureSource() != SourceType.DEFAULT) {
                 row.addProperty("prototype", bounded(f.getPrototypeString(true, false), 512));

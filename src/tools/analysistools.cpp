@@ -6,6 +6,7 @@
 #include "symbols.hpp"
 #include "style.h"
 #include "theme.h"
+#include "toolregistry.h"
 #include "emptyhint.h"
 #include "types.hpp"
 
@@ -393,6 +394,11 @@ FunctionsTool::FunctionsTool(Workspace& ws, QWidget* parent) : AnalysisListTool(
         const QString name = full.isEmpty() ? nameIndex.data().toString() : full;
         QMenu m(this);
         m.addAction(tr("Afficher dans le CPU"), this, [this, a] { emit ws_.codeRequested(a); });
+        m.addAction(theme::icon("callstack"), tr("Arbre des appels"), this, [this, a] { emit ws_.callTreeRequested(a); });
+        if (std::ranges::any_of(tools::all(), [](const ToolInfo& t) { return t.id == QLatin1String("calltrace"); })) {
+            auto* trace = m.addAction(theme::icon("trace"), tr("Ajouter au traceur d'appels"), this, [this, a] { emit ws_.callTraceRequested(a); });
+            trace->setObjectName("addToCallTrace");
+        }
         m.addAction(tr("Appelants et références"), this, [this, a] { analysisqueries::references(ws_, a); })->setShortcut(Qt::Key_X);
         m.addAction(theme::icon("lab"), tr("Étudier dans le Labo"), this, [this, a] { emit ws_.labRequested(a); });
         m.addAction(theme::icon("string"), tr("Textes déchiffrés par cette fonction"), this, [this, a] { ws_.findHiddenTexts(a, a); });

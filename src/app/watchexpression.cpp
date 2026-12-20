@@ -53,6 +53,9 @@ struct WatchEvaluator::Term {
     QString type; // vide : inconnu
     uint32_t size = 0;
     uint64_t types = 0; // module qui décrit le type
+    bool bitField = false;
+    std::span<const uint8_t> bytes{}; // vue sur la variable reconstruite dans locals_
+    std::span<const uint8_t> known{};
 };
 
 // Accès à la C : joueur->vie, monde.joueurs[2]->nom, *p, &x, ((Player*)rdi)->vie.
@@ -165,11 +168,15 @@ private:
 
     std::optional<uint64_t> number(const Term& t)
     {
-        if (!t.place) return t.value;
+        if (!t.place && t.bytes.empty()) return t.value;
+        if (!t.known.empty()) return fail(tr("(indisponible ici)"));
         uint64_t raw = 0;
         const uint32_t size = t.size ? t.size : word_;
         if (size > 8) return fail(tr("%1 n'est pas un nombre").arg(t.type));
-        if (proc_.read(*t.place, &raw, size) != size) return fail(tr("Mémoire illisible en %1").arg(hexNumber(*t.place)));
+        if (!t.bytes.empty()) {
+            if (size > t.bytes.size()) return fail(tr("(indisponible ici)"));
+            std::memcpy(&raw, t.bytes.data(), size);
+        } else if (proc_.read(*t.place, &raw, size) != size) return fail(tr("Mémoire illisible en %1").arg(hexNumber(*t.place)));
         const QString type = plain(t.type, t.types);
         if (size < 8 && (type == QLatin1String("int") || type == QLatin1String("short") || type == QLatin1String("signed char") || type == QLatin1String("long")))
             return static_cast<uint64_t>(static_cast<int64_t>(raw << (64 - 8 * size)) >> (64 - 8 * size));
@@ -181,8 +188,8 @@ private:
         const QString type = plain(t.type, t.types);
         if (type.isEmpty()) return fail(tr("type inconnu : précisez-le, par exemple ((Type*)rdi)->champ"));
         if (const auto a = arrayOf(type)) {
-            if (!t.place) return fail(tr("(indisponible ici)"));
-            return Term{t.place, 0, a->second, a->first && t.size ? t.size / a->first : sizeOf(a->second, t.types), t.types};
+            if (!t.place && t.bytes.empty()) return fail(tr("(indisponible ici)"));
+            return Term{t.place, 0, a->second, a->first && t.size ? t.size / a->first : sizeOf(a->second, t.types), t.types, false, t.bytes};
         }
         if (!type.endsWith(QLatin1Char('*')) && !type.endsWith(QLatin1Char('&'))) return fail(tr("%1 n'est pas un pointeur").arg(t.type));
         const auto address = number(t);
@@ -220,8 +227,30 @@ private:
         if (!info || (info->kind != DebugType::Kind::Struct && info->kind != DebugType::Kind::Union)) return fail(tr("%1 n'est pas une structure").arg(t->type));
         const auto f = field(t->type, t->types, name.toStdString());
         if (!f) return fail(tr("%1 n'a pas de champ %2").arg(t->type, name));
+        if (!t->bytes.empty()) {
+            const size_t n = f->bits.width ? (f->bits.first + f->bits.width + 7) / 8 : f->size;
+            if (!n || f->offset >= t->bytes.size() || n > t->bytes.size() - f->offset) return fail(tr("(indisponible ici)"));
+            if (!t->known.empty()) {
+                const auto known = t->known.subspan(f->offset, n);
+                if (std::find(known.begin(), known.end(), 0) != known.end()) return fail(tr("(indisponible ici)"));
+            }
+            const auto part = t->bytes.subspan(f->offset, n);
+            if (!f->bits.width) return Term{std::nullopt, 0, QString::fromStdString(f->type), f->size, t->types, false, part};
+            const auto value = f->bits.read([&](uint8_t* dst, unsigned count) {
+                std::memcpy(dst, part.data(), count);
+                return true;
+            });
+            if (!value) return fail(tr("(indisponible ici)"));
+            return Term{std::nullopt, *value, QString::fromStdString(f->type), f->size, t->types, true};
+        }
         if (!t->place) return fail(tr("(indisponible ici)"));
-        return Term{*t->place + f->offset, 0, QString::fromStdString(f->type), f->size, t->types};
+        const uint64_t at = *t->place + f->offset;
+        if (f->bits.width) {
+            const auto value = f->bits.read([&](uint8_t* dst, unsigned n) { return proc_.read(at, dst, n) == n; });
+            if (!value) return fail(tr("(indisponible ici)"));
+            return Term{std::nullopt, *value, QString::fromStdString(f->type), f->size, t->types, true};
+        }
+        return Term{at, 0, QString::fromStdString(f->type), f->size, t->types};
     }
     std::optional<Term> element(std::optional<Term> t, const QString& index)
     {
@@ -232,7 +261,10 @@ private:
         if (!first) return std::nullopt;
         if (!first->size) return fail(tr("taille inconnue : %1").arg(first->type));
         Term e = *first;
-        e.place = *first->place + *n * first->size;
+        if (!first->bytes.empty()) {
+            if (*n >= first->bytes.size() / first->size) return fail(tr("(indisponible ici)"));
+            e.bytes = first->bytes.subspan(*n * first->size, first->size);
+        } else e.place = *first->place + *n * first->size;
         return e;
     }
 
@@ -272,6 +304,7 @@ private:
             ++operators_;
             const auto t = withoutReference(unary());
             if (!t) return std::nullopt;
+            if (t->bitField) return fail(tr("un champ de bits n’a pas d’adresse propre"));
             if (!t->place) return fail(tr("cette valeur est dans un registre, sans adresse"));
             return Term{std::nullopt, *t->place, t->type.isEmpty() ? QString() : t->type + QLatin1Char('*'), word_, t->types};
         }
@@ -336,8 +369,8 @@ private:
     {
         if (const auto it = registers_.find(name.toLower().toStdString()); it != registers_.end()) return Term{std::nullopt, it->second, {}, word_, 0};
         if (const VariableValue* v = owner_.local(name)) {
-            if (!v->address && !v->raw) return fail(tr("(indisponible ici)"));
-            return Term{v->address, v->raw.value_or(0), QString::fromStdString(v->var.type), v->var.size * std::max<uint32_t>(v->var.count, 1), owner_.localTypes_};
+            if (!v->address && !v->raw && v->bytes.empty()) return fail(tr("(indisponible ici)"));
+            return Term{v->address, v->raw.value_or(0), QString::fromStdString(v->var.type), v->var.size * std::max<uint32_t>(v->var.count, 1), owner_.localTypes_, false, v->bytes, v->known};
         }
         std::string why;
         const auto a = evaluateAddress(&proc_, name.toStdString(), &why, &registers_);
@@ -377,7 +410,7 @@ const VariableValue* WatchEvaluator::local(const QString& name)
         if (ws_.stopped())
             if (const auto r = ws_.debugger()->registers(ws_.debugger()->currentThread())) {
                 const auto frames = callStack(ws_.process(), ws_.symbols(), *r);
-                locals_ = readFrameVariables(ws_.process(), ws_.sources(), frames, *r, 1);
+                locals_ = readFrameVariables(ws_.process(), ws_.sources(), frames, *r, ws_.debugger()->xmm(ws_.debugger()->currentThread()), 1);
                 if (!locals_->empty()) localTypes_ = frames[locals_->front().frame].address;
             }
     }
@@ -388,23 +421,29 @@ const VariableValue* WatchEvaluator::local(const QString& name)
 }
 
 // Valeur rangée en 'address', d'après son type écrit en C (debugtypes.hpp). Vide si le type n'est pas compris.
-QString WatchEvaluator::typedText(uint64_t address, QString type, uint32_t size, int depth, const uint64_t* known)
+QString WatchEvaluator::typedText(uint64_t address, QString type, uint32_t size, int depth, const uint64_t* known, std::span<const uint8_t> bytes)
 {
     static const QRegularExpression qualifiers(QStringLiteral("\\b(const|volatile|restrict|struct|class|union|enum)\\b\\s*"));
     static const QRegularExpression array(QStringLiteral("\\[(\\d+)\\]"));
     type = type.remove(qualifiers).trimmed();
     Process& proc = ws_.process();
+    auto read = [&](uint64_t at, void* dst, size_t n) {
+        if (bytes.empty()) return proc.read(at, dst, n) == n;
+        if (at > bytes.size() || n > bytes.size() - at) return false;
+        std::memcpy(dst, bytes.data() + at, n);
+        return true;
+    };
     if (const auto m = array.match(type); m.hasMatch() && type.endsWith(QLatin1Char(']'))) {
         const uint32_t count = m.captured(1).toUInt();
         if (!count || !size || size % count) return {};
         QString element = type;
         element.remove(m.capturedStart(), m.capturedLength());
         element = element.trimmed();
-        if (element == QLatin1String("char"))
+        if (bytes.empty() && element == QLatin1String("char"))
             if (const QString text = charText(address); !text.isEmpty()) return text;
         QStringList items;
         for (uint32_t i = 0; i < std::min<uint32_t>(count, kMostItems); ++i) {
-            const QString item = typedText(address + uint64_t(i) * (size / count), element, size / count, depth + 1);
+            const QString item = typedText(address + uint64_t(i) * (size / count), element, size / count, depth + 1, nullptr, bytes);
             if (item.isEmpty()) return {};
             items << item;
         }
@@ -414,7 +453,7 @@ QString WatchEvaluator::typedText(uint64_t address, QString type, uint32_t size,
     uint64_t raw = 0;
     const bool small = size && size <= 8;
     if (known) raw = *known;
-    else if (small && proc.read(address, &raw, size) != size) return QStringLiteral("?");
+    else if (small && !read(address, &raw, size)) return QStringLiteral("?");
     if (type.endsWith(QLatin1Char('*')) || type.endsWith(QLatin1Char('&'))) {
         if (!small) return {};
         if (!raw) return QStringLiteral("NULL");
@@ -427,7 +466,7 @@ QString WatchEvaluator::typedText(uint64_t address, QString type, uint32_t size,
     }
     if (const auto t = ws_.sources()->typeInfo(types_, type.toStdString())) {
         switch (t->kind) {
-        case DebugType::Kind::Typedef: return depth < 12 && QString::fromStdString(t->target) != type ? typedText(address, QString::fromStdString(t->target), size, depth, known) : QString();
+        case DebugType::Kind::Typedef: return depth < 12 && QString::fromStdString(t->target) != type ? typedText(address, QString::fromStdString(t->target), size, depth, known, bytes) : QString();
         case DebugType::Kind::Enum:
             if (!small) return {};
             for (const auto& [name, value] : t->values) {
@@ -444,7 +483,9 @@ QString WatchEvaluator::typedText(uint64_t address, QString type, uint32_t size,
                     parts << QStringLiteral("…");
                     break;
                 }
-                const QString value = typedText(address + f.offset, QString::fromStdString(f.type), f.size, depth + 1);
+                const auto part = f.bits.read([&](uint8_t* dst, unsigned n) { return read(address + f.offset, dst, n); });
+                const QString value = f.bits.width && !part ? QStringLiteral("?") :
+                    typedText(address + f.offset, QString::fromStdString(f.type), f.size, depth + 1, part ? &*part : nullptr, bytes);
                 parts << QStringLiteral("%1 = %2").arg(QString::fromStdString(f.name), value.isEmpty() ? QStringLiteral("{…}") : value);
             }
             return QStringLiteral("{%1}").arg(parts.join(QStringLiteral(", ")));
@@ -460,6 +501,13 @@ QString WatchEvaluator::typedText(uint64_t address, QString type, uint32_t size,
     if (type.contains(unsignedName)) return QString::number(raw);
     const int shift = 64 - 8 * int(size);
     return QString::number(static_cast<int64_t>(raw << shift) >> shift);
+}
+
+QString WatchEvaluator::valueAt(uint64_t moduleAddress, uint64_t address, const QString& type, uint32_t size, const uint64_t* known)
+{
+    if (!size || type.isEmpty() || (known && (size > 8 || type.contains('[')))) return {};
+    types_ = moduleAddress;
+    return typedText(address, type, size, 0, known);
 }
 
 WatchValue WatchEvaluator::evaluate(const QString& text, int type)
@@ -506,11 +554,20 @@ WatchValue WatchEvaluator::evaluate(const QString& text, int type)
             found = true;
             place = term->place;
             value = term->value;
+            if (!term->bytes.empty()) {
+                // Une lecture avec type imposé doit utiliser le membre reconstitué, jamais une adresse fictive.
+                if (!term->known.empty()) return failed(tr("(indisponible ici)"));
+                if (type >= 0) {
+                    const size_t n = fixedSize(static_cast<ValueType>(type));
+                    if (!n || n > term->bytes.size()) return failed(tr("(indisponible ici)"));
+                }
+                std::memcpy(&value, term->bytes.data(), std::min(sizeof value, term->bytes.size()));
+            }
             declared = term->type;
             types_ = term->types;
             if (type < 0 && !declared.isEmpty()) {
-                if (const QString t = typedText(place.value_or(0), declared, term->size, 0, place ? nullptr : &value); !t.isEmpty())
-                    return {true, t, declared, place ? place : std::optional<uint64_t>(value)};
+                if (const QString t = typedText(place.value_or(0), declared, term->size, 0, place || !term->bytes.empty() ? nullptr : &value, term->bytes); !t.isEmpty())
+                    return {true, t, declared, place || term->bitField || !term->bytes.empty() ? place : std::optional<uint64_t>(value)};
                 if (place) return {true, tr("en %1").arg(hexNumber(*place)), declared, place};
             }
         }

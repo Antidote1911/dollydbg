@@ -40,6 +40,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -60,6 +61,7 @@ public:
 
         auto* top = new QHBoxLayout;
         input_ = new QLineEdit;
+        input_->setObjectName("callTraceFunctions");
         input_->setPlaceholderText(tr("Fonctions séparées par des espaces (nom ou adresse)"));
         top->addWidget(input_, 1);
         startB_ = new QPushButton(tr("Tracer"));
@@ -101,7 +103,30 @@ public:
             if (ok) emit ws_.codeRequested(a);
         });
         connect(this, &CallTraceTool::called, this, &CallTraceTool::onCalled, Qt::QueuedConnection);
-        connect(&ws_, &Workspace::processChanged, this, [this] { stop(); proposeDefaults(); });
+        connect(&ws_, &Workspace::callTraceRequested, this, [this](uint64_t address) {
+            emit ws_.toolRequested(QStringLiteral("calltrace"));
+            if (tracing_) {
+                status_->setText(tr("Arrêtez la trace avant d’ajouter une fonction."));
+                return;
+            }
+            const QString target = QStringLiteral("0x%1").arg(address, 0, 16);
+            auto names = selectedFunctions();
+            if (!names.contains(target, Qt::CaseInsensitive)) {
+                names << target;
+                inserted_ << target;
+                input_->setText(names.join(' '));
+            }
+            input_->setFocus();
+        });
+        connect(&ws_, &Workspace::processChanged, this, [this] {
+            stop();
+            // Les adresses proposées dans la liste des fonctions ne valent que pour ce processus.
+            auto names = selectedFunctions();
+            for (const auto& address : std::as_const(inserted_)) names.removeAll(address);
+            inserted_.clear();
+            input_->setText(names.join(' '));
+            proposeDefaults();
+        });
         connect(&ws_, &Workspace::debugStateChanged, this, [this] { if (!ws_.attached()) stop(); });
         proposeDefaults();
     }
@@ -117,13 +142,20 @@ private:
         QSet<QString> samples;
     };
 
+    QStringList selectedFunctions() const
+    {
+        if (input_->text() == defaults_) return {};
+        return input_->text().simplified().split(' ', Qt::SkipEmptyParts);
+    }
+
     void proposeDefaults()
     {
         if (!input_->text().trimmed().isEmpty()) return;
         const bool windows = isWindows();
         QStringList names;
         for (const char** p = windows ? kWindows : kPosix; *p; ++p) names << QString::fromUtf8(*p);
-        input_->setText(names.join(' '));
+        defaults_ = names.join(' ');
+        input_->setText(defaults_);
     }
 
     bool isWindows() const
@@ -407,6 +439,8 @@ private:
 
     Workspace& ws_;
     QLineEdit* input_ = nullptr;
+    QString defaults_;
+    QStringList inserted_;
     QPushButton* startB_ = nullptr;
     QPushButton* clearB_ = nullptr;
     QPushButton* profileB_ = nullptr;

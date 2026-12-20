@@ -99,7 +99,11 @@ static void checkVariables(const std::string& exe, bool is64)
                     if (v.where == SourceVariable::Where::Constant) return v.address;
                     if (v.where == SourceVariable::Where::Register) return r[size_t(v.reg)];
                     std::optional<uint64_t> at;
-                    if (v.where == SourceVariable::Where::FrameBase) at = slot + 8 + uint64_t(v.offset);
+                    if (v.where == SourceVariable::Where::FrameBase) {
+                        if (f.frameBaseReg < 0) at = slot + (is64 ? 8 : 4) + uint64_t(v.offset);
+                        else if (auto reg = r[size_t(f.frameBaseReg)])
+                            at = ((*reg + f.frameBaseOffset) & ~(uint64_t(f.frameBaseAlignment) - 1)) + v.offset;
+                    }
                     if (v.where == SourceVariable::Where::RegisterMemory && r[size_t(v.reg)]) at = *r[size_t(v.reg)] + uint64_t(v.offset);
                     uint64_t x = 0;
                     if (at && proc.readExact(*at, &x, v.size)) return x;
@@ -154,9 +158,10 @@ static void checkVariables(const std::string& exe, bool is64)
                 CHECK(!src.typeInfo(*fn, "Inconnu"));
             }
             if (is64) CHECK(above && (!first || above == first)); // main : retrouvé depuis n'importe quelle instruction
-            if (ebp) { // main réaligne sa pile : locales inconnues, arguments relatifs à son ebp
+            if (ebp) { // main réaligne sa pile : locale sur VFRAME et argument sur EBP
                 const auto argc = up && caller ? value(*up, "argc", *caller, 0) : std::nullopt;
-                CHECK(argc && static_cast<uint32_t>(*argc) == 1 && !above);
+                CHECK(argc && static_cast<uint32_t>(*argc) == 1);
+                CHECK(up && up->frameBaseAlignment == 8 && above && above == p);
             }
             if (!is64) CHECK(stored); // arguments dans la pile, lisibles dès l'entrée
             dbg.stepInto();

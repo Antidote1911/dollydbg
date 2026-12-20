@@ -55,6 +55,9 @@ private:
     void showBusy();
 };
 
+QWidget* createCallTreeTool(Workspace& ws);
+QWidget* createProgramStudyTool(Workspace& ws);
+
 class FunctionsTool : public AnalysisListTool {
 public:
     explicit FunctionsTool(Workspace& ws, QWidget* parent = nullptr);

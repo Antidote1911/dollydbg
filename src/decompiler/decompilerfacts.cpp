@@ -37,8 +37,7 @@ QString withoutArguments(const QString& name)
     return out;
 }
 
-// Arguments d'une fonction libre d'après son nom décodé. Dans « A::f(int) », A peut être une classe (il y aurait alors
-// un « this » de plus) ou un espace de noms : rien n'est affirmé.
+// Nom décodé sans le préfixe de classe. Un nom encore qualifié est ambigu (espace de noms, fonction statique…).
 std::optional<QStringList> argumentsFromName(const QString& full)
 {
     const qsizetype open = full.indexOf(QLatin1Char('('));
@@ -55,6 +54,7 @@ std::optional<QStringList> argumentsFromName(const QString& full)
         if (c == QLatin1Char(',') && depth == 0) out << current.trimmed(), current.clear();
         else current += c;
     }
+    if (depth != 0) return std::nullopt;
     if (!current.trimmed().isEmpty() && current.trimmed() != QLatin1String("void")) out << current.trimmed();
     return out;
 }
@@ -267,14 +267,35 @@ QJsonObject DecompilerFacts::prototype(uint64_t at, const QString& name, const Q
         }
         if (it != lib.functions.cend()) return libraryPrototype(*it);
     }
-    if (const auto args = argumentsFromName(raw)) {
+    // Une méthode virtuelle ou un constructeur identifié par l’analyse a un premier
+    // argument implicite. Ne jamais le supposer d’après la seule présence de « :: ».
+    QString signature = raw, owner;
+    if (raw.contains(QLatin1String("::"))) {
+        const auto analysis = ws_.analysis(at);
+        if (const auto* c = analysis ? analysis->classOfMethod(at) : nullptr) {
+            owner = QString::fromStdString(c->name);
+            const auto prefix = owner + QLatin1String("::");
+            if (!raw.startsWith(prefix)) return {};
+            signature = raw.mid(prefix.size());
+            const auto end = signature.lastIndexOf(QLatin1Char(')'));
+            if (end < 0) return {};
+            const auto qualifiers = signature.mid(end + 1).simplified().split(QLatin1Char(' '), Qt::SkipEmptyParts);
+            for (const auto& word : qualifiers)
+                if (word != "const" && word != "volatile" && word != "&" && word != "&&" && word != "noexcept") return {};
+            signature.truncate(end + 1);
+        }
+    }
+    if (const auto args = argumentsFromName(signature)) {
         QJsonArray list;
+        if (!owner.isEmpty()) list.append(QJsonObject{{"type", owner + " *"}, {"name", "this"}});
         bool variadic = false;
         for (const QString& a : *args) {
             if (a == QLatin1String("...")) variadic = true;
             else list.append(QJsonObject{{"type", a}});
         }
-        return {{"args", list}, {"va", variadic}};
+        QJsonObject proto{{"args", list}, {"va", variadic}};
+        if (!owner.isEmpty() && windows_ && !is64_ && !variadic) proto.insert("model", "__thiscall");
+        return proto;
     }
     return {};
 }
@@ -348,8 +369,8 @@ QJsonObject DecompilerFacts::data(uint64_t at, bool guess)
 }
 
 // ------------------------------------------------------------------ types
-// Classe C++ connue par ses informations de type, ou table de ses méthodes virtuelles (« Player::vtable »). Les autres champs
-// ne sont pas connus : le moteur les nomme d'après leur place.
+// Classe C++ connue par sa RTTI ou table des méthodes virtuelles (« Player::vtable »).
+// Les champs déduits gardent leur largeur sans présumer du type, du signe ou du nom d’origine.
 QJsonObject DecompilerFacts::classType(const QString& name) const
 {
     const auto analysis = ws_.analysis(start_);
@@ -381,6 +402,8 @@ QJsonObject DecompilerFacts::classType(const QString& name) const
         fields.append(QJsonObject{{"name", last ? QStringLiteral("vtable_0x%1").arg(last, 0, 16) : QStringLiteral("vtable")},
                                   {"type", name + tableSuffix(t.offset) + QLatin1String(" *")}, {"at", last}, {"size", pointer}});
     }
+    for (const auto& f : c->fields)
+        fields.append(QJsonObject{{"name", QString::fromStdString(f.name())}, {"at", int(f.offset)}, {"size", int(f.size)}});
     if (fields.isEmpty()) return {};
     return {{"kind", "struct"}, {"size", std::max(end, c->size ? static_cast<int>(c->size) : kUnknownSize)}, {"fields", fields}};
 }
@@ -403,7 +426,8 @@ QJsonObject DecompilerFacts::type(const QString& name)
         }
         QJsonArray fields;
         for (const DebugType::Field& f : t->fields)
-            fields.append(QJsonObject{{"name", QString::fromStdString(f.name)}, {"type", QString::fromStdString(f.type)}, {"at", static_cast<qint64>(f.offset)}, {"size", static_cast<qint64>(f.size)}});
+            fields.append(QJsonObject{{"name", QString::fromStdString(f.name)}, {"type", QString::fromStdString(f.type)}, {"at", static_cast<qint64>(f.offset)}, {"size", static_cast<qint64>(f.size)},
+                                      {"first", f.bits.first}, {"bits", f.bits.width}});
         o.insert("kind", t->kind == DebugType::Kind::Union ? "union" : "struct");
         o.insert("fields", fields);
         return o;

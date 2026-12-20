@@ -1,5 +1,6 @@
 #include "framevariables.h"
 
+#include "debugger.hpp"
 #include "process.hpp"
 #include "watcher.hpp"
 
@@ -7,11 +8,12 @@
 
 #include <algorithm>
 #include <cstring>
+#include <span>
 
 using namespace cm;
 
 std::vector<FrameVariableValues> readFrameVariables(Process& proc, SourceLines* sources, const std::vector<CallFrame>& frames,
-                                                    const CpuRegisters& regs, int maxFrames)
+                                                    const CpuRegisters& regs, const XmmRegisters& xmm, int maxFrames)
 {
     std::vector<FrameVariableValues> out;
     if (!sources) return out;
@@ -34,17 +36,20 @@ std::vector<FrameVariableValues> readFrameVariables(Process& proc, SourceLines* 
         }
         return t;
     };
-    // Valeur simple lue en mémoire ; vide pour un type qui n'en est pas une (structure…).
-    auto scalar = [&](const SourceVariable& v, uint64_t a) -> std::optional<QString> {
-        if (v.kind == SourceVariable::Kind::Other) return std::nullopt;
-        uint64_t raw = 0;
-        if (v.size == 0 || v.size > 8 || proc.read(a, &raw, v.size) != v.size) return QStringLiteral("?");
+    // Les registres et la mémoire utilisent le même rendu, notamment pour float et double.
+    auto formatScalar = [&](const auto& v, uint64_t raw) -> std::optional<QString> {
+        if (!v.size || v.size > 8) return std::nullopt;
         switch (v.kind) {
+        case SourceVariable::Kind::Unsigned:
         case SourceVariable::Kind::Signed: {
             const int shift = 64 - 8 * int(v.size);
-            return QString::number(static_cast<int64_t>(raw << shift) >> shift);
+            const uint64_t bits = raw << shift;
+            const QString number = v.kind == SourceVariable::Kind::Signed
+                ? QString::number(static_cast<int64_t>(bits) >> shift) : QString::number(bits >> shift);
+            for (const auto& [value, name] : v.enumerators)
+                if ((value << shift) == bits) return QStringLiteral("%1 (%2)").arg(number, QString::fromStdString(name));
+            return number;
         }
-        case SourceVariable::Kind::Unsigned: return QString::number(raw);
         case SourceVariable::Kind::Bool: return raw ? QStringLiteral("true") : QStringLiteral("false");
         case SourceVariable::Kind::Float: {
             if (v.size == 4) {
@@ -52,6 +57,7 @@ std::vector<FrameVariableValues> readFrameVariables(Process& proc, SourceLines* 
                 std::memcpy(&f, &raw, 4);
                 return QString::number(f);
             }
+            if (v.size != 8) return QStringLiteral("?");
             double d;
             std::memcpy(&d, &raw, 8);
             return QString::number(d);
@@ -66,22 +72,41 @@ std::vector<FrameVariableValues> readFrameVariables(Process& proc, SourceLines* 
         }
         return std::nullopt;
     };
+    auto scalar = [&](const auto& v, uint64_t a, BitField bits = {}, std::span<const uint8_t> bytes = {}) -> std::optional<QString> {
+        if (v.kind == SourceVariable::Kind::Other) return std::nullopt;
+        uint64_t raw = 0;
+        if (v.size == 0 || v.size > 8) return QStringLiteral("?");
+        auto read = [&](void* dst, unsigned n) {
+            if (bytes.empty()) return proc.read(a, dst, n) == n;
+            if (a > bytes.size() || n > bytes.size() - a) return false;
+            std::memcpy(dst, bytes.data() + a, n);
+            return true;
+        };
+        if (bits.width) {
+            const auto part = bits.read(read);
+            if (!part) return QStringLiteral("?");
+            raw = *part;
+        } else if (!read(&raw, v.size)) return QStringLiteral("?");
+        return formatScalar(v, raw);
+    };
     // Structure : « {x = 3, y = 4.5, name = 0x… "abc", inner = {…}} », tableaux courts de valeurs simples compris.
-    auto structValue = [&](const SourceVariable& v, uint64_t at) {
+    auto structValue = [&](const SourceVariable& v, uint64_t at, std::span<const uint8_t> bytes = {}, std::span<const uint8_t> known = {}) {
         QStringList parts;
         for (const auto& f : v.fields) {
-            SourceVariable fv;
-            fv.kind = f.kind, fv.size = f.size, fv.count = f.count;
             const uint64_t a = at + f.offset;
             QString value;
-            if (f.count && f.kind != SourceVariable::Kind::Other && f.size <= 8) {
+            const uint64_t n = f.bits.width ? (f.bits.first + f.bits.width + 7) / 8 : uint64_t(f.size) * std::max(1u, f.count);
+            if (!known.empty() && (a >= known.size() || n > known.size() - a ||
+                                  std::find(known.begin() + a, known.begin() + a + n, 0) != known.begin() + a + n)) {
+                value = QStringLiteral("?");
+            } else if (f.count && f.kind != SourceVariable::Kind::Other && f.size <= 8) {
                 QStringList items;
-                for (uint32_t i = 0; i < std::min<uint32_t>(f.count, 8); ++i) items << scalar(fv, a + uint64_t(i) * f.size).value_or(QStringLiteral("?"));
+                for (uint32_t i = 0; i < std::min<uint32_t>(f.count, 8); ++i) items << scalar(f, a + uint64_t(i) * f.size, {}, bytes).value_or(QStringLiteral("?"));
                 value = QStringLiteral("{%1%2}").arg(items.join(QStringLiteral(", ")), f.count > 8 ? QStringLiteral(", …") : QString());
             } else if (f.count) {
                 value = QStringLiteral("[%1]").arg(f.count);
             } else {
-                value = scalar(fv, a).value_or(QStringLiteral("{…}"));
+                value = scalar(f, a, f.bits, bytes).value_or(QStringLiteral("{…}"));
             }
             parts << QStringLiteral("%1 = %2").arg(QString::fromStdString(f.name), value);
         }
@@ -136,6 +161,38 @@ std::vector<FrameVariableValues> readFrameVariables(Process& proc, SourceLines* 
             if (!regsKnown || r < 0 || r >= 16) return std::nullopt;
             return mine[size_t(r)];
         };
+        auto readRegister = [&](int reg, void* dst, uint32_t n) {
+            if (const auto gp = frameReg(reg); gp && n <= (proc.codeIs64(pc) ? 8u : 4u)) {
+                std::memcpy(dst, &*gp, n);
+                return true;
+            }
+            // Le déroulement des cadres appelants ne restaure pas les registres vectoriels.
+            if (k == 0 && reg >= 17 && reg - 17 < xmm.count && n <= 16) {
+                std::memcpy(dst, xmm.xmm[size_t(reg - 17)].data(), n);
+                return true;
+            }
+            return false;
+        };
+        auto assemble = [&](const SourceVariable& v, std::vector<uint8_t>& coverage) -> std::vector<uint8_t> {
+            if (!v.size || v.size > 4096 || v.count) return {};
+            std::vector<uint8_t> bytes(v.size), known(v.size);
+            for (const auto& piece : v.pieces) {
+                if (piece.at >= v.size || piece.size > v.size - piece.at) return {};
+                auto* dst = bytes.data() + piece.at;
+                if (piece.displacement) {
+                    const auto reg = frameReg(piece.reg);
+                    if (!reg || !proc.readExact(*reg + *piece.displacement, dst, piece.size)) continue;
+                } else if (!readRegister(piece.reg, dst, piece.size)) continue;
+                std::fill_n(known.begin() + piece.at, piece.size, 1);
+            }
+            if (std::find(known.begin(), known.end(), 1) == known.end()) return {};
+            // Une partie peut être optimisée. Garder les autres champs sans transformer les trous en zéros.
+            if (std::find(known.begin(), known.end(), 0) != known.end()) {
+                if (v.fields.empty()) return {};
+                coverage = std::move(known);
+            }
+            return bytes;
+        };
         const auto fv = sources->variablesAt(pc);
         if (!fv || fv->variables.empty()) continue;
         // Base du cadre (CFA) : déduite du cadre appelé, dont l'adresse de retour est rangée juste sous elle.
@@ -143,51 +200,48 @@ std::vector<FrameVariableValues> readFrameVariables(Process& proc, SourceLines* 
         if (fv->frameBaseReg < 0) {
             if (next < frames.size() && frames[next].stackSlot) base = frames[next].stackSlot + (proc.codeIs64(pc) ? 8 : 4);
         } else if (regsKnown) {
-            if (auto r = frameReg(fv->frameBaseReg)) base = *r + fv->frameBaseOffset;
+            if (auto r = frameReg(fv->frameBaseReg)) base = (*r + fv->frameBaseOffset) & ~(uint64_t(fv->frameBaseAlignment) - 1);
         }
         FrameVariableValues frame{k, QString::fromStdString(fv->function), {}};
         for (const SourceVariable& v : fv->variables) {
-            VariableValue val{v, VariableValue::State::Unavailable, {}, std::nullopt};
+            VariableValue val{v, VariableValue::State::Unavailable, {}, std::nullopt, {}, {}, std::nullopt};
             if (v.where == SourceVariable::Where::FrameBase && base) val.address = *base + v.offset;
             else if (v.where == SourceVariable::Where::Static) val.address = v.address;
             else if (v.where == SourceVariable::Where::RegisterMemory && regsKnown) {
                 if (auto r = frameReg(v.reg)) val.address = *r + static_cast<uint64_t>(v.offset);
-            } else if (((v.where == SourceVariable::Where::RegisterValue || v.where == SourceVariable::Where::Computed) && regsKnown) ||
-                       v.where == SourceVariable::Where::Constant || v.where == SourceVariable::Where::EntryValue) {
-                // Valeur calculée (registre + décalage, petit calcul) ou constante : rendue comme un registre qui la
-                // contiendrait.
+            } else {
                 std::optional<uint64_t> x;
                 if (v.where == SourceVariable::Where::Constant) x = v.address;
                 else if (v.where == SourceVariable::Where::EntryValue) x = entryValue(v.reg);
-                else if (v.where == SourceVariable::Where::Computed) x = evaluateExpr(v.expr, frameReg);
-                else if (auto r = frameReg(v.reg)) x = *r + static_cast<uint64_t>(v.offset);
-                if (x) {
-                    const uint64_t r64 = *x;
-                    val.raw = r64;
-                    val.state = VariableValue::State::Value;
-                    if (v.kind == SourceVariable::Kind::Pointer || v.kind == SourceVariable::Kind::CharPointer)
-                        val.value = r64 ? QStringLiteral("0x%1").arg(r64, 0, 16) : QStringLiteral("NULL");
-                    else {
-                        const int shift = 64 - 8 * int(std::clamp<uint32_t>(v.size, 1, 8));
-                        val.value = v.kind == SourceVariable::Kind::Signed ? QString::number(static_cast<int64_t>(r64 << shift) >> shift)
-                                                                           : QString::number((r64 << shift) >> shift);
+                else if (v.where == SourceVariable::Where::Computed && regsKnown) x = evaluateExpr(v.expr, frameReg);
+                else if (v.where == SourceVariable::Where::RegisterValue) {
+                    if (auto r = frameReg(v.reg)) x = *r + static_cast<uint64_t>(v.offset);
+                } else if (v.where == SourceVariable::Where::Pieces ||
+                           (v.where == SourceVariable::Where::Register && v.kind == SourceVariable::Kind::Other && !v.fields.empty())) {
+                    if (v.where == SourceVariable::Where::Pieces) val.bytes = assemble(v, val.known);
+                    else if (v.size && v.size <= 16) {
+                        val.bytes.resize(v.size);
+                        if (!readRegister(v.reg, val.bytes.data(), v.size)) val.bytes.clear();
                     }
+                    if (!val.bytes.empty() && !v.fields.empty()) {
+                        val.state = VariableValue::State::Value;
+                        val.value = structValue(v, 0, val.bytes, val.known);
+                    } else if (!val.bytes.empty() && v.size <= 8) {
+                        uint64_t raw = 0;
+                        std::memcpy(&raw, val.bytes.data(), v.size);
+                        x = raw;
+                    } else val.bytes.clear();
+                } else if (v.where == SourceVariable::Where::Register && v.size && v.size <= 8 && !v.count) {
+                    uint64_t raw = 0;
+                    if (readRegister(v.reg, &raw, v.size)) x = raw;
                 }
-            }
-            else if (v.where == SourceVariable::Where::Register && regsKnown) {
-                if (auto r = frameReg(v.reg)) {
-                    const uint64_t r64 = *r;
-                    val.raw = r64;
+                if (x && v.size <= 8) {
+                    if (v.size && v.size < 8) *x &= (uint64_t(1) << (8 * v.size)) - 1;
+                    val.raw = *x;
                     val.state = VariableValue::State::Value;
-                    if (v.kind == SourceVariable::Kind::Pointer || v.kind == SourceVariable::Kind::CharPointer) {
-                        val.value = r64 ? QStringLiteral("0x%1").arg(r64, 0, 16) : QStringLiteral("NULL");
-                        if (r64 && !v.fields.empty()) val.value += QStringLiteral(" \u2192 ") + structValue(v, r64);
-                    }
-                    else {
-                        const int shift = 64 - 8 * int(std::clamp<uint32_t>(v.size, 1, 8));
-                        val.value = v.kind == SourceVariable::Kind::Signed ? QString::number(static_cast<int64_t>(r64 << shift) >> shift)
-                                                                           : QString::number((r64 << shift) >> shift);
-                    }
+                    val.value = formatScalar(v, *x).value_or(QString::number(*x));
+                    if (v.kind == SourceVariable::Kind::Pointer && *x && !v.fields.empty())
+                        val.value += QStringLiteral(" → ") + structValue(v, *x);
                 }
             }
             if (val.address) {

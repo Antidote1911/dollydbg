@@ -68,6 +68,7 @@ private:
     void checkForUpdates(bool manual);
     void installUpdate(const updater::Release& release);
     void cycleDockFocus(int direction);
+    void cycleDockTab(int direction);
     void showCommandPalette();
     void toggleHexFocus(bool enabled);
     void saveLayoutProfile();

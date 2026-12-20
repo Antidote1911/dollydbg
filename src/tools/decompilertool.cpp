@@ -10,6 +10,7 @@
 #include "theme.h"
 #include "types.hpp"
 #include "valuepreview.h"
+#include "watchexpression.h"
 #include "workspace.h"
 
 #include <QApplication>
@@ -163,6 +164,9 @@ DecompilerTool::DecompilerTool(Workspace& ws, QWidget* parent)
     connect(&ws, &Workspace::codeCursorChanged, this, &DecompilerTool::follow);
     connect(&ws, &Workspace::stopStateChanged, this, &DecompilerTool::highlight);
     connect(&ws, &Workspace::debugStateChanged, this, &DecompilerTool::highlight);
+    auto hideValue = [this] { if (text_->viewport()->underMouse()) QToolTip::hideText(); };
+    connect(&ws, &Workspace::debugStateChanged, this, hideValue);
+    connect(&ws, &Workspace::stopStateChanged, this, hideValue);
     connect(&ws, &Workspace::breakpointsChanged, this, &DecompilerTool::highlight);
     auto redo = [this] { // noms, types ou code changés : la traduction ne prend que quelques millisecondes
         if (full_->isChecked()) {
@@ -704,11 +708,74 @@ QString DecompilerTool::makeStructure(const DecompiledToken& token, const QStrin
     return {};
 }
 
+QString DecompilerTool::localValue(const DecompiledToken& token) const
+{
+    if (!ws_.stopped()) return {};
+    const auto regs = ws_.debugger()->registers(ws_.debugger()->currentThread());
+    if (!regs || regs->rip < module_.base || !function_.contains(regs->rip - module_.base)) return {};
+    const uint64_t start = module_.base + function_.start;
+    // Un registre d'argument peut être réutilisé dès la deuxième instruction.
+    if (regs->rip == start && token.argument >= 0 && !token.entryRegister.isEmpty()) {
+        const auto symbols = registerSymbols(*regs);
+        if (const auto it = symbols.find(token.entryRegister.toLower().toStdString()); it != symbols.end())
+            return WatchEvaluator(ws_).valueAt(start, 0, token.type, token.byteSize, &it->second);
+    }
+    const auto frames = callStack(ws_.process(), ws_.symbols(), *regs);
+    const auto values = readFrameVariables(ws_.process(), ws_.sources(), frames, *regs, ws_.debugger()->xmm(ws_.debugger()->currentThread()), 1);
+    // Le premier cadre documenté peut être l'appelant. Ne pas lui emprunter un homonyme.
+    if (!values.empty() && values.front().frame == 0) {
+        const VariableValue* found = nullptr;
+        for (const auto& v : values.front().variables) {
+            if (QString::fromStdString(v.var.name) != token.text || (token.argument >= 0 && !v.var.parameter)) continue;
+            if (found) return {}; // noms masqués
+            found = &v;
+        }
+        if (found) {
+            if (found->state == VariableValue::State::Value) return found->value;
+            if (found->address)
+                return WatchEvaluator(ws_).valueAt(start, *found->address, QString::fromStdString(found->var.type),
+                                                   found->var.size * std::max(1u, found->var.count));
+            return {};
+        }
+    }
+    // Sans nom de débogage, Ghidra situe les emplacements fixes par rapport à la pile à l'entrée.
+    if (!token.place.startsWith(QLatin1String("s:stack:")) || !token.byteSize) return {};
+    bool ok = false;
+    const uint64_t offset = token.place.section(':', 2, 2).toULongLong(&ok, 16);
+    if (!ok) return {};
+    const bool wide = ws_.process().codeIs64(start);
+    uint64_t entrySp = regs->rsp;
+    if (regs->rip != start) {
+        if (frames.size() < 2 || !frames[1].stackSlot || frames[1].callTarget != start) return {};
+        entrySp = frames[1].stackSlot;
+    } else if (token.argument < 0) return {};
+    const uint64_t address = wide ? entrySp + offset : uint32_t(entrySp + offset);
+    return WatchEvaluator(ws_).valueAt(start, address, token.type, token.byteSize);
+}
+
 QString DecompilerTool::tooltip(const DecompiledToken& token) const
 {
-    if (token.local) return QStringLiteral("%1 <b>%2</b>").arg(token.type.toHtmlEscaped(), displayed(token).toHtmlEscaped());
+    auto withValue = [&](const QString& value) {
+        QString label = QStringLiteral("%1 <b>%2</b>").arg(token.type.toHtmlEscaped(), displayed(token).toHtmlEscaped());
+        if (!value.isEmpty()) label += QStringLiteral(" = <b>%1</b>").arg(value.toHtmlEscaped());
+        else if (ws_.stopped()) label += QStringLiteral(" ") + tr("(indisponible ici)");
+        return label;
+    };
+    if (token.local) return withValue(localValue(token));
     if (!token.target) return {};
-    return previewAddress(ws_.process(), ws_.symbols(), [this](uint64_t a) { return ws_.analysis(a); }, module_.base + *token.target, ws_.process().is64Bit());
+    const uint64_t at = module_.base + *token.target;
+    QString preview = previewAddress(ws_.process(), ws_.symbols(), [this](uint64_t a) { return ws_.analysis(a); }, at, ws_.process().is64Bit());
+    if (ws_.stopped() && !token.function && token.kind == DecompiledToken::Global) {
+        QString type = token.type;
+        uint32_t size = token.byteSize;
+        if (const auto global = ws_.sources()->globalInfo(at); global && uint64_t(global->place) == at) {
+            type = QString::fromStdString(global->type);
+            size = global->size;
+        }
+        const QString value = WatchEvaluator(ws_).valueAt(at, at, type, size);
+        if (!value.isEmpty()) preview.prepend(withValue(value) + QStringLiteral("<br>"));
+    }
+    return preview;
 }
 
 bool DecompilerTool::eventFilter(QObject* watched, QEvent* event)

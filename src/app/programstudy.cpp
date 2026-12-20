@@ -41,7 +41,7 @@ QString ProgramStudy::sizeAnswer(const QString& result, bool french)
         .arg(bytes).arg(bytes == 1 ? "" : "s", row.value("qualified_name").toString());
 }
 
-QString ProgramStudy::prepare(Workspace& ws, const QJsonObject& args)
+QString ProgramStudy::prepare(Workspace& ws, const QJsonObject& args, bool refresh)
 {
     if (!args.isEmpty()) {
         function = args.value("function").toString().trimmed();
@@ -59,9 +59,8 @@ QString ProgramStudy::prepare(Workspace& ws, const QJsonObject& args)
     if (path.isEmpty() || !target.isFile() || !target.isReadable()) return "error: main module file unavailable";
     size = target.size();
     modified = target.lastModified().toMSecsSinceEpoch();
-    if (!cache.report.isEmpty() && cache.path == path && cache.size == size && cache.modified == modified)
-        return answer(true);
-    cache = {};
+    if (cache.path != path || cache.size != size || cache.modified != modified) cache = {};
+    if (!refresh && !cache.report.isEmpty()) return answer(true);
     QString error;
     job.prepare("DollyDbgProgramStudy.java", error);
     return error;

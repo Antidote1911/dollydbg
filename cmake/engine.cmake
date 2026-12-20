@@ -8,6 +8,7 @@ add_library(cmcore STATIC
     ${ENGINE_DIR}/symbols.cpp
     ${ENGINE_DIR}/demangle_msvc.cpp
     ${ENGINE_DIR}/types.cpp
+    ${ENGINE_DIR}/heap.cpp
     ${ENGINE_DIR}/process.cpp
     ${ENGINE_DIR}/process_linux.cpp
     ${ENGINE_DIR}/process_win.cpp

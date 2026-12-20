@@ -41,6 +41,12 @@ struct ImportedSymbol {
     uint64_t stub = 0;    // souche « fonction@plt » du module, 0 s'il n'y en a pas
     std::string name;     // nom complet décodé ; « #12 » pour un import par numéro
     std::string library;  // DLL nommée par le fichier (PE) ; vide pour un ELF, qui ne le dit pas
+    bool delayed = false; // PE : répertoire des imports différés
+    struct Binding {
+        uint64_t address = 0; // valeur courante de la case
+        bool pending = false; // mène encore à une souche locale
+    };
+    Binding binding(const Process& proc) const;
 };
 
 // Ce qu'un module met à la disposition des autres.
@@ -90,6 +96,8 @@ public:
     // Fonctions décrites par .pdata (PE 64 bits) ou .eh_frame (ELF) dans le module qui contient 'address' : [début, fin),
     // triées. Un morceau chaîné à une fonction (UNW_FLAG_CHAININFO) la prolonge s'il la suit, sinon il est ignoré.
     std::vector<std::pair<uint64_t, uint64_t>> unwindFunctions(uint64_t address);
+    // Nom de section ELF ou PE à cette adresse, vide si la table est absente.
+    std::string sectionAt(uint64_t address);
     // Fonction importée dont l'adresse est rangée à 'slot' (entrée GOT ou IAT).
     std::optional<std::string> importAt(uint64_t slot);
     // Imports (par bibliothèque puis par nom) et exports (par nom) du module qui contient 'address'.
@@ -106,6 +114,11 @@ public:
     std::vector<DelphiClass> delphiClasses(uint64_t address);
     // Classe dont la VMT est à 'vmt' (la valeur du premier pointeur d'un objet Delphi).
     std::optional<DelphiClass> delphiClassAt(uint64_t vmt);
+    struct DelphiObject {
+        std::optional<uint64_t> pointer; // contenu de l'objet si ce n'est pas directement une VMT
+        std::vector<DelphiClass> hierarchy; // de la classe exacte à la racine
+    };
+    DelphiObject delphiObjectAt(uint64_t address);
     // Oublie tout (processus changé, modules rechargés). Les étiquettes de l'utilisateur sont conservées.
     void clear();
     // Fonctions trouvées par l'analyse du module chargé à 'base' : [début, fin), triées par début. Elles bornent

@@ -9,7 +9,7 @@ LIT = r'"(?:[^"\\]|\\.)*"'
 table = open("src/engine/i18n_en.inc", encoding="utf-8").read()
 keys = set(m.group(1) for m in re.finditer(r"^\{(" + LIT + r"), ", table, re.M))
 missing = []
-plugin_sources = sorted(glob.glob("plugins/*/*.cpp"))
+plugin_sources = sorted(glob.glob("plugins/*/*.cpp") + glob.glob("examples/plugins/*/*.cpp"))
 for path in sorted(sum((glob.glob(f"src/{d}/*.{e}") for d in ("app", "decompiler", "ui", "views", "tools", "hex") for e in ("cpp", "h")), []) + ["src/main.cpp"]) + plugin_sources:
     src = open(path, encoding="utf-8").read()
     for m in re.finditer(r"\btr\(\s*((?:" + LIT + r"\s*)+)", src):

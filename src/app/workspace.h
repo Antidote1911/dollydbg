@@ -7,6 +7,7 @@
 #include "types.hpp"
 
 #include "process.hpp"
+#include "programstudy.h"
 
 #include <QFuture>
 #include <QList>
@@ -21,6 +22,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <vector>
 
 namespace cm {
@@ -39,6 +41,8 @@ public:
     ~Workspace() override;
 
     cm::Process& process() { return *proc_; }
+    // L’assistant et le panneau Étude Ghidra réutilisent le même rapport pour ce programme.
+    ProgramStudyCache& programStudy() { return programStudy_; }
     cm::SymbolTable* symbols() { return symbols_.get(); }
     // Lignes de code source (DWARF) des modules qui en ont.
     cm::SourceLines* sources() { return sources_.get(); }
@@ -79,6 +83,8 @@ public:
     bool launchedHere() const { return launchedPid_ != 0; }
     // Termine le programme (SIGKILL) ; la session est enregistrée et se ferme comme à sa fin.
     void terminateProgram();
+    // Demande brute de fin, également utilisée par dbg.kill(). Le moteur annonce la fin effective.
+    bool killProgram();
     // Relance le dernier programme lancé, avec les mêmes arguments (l'actuel est terminé d'abord).
     bool canRestart() const { return !lastLaunchPath_.isEmpty(); }
     // Arrêté dans une bibliothèque : continue jusqu'au retour dans le module principal (première adresse de
@@ -257,6 +263,10 @@ public:
         emit codeCursorChanged(address);
     }
 
+    // Adresses réellement rencontrées à un arrêt ou dans une trace, pour le processus courant.
+    const std::set<uint64_t>& visitedCode() const { return visited_; }
+    void clearVisitedCode();
+
     // Instructions touchées par les octets étudiés dans le Labo (adresse -> numéros d'octets), marquées dans le CPU.
     // Oubliées à la fermeture du programme.
     using LabMarks = std::map<uint64_t, std::vector<int>>;
@@ -276,6 +286,7 @@ public:
     }
 
 signals:
+    void visitedCodeChanged();
     void labMarksChanged();
     void labPathsChanged();
     void codeCursorChanged(uint64_t address);
@@ -310,6 +321,8 @@ signals:
     void labBytesRequested(uint64_t address, int size);                     // où agissent ces octets, depuis l'arrêt ?
     void labChangeRequested(const QString& place, int size, uint64_t value); // et si ce registre (taille 0) ou cet entier valait… ?
     void labStopRequested(uint64_t address);                                // adresse où les essais s'arrêtent
+    void callTreeRequested(uint64_t address);
+    void callTraceRequested(uint64_t address); // proposer cette fonction sans poser de point d'arrêt
     void graphRequested(uint64_t address); // graphe de la fonction qui contient cette adresse
     void startupScriptsRequested(const QStringList& files); // scripts Lua de démarrage (dossier autorun + --script)
     void historyRequested(const QString& description, const QString& address, int type, int sign);
@@ -333,7 +346,6 @@ private:
     void snapshotModules();
     void snapshotBreakpoints();
     void snapshotPatches();
-    void killProgram();
     void restoreBreakpoints();
     void applyLabels();
     struct SavedBreakpoint {
@@ -381,17 +393,20 @@ private:
     std::unique_ptr<cm::Process> proc_;
     std::unique_ptr<cm::SymbolTable> symbols_;
     std::unique_ptr<cm::SourceLines> sources_;
+    ProgramStudyCache programStudy_;
     std::unique_ptr<cm::DebugSession> debugger_;
     uint64_t closedDebugSession_ = 0;
     std::vector<cm::SyscallCatch> syscallCatches_;
     CheatTableModel* table_;
     uint32_t launchedPid_ = 0;
+    uint32_t terminatingPid_ = 0; // fin demandée, en attente de la notification du moteur
     QString lastLaunchPath_;
     cm::LaunchOptions lastLaunchOptions_;
     // Octets actuels des patchs appliqués, relevés tant que le programme vit : la session les garde aussi
     // quand le programme se termine avant d'être fermé (fenêtre fermée, plantage, Terminer).
     std::map<uint64_t, std::vector<uint8_t>> patchedBytes_;
     uint64_t codeCursor_ = 0;
+    std::set<uint64_t> visited_;
     LabMarks labMarks_;
     std::shared_ptr<const cm::LabPaths> labPaths_;
     // État vu au dernier relevé : les commandes (continuer, pas…) sont asynchrones et un départ en

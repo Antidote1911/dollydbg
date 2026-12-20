@@ -34,15 +34,21 @@ void registerBuiltins()
     add({"watches", tr("Expressions"), "inspect", debug, [](Workspace& ws) { return new WatchesTool(ws); }});
     add({"source", tr("Code source"), "file", debug, [](Workspace& ws) { return new SourceTool(ws); }});
     add({"threads", tr("Threads"), "threads", debug, createThreadsTool});
+    add({"calltree", tr("Arbre des appels"), "callstack", analysis, createCallTreeTool});
     add({"functions", tr("Fonctions"), "function", analysis, [](Workspace& ws) { return new FunctionsTool(ws); }});
     add({"strings", tr("Chaînes"), "string", analysis, [](Workspace& ws) { return new StringsTool(ws); }});
     add({"classes", tr("Classes"), "struct", analysis, [](Workspace& ws) { return new ClassesTool(ws); }});
+#ifdef Q_OS_LINUX
+    add({"programstudy", tr("Étude Ghidra"), "analysis", analysis, createProgramStudyTool});
+#endif
     add({"imports", tr("Imports et exports"), "library", analysis, [](Workspace& ws) { return new ImportsTool(ws); }});
     add({"results", tr("Résultats"), "results", analysis, [](Workspace& ws) { return new ResultsTool(ws); }});
     add({"graph", tr("Graphe"), "graph", analysis, createGraphTool});
     add({"decompiler", tr("Décompilateur"), "decompiler", analysis, createDecompilerTool});
     add({"lab", tr("Labo"), "lab", analysis, createLabTool});
     add({"hex", tr("Hexa (mémoire)"), "hex", memory, createHexMemoryTool});
+    add({"heap", tr("Tas"), "memory", memory, createHeapTool});
+    add({"memorydiff", tr("Comparer la mémoire"), "compare", memory, createMemoryDiffTool});
     add({"memorymap", tr("Carte mémoire"), "memory", memory, createMemoryMapTool});
     add({"modules", tr("Modules"), "modules", process, createModulesTool});
     add({"patches", tr("Patchs"), "patch", memory, createPatchesTool});

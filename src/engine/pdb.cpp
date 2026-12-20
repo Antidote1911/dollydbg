@@ -15,6 +15,7 @@
 #include <fstream>
 #include <map>
 #include <mutex>
+#include <sstream>
 #include <unordered_set>
 
 namespace cm {
@@ -120,6 +121,42 @@ std::vector<std::string> ntSymbolDirs()
     return out;
 }
 
+// Index 9 de l’en-tête de débogage facultatif DBI : enregistrements FrameData de 32 octets.
+// Lire uniquement la forme de VFRAME que l’on sait calculer, jamais exécuter le programme FPO.
+void readAlignedFrames(const PDB::RawFile& raw, const PDB::DBI::StreamHeader& h, const PDB::NamesStream& names, PdbData& out)
+{
+    constexpr auto slot = offsetof(PDB::DBI::DebugHeader, newFpoDataStreamIndex);
+    const uint64_t header = uint64_t(sizeof h) + h.moduleInfoSize + h.sectionContributionSize + h.sectionMapSize +
+                            h.sourceInfoSize + h.typeServerMapSize + h.ecSize;
+    if (h.optionalDebugHeaderSize < slot + 2 || header + slot + 2 > raw.GetStreamSize(3)) return;
+    const auto dbi = raw.CreateMSFStream<PDB::DirectMSFStream>(3);
+    uint16_t index = 0;
+    dbi.ReadAtOffset(&index, sizeof index, static_cast<uint32_t>(header + slot));
+    if (index == 0xFFFF || index >= raw.GetStreamCount()) return;
+    const auto size = raw.GetStreamSize(index);
+    if (!size || size % 32 || size > 64 * 1024 * 1024) return;
+    const auto frames = raw.CreateMSFStream<PDB::CoalescedMSFStream>(index);
+    const auto bytes = names.GetHeader()->size;
+    for (uint32_t i = 0; i < size; i += 32) {
+        uint32_t row[8];
+        std::memcpy(row, frames.GetDataAtOffset<uint8_t>(i), sizeof row);
+        const uint32_t start = row[0], length = row[1], text = row[5];
+        if (!length || text >= bytes) continue;
+        const char* program = names.GetFilename(text);
+        const auto n = strnlen(program, std::min<uint32_t>(bytes - text, 256));
+        if (n >= bytes - text || n == 256 || !std::string_view(program, n).starts_with("$T1 ")) continue;
+        // $T1 $ebp 4 + = $T0 $T1 4 - 32 @ = ...   (@ : alignement)
+        std::istringstream in(std::string(program, n));
+        std::string t1, reg, plus, assign, t0, source, minus, align, end;
+        uint32_t add, sub, boundary;
+        if (!(in >> t1 >> reg >> add >> plus >> assign >> t0 >> source >> sub >> minus >> boundary >> align >> end) ||
+            reg != "$ebp" || plus != "+" || assign != "=" || t0 != "$T0" || source != "$T1" || minus != "-" ||
+            align != "@" || end != "=" || add > 65536 || sub > 65536 || boundary < 4 || boundary > 65536 ||
+            (boundary & (boundary - 1))) continue;
+        out.alignedFrames.push_back({start, length, int32_t(add) - int32_t(sub), boundary});
+    }
+    std::sort(out.alignedFrames.begin(), out.alignedFrames.end(), [](const auto& a, const auto& b) { return a.rva < b.rva; });
+}
 } // namespace
 
 std::string CodeViewInfo::guidText() const
@@ -257,6 +294,7 @@ std::shared_ptr<const PdbData> loadPdb(const std::string& path, const CodeViewIn
     // et le flux /names.
     if (info.HasNamesStream()) {
         const PDB::NamesStream names = info.CreateNamesStream(raw);
+        if (i386) readAlignedFrames(raw, dbi.GetHeader(), names, *out);
         std::map<std::string, uint32_t> fileIds;
         for (const auto& mod : modules.GetModules()) {
             if (!mod.HasLineStream()) continue;

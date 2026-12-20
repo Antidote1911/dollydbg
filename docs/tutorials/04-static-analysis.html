@@ -20,6 +20,7 @@
   <a href="#page">1 · The Analysis page</a>
   <a href="#functions">2 · The Rust functions</a>
   <a href="#graph">3 · The graph (G)</a>
+  <a href="#f6">From the graph to C (F6)</a>
   <a href="#navigate">4 · Getting around</a>
   <a href="#switch">5 · A switch</a>
   <a href="#xrefs">6 · References (X)</a>
@@ -95,6 +96,17 @@ key. Block <code>+20</code> reads the state of the game, <code>byte ptr [rbx + 0
 with 5 (game over). You can see the call to <code>Game::start_level</code>.</figcaption></figure>
 <p>Large functions remain readable: <code>Game::update</code> has 1344 blocks and 7468 instructions;
 <span class="ui">Fit</span>, then the zoom, let you move around in it.</p>
+
+<h3 id="f6">What does Enter do when the game is paused?</h3>
+<p>Open <code>Game::primary_action</code> in the CPU view and press <kbd>F6</kbd>.
+The decompiler translates machine code into C even though the game was written in Rust.
+Find the first <code>if</code> and its matching <code>else</code> near the bottom.</p>
+<figure><a href="img/04-decompilateur.webp" target="_blank"><img src="img/04-decompilateur.webp" alt="Decompiled Game::primary_action with the pause check and the call to Game::start_level"></a>
+<figcaption>Both branches use the byte at <code>param_1 + 0x1fc</code>. If it is nonzero, the <code>else</code>
+branch sets it to zero and the function returns. The game resumes.</figcaption></figure>
+<p>When the game is not paused, it checks the state at <code>+0x201</code>. Find the comparison with
+<code>5</code> from the graph. After a game over, the timer at <code>+0x184</code> must also exceed one second
+before you can restart. Double-click <code>Game::start_level</code> to open that function.</p>
 
 <h2 id="navigate"><span class="n">4</span>Getting around in the code</h2>
 <p>In the CPU, a few keys are enough:</p>
@@ -197,6 +209,7 @@ label(s)…” and your names are back.</p>
 <div class="summary">
   <div><b>Shift+4</b><span>Analysis page: functions, strings, graph, results, without running the program.</span></div>
   <div><b>Filter…</b><span>On the short or full name of Rust functions (<code>Game::</code>, <code>chenille_neon::game</code>).</span></div>
+  <div><b>F6</b><span>Compare the reconstructed C with the blocks in the graph.</span></div>
   <div><b>G</b><span>Graph of the function: green taken, red not taken, orange unconditional.</span></div>
   <div><b>Enter, Backspace</b><span>Follow a call or a jump; go back.</span></div>
   <div><b>X</b><span>References: calls, jumps, switch cases, string reads.</span></div>

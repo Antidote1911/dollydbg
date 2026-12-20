@@ -19,6 +19,7 @@
   <a href="#page">1 · La page Analyse</a>
   <a href="#fonctions">2 · Les fonctions Rust</a>
   <a href="#graphe">3 · Le graphe (G)</a>
+  <a href="#f6">Du graphe au C (F6)</a>
   <a href="#naviguer">4 · Naviguer</a>
   <a href="#switch">5 · Un switch</a>
   <a href="#xrefs">6 · Références (X)</a>
@@ -93,6 +94,17 @@ Entrée. Le bloc <code>+20</code> lit l'état de la partie, <code>byte ptr [rbx 
 (partie terminée). On voit l'appel à <code>Game::start_level</code>.</figcaption></figure>
 <p>Les grosses fonctions restent lisibles : <code>Game::update</code> fait 1344 blocs et 7468 instructions ;
 <span class="ui">Ajuster</span> puis le zoom permettent de s'y promener.</p>
+
+<h3 id="f6">Que fait la touche Entrée quand le jeu est en pause ?</h3>
+<p>Ouvrez <code>Game::primary_action</code> dans le CPU et appuyez sur <kbd>F6</kbd>.
+Le décompilateur traduit le code machine en C, même si le jeu a été écrit en Rust.
+Repérez le premier <code>if</code> et son <code>else</code> tout en bas.</p>
+<figure><a href="img/04-decompilateur.webp" target="_blank"><img src="img/04-decompilateur.webp" alt="Game::primary_action décompilée avec le test de pause et l’appel à Game::start_level"></a>
+<figcaption>Les deux branches utilisent le même octet à <code>param_1 + 0x1fc</code>. S’il est non nul, la branche
+<code>else</code> le remet à zéro et la fonction se termine. La partie reprend.</figcaption></figure>
+<p>Hors pause, le jeu examine son état à <code>+0x201</code>. Retrouvez la comparaison à
+<code>5</code> du graphe. Après une fin de partie, il faut aussi que le temps à <code>+0x184</code> dépasse
+une seconde pour relancer le jeu. Double-cliquez sur <code>Game::start_level</code> pour ouvrir cette fonction.</p>
 
 <h2 id="naviguer"><span class="n">4</span>Naviguer dans le code</h2>
 <p>Dans le CPU, quelques touches suffisent :</p>
@@ -195,6 +207,7 @@ nommées <code>sub_</code> suivi de leur adresse, en gris.</p>
 <div class="summary">
   <div><b>Maj+4</b><span>Page Analyse : fonctions, chaînes, graphe, résultats, sans exécuter le programme.</span></div>
   <div><b>Filtrer…</b><span>Sur le nom court ou complet des fonctions Rust (<code>Game::</code>, <code>chenille_neon::game</code>).</span></div>
+  <div><b>F6</b><span>Comparer le C reconstruit aux blocs du graphe.</span></div>
   <div><b>G</b><span>Graphe de la fonction : vert pris, rouge non pris, orange inconditionnel.</span></div>
   <div><b>Entrée, Retour arrière</b><span>Suivre un appel ou un saut ; revenir.</span></div>
   <div><b>X</b><span>Références : appels, sauts, cas de switch, lectures de chaînes.</span></div>

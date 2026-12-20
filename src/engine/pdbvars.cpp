@@ -67,7 +67,9 @@ int dwarfRegister(uint32_t cv, bool is64)
     if (cv >= 1 && cv <= 4) return legacy[cv - 1];         // al, cl, dl, bl
     if (cv >= 9 && cv <= 16) return legacy[cv - 9];        // ax…
     if (cv >= 17 && cv <= 24) return legacy[cv - 17];      // eax…
+    if (cv >= 154 && cv <= 161) return 17 + int(cv - 154); // xmm0…xmm7
     if (!is64) return -1;
+    if (cv >= 252 && cv <= 259) return 25 + int(cv - 252); // xmm8…xmm15
     static const int low[4] = {4, 5, 6, 7};                // sil, dil, bpl, spl
     static const int wide[8] = {0, 3, 2, 1, 4, 5, 6, 7};   // rax, rbx, rcx, rdx, rsi, rdi, rbp, rsp
     if (cv >= 324 && cv <= 327) return low[cv - 324];
@@ -295,7 +297,10 @@ struct PdbVariables::Impl {
             for (int i = 0; i < 8 && kindOf(element) == LfArray; ++i) element = core(uint32_t(record(element).u(4, 4)));
             SourceVariable e;
             describe(element, e, false);
-            if (e.count == 0 && e.size) v.kind = e.kind, v.size = e.size, v.count = uint32_t(total / e.size);
+            if (e.count == 0 && e.size) {
+                v.kind = e.kind, v.size = e.size, v.count = uint32_t(total / e.size);
+                v.enumerators = std::move(e.enumerators);
+            }
             return;
         }
         default: {
@@ -303,8 +308,12 @@ struct PdbVariables::Impl {
             if (!t.keyword) return;
             v.size = uint32_t(sizeOf(index));
             if (t.underlying) {
-                v.kind = K::Signed;
+                const auto* base = simpleType(core(t.underlying));
+                v.kind = base && base->kind == K::Unsigned ? K::Unsigned : K::Signed;
                 if (!v.size) v.size = 4;
+                eachMember(index, [&](uint16_t leaf, uint32_t, uint64_t value, const std::string& name) {
+                    if (leaf == 0x1502 && v.enumerators.size() < 256) v.enumerators.emplace_back(value, name);
+                });
             } else if (members) {
                 readFields(index, v);
             }
@@ -362,13 +371,25 @@ struct PdbVariables::Impl {
         }
     }
 
+    bool memberType(uint32_t& type, uint32_t& offset, BitField& bits)
+    {
+        if (kindOf(type) != LfBitfield) return true;
+        const Bytes b = record(type);
+        type = uint32_t(b.u(4, 4));
+        SourceVariable base;
+        describe(type, base, false);
+        return bits.set(offset, uint64_t(offset) * 8 + b.u(9, 1), b.u(8, 1), base.size, base.kind == SourceVariable::Kind::Signed);
+    }
+
     void readFields(uint32_t index, SourceVariable& v)
     {
         eachMember(index, [&](uint16_t leaf, uint32_t type, uint64_t offset, const std::string& member) {
-            if (leaf != 0x150D || kindOf(type) == LfBitfield || v.fields.size() >= 64) return;
+            BitField bits;
+            auto at = static_cast<uint32_t>(offset);
+            if (leaf != 0x150D || v.fields.size() >= 64 || !memberType(type, at, bits)) return;
             SourceVariable f;
             describe(type, f, false);
-            v.fields.push_back({member, name(type), static_cast<uint32_t>(offset), f.kind, f.size, f.count});
+            v.fields.push_back({member, name(type), at, f.kind, f.size, f.count, bits, std::move(f.enumerators)});
         });
     }
 
@@ -640,10 +661,11 @@ std::optional<DebugType> PdbVariables::type(const std::string& name)
             t.values.emplace_back(member, static_cast<int64_t>(value));
             return;
         }
-        if (d->kindOf(type) == LfBitfield || t.fields.size() >= 4096) return;
+        if (t.fields.size() >= 4096) return;
         DebugType::Field f;
-        f.type = leaf == 0x1409 ? "void**" : d->plain(type);
         f.offset = static_cast<uint32_t>(value);
+        if (!d->memberType(type, f.offset, f.bits)) return;
+        f.type = leaf == 0x1409 ? "void**" : d->plain(type);
         f.size = static_cast<uint32_t>(d->sizeOf(type));
         f.name = leaf == 0x1409 ? "vftable" : !member.empty() ? member : "super_" + f.type.substr(f.type.rfind(':') == std::string::npos ? 0 : f.type.rfind(':') + 1);
         if (f.size) t.fields.push_back(std::move(f));
@@ -693,9 +715,9 @@ std::optional<FrameVariables> PdbVariables::at(const PdbData& pdb, uint32_t rva,
     };
     auto inMemory = [&](SourceVariable& v, uint32_t cvRegister, int32_t offset) {
         if (cvRegister == kVFrame) {
-            // Emplacement de l'adresse de retour (32 bits). FrameBase compte depuis cet emplacement + 8.
+            // VFRAME x86 est la base alignée ou, sans réalignement, l'adresse de retour (CFA - 4).
             v.where = SourceVariable::Where::FrameBase;
-            v.offset = int64_t(offset) - 8;
+            v.offset = out.frameBaseAlignment > 1 ? offset : int64_t(offset) - 4;
             return;
         }
         v.reg = dwarfRegister(cvRegister, is64);
@@ -714,12 +736,12 @@ std::optional<FrameVariables> PdbVariables::at(const PdbData& pdb, uint32_t rva,
     // 32 bits : un argument passé par la pile est au-dessus de l'adresse de retour dès l'entrée de la fonction, avant le
     // début de validité donné par le compilateur (fin du prologue).
     auto argumentAtEntry = [&](SourceVariable& v, uint32_t cvRegister, int32_t offset, uint32_t start) {
-        if (is64 || inlined || !v.parameter || rva >= start) return;
+        if (is64 || inlined || !v.parameter || rva >= start || out.frameBaseAlignment > 1) return;
         SourceVariable there = v;
         // Cadre classique (push ebp ; mov ebp, esp) : ebp sera juste sous l'adresse de retour.
         if (cvRegister == 22 && paramBase == 22) inMemory(there, kVFrame, offset - 4);
         else inMemory(there, cvRegister, offset);
-        if (there.where == SourceVariable::Where::FrameBase && there.offset >= -4) v = there;
+        if (there.where == SourceVariable::Where::FrameBase && there.offset >= 0) v = there;
     };
     // Registre de cadre codé par S_FRAMEPROC : 1 pile (32 bits : VFRAME), 2 rbp / ebp, 3 r13 / ebx.
     auto frameRegister = [&](uint32_t code) -> uint32_t {
@@ -771,7 +793,20 @@ std::optional<FrameVariables> PdbVariables::at(const PdbData& pdb, uint32_t rva,
             localBase = frameRegister((flags >> 14) & 3);
             paramBase = frameRegister((flags >> 16) & 3);
             // Pile réalignée (and esp, -16) : locales relatives à un cadre virtuel que seules les données FPO décrivent.
-            if (localBase == kVFrame && paramBase != kVFrame) localBase = 0;
+            if (localBase == kVFrame && paramBase != kVFrame) {
+                const auto it = std::upper_bound(pdb.alignedFrames.begin(), pdb.alignedFrames.end(), rva,
+                                                 [](uint32_t pc, const auto& frame) { return pc < frame.rva; });
+                localBase = 0;
+                if (it != pdb.alignedFrames.begin()) {
+                    const auto& frame = *std::prev(it);
+                    if (frame.rva >= fn->rva && rva - frame.rva < frame.length) {
+                        localBase = kVFrame;
+                        out.frameBaseReg = dwarfRegister(22, false);
+                        out.frameBaseOffset = frame.bias;
+                        out.frameBaseAlignment = frame.alignment;
+                    }
+                }
+            }
             return;
         }
         default: break;
@@ -826,6 +861,18 @@ std::optional<FrameVariables> PdbVariables::at(const PdbData& pdb, uint32_t rva,
             last->reg = dwarfRegister(uint32_t(b.u(4, 2)), is64);
             last->where = last->reg < 0 ? SourceVariable::Where::Unknown : SourceVariable::Where::Register;
             break;
+        case 0x1143: { // S_DEFRANGE_SUBFIELD_REGISTER : décalage dans la structure, sans longueur explicite
+            if (!last || !covers(b, 12)) break;
+            const int reg = dwarfRegister(uint32_t(b.u(4, 2)), is64);
+            const auto at = uint32_t(b.u(8, 4));
+            for (const auto& field : last->fields)
+                if (field.offset == at && !field.bits.width && !field.count && field.size) {
+                    last->where = SourceVariable::Where::Pieces;
+                    last->pieces.push_back({at, field.size, reg});
+                    break;
+                }
+            break;
+        }
         case 0x1142: // S_DEFRANGE_FRAMEPOINTER_REL
             if (!last) break;
             if (covers(b, 8)) inMemory(*last, last->parameter ? paramBase : localBase, int32_t(b.u(4, 4)));
@@ -834,11 +881,24 @@ std::optional<FrameVariables> PdbVariables::at(const PdbData& pdb, uint32_t rva,
         case 0x1144: // S_DEFRANGE_FRAMEPOINTER_REL_FULL_SCOPE
             if (last) inMemory(*last, last->parameter ? paramBase : localBase, int32_t(b.u(4, 4)));
             break;
-        case 0x1145: // S_DEFRANGE_REGISTER_REL ; morceau d'une structure éclatée (bit 0, ou décalage non nul) : non relevé
-            if (!last || (b.u(6, 2) & 1) || (b.u(6, 2) >> 4)) break;
-            if (covers(b, 12)) inMemory(*last, uint32_t(b.u(4, 2)), int32_t(b.u(8, 4)));
-            else argumentAtEntry(*last, uint32_t(b.u(4, 2)), int32_t(b.u(8, 4)), toRva(b, 12));
+        case 0x1145: { // S_DEFRANGE_REGISTER_REL
+            if (!last) break;
+            const auto reg = uint32_t(b.u(4, 2));
+            const auto offset = int32_t(b.u(8, 4));
+            const auto flags = b.u(6, 2);
+            if ((flags & 1) || (flags >> 4)) {
+                // Un membre isolé sur la pile (SpilledUDTMember) n'implique aucune adresse pour les autres.
+                if (!covers(b, 12)) break;
+                for (const auto& field : last->fields)
+                    if (field.offset == (flags >> 4) && !field.bits.width && !field.count && field.size) {
+                        last->where = SourceVariable::Where::Pieces;
+                        last->pieces.push_back({field.offset, field.size, dwarfRegister(reg, is64), offset});
+                        break;
+                    }
+            } else if (covers(b, 12)) inMemory(*last, reg, offset);
+            else argumentAtEntry(*last, reg, offset, toRva(b, 12));
             break;
+        }
         default: break;
         }
     });

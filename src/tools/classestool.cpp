@@ -18,6 +18,7 @@
 #include <QLineEdit>
 #include <QMenu>
 #include <QSettings>
+#include <QSet>
 #include <QSignalBlocker>
 #include <QToolButton>
 #include <QTreeWidget>
@@ -25,8 +26,8 @@
 using namespace cm;
 
 namespace {
-enum Role { AddressRole = Qt::UserRole, ClassRole, SearchRole, LibraryRole, SortRole, TableRole, FullNameRole };
-enum Column { NameColumn, BasesColumn, SizeColumn };
+enum Role { AddressRole = Qt::UserRole, ClassRole, SearchRole, LibraryRole, SortRole, TableRole, FullNameRole, ParentVmtRole };
+enum Column { NameColumn, BasesColumn, SizeColumn, UnitColumn, VmtColumn };
 
 class Row : public QTreeWidgetItem {
 public:
@@ -35,7 +36,7 @@ public:
     {
         if (parent()) return data(0, SortRole).toULongLong() < o.data(0, SortRole).toULongLong(); // méthodes : ordre de la table
         const int c = treeWidget()->sortColumn();
-        if (c == SizeColumn) return data(c, SortRole).toULongLong() < o.data(c, SortRole).toULongLong();
+        if (c == SizeColumn || c == VmtColumn) return data(c, SortRole).toULongLong() < o.data(c, SortRole).toULongLong();
         return text(c).compare(o.text(c), Qt::CaseInsensitive) < 0;
     }
 };
@@ -82,9 +83,34 @@ ClassesTool::ClassesTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(
     count_->setObjectName("Dim");
     bar->addWidget(count_);
 
+    lookupBar_ = new QWidget;
+    auto* lookup = new QHBoxLayout(lookupBar_);
+    lookup->setContentsMargins(6, 2, 6, 2);
+    object_ = new QLineEdit;
+    object_->setObjectName("delphiObject");
+    object_->setPlaceholderText(tr("Adresse d’un objet Delphi ou de sa VMT"));
+    object_->setAccessibleName(object_->placeholderText());
+    object_->setClearButtonEnabled(true);
+    auto* find = theme::iconButton("search", tr("Identifier la classe Delphi"));
+    lookup->addWidget(object_, 1);
+    lookup->addWidget(find);
+    lay->addWidget(lookupBar_);
+    hierarchy_ = new QLabel;
+    hierarchy_->setObjectName("delphiHierarchy");
+    hierarchy_->setTextFormat(Qt::PlainText);
+    hierarchy_->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
+    hierarchy_->setWordWrap(true);
+    hierarchy_->setMargin(4);
+    lay->addWidget(hierarchy_);
+    connect(find, &QToolButton::clicked, this, &ClassesTool::findDelphiObject);
+    connect(object_, &QLineEdit::returnPressed, this, &ClassesTool::findDelphiObject);
+    connect(object_, &QLineEdit::textEdited, this, [this] { hierarchy_->hide(); });
+
     tree_ = new QTreeWidget;
     tree_->setObjectName(QStringLiteral("classes"));
-    tree_->setHeaderLabels({tr("Classe"), tr("Hérite de"), tr("Taille")});
+    tree_->setHeaderLabels({tr("Classe"), tr("Hérite de"), tr("Taille"), tr("Unité"), QStringLiteral("VMT")});
+    tree_->setAccessibleName(tr("Classes et méthodes"));
+    connect(tree_, &QTreeWidget::currentItemChanged, this, [this](QTreeWidgetItem* item) { showHierarchy(item); });
     tree_->setUniformRowHeights(true);
     tree_->setAlternatingRowColors(true);
     tree_->setFont(theme::monospaceFont());
@@ -132,6 +158,9 @@ void ClassesTool::rebuild()
 {
     tree_->clear();
     byName_.clear();
+    byVmt_.clear();
+    object_->clear();
+    hierarchy_->hide();
     const uint64_t base = module_->currentData().toULongLong();
     const auto a = module_->currentIndex() >= 0 ? ws_.analysis(base) : nullptr;
     QList<QTreeWidgetItem*> items;
@@ -164,7 +193,9 @@ void ClassesTool::rebuild()
                 if (t.offset == 0 && !methods) methods = t.methods.size();
                 for (const std::string& n : t.names) search += QString::fromStdString(n) + QLatin1Char(' ');
             }
-            QTreeWidgetItem* it = add(QString::fromStdString(c.name), baseText(c), c.size, methods, c.tables.empty() ? 0 : c.tables.front().address, static_cast<int>(i));
+            for (const auto& ctor : c.constructors) search += QString::fromStdString(ctor.name) + QLatin1Char(' ');
+            for (const auto& field : c.fields) search += QString::fromStdString(field.name()) + QLatin1Char(' ');
+            QTreeWidgetItem* it = add(QString::fromStdString(c.name), baseText(c), c.size, methods + c.constructors.size() + c.fields.size(), c.tables.empty() ? 0 : c.tables.front().address, static_cast<int>(i));
             it->setData(0, SearchRole, search);
             it->setData(0, LibraryRole, c.library());
             library |= c.library();
@@ -175,16 +206,26 @@ void ClassesTool::rebuild()
         for (const DelphiClass& c : delphi) {
             const auto p = c.parentVmt ? ws_.symbols()->delphiClassAt(c.parentVmt) : std::nullopt;
             QTreeWidgetItem* it = add(QString::fromStdString(c.name), p ? QString::fromStdString(p->name) : QString(), c.instanceSize, 0, c.vmt, -1);
-            it->setData(0, SearchRole, QString::fromStdString(c.unit));
+            const auto vmt = QString::fromStdString(hexAddress(c.vmt));
+            it->setData(0, SearchRole, QString::fromStdString(c.unit) + QLatin1Char(' ') + vmt);
+            it->setData(0, ParentVmtRole, QVariant::fromValue<qulonglong>(c.parentVmt));
+            it->setText(UnitColumn, QString::fromStdString(c.unit));
+            it->setText(VmtColumn, vmt);
+            it->setData(VmtColumn, SortRole, QVariant::fromValue<qulonglong>(c.vmt));
+            byVmt_.insert(c.vmt, it);
             if (!c.unit.empty()) it->setToolTip(NameColumn, it->text(NameColumn) + QLatin1Char('\n') + tr("Unité : %1").arg(QString::fromStdString(c.unit)));
             it->setChildIndicatorPolicy(QTreeWidgetItem::ShowIndicator);
         }
     }
+    lookupBar_->setVisible(!byVmt_.isEmpty());
+    tree_->setColumnHidden(UnitColumn, byVmt_.isEmpty());
+    tree_->setColumnHidden(VmtColumn, byVmt_.isEmpty());
     library_->setVisible(library);
     tree_->setSortingEnabled(false);
     tree_->addTopLevelItems(items);
     tree_->setSortingEnabled(true);
     tree_->resizeColumnToContents(SizeColumn);
+    if (!byVmt_.isEmpty()) tree_->resizeColumnToContents(VmtColumn);
     applyFilter();
 }
 
@@ -228,6 +269,15 @@ void ClassesTool::addMethods(QTreeWidgetItem* item)
         return;
     }
     const CppClass& c = a->classes[static_cast<size_t>(index)];
+    for (const auto& f : c.fields) {
+        const auto detail = f.methods == 1 ? tr("Champ déduit dans une méthode") : tr("Champ déduit dans %1 méthodes").arg(f.methods);
+        auto* field = add(QString::fromStdString(f.name()), detail, f.firstUse);
+        field->setText(SizeColumn, QString::number(f.size));
+        field->setTextAlignment(SizeColumn, Qt::AlignRight);
+        field->setToolTip(NameColumn, tr("Premier accès observé dans le code"));
+    }
+    for (const auto& ctor : c.constructors)
+        add(QString::fromStdString(ctor.name), tr("Constructeur"), ctor.address);
     int64_t last = -1;
     for (const CppClass::Table& t : c.tables) {
         if (t.offset == last) continue; // table de construction
@@ -260,12 +310,51 @@ void ClassesTool::activate(QTreeWidgetItem* item)
 
 void ClassesTool::select(const QString& name)
 {
-    QTreeWidgetItem* it = byName_.value(name);
+    showItem(byName_.value(name));
+}
+
+void ClassesTool::showItem(QTreeWidgetItem* it)
+{
     if (!it) return;
     if (it->data(0, LibraryRole).toBool()) library_->setChecked(true);
     if (it->isHidden()) filter_->clear();
     tree_->setCurrentItem(it);
     tree_->scrollToItem(it);
+}
+
+void ClassesTool::showHierarchy(QTreeWidgetItem* item)
+{
+    if (item && item->parent()) item = item->parent();
+    if (!item || item->data(0, ClassRole).toInt() >= 0) return hierarchy_->hide();
+    QStringList names;
+    QSet<QTreeWidgetItem*> visited;
+    while (item && !visited.contains(item) && visited.size() < 64) {
+        visited.insert(item);
+        const auto unit = item->text(UnitColumn);
+        names << (unit.isEmpty() ? QString() : unit + QLatin1Char('.')) + item->text(NameColumn);
+        item = byVmt_.value(item->data(0, ParentVmtRole).toULongLong());
+    }
+    hierarchy_->setText(names.join(QStringLiteral(" → ")));
+    hierarchy_->show();
+}
+
+void ClassesTool::findDelphiObject()
+{
+    const auto address = ws_.resolve(object_->text().trimmed());
+    if (address) {
+        const auto match = ws_.symbols()->delphiObjectAt(*address);
+        if (!match.hierarchy.empty()) {
+            const auto& c = match.hierarchy.front();
+            if (auto* item = byVmt_.value(c.vmt)) {
+                showItem(item);
+                showHierarchy(item);
+                tree_->setFocus();
+                return;
+            }
+        }
+    }
+    hierarchy_->setText(address ? tr("Aucune classe Delphi de ce module ne correspond à cette adresse.") : tr("Adresse inconnue."));
+    hierarchy_->show();
 }
 
 void ClassesTool::showMenu(const QPoint& pos)
@@ -291,7 +380,11 @@ void ClassesTool::showMenu(const QPoint& pos)
             m.addAction(tr("Table des méthodes dans l'hexa"), this, [this, at] { emit ws_.dataRequested(at); });
         }
         const QStringList bases = it->toolTip(BasesColumn).split(QStringLiteral(", "), Qt::SkipEmptyParts);
-        for (QString base : bases) {
+        if (auto* parent = byVmt_.value(it->data(0, ParentVmtRole).toULongLong())) {
+            const auto vmt = parent->data(0, AddressRole).toULongLong();
+            m.addAction(tr("Aller à %1").arg(parent->text(NameColumn)), this, [this, vmt] { showItem(byVmt_.value(vmt)); });
+        }
+        if (cpp) for (QString base : bases) {
             if (base.startsWith(QLatin1String("virtual "))) base.remove(0, 8);
             if (byName_.contains(base)) m.addAction(tr("Aller à %1").arg(base), this, [this, base] { select(base); });
         }

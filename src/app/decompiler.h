@@ -30,6 +30,8 @@ struct DecompiledToken {
     QString type;
     QString place;                   // variable locale : stockage, qui la désigne d'une décompilation à l'autre (moteur intégré)
     int argument = -1;               // rang d'un paramètre
+    uint32_t byteSize = 0;           // taille de la variable entière, si connue
+    QString entryRegister = {};      // registre du paramètre à l'entrée uniquement
 };
 
 struct DecompiledLine {

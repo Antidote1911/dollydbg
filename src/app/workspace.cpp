@@ -53,7 +53,7 @@ Workspace::Workspace(QObject* parent)
     : QObject(parent), proc_(std::make_unique<Process>()), symbols_(std::make_unique<SymbolTable>(*proc_)), sources_(std::make_unique<SourceLines>(*proc_)),
       table_(new CheatTableModel(*proc_, this))
 {
-    connect(this, &Workspace::processChanged, this, [this] { codeCursor_ = 0; });
+    connect(this, &Workspace::processChanged, this, [this] { codeCursor_ = 0; clearVisitedCode(); programStudy_ = {}; });
     eventHistory_ = QSettings().value(QStringLiteral("debugger/eventHistory")).toStringList();
     // Appels système surveillés, enregistrés comme « openat:stop » ou « ptrace:log » (« *: » pour tous).
     for (const QString& item : QSettings().value(QStringLiteral("debugger/syscallCatches")).toStringList()) {
@@ -223,6 +223,8 @@ QString Workspace::processLabel() const
 
 bool Workspace::refreshProgramIdentity()
 {
+    // Le contrôle périodique peut tomber entre la demande de fin et l'événement Exited.
+    if (terminatingPid_ && terminatingPid_ == proc_->pid()) return false;
     if (!proc_->refreshIdentity([this] { cancelAnalyses(); })) return false;
     programReplaced();
     return true;
@@ -349,33 +351,37 @@ void Workspace::autosaveSession()
     lastAutosaveError_ = err;
 }
 
-void Workspace::killProgram()
+bool Workspace::killProgram()
 {
+    if (!proc_->isOpen() || !proc_->pid()) return false;
     const uint32_t pid = proc_->pid();
+    if (terminatingPid_ == pid) return true;
 #ifndef _WIN32
-    if (pid) ::kill(static_cast<pid_t>(pid), SIGKILL);
+    const bool sent = ::kill(static_cast<pid_t>(pid), SIGKILL) == 0;
     // Programme Windows 32 bits : Wine l'a relancé dans un autre processus que celui lancé.
     if (launchedPid_ && launchedPid_ != pid) ::kill(static_cast<pid_t>(launchedPid_), SIGKILL);
 #else
+    bool sent = false;
     if (HANDLE h = ::OpenProcess(PROCESS_TERMINATE, FALSE, pid)) {
-        ::TerminateProcess(h, 1);
+        sent = ::TerminateProcess(h, 1) != 0;
         ::CloseHandle(h);
     }
 #endif
+    if (sent) terminatingPid_ = pid;
+    return sent;
 }
 
 void Workspace::terminateProgram()
 {
     if (!proc_->isOpen()) return;
     snapshotPatches();
-    if (!attached()) {
-        killProgram();
-        closeProcess(tr("Programme terminé."));
+    if (!killProgram()) {
+        log(tr("Impossible de terminer le programme."));
         return;
     }
-    // Sous le débogueur : sa fin est vue par le moteur, et la session se ferme comme à une fin normale.
-    killProgram();
-    log(tr("Programme terminé."));
+    // Sous le débogueur, la session se ferme à la réception de l'événement Exited.
+    if (!attached()) closeProcess(tr("Programme terminé."));
+    else log(tr("Programme terminé."));
 }
 
 bool Workspace::runToUserCode(QString* error)
@@ -494,6 +500,7 @@ void Workspace::closeProcess(const QString& reason)
             }
         }
     proc_->close();
+    terminatingPid_ = 0;
     symbols_->clear();
     sources_->clear();
     table_->processChanged();
@@ -612,11 +619,27 @@ void Workspace::setBreakHandler(const void* owner, BreakHandler handler)
     else breakHandlers_.erase(owner);
 }
 
+void Workspace::clearVisitedCode()
+{
+    if (visited_.empty()) return;
+    visited_.clear();
+    emit visitedCodeChanged();
+}
+
 void Workspace::onEvent(StopEvent e, uint64_t session)
 {
+    if (session != currentDebugSession()) return;
     if (e.reason != StopReason::NewProcess && e.reason != StopReason::Exited && e.reason != StopReason::Detached)
         refreshProgramIdentity();
     if (session != currentDebugSession()) return;
+    if (debugger_ && e.reason != StopReason::NewProcess && e.reason != StopReason::Exited && e.reason != StopReason::Detached) {
+        const auto before = visited_.size();
+        if (e.address) visited_.insert(e.address);
+        auto addresses = debugger_->takeTraceAddresses();
+        std::sort(addresses.begin(), addresses.end());
+        visited_.insert(addresses.begin(), std::unique(addresses.begin(), addresses.end()));
+        if (visited_.size() != before) emit visitedCodeChanged();
+    }
     if ((e.reason == StopReason::Breakpoint || e.reason == StopReason::Syscall) && !breakHandlers_.empty() && debugger_) {
         bool resume = false;
         for (auto& [owner, h] : breakHandlers_) {
@@ -637,6 +660,7 @@ void Workspace::onEvent(StopEvent e, uint64_t session)
         if (!e.message.empty()) log(QString::fromStdString(e.message));
         cancelAnalyses();
         proc_->close();
+        terminatingPid_ = 0;
         if (!proc_->open(e.threadId)) {
             patches_.clear();
             patchedBytes_.clear();

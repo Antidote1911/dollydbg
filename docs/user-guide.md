@@ -19,6 +19,16 @@ Every feature of DollyDbg in detail. To build it from source, see [building.md](
 - Launch a program under the debugger (stops at its entry point) or attach to a running process without
   stopping it.
 - Continue, pause, step into, step over, step out, run to cursor.
+- The **CPU navigation bar** maps the current module. Blue indicates code, purple writable data, gray read-only data
+  and hatching inaccessible regions. The line shows the selection, the orange triangle the current instruction,
+  red marks enabled breakpoints and green marks bookmarks. Hover to see the address, section and symbol when available. Click or drag
+  to jump to code or open data in the hex view. Alt+Left returns to the previous CPU location.
+  Tab to the bar. Left and Right move the cursor, Up and Down move between markers, and Page Up and Page Down
+  move between readable regions. Home and End reach the module boundaries. Enter or Space opens the destination.
+  Escape returns to the disassembler without jumping.
+- **Turquoise marks** in the CPU, navigation bar and graph show instructions seen at stops and in traces.
+  Free running leaves the path between stops unknown. Right-click the CPU and choose **Clear execution marks**
+  to start over. The recorded trace remains available.
 - Crash banner: cause, faulting address, button to the faulting call in your own code.
 - Software, hardware, conditional and data breakpoints, "set registers here" breakpoints, tracing.
 - Signals and exceptions (SIGSEGV, access violation…) with the faulting address, configurable one by one.
@@ -42,6 +52,28 @@ Every feature of DollyDbg in detail. To build it from source, see [building.md](
   when disabled; a trainer can then toggle it with a key. The patch leaves the list: an applied patch stays in
   place, taken over by its script.
 
+### Heap
+
+**Memory › Heap** lists blocks when you open the panel and at each stop while the panel is visible.
+Filter by usage, sort by size and double-click a block to see its data in the hex view. For an undebugged
+process, use the refresh button. Its data may change while being read. The panel flags incomplete snapshots
+and displays up to 200,000 blocks.
+
+On Linux, this covers the main glibc `[heap]` region. Sizes include headers. Freed blocks kept in caches
+may still appear in use. Other arenas and separate `mmap` allocations are outside this view. On Windows,
+the list comes from Toolhelp.
+
+### Compare memory
+
+In **Memory › Compare memory**, enter an address or expression and a decimal byte count (up to 16 MiB).
+The hex button takes the selection from the memory view. Click **Capture A**, perform an action in the program,
+then click **Compare with A**. Pause the program for each capture to get stable snapshots. The second capture uses
+the original address even if the expression now points elsewhere.
+
+Each row groups up to 16 consecutive changed bytes. Double-click to select them in the hex view.
+Compare repeatedly with A or choose **Use B as A** to make the latest snapshot the new baseline.
+The trash button clears the range for a new capture. Closing the process discards both snapshots.
+
 ## Analysis
 
 - Static analysis of a module in a fraction of a second: functions, strings, cross-references.
@@ -51,7 +83,13 @@ Every feature of DollyDbg in detail. To build it from source, see [building.md](
 - Function graph: basic blocks, taken and not-taken branches, loops.
 - In the CPU view, the ← → arrows (Alt+Left, Alt+Right, side mouse buttons) go back and forward; the list next to them
   shows the visited places.
+- **Analysis › Call tree** starts at the CPU function. You can also right-click an entry in Functions.
+  Select **Callees** or **Callers**, then expand branches. The tree shows direct calls found in the module.
+  Recursive branches stop at the repeated function. A × count indicates multiple call sites. Right-click
+  to open individual call sites or set a new root. Double-click a function to open it in the CPU.
 - **Decompiler** (F6): the function shown by the CPU, translated to C. See [below](#decompiler).
+- On Linux, place a MinGW executable’s separate debug file next to the `.exe` or in its `.debug/` subdirectory.
+  DollyDbg checks the CRC32 recorded in `.gnu_debuglink` before reading source lines or variables.
 - ELF and COFF (MinGW `.exe`) symbols, DWARF lines, variables and types (ELF, and MinGW `.exe` on Linux), **PDB** symbols, lines, local variables and types; readable Rust and C++ names.
 - **Delphi and C++Builder** programs without symbols: classes and methods recovered from RTTI (TClass.Method),
   class of an object, Delphi exceptions passed on without stopping.
@@ -93,6 +131,9 @@ the program's memory, so your patches and the code of a program unpacked in memo
   current instruction is highlighted, those with breakpoints are red; F5 and "Run to here" work from the C.
 - Names, structures and prototypes come from the debug information (DWARF, PDB) when there is some, and from a database of
   libc and Windows functions.
+- While paused, **hover over a variable** to see its value. Globals also keep their memory preview.
+  Arguments and locals come from the current function. The tooltip indicates when their location is unknown
+  or you are viewing a different function. Renaming a variable preserves the link to its value.
 - **N** renames a function, a global (as a label, visible everywhere) or a local variable. Double-click: go to the
   function, or to the variable in the hex view.
 - **Y** changes the type of a variable or the prototype of a function, written in C: `Player *`, `int[8]`,
@@ -235,6 +276,10 @@ A 64-bit integer counts as two arguments, low half first.
 
 ### Expressions, imports and source code
 
+**Local variables** shows arguments and locals with each caller’s own types. Enum values use the signedness
+of their underlying type and show the name when known, for example `255 (Complete)`. An optimized field
+with no known location shows `?`. On Windows and Wine, the PDB reader uses FPO rules for x86 stacks realigned from EBP.
+
 **Expressions** (Debugging page, next to the local variables). Type an expression and press Enter:
 
 - `rax`, `rbx+10`: the number, and what it points to. Numbers are hexadecimal, `#16` for decimal.
@@ -245,7 +290,10 @@ A 64-bit integer counts as two arguments, low half first.
   `.` are equivalent. The index is hexadecimal too: `tab[#10]` for the eleventh element.
 - `((Player*)rdi)->health`: when only a register, or a memory cell (`((Player*)[rsp+8])->health`), holds the address.
 
-In the source code, right-clicking `health` in `player->health` offers to watch the whole. Bit fields are not read.
+In the source code, right-clicking `health` in `player->health` offers to watch the whole. Bit-fields from 1 to 64 bits retain their signedness. You can watch `player->flags.enabled`, but a bit-field has no address of its own.
+
+When paused, the current frame exposes floating-point values in XMM registers. For structures split across registers,
+use `.` to read available members. A `?` marks a missing field. Caller frames never borrow XMM values from the current frame.
 
 The list to the right of the field forces a reading: `[rbx+10]` as Float, `rdi` as Text (the string at that address). A value
 changed since the previous stop is red. While the program runs, whatever does not depend on registers is read again twice a
@@ -253,7 +301,9 @@ second. Expressions are saved with the session.
 
 **Imports and exports** (Analysis page). Click the circle on the left to set or remove a breakpoint on the function.
 Right-click an import › “Calls in this module”. On Linux, an import “not bound yet” will be on its first call: until then,
-the breakpoint is set on the module's stub. In Lua: `imports([a])`, `exports([a])`.
+the breakpoint is set on the module's stub. For Windows delay-loaded DLLs the panel shows “delayed, pending”
+while the slot points to the local stub, then “delayed, bound” at the next stop after resolution. In Lua,
+`imports([a])` exposes the load mode in `delayed` and the current state in `pending`. Use `exports([a])` for exports.
 
 **Source code**. The panel follows the current instruction; inside a library, it shows the call that led there. Click a line
 to see its code in the CPU view, click the margin to set a breakpoint, in every copy of the function if the compiler made
@@ -272,6 +322,22 @@ A C++ compiler leaves in the program the description of its classes with virtual
 **Classes** panel (Analysis page, or **Analysis › Classes**) lists them, with their base classes and the size of an object
 when known; Delphi classes are there too. Opening a class shows its virtual methods: double-click to see their code.
 Supported formats: GCC, Clang, MinGW and Visual C++, 32- and 64-bit.
+
+When C++ symbols are available, constructors appear with their signatures above the virtual methods. Filter by
+`Item::Item(int)` to find an overload. Double-click to open its code in the CPU view. In Lua, each class returned
+by `classes()` lists constructor names and addresses in `constructors`.
+Even without debug information, the decompiler can recover object types from pointers and references in constructor
+and virtual method signatures. It displays C++ references as C pointers.
+
+The panel combines direct accesses to `this` at the start of constructors and virtual methods. A field such as
+`field_0xC` starts at byte 12 in the object. Its row shows its width in bytes and how many methods use it.
+Double-click to open the first observed access in the CPU view. Conflicting accesses and virtual table pointers
+are excluded. Lua exposes the same information in `classes()[i].fields`. Debug types and your own declarations
+take precedence in the decompiler.
+
+For Delphi classes, the **Unit** column shows where the class is defined. You can filter by unit or virtual method
+table (VMT) address. Enter an object or VMT address in the second field and press **Enter** to select its class
+in the chosen module and see its ancestors. The VMT distinguishes classes with the same name.
 
 - A method without a name gets that of its class and its place in the table: `Player::virt_0x18` is the one called by
   `call [rax+0x18]`. If it overrides a method with a known name, it takes that name: `Player::what`. These names work
@@ -607,6 +673,13 @@ the DWARF declaration for the requested frame. It finds Ghidra on `PATH` or unde
 For another installation, set `GHIDRA_INSTALL_DIR` to its root. Set `DOLLYDBG_AI_NOGHIDRA=1`
 to disable this tool.
 
+On Linux, open **Analysis › Ghidra study** and click **Analyze** to inspect the main program file.
+The panel shows the file format, architecture, a sample of libraries and imports, and up to 8,192 functions.
+Sort by size in bytes or filter by name, ID (`#12`) or prototype. Double-click or press **Enter** to open the code
+in the CPU view if its address is executable. A warning identifies partial results when analysis times out.
+**Restart** runs a new analysis. **Cancel** keeps the last displayed result. The assistant and the panel share the
+report while the same program is open and its file has not changed.
+
 For an overview, open the target in DollyDbg and ask **“Study dollytest01”**, substituting your
 program’s name. Ghidra analyzes the main module file and reports its format, architecture, libraries,
 imports and functions. You can then ask **“How big is `entry`?”** and **“What about `main`?”**.
@@ -621,7 +694,31 @@ and select an uncompressed x86 Linux ELF core. DollyDbg uses GDB with Python to 
 recorded signal, PID, selected Linux TID and thread count. **Close core** returns the assistant
 to the debugger. In Lua, use `ai.core(path)`, `ai.tool("gdb_core_summary")` and `ai.core(nil)`.
 
+### Programmer’s calculator
+
+Open **View › Plugins › Calculator**. You can calculate without opening a program. Choose **8, 16, 32 or 64 bits**
+and an input base. Only numbers without a prefix use that base. The same number can be written as `0x10`, `#16`,
+`0b10000` or `0o20`. Each operation keeps the low bits of the selected word size. In 8-bit mode, `0xFF + 1` is zero.
+
+- In **HEX, 8-bit** mode, type `80`, click **XOR** and type `A`. Leave the count at **1 b** and click **ROL**.
+  The result changes from `0x8A` to `0x15`. **ROR** reverses the rotation. The count to the left of **ROL** is
+  always decimal. These buttons apply to the selection or to the entire expression.
+- You can also type `rol(0x80 ^ 0xA, #1)`. **SHL** and **SHR** shift in zeros. **SAR** preserves the sign.
+  Rotations wrap bits around to the other end of the word. Use `& | ^ ~ << >>`, parentheses, `+ - * / %`,
+  `bswap(x)` and `popcnt(x)` in expressions. Division and remainder use unsigned values.
+- **BIN** shows the most significant bits first. Click a bit to replace the expression with the edited value.
+  **Ctrl+Z** restores the expression. The icon on the right of each row copies the value.
+- **Enter** or **=** saves a calculation to **History**. Recall the last 30 calculations in this window with
+  their base and word size. The calculator evaluates recalled expressions using the current register values.
+- When paused, use **Registers** to insert a register name. Address expressions such as `[rsp + 8]` are also
+  available. **CPU** and **Hex** open the result in the corresponding view.
+
 ## Lua, plugins and interface
+
+In the **Lua console** editor, **Open** (Ctrl+O) loads a file without running it.
+**Save** (Ctrl+S) writes the script as UTF-8. Use the arrow next to **Save** for **Save as…**.
+Enter your code in the upper pane and click **Run** just below the editor (Ctrl+Enter).
+The code stays editable. Results and errors appear in the lower pane. **Clear** clears only the output.
 
 - **Lua** console: memory, symbols, disassembly, cheat table, debugger, analysis; Tab completion, startup scripts
   (`autorun` folder, `--script`). The `ui` table drives the interface: `ui.page("analysis")`, `ui.show("functions")`,
@@ -662,13 +759,15 @@ to the debugger. In Lua, use `ai.core(path)`, `ai.tool("gdb_core_summary")` and 
   folder): `~/.local/share/DollyDbg/autorun` on Linux, `%LOCALAPPDATA%\DollyDbg\autorun` on Windows. Scripts in the
   former folder (`~/.local/share/DollyDbg/DollyDbg/autorun`, or `%APPDATA%\DollyDbg\DollyDbg\autorun`) are moved
   there on the first start.
-- Qt **plugins** that add their own panels. Four are bundled:
+- Qt **plugins** that add their own panels. The bundled plugins depend on the build options.
+  - **Calculator** — bit operations and conversions when the example plugin is enabled.
   - **UPX Unpack** — choose a UPX-packed executable to write a decompressed copy next to it
     (for example, `game.unpacked.exe`). Uses the bundled, downloaded or installed UPX (see above).
     A modified (ELF, PE) or erased (PE) UPX signature and renamed `UPX0` / `UPX1` sections (PE), which `upx -d`
     rejects, are repaired on a copy.
-  - **Call tracer** — logs calls to chosen functions (malloc, fopen, CreateFileW…) with their arguments and
-    caller, without stopping the program.
+  - **Call tracer** — use **Debug → Call tracer** or `Ctrl+Shift+T`. In **Functions**, right-click a function
+    and choose **Add to call tracer** to insert its address. The first selection replaces the default list
+    and keeps any names you entered. Click **Trace** to record calls, arguments, return values and callers.
   - **Binary security** — a module's protections (PIE, NX, RELRO, canary, FORTIFY, CET; ASLR, DEP, CFG, SafeSEH),
     plus its segments with permissions and entropy.
   - **ROP gadgets** — finds ROP gadgets in executable code, with a filter, bad-byte exclusion and Python export.
@@ -720,7 +819,10 @@ program writes to a pseudo-terminal: it sees a terminal, and its output arrives 
 
 | Action | Shortcut |
 |---|---|
-| Open a process / launch a program | Ctrl+O / Ctrl+L |
+| Next or previous visible panel | Ctrl+Tab / Ctrl+Shift+Tab |
+| Next or previous open tab in the current panel | Alt+Page Down / Alt+Page Up |
+| Command palette / panel help | Ctrl+K / F1 |
+| Open a process (a script in the Lua editor) / launch a program | Ctrl+O / Ctrl+L |
 | Continue / continue without the signal / pause | F9 / Shift+F9 / F12 |
 | Step into / step over / step out | F7 / F8 / Shift+F8 |
 | Next source line / step into the line | F10 / F11 |
@@ -733,13 +835,13 @@ program writes to a pseudo-terminal: it sees a terminal, and its output arrives 
 | References to the selected row (Functions and Strings panels) | X |
 | Analyze the CPU's module (Analysis) | Ctrl+Shift+A |
 | Open a file in the hex editor / run a template | Ctrl+Shift+H / F5 |
-| Save the cheat table, or the hex file when the hex editor has the focus | Ctrl+S |
+| Save the script in the Lua editor, the file in the hex editor or the cheat table elsewhere | Ctrl+S |
 
 Command line: `dollydbg --run <program>`, `--attach <pid>`, `--table <file.cmt>`, `--script <file.lua>`,
 `--lang en|fr|auto`, `--no-plugins`, `--hex <file>` (or just the file names).
 
 `--headless` runs the scripts without a window (`print()` and the log go to standard output; the script ends with
-`quit([code])`). It reads the user's settings (assistant server and key…) but what the script changes goes to a
+`quit([code])`). Repeated calls keep the first exit code. It reads the user's settings (assistant server and key…) but what the script changes goes to a
 temporary folder. `--clean-settings` starts from blank settings (no layout, log, assistant server or key, nor the
 user's autorun scripts or plugins), in a temporary folder deleted at the end: useful for reproducible screenshots or
 tests. `--ai-url <address>` and `--ai-model <name>` choose the assistant's server and model (with `--headless` or

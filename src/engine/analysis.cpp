@@ -77,6 +77,8 @@ const CppClass* ModuleAnalysis::classOfMethod(uint64_t start) const
     const auto it = methods.find(start);
     if (it == methods.end()) return nullptr;
     const CppClass& c = classes[it->second];
+    for (const auto& ctor : c.constructors)
+        if (ctor.address == start) return &c;
     for (const CppClass::Table& t : c.tables)
         if (t.offset == 0 && std::find(t.methods.begin(), t.methods.end(), start) != t.methods.end()) return &c;
     return nullptr;

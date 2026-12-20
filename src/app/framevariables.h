@@ -12,6 +12,7 @@
 
 namespace cm {
 struct CpuRegisters;
+struct XmmRegisters;
 }
 
 struct VariableValue {
@@ -25,6 +26,8 @@ struct VariableValue {
     State state = State::Unavailable;
     QString value;                  // nombres, true / false, NULL, 0x… "texte", {1, 2, …}
     std::optional<uint64_t> address; // emplacement en mémoire, s'il y en a un
+    std::vector<uint8_t> bytes{};   // structure reconstruite, sans adresse dans le processus
+    std::vector<uint8_t> known{};   // un octet par octet reconstitué, vide si tous sont connus
     std::optional<uint64_t> raw;     // sinon, ce que contient le registre (ou la valeur calculée)
 };
 
@@ -36,4 +39,4 @@ struct FrameVariableValues {
 
 // Cadres qui ont des informations de débogage, au plus 'maxFrames' (les autres sont sautés).
 std::vector<FrameVariableValues> readFrameVariables(cm::Process& proc, cm::SourceLines* sources, const std::vector<cm::CallFrame>& frames,
-                                                    const cm::CpuRegisters& regs, int maxFrames);
+                                                    const cm::CpuRegisters& regs, const cm::XmmRegisters& xmm, int maxFrames);

@@ -31,7 +31,7 @@ public:
     std::string separateFile() const;
 
 private:
-    bool wrapPe();
+    bool wrapPe(int fd, const std::string& path);
     int fd_ = -1;
     bool pe_ = false;
     std::vector<char> image_;

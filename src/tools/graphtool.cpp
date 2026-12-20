@@ -143,6 +143,11 @@ public:
                 c.setAlpha(path == 3 ? 26 : 48);
                 p->fillRect(QRectF(1, y, r.width() - 2, lineH_), c);
             }
+            if (marks_->visited(l.address)) {
+                if (!path && !patch && l.address != marks_->ip && l.address != marks_->selected && l.address != hover_)
+                    p->fillRect(QRectF(1, y, r.width() - 2, lineH_), theme::code::VisitedBackground);
+                p->fillRect(QRectF(r.right() - 9, y + 1, 3, lineH_ - 2), theme::code::Visited);
+            }
             if (path) p->fillRect(QRectF(r.right() - 5, y, 4, lineH_), pathColor(path));
             if (patch) p->fillRect(QRectF(1, y, 3, lineH_), patchColor);
             // Point d'arrêt (pastille) et instruction courante (triangle).
@@ -315,6 +320,7 @@ GraphTool::~GraphTool() = default;
 
 GraphTool::GraphTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws), marks_(std::make_shared<GraphMarks>())
 {
+    marks_->visited = [this](uint64_t a) { return ws_.visitedCode().contains(a); };
     marks_->patchKind = [this](uint64_t a, size_t size) {
         if (overlapsCodePatch(*ws_.patches(), a, size)) return 1;
         const uint64_t end = a + std::max<size_t>(size, 1);
@@ -454,6 +460,7 @@ GraphTool::GraphTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws),
     connect(follow_, &QToolButton::toggled, this, [this](bool on) {
         if (on) followIp();
     });
+    connect(&ws_, &Workspace::visitedCodeChanged, this, [this] { scene_->update(); });
     connect(&ws_, &Workspace::breakpointsChanged, this, &GraphTool::updateMarks);
     connect(&ws_, &Workspace::patchesChanged, this, [this] {
         if (entry_) rebuildKeepingView(); // le code a changé : les blocs peuvent changer aussi

@@ -14,7 +14,7 @@ struct ProgramStudyCache {
 struct ProgramStudy {
     explicit ProgramStudy(ProgramStudyCache& cache) : cache(cache) {}
     // Résultat immédiat (cache ou erreur), vide si Ghidra doit être lancé.
-    QString prepare(Workspace& ws, const QJsonObject& args);
+    QString prepare(Workspace& ws, const QJsonObject& args, bool refresh = false);
     void configure(QProcess& process) const;
     QString result(QProcess& process) const;
     static QString sizeAnswer(const QString& result, bool french);

@@ -5,6 +5,11 @@ for text in io.lines(assert(os.getenv("SOURCE"))) do
   if text:find("// arret", 1, true) then break end
 end
 local values = {
+  {"player->flags.enabled", "1"},
+  {"hero.flags.delta", "-17"},
+  {"player->flags.count", "777"},
+  {"localFlags", "{enabled = 1, delta = -17, count = 777}"},
+  {"hero.flags", "{enabled = 1, delta = -17, count = 777}"},
   {"player->health", "-100"},
   {"player.health", "-100"},
   {"player->next->health", "80"},
@@ -30,6 +35,7 @@ local values = {
   {"*&player->health", "-100"},
 }
 local failures = {
+  {"&player->flags.delta", nil},
   {"player->nothing", "nothing"},
   {"player->next->next->health", nil},
   {"player->health->x", nil},
@@ -41,6 +47,10 @@ local failures = {
 }
 local function check()
   local bad = {}
+  if not os.getenv("TARGET"):match("%.exe$") then
+    local code, why = decompile(address("countFlags"))
+    if not code or not code:find("->count", 1, true) then bad[#bad + 1] = "champ décompilé : " .. (code or why) end
+  end
   for _, c in ipairs(values) do
     local text, ok = evaluate(c[1])
     if not ok or text ~= c[2] then bad[#bad + 1] = c[1] .. " : " .. text .. " au lieu de " .. c[2] end

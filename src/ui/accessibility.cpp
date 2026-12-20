@@ -1,5 +1,6 @@
 #include "accessibility.h"
 
+#include <QAccessible>
 #include <QAbstractButton>
 #include <QAbstractItemView>
 #include <QAbstractSlider>
@@ -183,6 +184,19 @@ QString effectiveName(const QWidget* control)
     for (const QLabel* label : control->window()->findChildren<QLabel*>())
         if (label->buddy() == control && !labelText(label).isEmpty()) return labelText(label);
     return {};
+}
+
+void describeSelection(QWidget* widget, const QString& text)
+{
+    if (widget->accessibleDescription() == text) return;
+    widget->setAccessibleDescription(text);
+    // AT-SPI annonce déjà le changement de description. Un second événement ferait parler Orca deux fois.
+#if !defined(Q_OS_LINUX) && QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+    if (widget->hasFocus() && !text.isEmpty() && QAccessible::isActive()) {
+        QAccessibleAnnouncementEvent event(widget, text);
+        QAccessible::updateAccessibility(&event);
+    }
+#endif
 }
 
 int nameControls(QWidget* window)

@@ -20,6 +20,7 @@
   <a href="#launch">1 · Launch testgame</a>
   <a href="#panels">2 · A tour of the panels</a>
   <a href="#function">3 · Find takeDamage</a>
+  <a href="#f6">Read the calculation in C (F6)</a>
   <a href="#break">4 · Breakpoint and F9</a>
   <a href="#read">5 · Registers and stacks</a>
   <a href="#step">6 · Stepping</a>
@@ -111,6 +112,17 @@ to <kbd>5</kbd>). Each page has its own layout, and every panel can be moved, do
 <p>The compiler noticed that <code>takeDamage</code> is always called with 7: it made a specialized copy, the “clone”,
 where 7 is hard-coded. That copy is the one the program executes. A breakpoint on the other would never trigger: the
 Calls column saves you from this trap.</p>
+
+<h3 id="f6">See how the game calculates health with F6</h3>
+<p>First double-click the <code>takeDamage</code> row without the <code>clone</code> label.
+In the CPU view, press <kbd>F6</kbd> to open the <span class="ui">Decompiler</span>.
+The built-in engine reconstructs the function in C. You can leave <span class="ui">Full Ghidra</span> off.</p>
+<figure><a href="img/01-decompilateur.webp" target="_blank"><img src="img/01-decompilateur.webp" alt="C code for takeDamage subtracting damage and resetting health to 100"></a>
+<figcaption>In this version, <code>amount</code> holds the damage first, then the remaining health.
+If the result is below 1, the game resets <code>p-&gt;health</code> to 100.</figcaption></figure>
+<p>Click <code>p-&gt;health = amount</code> and look at the instruction selected in the CPU view.
+Return to the function list and open the clone. This copy uses the number <code>7</code> directly in the
+calculation. Keep the clone selected for the next step.</p>
 
 <h2 id="break"><span class="n">4</span>Set a breakpoint and continue</h2>
 <ol>
@@ -261,6 +273,7 @@ them. Double-click a note to go there.</figcaption></figure>
 <h2 id="remember">Key points</h2>
 <div class="summary">
   <div><b>Ctrl+L, Ctrl+Shift+L</b><span>Launch under the debugger, without or with arguments and standard input: stops at the entry point.</span></div>
+  <div><b>F6</b><span>Read the function in C. Click a line to select its instruction in the CPU view.</span></div>
   <div><b>F5 then F9</b><span>Breakpoint, then continue. The Calls column in Functions tells which copy is really called.</span></div>
   <div><b>F7, F8, Shift+F8, F4</b><span>Step into, over, out; run to cursor.</span></div>
   <div><b>Ctrl+F9, Ctrl+F8</b><span>Stop on the next <code>ret</code>, on the next jump, before it executes.</span></div>

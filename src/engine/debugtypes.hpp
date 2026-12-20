@@ -3,6 +3,8 @@
 // nom. Les fonctions sont des « code », un type sans nom reçoit un nom tiré de sa place dans le fichier.
 #pragma once
 
+#include "bitfield.hpp"
+
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -26,6 +28,7 @@ struct DebugType {
     struct Field {
         std::string name, type;
         uint32_t offset = 0, size = 0; // taille 0 : inconnue
+        BitField bits{};
     };
     Kind kind = Kind::Struct;
     std::string name;

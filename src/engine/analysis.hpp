@@ -120,7 +120,7 @@ public:
     std::vector<KnownConstant> constants;    // triées par adresse
     std::vector<DataTable> dataTables;       // triées par adresse
     std::vector<CppClass> classes;           // classes C++ (RTTI), triées par nom
-    std::unordered_map<uint64_t, size_t> methods; // méthode virtuelle → la classe qui l'introduit ou la redéfinit
+    std::unordered_map<uint64_t, size_t> methods; // méthode virtuelle ou constructeur → classe propriétaire
 
     bool contains(uint64_t a) const { return a >= module.base && a < module.end(); }
     const AnalyzedFunction* functionAt(uint64_t address) const;
@@ -142,7 +142,7 @@ public:
     // Table de méthodes virtuelles qui commence à 'address' (premier pointeur d'un objet), et sa classe.
     std::pair<const CppClass*, const CppClass::Table*> classTableAt(uint64_t address) const;
     const CppClass* classNamed(const std::string& name) const;
-    // Classe d'une méthode virtuelle appelée avec l'objet lui-même (pas un relais), nulle sinon.
+    // Classe d’un constructeur ou d’une méthode virtuelle appelée avec l’objet lui-même, hors relais.
     const CppClass* classOfMethod(uint64_t start) const;
     // Tables et descriptions de type des classes, pour SymbolTable::setDeducedVariables.
     std::vector<FunctionSymbol> classVariables() const;

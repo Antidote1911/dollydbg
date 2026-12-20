@@ -8,7 +8,9 @@
 #include "types.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cctype>
+#include <charconv>
 #include <filesystem>
 #include <fstream>
 #include <limits>
@@ -117,6 +119,21 @@ std::optional<LinkedImage> linkedImage(const std::string& path)
     return it->second.image;
 }
 
+// Les champs d'adresse conservent leur grammaire. La calculatrice accepte en plus les
+// opérateurs binaires usuels et leurs mnémoniques, avec les priorités du C.
+struct Operation {
+    std::string_view name;
+    int priority;
+    char op;
+};
+constexpr Operation operations[] = {
+    {"+", 5, '+'}, {"-", 5, '-'}, {"*", 6, '*'},
+    {"/", 6, '/'}, {"%", 6, '%'}, {"<<", 4, '<'}, {">>", 4, '>'},
+    {"&", 3, '&'}, {"^", 2, '^'}, {"|", 1, '|'},
+    {"shl", 4, '<'}, {"shr", 4, '>'}, {"sar", 4, 's'}, {"rol", 4, 'l'}, {"ror", 4, 'r'},
+    {"and", 3, '&'}, {"xor", 2, '^'}, {"or", 1, '|'}
+};
+
 class Parser {
 public:
     Parser(const Process* p, std::string_view s, const SymbolMap* extra, std::optional<uint64_t> near = {})
@@ -135,6 +152,8 @@ public:
         return v;
     }
     std::string error;
+    unsigned bits = 0; // 0 pour les expressions d'adresse
+    int base = 16;
 
 private:
     const Process* proc;
@@ -176,38 +195,99 @@ private:
         return false;
     }
 
-    std::optional<uint64_t> expr()
+    uint64_t mask() const { return bits && bits < 64 ? (uint64_t{1} << bits) - 1 : UINT64_MAX; }
+
+    std::optional<uint64_t> apply(char op, uint64_t a, uint64_t b)
     {
-        auto v = term();
-        if (!v) return v;
-        uint64_t acc = *v;
-        for (;;) {
-            if (eat('+')) {
-                auto r = term();
-                if (!r) return r;
-                acc += *r;
-            } else if (eat('-')) {
-                auto r = term();
-                if (!r) return r;
-                acc -= *r;
-            } else {
-                break;
-            }
+        if ((op == '/' || op == '%') && !b) {
+            fail(T("Division par zéro."));
+            return std::nullopt;
         }
-        return acc;
+        switch (op) {
+        case '+': return (a + b) & mask();
+        case '-': return (a - b) & mask();
+        case '*': return (a * b) & mask();
+        case '/': return a / b;
+        case '%': return a % b;
+        case '^': return a ^ b;
+        case '|': return a | b;
+        case '&': return a & b;
+        case '<': return b >= bits ? 0 : (a << b) & mask();
+        case '>': return b >= bits ? 0 : a >> b;
+        case 's': {
+            const bool negative = a & (uint64_t{1} << (bits - 1));
+            if (b >= bits) return negative ? mask() : 0;
+            return (a >> b) | (negative ? mask() ^ (mask() >> b) : 0);
+        }
+        case 'l':
+        case 'r': {
+            unsigned n = unsigned(b % bits);
+            if (!n) return a;
+            if (op == 'r') n = bits - n;
+            return ((a << n) | (a >> (bits - n))) & mask();
+        }
+        }
+        return std::nullopt;
     }
 
-    std::optional<uint64_t> term()
+    const Operation* nextOperation()
     {
-        auto v = factor();
-        if (!v) return v;
-        uint64_t acc = *v;
-        while (eat('*')) {
-            auto r = factor();
-            if (!r) return r;
-            acc *= *r;
+        skip();
+        if (pos == src.size()) return nullptr;
+        for (const auto& op : operations) {
+            if (!bits && op.op != '+' && op.op != '-' && op.op != '*') continue;
+            if (std::tolower(static_cast<unsigned char>(src[pos])) != op.name.front()) continue;
+            const auto part = src.substr(pos, op.name.size());
+            if (std::isalpha(static_cast<unsigned char>(op.name.front()))) {
+                if (toLower(part) != op.name) continue;
+                const size_t end = pos + part.size();
+                if (end < src.size() && (std::isalnum(static_cast<unsigned char>(src[end])) || src[end] == '_')) continue;
+            } else if (part != op.name) continue;
+            return &op;
         }
-        return acc;
+        return nullptr;
+    }
+
+    std::optional<uint64_t> expr(int minimum = 1)
+    {
+        auto value = factor();
+        while (value) {
+            const auto* op = nextOperation();
+            if (!op || op->priority < minimum) break;
+            pos += op->name.size();
+            const auto right = expr(op->priority + 1);
+            if (!right) return std::nullopt;
+            value = apply(op->op, *value, *right);
+        }
+        return value;
+    }
+
+    std::optional<uint64_t> function(std::string_view name)
+    {
+        const auto a = expr();
+        if (!a) return std::nullopt;
+        std::optional<uint64_t> result;
+        if (name == "not") result = ~*a & mask();
+        else if (name == "popcnt") result = std::popcount(*a);
+        else if (name == "bswap") {
+            uint64_t swapped = 0;
+            for (unsigned i = 0; i < bits; i += 8) swapped = (swapped << 8) | ((*a >> i) & 0xFF);
+            result = swapped;
+        } else {
+            if (!eat(',')) {
+                fail(T("Deux opérandes attendus, séparés par une virgule."));
+                return std::nullopt;
+            }
+            const auto b = expr();
+            if (!b) return std::nullopt;
+            for (const auto& op : operations)
+                if (op.name == name) result = apply(op.op, *a, *b);
+        }
+        if (!eat(')')) {
+            fail(T("')' manquante"));
+            return std::nullopt;
+        }
+        return result;
     }
 
     std::optional<uint64_t> rebase(uint64_t address) const
@@ -242,7 +322,22 @@ private:
         return std::nullopt;
     }
 
+    unsigned depth = 0;
+
     std::optional<uint64_t> factor()
+    {
+        if (depth >= 128) {
+            fail(T("Expression trop imbriquée."));
+            return std::nullopt;
+        }
+        ++depth;
+        auto v = atom();
+        --depth;
+        if (v) *v &= mask();
+        return v;
+    }
+
+    std::optional<uint64_t> atom()
     {
         skip();
         if (pos >= src.size()) {
@@ -250,18 +345,39 @@ private:
             return std::nullopt;
         }
         char c = src[pos];
-        if (c == '-') {
+        if (c == '-' || (bits && (c == '~' || c == '+'))) {
             ++pos;
             auto v = factor();
             if (!v) return v;
-            return 0 - *v;
+            if (c == '~') return ~*v;
+            return c == '-' ? 0 - *v : *v;
+        }
+        if (bits && std::isalpha(static_cast<unsigned char>(c))) {
+            size_t end = pos;
+            while (end < src.size() && std::isalpha(static_cast<unsigned char>(src[end]))) ++end;
+            const auto name = toLower(src.substr(pos, end - pos));
+            const bool known = name == "not" || name == "popcnt" || name == "bswap" ||
+                std::any_of(std::begin(operations), std::end(operations), [&](const auto& op) { return op.name == name; });
+            if (known) {
+                const size_t start = pos;
+                pos = end;
+                if (eat('(')) return function(name);
+                if (name == "not" && pos > end) {
+                    auto v = factor();
+                    return v ? std::optional<uint64_t>(~*v) : std::nullopt;
+                }
+                pos = start;
+            }
         }
         if (c == '[') {
             ++pos;
+            const unsigned saved = bits;
+            if (bits) bits = 64;
             auto v = expr();
+            bits = saved;
             if (!v) return v;
             if (!eat(']')) {
-                fail("']' manquant");
+                fail(T("']' manquant"));
                 return std::nullopt;
             }
             if (!proc || !proc->isOpen()) {
@@ -276,7 +392,7 @@ private:
             ++pos;
             auto v = expr();
             if (!eat(')')) {
-                fail("')' manquant");
+                fail(T("')' manquante"));
                 return std::nullopt;
             }
             return v;
@@ -300,9 +416,10 @@ private:
             else if (ch == ':' && pos + 2 < src.size() && src[pos + 1] == ':' && pos > start)
                 pos += 2; // chemin de fonction : Game::update
             else if (pos > start && pos + 1 < src.size() && std::isalnum(static_cast<unsigned char>(src[pos + 1])) &&
-                     (ch == '/' || (ch == ':' && src.substr(start, pos - start).ends_with(".rs"))))
+                     ((!bits && ch == '/') || (ch == ':' && src.substr(start, pos - start).ends_with(".rs"))))
                 ++pos; // fonction située dans son fichier source (rustsources.hpp) : egui/context.rs:2023
-            else if (ch == '<' || ch == '{' || (ch == '(' && pos > start && src[pos - 1] != ':')) {
+            else if ((ch == '<' && !(bits && src.substr(pos, 2) == "<<")) || ch == '{' ||
+                     (ch == '(' && pos > start && src[pos - 1] != ':')) {
                 // Nom complet démanglé, tel que l'affiche le panneau Fonctions : <chenille_neon::game::Game>::update,
                 // <T as Trait>::f, Vec<u8>::push, f::{closure#0}, ns::f(int, char const*). Le groupe entre chevrons,
                 // accolades ou parenthèses (imbriqués, espaces compris) fait partie du nom ; '<' et '{' n'ont pas
@@ -336,6 +453,28 @@ private:
                 tok = std::string(src.substr(start, pos - start));
             }
         }
+        if (bits) {
+            std::string_view digits = tok;
+            int radix = base;
+            if (tok[0] == '#' || tok[0] == '$') {
+                radix = tok[0] == '#' ? 10 : 16;
+                digits.remove_prefix(1);
+            } else if (tok.starts_with("0x") || tok.starts_with("0X") || tok.starts_with("0o") ||
+                       tok.starts_with("0O") || (tok.starts_with("0b") && tok.size() > 2)) {
+                radix = tok[1] == 'b' ? 2 : (tok[1] == 'o' || tok[1] == 'O') ? 8 : 16;
+                digits.remove_prefix(2);
+            }
+            uint64_t number = 0;
+            const auto end = digits.data() + digits.size();
+            const auto result = std::from_chars(digits.data(), end, number, radix);
+            if (result.ec == std::errc{} && result.ptr == end) return number;
+            // Une touche A à F reste un chiffre même si le programme possède un symbole du même nom.
+            // Comme dans un champ d'adresse, les guillemets forcent la recherche du symbole.
+            if (digits.size() == tok.size())
+                if (auto v = lookup(tok)) return v;
+            fail(T("Nombre ou symbole invalide : ") + tok);
+            return std::nullopt;
+        }
         // Préfixes explicites
         if (tok[0] == '#') {
             auto v = parseInt(tok.substr(1), false);
@@ -365,6 +504,21 @@ std::optional<uint64_t> evaluateAddress(const Process* proc, std::string_view ex
     auto v = p.parse();
     if (!v && error) *error = p.error.empty() ? "expression invalide" : p.error;
     return v;
+}
+
+std::optional<uint64_t> evaluateCalculation(const Process* proc, std::string_view expr, unsigned bits, int base,
+                                            std::string* error, const SymbolMap* extra)
+{
+    if ((bits != 8 && bits != 16 && bits != 32 && bits != 64) || (base != 2 && base != 8 && base != 10 && base != 16)) {
+        if (error) *error = T("Base ou taille de mot invalide.");
+        return std::nullopt;
+    }
+    Parser parser(proc, expr, extra);
+    parser.bits = bits;
+    parser.base = base;
+    auto value = parser.parse();
+    if (error) *error = parser.error;
+    return value;
 }
 
 std::optional<uint64_t> evaluateAddressNear(const Process& proc, std::string_view expr, uint64_t near, std::string* error)

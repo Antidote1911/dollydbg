@@ -2,6 +2,7 @@
 
 // Ghidra d'abord : ses en-têtes attendent un espace de noms sans les macros de Qt.
 #include "dynamic.hh"
+#include "expression.hh"
 #include "flow.hh"
 #include "funcdata.hh"
 #include "grammar.hh"
@@ -199,6 +200,87 @@ private:
     mutable QSet<uint64_t> asked_, parts_;
 };
 
+// x86 : SF != OF indique a < b, même si a - b déborde. RuleSborrow traite déjà le test
+// signé contre zéro. Certains compilateurs isolent le bit de signe par un décalage logique.
+class SignedDifference final : public Rule {
+public:
+    SignedDifference() : Rule("analysis", 0, "signeddifference") {}
+    Rule* clone(const ActionGroupList& groups) const override { return groups.contains(getGroup()) ? new SignedDifference : nullptr; }
+    void getOpList(vector<uint4>& ops) const override
+    {
+        for (auto code : {CPUI_INT_XOR, CPUI_BOOL_XOR, CPUI_INT_NOTEQUAL, CPUI_INT_EQUAL, CPUI_INT_OR, CPUI_BOOL_OR}) ops.push_back(code);
+    }
+    int4 applyOp(PcodeOp* op, Funcdata& data) override
+    {
+        const auto code = op->code();
+        const bool combine = code == CPUI_INT_OR || code == CPUI_BOOL_OR;
+        for (int i = 0; i < 2; ++i) {
+            auto* left = producer(op->getIn(i));
+            auto* right = producer(op->getIn(1 - i));
+            if (!left || !right) continue;
+            if (combine) {
+                if (left->code() != CPUI_INT_SLESS || right->code() != CPUI_INT_EQUAL) continue;
+                auto* a = left->getIn(0);
+                auto* b = left->getIn(1);
+                if ((a == right->getIn(0) && b == right->getIn(1)) || (a == right->getIn(1) && b == right->getIn(0)))
+                    return replace(op, data, CPUI_INT_SLESSEQUAL, a, b);
+                continue;
+            }
+            if (left->code() != CPUI_INT_SBORROW) continue;
+            auto* a = left->getIn(0);
+            auto* b = left->getIn(1);
+            if (right->code() != CPUI_INT_RIGHT && right->code() != CPUI_INT_SLESS) continue;
+            auto* diff = right->getIn(0);
+            if (diff->getSize() != a->getSize() || !diff->isWritten()) continue;
+            if (right->code() == CPUI_INT_RIGHT) {
+                if (!right->getIn(1)->constantMatch(8 * diff->getSize() - 1)) continue;
+            } else if (!right->getIn(1)->constantMatch(0)) continue;
+            auto* sub = diff->getDef();
+            if (sub->code() == CPUI_INT_SUB) {
+                if (sub->getIn(0) != a || sub->getIn(1) != b) continue;
+            } else {
+                if (sub->code() != CPUI_INT_ADD) continue;
+                AddExpression expected, actual;
+                expected.gatherTwoTermsSubtract(a, b);
+                actual.gatherTwoTermsRoot(diff);
+                if (!expected.isEquivalent(actual)) continue;
+            }
+            return code == CPUI_INT_EQUAL ? replace(op, data, CPUI_INT_SLESSEQUAL, b, a)
+                                          : replace(op, data, CPUI_INT_SLESS, a, b);
+        }
+        return 0;
+    }
+
+private:
+    // Seul le bit de poids faible compte pour un booléen ou pour le bit de signe isolé.
+    static PcodeOp* producer(Varnode* value)
+    {
+        for (int i = 0; i < 5 && value->isWritten(); ++i) {
+            auto* op = value->getDef();
+            if (op->code() != CPUI_INT_ZEXT && op->code() != CPUI_COPY &&
+                !(op->code() == CPUI_SUBPIECE && op->getIn(1)->constantMatch(0))) return op;
+            value = op->getIn(0);
+        }
+        return nullptr;
+    }
+    static int4 replace(PcodeOp* op, Funcdata& data, OpCode code, Varnode* a, Varnode* b)
+    {
+        if (!a->isHeritageKnown() || !b->isHeritageKnown()) return 0;
+        auto* cmp = op;
+        if (op->getOut()->getSize() > 1) {
+            cmp = data.newOp(2, op->getAddr());
+            auto* flag = data.newUniqueOut(1, cmp);
+            data.opSetOpcode(op, CPUI_INT_ZEXT);
+            data.opSetAllInput(op, {flag});
+        }
+        data.opSetOpcode(cmp, code);
+        data.opSetInput(cmp, a, 0);
+        data.opSetInput(cmp, b, 1);
+        if (cmp != op) data.opInsertBefore(cmp, op);
+        return 1;
+    }
+};
+
 class LiveArchitecture : public SleighArchitecture {
 public:
     LiveArchitecture(int bits, bool windows) : SleighArchitecture("memory", "", &std::cerr), bits_(bits), windows_(windows) { init(); }
@@ -206,6 +288,7 @@ public:
     void init()
     {
         DocumentStorage store;
+        extra_pool_rules.push_back(new SignedDifference);
         SleighArchitecture::init(store);
         readonlypropagate = true; // les adresses des tables d'importation en lecture seule deviennent des noms
         print->setMaxLineSize(110);
@@ -342,6 +425,7 @@ private:
         QString name;
         Datatype* type;
         int4 at;
+        int4 first = 0, bits = 0;
     };
     Datatype* stub(const QString& name, bool isUnion);
     void defineRecord(Datatype* record, bool isUnion, int4 size, vector<Field> fields);
@@ -416,7 +500,7 @@ void LiveArchitecture::defineRecord(Datatype* record, bool isUnion, int4 size, v
 {
     // Au même décalage, le plus grand l'emporte : une classe de base vide ne cache pas le premier membre.
     if (!isUnion)
-        std::stable_sort(fields.begin(), fields.end(), [](const Field& l, const Field& r) { return l.at != r.at ? l.at < r.at : l.type->getSize() > r.type->getSize(); });
+        std::stable_sort(fields.begin(), fields.end(), [](const Field& l, const Field& r) { return l.at != r.at ? l.at < r.at : l.first != r.first ? l.first < r.first : l.type->getSize() > r.type->getSize(); });
     std::ostringstream text;
     XmlEncode out(text, false);
     out.openElement(ELEM_TYPE);
@@ -425,8 +509,23 @@ void LiveArchitecture::defineRecord(Datatype* record, bool isUnion, int4 size, v
     out.writeString(ATTRIB_METATYPE, isUnion ? "union" : "struct");
     out.writeSignedInteger(ATTRIB_SIZE, size);
     out.writeSignedInteger(ATTRIB_ALIGNMENT, 1);
-    int4 end = 0;
+    int4 end = 0, id = 0;
     for (const Field& f : fields) {
+        if (f.bits) {
+            const auto meta = f.type->getMetatype();
+            if (isUnion || f.name.isEmpty() || f.at < end || f.bits < 1 || f.bits > 64 || f.first < 0 || f.first > 7 ||
+                f.at > size - (f.first + f.bits + 7) / 8 ||
+                (meta != TYPE_UINT && meta != TYPE_INT && meta != TYPE_BOOL && meta != TYPE_ENUM_UINT && meta != TYPE_ENUM_INT)) continue;
+            out.openElement(ELEM_BITFIELD);
+            out.writeString(ATTRIB_NAME, f.name.toStdString());
+            out.writeSignedInteger(ATTRIB_ID, id++);
+            out.writeSignedInteger(ATTRIB_OFFSET, f.at);
+            out.writeSignedInteger(ATTRIB_FIRST, f.first);
+            out.writeSignedInteger(ATTRIB_SIZE, f.bits);
+            f.type->encodeRef(out);
+            out.closeElement(ELEM_BITFIELD);
+            continue;
+        }
         if (f.name.isEmpty() || (isUnion ? f.at != 0 : f.at < end) || f.at + f.type->getSize() > size) continue;
         out.openElement(ELEM_FIELD);
         out.writeString(ATTRIB_NAME, f.name.toStdString());
@@ -489,7 +588,7 @@ Datatype* LiveArchitecture::named(const QString& name, int depth)
             Datatype* t = parseType(f.value("type").toString(), depth + 1);
             if (!t || t->getMetatype() == TYPE_VOID || (width > 0 && t->getSize() != width) || t->isIncomplete())
                 t = width > 8 ? types->getTypeArray(width, unknown(1)) : width > 0 ? unknown(width) : nullptr;
-            if (t) fields.push_back({f.value("name").toString(), t, f.value("at").toInt()});
+            if (t) fields.push_back({f.value("name").toString(), t, f.value("at").toInt(), f.value("first").toInt(), f.value("bits").toInt()});
         }
         defineRecord(s, isUnion, size, std::move(fields));
         return s;
@@ -1287,6 +1386,10 @@ public:
     {
         for (auto it = fd->beginOpAll(); it != fd->endOpAll(); ++it) ops_.insert(it->second->getTime(), it->second);
         for (auto it = fd->beginLoc(); it != fd->endLoc(); ++it) vars_.insert((*it)->getCreateIndex(), *it);
+        // Une déclaration n'a pas de Varnode. Son élément parent donne l'identifiant du symbole.
+        const auto* scope = fd->getScopeLocal();
+        for (auto i = scope->begin(); i != scope->end(); ++i) declared_.insert((*i)->getSymbol()->getId(), (*i)->getSymbol());
+        for (auto i = scope->beginDynamic(); i != scope->endDynamic(); ++i) declared_.insert((*i)->getSymbol()->getId(), (*i)->getSymbol());
     }
 
     QJsonArray lines(const string& markup)
@@ -1300,21 +1403,23 @@ public:
     }
 
 private:
-    void element(Decoder& d)
+    void element(Decoder& d, const Symbol* declaration = nullptr)
     {
         const uint4 id = d.openElement();
-        if (id == ELEM_BREAK) {
+        if (id == ELEM_VARDECL) {
+            declaration = declared_.value(d.readUnsignedInteger(ATTRIB_SYMREF));
+        } else if (id == ELEM_BREAK) {
             flush();
             indent_ = static_cast<int>(d.readSignedInteger(ATTRIB_INDENT));
         } else if (id == ELEM_VARIABLE || id == ELEM_OP || id == ELEM_FUNCNAME || id == ELEM_TYPE || id == ELEM_FIELD || id == ELEM_BITFIELD ||
                    id == ELEM_COMMENT || id == ELEM_LABEL || id == ELEM_VALUE || id == ELEM_SYNTAX) {
-            token(id, d);
+            token(id, d, declaration);
         }
-        while (d.peekElement() != 0) element(d);
+        while (d.peekElement() != 0) element(d, declaration);
         d.closeElement(id);
     }
 
-    void token(uint4 element, Decoder& d)
+    void token(uint4 element, Decoder& d, const Symbol* declaration)
     {
         int kind = Emit::no_color;
         const PcodeOp* op = nullptr;
@@ -1340,36 +1445,47 @@ private:
                 to = *it;
             }
             if (to) t.insert("to", jsonNumber(*to));
-        } else if (vn) {
-            variable(t, vn, op, kind);
+        } else if (vn || (declaration && element == ELEM_VARIABLE)) {
+            variable(t, vn, op, kind, declaration);
         }
         tokens_.append(t);
     }
 
-    void variable(QJsonObject& t, const Varnode* vn, const PcodeOp* op, int kind)
+    void variable(QJsonObject& t, const Varnode* vn, const PcodeOp* op, int kind, const Symbol* declaration)
     {
-        if (vn->isConstant()) { // adresse d'une donnée : &compteur, "texte"
+        if (vn && vn->isConstant()) { // adresse d'une donnée : &compteur, "texte"
             const bool address = kind == Emit::global_color || (vn->getType() && vn->getType()->getMetatype() == TYPE_PTR) ||
                                  (op && (op->code() == CPUI_PTRSUB || op->code() == CPUI_PTRADD) && kind == Emit::const_color && t.value("s").toString().startsWith(QLatin1Char('"')));
             if (address && vn->getOffset() >= kPage) t.insert("to", jsonNumber(vn->getOffset()));
             return;
         }
-        const HighVariable* high = vn->isAnnotation() ? nullptr : vn->getHigh();
-        const Symbol* symbol = high ? high->getSymbol() : nullptr;
+        const HighVariable* high = vn && !vn->isAnnotation() ? vn->getHigh() : nullptr;
+        const Symbol* symbol = high ? high->getSymbol() : declaration;
         if (kind == Emit::global_color) {
             const SymbolEntry* e = symbol ? symbol->getFirstWholeMap() : nullptr;
             if (e && !e->isDynamic()) t.insert("to", jsonNumber(static_cast<const MapEntry*>(e)->getAddr().getOffset()));
-            else if (vn->getSpace() == arch_.getDefaultDataSpace()) t.insert("to", jsonNumber(vn->getOffset()));
+            else if (vn && vn->getSpace() == arch_.getDefaultDataSpace()) t.insert("to", jsonNumber(vn->getOffset()));
         } else if (kind == Emit::var_color || kind == Emit::param_color) {
             t.insert("v", true);
             if (symbol && symbol->getScope() == fd_->getScopeLocal()) {
                 auto& place = places_[symbol];
                 if (place.isEmpty()) place = placeOf(symbol, vn, *fd_);
                 t.insert("p", place);
-                if (symbol->getCategory() == Symbol::function_parameter) t.insert("arg", symbol->getCategoryIndex());
+                if (symbol->getCategory() == Symbol::function_parameter) {
+                    t.insert("arg", symbol->getCategoryIndex());
+                    if (const auto* map = symbol->getFirstWholeMap(); map && !map->isDynamic()) {
+                        const auto& at = static_cast<const MapEntry*>(map)->getAddr();
+                        if (at.getSpace()->getName() == "register")
+                            t.insert("reg", QString::fromStdString(arch_.translate->getRegisterName(at.getSpace(), at.getOffset(), map->getSize())));
+                    }
+                }
             }
         }
-        if (high) t.insert("t", QString::fromStdString(arch_.textOf(symbol ? symbol->getType() : high->getType())));
+        if (high || symbol) {
+            auto* type = symbol ? symbol->getType() : high->getType();
+            t.insert("t", QString::fromStdString(arch_.textOf(type)));
+            if (symbol && type->getSize() > 0) t.insert("size", type->getSize());
+        }
     }
 
     void flush()
@@ -1383,6 +1499,7 @@ private:
     LiveArchitecture& arch_;
     QHash<uintm, const PcodeOp*> ops_;
     QHash<uint4, const Varnode*> vars_;
+    QHash<uint64_t, const Symbol*> declared_;
     QHash<const Symbol*, QString> places_;
     QJsonArray lines_, tokens_;
     int indent_ = 0;

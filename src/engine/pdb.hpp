@@ -38,6 +38,12 @@ struct PdbData {
         uint32_t file = 0; // indice dans files
         uint32_t line = 0; // 0 : fin de bloc (aucune ligne jusqu'au suivant)
     };
+    struct AlignedFrame {
+        uint32_t rva, length; // plage de validité de la règle FPO
+        int32_t bias;         // aligner EBP + bias vers le bas avant les offsets des locales
+        uint32_t alignment;
+    };
+    std::vector<AlignedFrame> alignedFrames;
     std::string path; // fichier lu
     std::vector<Function> functions; // triées par adresse
     std::vector<Function> variables; // symboles publics qui ne sont pas des fonctions, taille inconnue

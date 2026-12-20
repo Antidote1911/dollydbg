@@ -371,6 +371,7 @@ struct DebugSession::Impl {
     std::function<void(const std::string&)> logListener;
     std::map<uint32_t, CpuRegisters> regsCache; // registres de chaque thread au dernier arrêt
     std::vector<TraceEntry> traceLog;
+    size_t traceRead = 0;
     uint32_t current = 0;
 
     // Fil du débogueur uniquement.
@@ -1212,6 +1213,7 @@ struct DebugSession::Impl {
             {
                 std::lock_guard lock(mtx);
                 traceLog.clear();
+                traceRead = 0;
                 first = regsCache[tid];
             }
             traceRecord(tid, first);
@@ -1683,6 +1685,17 @@ std::vector<TraceEntry> DebugSession::traceLog() const
 {
     std::lock_guard lock(d->mtx);
     return d->traceLog;
+}
+
+std::vector<uint64_t> DebugSession::takeTraceAddresses()
+{
+    std::lock_guard lock(d->mtx);
+    std::vector<uint64_t> result;
+    if (d->traceRead < d->traceLog.size()) {
+        result.reserve(d->traceLog.size() - d->traceRead);
+        while (d->traceRead < d->traceLog.size()) result.push_back(d->traceLog[d->traceRead++].address);
+    }
+    return result;
 }
 
 std::vector<uint32_t> DebugSession::threads() const

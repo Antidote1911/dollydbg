@@ -2,6 +2,8 @@
 #include "i18n.hpp"
 #include "disasmview.h"
 
+#include "accessibility.h"
+
 #include "analysis.hpp"
 #include "cheattable.h"
 #include "debugger.hpp"
@@ -102,6 +104,15 @@ DisasmView::DisasmView(Process& proc, SymbolTable* symbols, QWidget* parent)
     setFont(monospaceFont());
     setFocusPolicy(Qt::StrongFocus);
     setupScrollBar(this, [this](int d) { scrollLines(d); });
+    connect(this, &DisasmView::selectionChanged, this, [this](uint64_t address) {
+        QString text;
+        if (proc_.isOpen() && address) {
+            text = QStringLiteral("0x%1").arg(address, 0, 16);
+            if (const auto i = disassembleOne(proc_, address))
+                text += QStringLiteral("  ") + QString::fromStdString(i->mnemonic + " " + i->operands).trimmed();
+        }
+        accessibility::describeSelection(this, text);
+    });
     auto* t = new QTimer(this);
     connect(t, &QTimer::timeout, viewport(), qOverload<>(&QWidget::update));
     t->start(1000);
@@ -640,6 +651,11 @@ void DisasmView::paintEvent(QPaintEvent*)
             }
             p.fillRect(0, top, 4, lineH_, patchColor);
         }
+        if (visited_ && visited_->contains(ins.address)) {
+            if (!patched && ins.address != sel_ && ins.address != ip && ins.address != selTarget)
+                p.fillRect(arrowsW_, top, viewport()->width(), lineH_, theme::code::VisitedBackground);
+            p.fillRect(5, top + 1, 3, lineH_ - 2, theme::code::Visited);
+        }
         if (bookmarks.count(ins.address)) p.fillRect(addrX_ - 4, top + 2, 3, lineH_ - 4, Colors::Accent);
         // Labo : instruction touchée par des octets de l'entrée.
         const std::vector<int>* labBytes = nullptr;
@@ -1037,7 +1053,12 @@ void DisasmView::makeSignature()
 
 void DisasmView::contextMenuEvent(QContextMenuEvent* e)
 {
-    {
+    QPoint menuPos = e->globalPos();
+    if (e->reason() == QContextMenuEvent::Keyboard) {
+        // La position de la souris n'a aucun rapport avec la ligne choisie au clavier.
+        for (size_t i = 0; i < lines_.size(); ++i)
+            if (lines_[i].address == sel_) menuPos = viewport()->mapToGlobal(QPoint(12, (int(i) + 1) * lineH_));
+    } else {
         int row = viewport()->mapFrom(this, e->pos()).y() / std::max(1, lineH_);
         if (row >= 0 && row < static_cast<int>(lines_.size())) select(lines_[static_cast<size_t>(row)].address);
     }
@@ -1201,10 +1222,12 @@ void DisasmView::contextMenuEvent(QContextMenuEvent* e)
         });
     auto* graph = m.addAction(icon("graph"), tr("Graphe de la fonction"), this, [this, a] { emit graphRequested(a); });
     graph->setShortcut(Qt::Key_G);
+    m.addAction(icon("callstack"), tr("Arbre des appels"), this, [this, a] { emit callTreeRequested(a); });
     m.addAction(icon("decompiler"), tr("Décompiler (pseudo-C)"), this, [this] { emit decompileRequested(); });
     m.addAction(icon("lab"), tr("Étudier cette fonction dans le Labo"), this, [this, a] { emit labRequested(a); });
     m.addAction(icon("lab"), tr("Que se passe-t-il jusqu'ici ? (Labo)"), this, [this, a] { emit labStopRequested(a); });
     m.addAction(icon("string"), tr("Textes déchiffrés par cette fonction"), this, [this, a] { emit hiddenTextsRequested(a); });
+    if (visited_ && !visited_->empty()) m.addAction(tr("Effacer les marques d'exécution"), this, &DisasmView::clearVisitedCodeRequested);
     if (labMarks_ && !labMarks_->empty()) m.addAction(tr("Effacer les marques du Labo"), this, &DisasmView::clearLabMarksRequested);
     if (!analysisAt(a) && proc_.moduleAt(a))
         m.addAction(icon("analysis"), tr("Analyser ce module"), this, [this, a] { emit analyzeRequested(a); });
@@ -1241,6 +1264,6 @@ void DisasmView::contextMenuEvent(QContextMenuEvent* e)
             QApplication::clipboard()->setText(QString::fromStdString(toHex(cur->bytes.data(), cur->bytes.size()) +
                                                                       "  " + cur->text()));
         });
-    m.exec(e->globalPos());
+    m.exec(menuPos);
 }
 

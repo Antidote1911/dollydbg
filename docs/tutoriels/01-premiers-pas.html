@@ -19,6 +19,7 @@
   <a href="#lancer">1 · Lancer testgame</a>
   <a href="#panneaux">2 · Le tour des panneaux</a>
   <a href="#fonction">3 · Trouver takeDamage</a>
+  <a href="#f6">Voir le calcul en C (F6)</a>
   <a href="#arret">4 · Point d'arrêt et F9</a>
   <a href="#lire">5 · Registres et piles</a>
   <a href="#pas">6 · Pas à pas</a>
@@ -110,6 +111,17 @@ fois, <code>takeDamage</code> jamais.</figcaption></figure>
 <p>Le compilateur a remarqué que <code>takeDamage</code> est toujours appelée avec 7 : il en a fait une copie spécialisée,
 le « clone », où 7 est écrit en dur. C'est elle que le programme exécute. Un point d'arrêt sur l'autre ne se
 déclencherait jamais : la colonne Appels évite ce piège.</p>
+
+<h3 id="f6">Retrouver le calcul de la vie avec F6</h3>
+<p>Double-cliquez d’abord sur la ligne <code>takeDamage</code> sans la mention <code>clone</code>.
+Dans le CPU, appuyez sur <kbd>F6</kbd> pour ouvrir le <span class="ui">Décompilateur</span>.
+Le moteur intégré reconstruit la fonction en C. Vous pouvez laisser <span class="ui">Ghidra complet</span> désactivé.</p>
+<figure><a href="img/01-decompilateur.webp" target="_blank"><img src="img/01-decompilateur.webp" alt="Code C de takeDamage qui soustrait les dégâts et rétablit la vie à 100"></a>
+<figcaption>Dans cette version, la variable <code>amount</code> contient d’abord les dégâts, puis la vie restante.
+Si le résultat est inférieur à 1, le jeu remet <code>p-&gt;health</code> à 100.</figcaption></figure>
+<p>Cliquez sur <code>p-&gt;health = amount</code> et regardez l’instruction sélectionnée dans le CPU.
+Revenez ensuite à la liste des fonctions et ouvrez le clone. Dans cette copie, le calcul utilise directement
+le nombre <code>7</code>. Gardez le clone sélectionné pour la suite.</p>
 
 <h2 id="arret"><span class="n">4</span>Poser un point d'arrêt et continuer</h2>
 <ol>
@@ -261,6 +273,7 @@ garde aussi les points d'arrêt, les marque-pages (<kbd>Ctrl</kbd>+<kbd>B</kbd>)
 <h2 id="retenir">À retenir</h2>
 <div class="summary">
   <div><b>Ctrl+L, Ctrl+Maj+L</b><span>Lancer sous le débogueur, avec ou sans arguments et entrée standard : arrêt au point d'entrée.</span></div>
+  <div><b>F6</b><span>Lire la fonction en C. Un clic sur une ligne sélectionne son instruction dans le CPU.</span></div>
   <div><b>F5 puis F9</b><span>Point d'arrêt, puis continuer. La colonne Appels des Fonctions dit quelle copie est vraiment appelée.</span></div>
   <div><b>F7, F8, Maj+F8, F4</b><span>Pas détaillé, principal, sortant ; exécuter jusqu'au curseur.</span></div>
   <div><b>Ctrl+F9, Ctrl+F8</b><span>Arrêt sur le prochain <code>ret</code>, sur le prochain saut, avant qu'il ne s'exécute.</span></div>

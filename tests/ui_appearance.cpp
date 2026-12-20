@@ -10,12 +10,17 @@
 #include "localmodels.h"
 #include "localmodelsdialog.h"
 #include "cheattable.h"
+#include "consoletool.h"
 #include "analysistools.h"
 #include "analysis.hpp"
 #include "debugger.hpp"
 #include "debuggerpanels.h"
 #include "debugtools.h"
 #include "disasmview.h"
+#include "modulebar.h"
+#include "graphtool.h"
+#include <QGraphicsScene>
+#include <QPainter>
 #include "disasm.hpp"
 #include "patchdialog.h"
 #include "hextools.h"
@@ -41,6 +46,7 @@
 #include "watchexpression.h"
 #include "workspace.h"
 
+#include <DockAreaWidget.h>
 #include <DockManager.h>
 #include <DockWidget.h>
 #include <DockWidgetTab.h>
@@ -751,6 +757,14 @@ static bool checkPanelCycle(QWidget* cpuPanel, QWidget* start)
     return true;
 }
 
+static void sendPanelKey(QWidget* target, Qt::Key key, Qt::KeyboardModifiers modifiers = Qt::NoModifier)
+{
+    QKeyEvent press(QEvent::KeyPress, key, modifiers), release(QEvent::KeyRelease, key, modifiers);
+    QApplication::sendEvent(target, &press);
+    QApplication::sendEvent(target, &release);
+    QApplication::processEvents();
+}
+
 static bool testKeyboardAccess(MainWindow& window)
 {
     // Aucun programme : le centre montre l'accueil (la vue du code est vérifiée par testDebugPage).
@@ -780,6 +794,21 @@ static bool testKeyboardAccess(MainWindow& window)
             qCritical("Unnamed search field");
             return false;
         }
+    }
+    auto* area = search->dockAreaWidget();
+    if (!area || area->openedDockWidgets().size() < 2) return false;
+    area->setCurrentDockWidget(search);
+    auto* first = edits.first();
+    first->setFocus();
+    sendPanelKey(first, Qt::Key_PageDown, Qt::AltModifier);
+    if (area->currentDockWidget() == search || !area->currentDockWidget()->isAncestorOf(QApplication::focusWidget())) {
+        qCritical("Alt+PageDown did not focus the next open tab");
+        return false;
+    }
+    sendPanelKey(QApplication::focusWidget(), Qt::Key_PageUp, Qt::AltModifier);
+    if (area->currentDockWidget() != search || QApplication::focusWidget() != first) {
+        qCritical("Alt+PageUp did not restore the previous tab and field");
+        return false;
     }
     auto* bar = templates->widget()->findChild<QWidget*>("ToolBarStrip");
     if (!bar) return false;
@@ -1857,6 +1886,101 @@ static bool testReadingAids(MainWindow& window)
     forwardButton->click();
     forwardButton->click();
     if (view->selection() != printf || forwardButton->isEnabled()) return fail("avance");
+
+    auto* bar = dynamic_cast<ModuleBar*>(window.toolWidget("cpu")->findChild<QWidget*>("cpuModuleBar"));
+    const auto mod = ws->process().moduleAt(tally);
+    if (!bar || !bar->isVisible() || !mod || bar->width() < 100 || bar->addressAt(0) != mod->base ||
+        bar->addressAt(bar->width() - 1) != mod->end() - 1) return fail("bornes de la bande du CPU");
+    const QString mark = ws->addressExpression(tally);
+    ws->table()->addBookmark(mark, QStringLiteral("mon repère"));
+    const auto remove = qScopeGuard([&] { ws->table()->removeBookmark(mark); });
+    const int x = bar->position(tally);
+    if (!bar->description(x).contains(".text") || !bar->description(x).contains("tally")) return fail("section et symbole de la bande");
+    if (!bar->description(x).contains("mon repère") || bar->addressAt(x) != tally) return fail("repère absent");
+    if (!ws->toggleBreakpoint(tally) || !bar->description(x).contains("Point d'arrêt") || !ws->toggleBreakpoint(tally))
+        return fail("point d'arrêt absent de la bande");
+    if (!(bar->focusPolicy() & Qt::TabFocus) || !view->accessibleDescription().contains(QString::number(printf, 16)))
+        return fail("description accessible du désassembleur");
+    auto previewBookmark = [&] {
+        bar->setFocus();
+        sendPanelKey(bar, Qt::Key_Home);
+        // Une session restaurée peut déjà contenir un point d'arrêt avant tally (par exemple dans main).
+        const size_t count = dbg->breakpoints().size() + ws->table()->bookmarks().size() + 1;
+        for (size_t i = 0; i < count; ++i) {
+            sendPanelKey(bar, Qt::Key_Down);
+            if (bar->accessibleDescription().contains("mon repère")) return true;
+        }
+        return false;
+    };
+    if (!previewBookmark() || view->selection() != printf) return fail("prévisualisation du repère au clavier");
+    sendPanelKey(bar, Qt::Key_Escape);
+    if (!view->hasFocus() || view->selection() != printf) return fail("annulation de la prévisualisation");
+    if (!previewBookmark()) return fail("retour au repère après annulation");
+    sendPanelKey(bar, Qt::Key_Return);
+    if (view->selection() != tally || !view->hasFocus()) return fail("activation du repère au clavier");
+    backButton->click();
+    if (view->selection() != printf) return fail("historique après activation clavier");
+    auto mouse = [&](QEvent::Type type, int pos, Qt::MouseButton button, Qt::MouseButtons buttons) {
+        const QPoint pt(pos, 8);
+        QMouseEvent event(type, pt, bar->mapToGlobal(pt), button, buttons, Qt::NoModifier);
+        QApplication::sendEvent(bar, &event);
+    };
+    mouse(QEvent::MouseButtonPress, 1, Qt::LeftButton, Qt::LeftButton);
+    mouse(QEvent::MouseMove, x, Qt::NoButton, Qt::LeftButton);
+    mouse(QEvent::MouseButtonRelease, x, Qt::LeftButton, Qt::NoButton);
+    if (view->selection() != tally) return fail("glissement sur la bande");
+    backButton->click();
+    if (view->selection() != printf) return fail("retour après glissement");
+    uint64_t data = 0;
+    const auto link = QObject::connect(ws, &Workspace::dataRequested, bar, [&](uint64_t a) { data = a; });
+    bar->setFocus();
+    sendPanelKey(bar, Qt::Key_End);
+    if (!bar->accessibleDescription().contains(QString::number(mod->end() - 1, 16))) return fail("fin du module au clavier");
+    sendPanelKey(bar, Qt::Key_Home);
+    sendPanelKey(bar, Qt::Key_Space);
+    if (data != mod->base) return fail("données de la bande au clavier");
+    data = 0;
+    mouse(QEvent::MouseButtonPress, 0, Qt::LeftButton, Qt::LeftButton);
+    mouse(QEvent::MouseButtonRelease, 0, Qt::LeftButton, Qt::NoButton);
+    QObject::disconnect(link);
+    if (data != mod->base) return fail("ouverture des données dans l'hexa");
+
+    // Les arrêts et la trace alimentent les mêmes repères. Naviguer et effacer ne changent pas la trace.
+    if (!ws->visitedCode().contains(tally) || !ws->visitedCode().contains(printf)) return fail("arrêts oubliés");
+    ws->clearVisitedCode();
+    view->navigateTo(tally);
+    if (!ws->visitedCode().empty()) return fail("navigation prise pour une exécution");
+    dbg->trace(6, false);
+    if (!waitFor([&] { return ws->stopped() && ws->visitedCode().size() == 6; })) return fail("trace de six instructions");
+    const auto trace = dbg->traceLog();
+    if (trace.size() != 6) return fail("taille de la trace");
+    for (const auto& step : trace)
+        if (!ws->visitedCode().contains(step.address)) return fail("instruction de la trace oubliée");
+    for (auto* dlg : window.findChildren<TraceDialog*>()) dlg->close();
+    auto turquoise = [](const QImage& image) {
+        for (int y = 0; y < image.height(); ++y)
+            for (int x = 0; x < image.width(); ++x)
+                if (image.pixel(x, y) == theme::code::Visited.rgba()) return true;
+        return false;
+    };
+    if (!turquoise(view->viewport()->grab().toImage()) || !turquoise(bar->grab().toImage())) return fail("coloration du CPU");
+    auto* graph = dynamic_cast<GraphTool*>(window.toolWidget("graph"));
+    if (!graph) return fail("graphe absent");
+    graph->showFunction(tally);
+    auto* scene = graph->findChild<QGraphicsView*>()->scene();
+    auto graphMarked = [&] {
+        QImage image(scene->itemsBoundingRect().size().toSize().boundedTo(QSize(3000, 3000)), QImage::Format_ARGB32);
+        image.fill(Qt::transparent);
+        QPainter painter(&image);
+        scene->render(&painter, {}, scene->itemsBoundingRect());
+        painter.end();
+        return turquoise(image);
+    };
+    if (!graphMarked()) return fail("coloration du graphe");
+    emit view->clearVisitedCodeRequested();
+    if (!ws->visitedCode().empty() || graphMarked() || dbg->traceLog().size() != 6) return fail("effacement des marques");
+    dbg->stepInto();
+    if (!waitFor([&] { return ws->stopped() && ws->visitedCode().size() == 1; })) return fail("trace réapparue après effacement");
     return true;
 }
 
@@ -1877,6 +2001,141 @@ static void clickAt(QWidget* w, const QPoint& pos)
     QMouseEvent release(QEvent::MouseButtonRelease, pos, global, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
     QApplication::sendEvent(w, &press);
     QApplication::sendEvent(w, &release);
+}
+
+static bool testClassDetails(MainWindow& window)
+{
+    const auto file = qEnvironmentVariable("DOLLYDBG_TEST_CLASS_DETAILS");
+    if (file.isEmpty()) return true;
+    auto* ws = window.findChild<Workspace*>();
+    QString error;
+    if (!ws || !ws->launch(file, &error)) return false;
+    const auto closeGame = qScopeGuard([ws] { ws->closeProcess(); });
+    emit ws->toolRequested(QStringLiteral("classes"));
+    auto* panel = window.toolWidget("classes");
+    auto* tree = panel->findChild<QTreeWidget*>("classes");
+    auto* filter = panel->findChild<QLineEdit*>("filter");
+    if (!tree || !filter) return false;
+    QElapsedTimer timer;
+    timer.start();
+    while (!tree->topLevelItemCount() && timer.elapsed() < 8000) QApplication::processEvents(QEventLoop::AllEvents, 20);
+    const auto clear = qScopeGuard([filter] { filter->clear(); });
+    filter->setText("catalog::Item::Item(int)");
+    const auto matches = tree->findItems("catalog::Item", Qt::MatchExactly);
+    if (matches.size() != 1 || matches.front()->isHidden()) return false;
+    auto* item = matches.front();
+    item->setExpanded(true);
+    int constructors = 0, fields = 0;
+    QTreeWidgetItem* first = nullptr;
+    for (int i = 0; i < item->childCount(); ++i) {
+        auto* child = item->child(i);
+        if (child->text(0).startsWith("catalog::Item::Item(")) ++constructors;
+        if (child->text(0).startsWith("field_") && child->text(2) == "4") {
+            ++fields;
+            if (!first) first = child;
+        }
+    }
+    if (constructors != 2 || fields != 2 || !first) return false;
+    filter->setText(first->text(0));
+    if (item->isHidden()) return false;
+    uint64_t visited = 0;
+    const auto connection = QObject::connect(ws, &Workspace::codeRequested, [&](uint64_t address) { visited = address; });
+    emit tree->itemActivated(first, 0);
+    QObject::disconnect(connection);
+    const auto module = ws->process().mainModule();
+    return module && visited >= module->base && visited < module->end();
+}
+
+static bool testDelphiClasses(MainWindow& window)
+{
+    auto* ws = window.findChild<Workspace*>();
+    for (const auto* key : {"DOLLYDBG_TEST_DELPHI_mingw", "DOLLYDBG_TEST_DELPHI_mingw32"}) {
+        const auto file = qEnvironmentVariable(key);
+        if (file.isEmpty()) continue;
+        auto fail = [&](const QString& what) {
+            std::fprintf(stderr, "\nClasses Delphi (%s) : %s\n", key, qPrintable(what));
+            return false;
+        };
+        QString err;
+        if (!ws || !ws->launch(file, &err)) return fail("lancement " + err);
+        const auto closeGame = qScopeGuard([ws] { ws->closeProcess(); });
+        emit ws->toolRequested(QStringLiteral("classes"));
+        auto* panel = window.toolWidget("classes");
+        auto* tree = panel->findChild<QTreeWidget*>("classes");
+        auto* input = panel->findChild<QLineEdit*>("delphiObject");
+        auto* filter = panel->findChild<QLineEdit*>("filter");
+        auto* label = panel->findChild<QLabel*>("delphiHierarchy");
+        if (!tree || !input || !label || !filter) return fail("panneau incomplet");
+        QElapsedTimer timer;
+        timer.start();
+        while ((!ws->stopped() || !input->isVisible()) && timer.elapsed() < 15000)
+            QApplication::processEvents(QEventLoop::AllEvents, 20);
+        if (!ws->stopped() || !input->isVisible() || tree->topLevelItemCount() != 3)
+            return fail(QString("classes détectées %1").arg(tree->topLevelItemCount()));
+        const auto search = [&](const QString& address, const QString& unit) {
+            input->setText(address);
+            pressKey(input, Qt::Key_Return);
+            auto* row = tree->currentItem();
+            return row && !row->isHidden() && row->text(3) == unit && !row->text(4).isEmpty()
+                   && label->isVisible() && label->text() == unit + ".TBook → TObject";
+        };
+        if (!search("delphiObject", "Models")) return fail("objet " + label->text());
+        filter->setText("Models");
+        const auto view = ws->resolve(QStringLiteral("delphiView"));
+        const auto vmt = view ? ws->process().readPointer(*view) : std::nullopt;
+        if (!vmt || !search(QString("0x%1").arg(*vmt, 0, 16), "Views") || !filter->text().isEmpty())
+            return fail("VMT homonyme " + label->text());
+        input->setText("0x1");
+        pressKey(input, Qt::Key_Return);
+        if (!label->isVisible() || label->text().isEmpty() || label->text().contains("TBook")) return fail("adresse inconnue");
+    }
+    return true;
+}
+
+static bool testDelayedImport(MainWindow& window)
+{
+    const auto file = qEnvironmentVariable("DOLLYDBG_TEST_DELAY_IMPORT");
+    if (file.isEmpty()) return true;
+    auto* ws = window.findChild<Workspace*>();
+    auto fail = [](const QString& what) {
+        std::fprintf(stderr, "\nImport différé : %s\n", qPrintable(what));
+        return false;
+    };
+    auto waitFor = [](const std::function<bool()>& ok) {
+        QElapsedTimer timer;
+        timer.start();
+        while (timer.elapsed() < 15000) {
+            if (ok()) return true;
+            QApplication::processEvents(QEventLoop::AllEvents, 20);
+        }
+        return false;
+    };
+    QString error;
+    if (!ws || !ws->launch(file, &error)) return fail("lancement " + error);
+    const auto closeGame = qScopeGuard([ws] { ws->closeProcess(); });
+    if (!waitFor([&] { return ws->stopped() && !ws->analyses().isEmpty(); })) return fail("arrêt au point d’entrée");
+    emit ws->toolRequested(QStringLiteral("imports"));
+    auto* panel = window.toolWidget("imports");
+    auto* view = panel->findChild<QTableView*>("imports");
+    auto* filter = panel->findChild<QLineEdit*>("filter");
+    if (!view || !filter || !view->isVisible()) return fail("panneau absent");
+    panel->findChild<QTabBar*>("importsKind")->setCurrentIndex(0);
+    filter->setText("GetFileVersionInfoSizeA");
+    const auto clear = qScopeGuard([filter] { filter->clear(); });
+    auto* model = view->model();
+    auto address = [&] { return model->index(0, 3).data(Qt::UserRole).toULongLong(); };
+    auto state = [&] { return model->index(0, 2).data().toString(); };
+    const auto before = state();
+    const auto stub = address();
+    const auto afterLoad = ws->resolve(QStringLiteral("afterLoad"));
+    if (!afterLoad || !stub || model->rowCount() != 1 || !before.contains("version.dll", Qt::CaseInsensitive))
+        return fail("avant le premier appel " + before);
+    ws->debugger()->runTo(*afterLoad);
+    if (!waitFor([&] { return ws->stopped() && model->rowCount() == 1 && address() && address() != stub && state() != before; }))
+        return fail("après le premier appel " + state());
+    if (!state().contains("version.dll", Qt::CaseInsensitive) || !model->index(0, 2).data(Qt::ToolTipRole).toString().contains(state()))
+        return fail("état absent de l’infobulle");
+    return true;
 }
 
 // Panneaux Expressions, Imports et exports, Code source.
@@ -2056,6 +2315,114 @@ static bool testProgramPanels(MainWindow& window)
     return true;
 }
 
+static bool testProgramStudy(MainWindow& window)
+{
+    auto* ws = window.findChild<Workspace*>();
+    const QString game = qEnvironmentVariable("TESTGAME");
+    if (!ws || game.isEmpty()) return true;
+    auto fail = [](const QString& message) {
+        std::fprintf(stderr, "\nÉtude Ghidra : %s\n", qPrintable(message));
+        return false;
+    };
+    auto waitFor = [](const std::function<bool()>& ok) {
+        QElapsedTimer timer;
+        timer.start();
+        while (timer.elapsed() < 8000) {
+            if (ok()) return true;
+            QApplication::processEvents(QEventLoop::AllEvents, 20);
+        }
+        return false;
+    };
+    QTemporaryDir dir;
+    if (!dir.isValid() || !QDir(dir.path()).mkdir("support")) return fail("dossier temporaire");
+    QFile fake(dir.filePath("support/analyzeHeadless"));
+    if (!fake.open(QIODevice::WriteOnly)) return fail("lanceur");
+    fake.write(R"PY(#!/usr/bin/env python3
+import json, os, sys, time
+from pathlib import Path
+assert "-readOnly" in sys.argv and "DollyDbgProgramStudy.java" in sys.argv
+root = Path(os.environ["GHIDRA_INSTALL_DIR"])
+if (root / "wait").exists():
+    (root / "started").touch()
+    time.sleep(30)
+offset = int((root / "offset").read_text())
+with open(sys.argv[-1], "w") as out:
+    json.dump(dict(format="ELF", language="x86_64", analysis_timed_out=True, library_sample=["libc.so"],
+        import_sample=["puts"], function_count=3, local_thunk_count=1, index=[
+        dict(id="#1", qualified_name="FUN_1", generated_name=True, body_bytes=100, module_offset=-1),
+        dict(id="#2", qualified_name="tally", body_bytes=9, prototype="int tally(int)", module_offset=offset),
+        dict(id="#3", qualified_name="puts", thunk=True, body_bytes=20)]), out)
+)PY");
+    fake.close();
+    if (!fake.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner)) return fail("permissions");
+    const auto oldDir = qgetenv("GHIDRA_INSTALL_DIR"), oldOff = qgetenv("DOLLYDBG_AI_NOGHIDRA");
+    const auto restore = qScopeGuard([&] {
+        oldDir.isNull() ? qunsetenv("GHIDRA_INSTALL_DIR") : qputenv("GHIDRA_INSTALL_DIR", oldDir);
+        oldOff.isNull() ? qunsetenv("DOLLYDBG_AI_NOGHIDRA") : qputenv("DOLLYDBG_AI_NOGHIDRA", oldOff);
+    });
+    qputenv("GHIDRA_INSTALL_DIR", dir.path().toUtf8());
+    qputenv("DOLLYDBG_AI_NOGHIDRA", "1");
+    QString error;
+    if (!ws->launch(game, &error)) return fail("lancement " + error);
+    const auto closeGame = qScopeGuard([ws] { ws->closeProcess(); });
+    if (!waitFor([&] { return ws->stopped() && !ws->analyses().empty(); })) return fail("arrêt au point d’entrée");
+    const auto tally = ws->resolve(QStringLiteral("tally")).value_or(0);
+    if (!tally) return fail("tally");
+    QFile offset(dir.filePath("offset"));
+    if (!offset.open(QIODevice::WriteOnly)) return fail("adresse");
+    offset.write(QByteArray::number(qulonglong(tally - ws->process().mainModule()->base)));
+    offset.close();
+
+    emit ws->toolRequested(QStringLiteral("programstudy"));
+    auto* panel = window.toolWidget("programstudy");
+    if (!panel) return fail("panneau absent");
+    auto* action = panel->findChild<QPushButton*>("studyAction");
+    auto* status = panel->findChild<QLabel*>("studyStatus");
+    auto* overview = panel->findChild<QPlainTextEdit*>("studyOverview");
+    auto* view = panel->findChild<QTreeView*>("studyFunctions");
+    auto* filter = panel->findChild<QLineEdit*>("filter");
+    if (!action || !status || !overview || !view || !filter || !view->isVisible()) return fail("panneau incomplet");
+    auto* rows = view->model();
+    action->click();
+    if (!status->text().contains("GHIDRA_INSTALL_DIR") || rows->rowCount()) return fail("installation absente");
+    qunsetenv("DOLLYDBG_AI_NOGHIDRA");
+    action->click();
+    if (!waitFor([&] { return rows->rowCount() == 3; })) return fail("rapport " + status->text());
+    if (!status->text().contains("part", Qt::CaseInsensitive) || !overview->toPlainText().contains("libc.so")
+        || !overview->toPlainText().contains("puts") || ws->programStudy().report.isEmpty()) return fail("résumé incomplet");
+    Assistant assistant(*ws);
+    const auto cached = QJsonDocument::fromJson(assistant.callTool("ghidra_program", {{"function", "#2"}}).toUtf8()).object();
+    if (!cached.value("cache_hit").toBool() || cached.value("match_count").toInt() != 1) return fail("cache partagé");
+    view->sortByColumn(2, Qt::AscendingOrder);
+    if (rows->index(0, 0).data() != "#2" || rows->index(2, 0).data() != "#1") return fail("tri des tailles");
+    uint64_t visited = 0;
+    const auto connection = QObject::connect(ws, &Workspace::codeRequested, [&](uint64_t address) { visited = address; });
+    const auto disconnect = qScopeGuard([&] { QObject::disconnect(connection); });
+    emit view->activated(rows->index(2, 1));
+    if (visited) return fail("adresse invalide");
+    filter->setText("INT TALLY");
+    if (rows->rowCount() != 1 || rows->index(0, 1).data() != "tally") return fail("filtrage du prototype");
+    view->setCurrentIndex(rows->index(0, 1));
+    pressKey(view, Qt::Key_Return);
+    if (visited != tally) return fail("navigation vers le CPU");
+
+    if (!QFile(dir.filePath("wait")).open(QIODevice::WriteOnly)) return fail("attente");
+    const auto started = dir.filePath("started");
+    for (bool close : {false, true}) {
+        action->click();
+        if (!waitFor([&] { return QFile::exists(started); })) return fail("relance " + status->text());
+        QFile::remove(started);
+        if (close) ws->closeProcess();
+        else {
+            action->click();
+            if (rows->rowCount() != 1 || ws->programStudy().report.isEmpty()) return fail("annulation");
+        }
+    }
+    if (action->isEnabled() || rows->rowCount() || !overview->toPlainText().isEmpty() || !ws->programStudy().report.isEmpty())
+        return fail("rapport conservé après fermeture");
+    return true;
+}
+
 static const char* kFakeGhidra = R"PY(#!/usr/bin/env python3
 import json, os, socket, sys
 project, args = sys.argv[1], sys.argv[3:]
@@ -2177,6 +2544,13 @@ static bool testDecompiler(MainWindow& window)
         ws->setTypeAt(damage, {});
         ws->setTypeAt(*ws->resolve(QStringLiteral("g_stats")), {});
     });
+    const auto kind = found("kind)");
+    if (!kind.local || !tool->tooltip(kind).contains("= <b>0</b>")) return fail("valeur du paramètre : " + tool->tooltip(kind));
+    const auto globalTip = tool->tooltip(stats);
+    if (!globalTip.contains("= <b>{0, 0, 0, 0, 0, 0, 0, 0}</b>")) return fail("valeur du tableau : " + globalTip);
+    tool->rename(kind, "choix");
+    if (!tool->tooltip(kind).contains("<b>choix</b> = <b>0</b>")) return fail("paramètre renommé : " + tool->tooltip(kind));
+    tool->rename(kind, {});
     // Types écrits par l'utilisateur : déclarations, donnée, et structure déduite de l'usage d'un pointeur.
     ws->setProgramTypes(QStringLiteral("enum Genre { Un = 1, Deux }; // commentaire ; avec un point-virgule\nstruct Comptes { unsigned int premiers[3]; uint32_t suite, autres[3]; };\n"
                                        "struct Faux { Inconnu x; };"));
@@ -2194,6 +2568,7 @@ static bool testDecompiler(MainWindow& window)
     ws->setProgramTypes(ws->programTypes().section(QStringLiteral("struct Faux"), 0, 0));
     emit ws->codeRequested(damage);
     if (!shows("p->health")) return fail("structure du programme : " + text->toPlainText());
+    if (tool->tooltip(found("p->health")).contains("= <b>")) return fail("valeur d'une autre fonction");
     if (const QString e = tool->makeStructure(found("p->health"), QStringLiteral("Blesse")); !e.isEmpty()) return fail("structure déduite : " + e);
     if (!ws->programTypes().contains("int field_10;") || !shows("Blesse *p") || !shows("p->field_10")) return fail("structure déduite : " + ws->programTypes() + text->toPlainText());
     ws->setTypeAt(damage, {});
@@ -2287,6 +2662,9 @@ static bool testOtherPages(MainWindow& window)
         QApplication::processEvents();
     };
     window.resize(1280, 760);
+    auto grabPanel = [&](QWidget* panel, const QString& file) {
+        if (const auto dir = qEnvironmentVariable("DOLLYDBG_GRAB"); !dir.isEmpty()) panel->grab().save(dir + "/" + file + ".png");
+    };
     ws->table()->clear();
 
     show(MainWindow::PageCheat);
@@ -2330,6 +2708,87 @@ static bool testOtherPages(MainWindow& window)
     if (!waitFor(inTally)) return fail("pas d'arrêt dans tally");
     dbg->removeBreakpoint(dbg->breakpointAt(*tally())); // sinon reposé au prochain lancement, dans un autre test
 
+#ifdef Q_OS_LINUX
+    emit ws->toolRequested(QStringLiteral("heap"));
+    auto* heap = window.toolWidget("heap");
+    auto* blocks = heap->findChild<QTableView*>();
+    auto* filter = heap->findChild<QComboBox*>();
+    const auto world = ws->resolve(QStringLiteral("g_world"));
+    const auto object = world ? ws->process().readPointer(*world) : std::nullopt;
+    if (!object || !blocks || !filter || !waitFor([&] { return blocks->model()->rowCount() >= 3; }))
+        return fail("tas principal absent");
+    const auto blockOfWorld = [&] {
+        for (int i = 0; i < blocks->model()->rowCount(); ++i) {
+            const auto idx = blocks->model()->index(i, 0);
+            if (idx.data(Qt::UserRole).toULongLong() == *object) return idx;
+        }
+        return QModelIndex();
+    };
+    filter->setCurrentIndex(1);
+    if (!blockOfWorld().isValid()) return fail("bloc de World absent du tas");
+    blocks->sortByColumn(1, Qt::DescendingOrder);
+    for (int r = 1; r < blocks->model()->rowCount(); ++r)
+        if (blocks->model()->index(r - 1, 1).data().toULongLong() < blocks->model()->index(r, 1).data().toULongLong())
+            return fail("tri des tailles du tas");
+    emit blocks->activated(blockOfWorld());
+    if (window.toolWidget("hex")->findChild<HexEditor*>()->cursor() != *object) return fail("bloc de World dans l'hexa");
+    filter->setCurrentIndex(2);
+    if (!blocks->model()->rowCount() || blockOfWorld().isValid()) return fail("filtre des blocs libres");
+    filter->setCurrentIndex(0);
+    grabPanel(heap, "tas");
+    emit ws->toolRequested(QStringLiteral("memorymap"));
+#endif
+    // Deux relevés de la même plage. Changements adjacents, dernier octet, nouvelle référence et retour à l'hexa.
+    emit ws->toolRequested(QStringLiteral("memorydiff"));
+    auto* diff = window.toolWidget("memorydiff");
+    auto* edit = diff->findChild<QLineEdit*>("snapshotAddress");
+    auto* selection = diff->findChild<QToolButton*>("snapshotSelection");
+    auto* a = diff->findChild<QPushButton*>("snapshotBefore");
+    auto* b = diff->findChild<QPushButton*>("snapshotAfter");
+    auto* promote = diff->findChild<QPushButton*>("snapshotPromote");
+    auto* reset = diff->findChild<QToolButton*>("snapshotReset");
+    auto* table = diff->findChild<QTableView*>();
+    auto* editor = window.toolWidget("hex")->findChild<HexEditor*>();
+    const auto stats = ws->resolve(QStringLiteral("g_stats"));
+    if (!edit || !selection || !a || !b || !promote || !reset || !table || !editor || !stats) return fail("comparaison mémoire incomplète");
+    edit->setText("0xFFFFFFFFFFFFFFF0");
+    a->click();
+    if (b->isEnabled()) return fail("plage invalide acceptée");
+    edit->setText("0x1");
+    a->click();
+    if (b->isEnabled()) return fail("plage illisible acceptée");
+    editor->selectRange(*stats, *stats + 32);
+    selection->click();
+    if (diff->findChild<QSpinBox*>()->value() != 32 || ws->resolve(edit->text()) != stats) return fail("sélection mémoire");
+    a->click();
+    b->click();
+    auto* changes = table->model();
+    if (edit->isEnabled() || !promote->isEnabled() || changes->rowCount()) return fail("relevés identiques");
+    std::vector<uint8_t> original(32);
+    if (!ws->process().readExact(*stats, original.data(), original.size())) return fail("lecture de g_stats");
+    auto restore = qScopeGuard([&] { ws->process().write(*stats, original); });
+    auto bytes = original;
+    for (int i : {0, 1, 31}) bytes[i] ^= 0xff;
+    if (!ws->process().write(*stats, bytes)) return fail("modification de g_stats");
+    b->click();
+    if (changes->rowCount() != 2 || changes->index(0, 1).data().toInt() != 2 || changes->index(1, 1).data().toInt() != 1 ||
+        changes->index(0, 2).data() == changes->index(0, 3).data()) return fail("différences mémoire");
+    grabPanel(diff, "comparaison-memoire");
+    emit table->activated(changes->index(0, 2));
+    if (editor->selectionBegin() != *stats || editor->selectionEnd() != *stats + 2) return fail("retour à l'hexa");
+    promote->click();
+    b->click();
+    if (changes->rowCount() || !promote->isEnabled()) return fail("nouvelle référence");
+    bytes[31] ^= 0xff;
+    if (!ws->process().write(*stats, bytes)) return fail("changement du dernier octet");
+    b->click();
+    if (changes->rowCount() != 1 || changes->index(0, 1).data().toInt() != 1 ||
+        !diff->findChild<QLabel*>()->text().startsWith("1 octet modifié ")) return fail("différence isolée en fin de plage");
+    reset->click();
+    if (!a->isEnabled() || b->isEnabled() || promote->isEnabled()) return fail("effacement des relevés");
+    if (!ws->process().write(*stats, original)) return fail("restauration de g_stats");
+    restore.dismiss();
+
     auto* map = window.toolWidget("memorymap")->findChild<QTableWidget*>();
     auto mapHas = [&](const char* name) {
         for (int r = 0; r < map->rowCount(); ++r)
@@ -2359,6 +2818,86 @@ static bool testOtherPages(MainWindow& window)
         return h->length() <= functions->viewport()->width();
     };
     if (!waitFor(columnsFit)) return fail(QStringLiteral("colonnes Taille et Appels hors du cadre : %1 sur %2").arg(functions->header()->length()).arg(functions->viewport()->width()));
+
+    // Le traceur est facultatif. Le clic droit prépare la liste sans démarrer la trace.
+    auto* openTrace = window.findChild<QAction*>("openCallTrace");
+    auto* trace = window.toolWidget("calltrace");
+    if (bool(openTrace) != bool(trace)) return fail("menu du traceur incohérent");
+    if (!trace && !QCoreApplication::arguments().contains("--no-plugins") &&
+        QFileInfo::exists(QCoreApplication::applicationDirPath() + "/plugins/dd_calltrace.so")) return fail("traceur absent");
+    if (trace) {
+        auto* names = trace->findChild<QLineEdit*>("callTraceFunctions");
+        if (!names || openTrace->shortcut() != QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_T)) return fail("raccourci du traceur");
+        openTrace->trigger();
+        if (!waitFor([&] { return trace->isVisible(); }) || trace->window() != &window) return fail("traceur non ancré par le menu");
+        emit ws->toolRequested(QStringLiteral("functions"));
+        functions->scrollTo(first);
+        bool triggered = false;
+        QTimer popup;
+        popup.setSingleShot(true);
+        QObject::connect(&popup, &QTimer::timeout, functions, [&] {
+            auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+            if (!menu) return;
+            auto* add = menu->findChild<QAction*>("addToCallTrace");
+            menu->close();
+            if (add) {
+                triggered = true;
+                add->trigger();
+            }
+        });
+        popup.start(0);
+        emit functions->customContextMenuRequested(functions->visualRect(first).center());
+        const auto address = first.data(Qt::UserRole).toULongLong();
+        const QString target = QStringLiteral("0x%1").arg(address, 0, 16);
+        if (!triggered || !address || !trace->isVisible() || !names->isEnabled() || names->text() != target)
+            return fail("fonction non proposée dans le traceur");
+        names->setText("main");
+        emit ws->callTraceRequested(address);
+        emit ws->callTraceRequested(address);
+        if (names->text() != "main " + target) return fail("sélection du traceur perdue ou doublée");
+        names->clear();
+        emit ws->toolRequested(QStringLiteral("functions"));
+        window.activateWindow(); // le menu contextuel hors écran peut laisser la fenêtre inactive
+    }
+
+    // Les appels de main vers tally, puis les appelants dans l'autre sens. Une seule branche se développe.
+    const auto main = ws->resolve(QStringLiteral("main"));
+    if (!main) return fail("main introuvable");
+    emit ws->callTreeRequested(*main);
+    auto* calls = window.toolWidget("calltree");
+    auto* tree = calls->findChild<QTreeWidget*>();
+    auto* direction = calls->findChild<QComboBox*>();
+    if (!tree || !direction || !tree->isVisible() || tree->topLevelItemCount() != 1) return fail("arbre des appels absent");
+    auto childAt = [](QTreeWidgetItem* parent, uint64_t address) -> QTreeWidgetItem* {
+        for (int i = 0; i < parent->childCount(); ++i)
+            if (parent->child(i)->data(0, Qt::UserRole).toULongLong() == address) return parent->child(i);
+        return nullptr;
+    };
+    auto* root = tree->topLevelItem(0);
+    auto* toTally = childAt(root, *tally());
+    if (!toTally) return fail("tally absent des appels de main");
+    bool nested = false;
+    for (int i = 0; i < root->childCount(); ++i) {
+        auto* child = root->child(i);
+        if (child->childIndicatorPolicy() != QTreeWidgetItem::ShowIndicator) continue;
+        if (child->childCount()) return fail("arbre développé à l'avance");
+        child->setExpanded(true);
+        const int n = child->childCount();
+        child->setExpanded(false);
+        child->setExpanded(true);
+        if (!n || n != child->childCount()) return fail("branche vide ou doublée");
+        nested = true;
+        break;
+    }
+    if (!nested) return fail("aucun deuxième niveau d'appels");
+    grabPanel(calls, "arbre-appels");
+    emit tree->itemActivated(toTally, 0);
+    if (ws->codeCursor() != *tally()) return fail("navigation vers tally");
+    emit ws->callTreeRequested(*tally() + 1);
+    direction->setCurrentIndex(1);
+    if (tree->topLevelItemCount() != 1 || !childAt(tree->topLevelItem(0), *main)) return fail("appelant de tally absent");
+    direction->setCurrentIndex(0);
+    emit ws->toolRequested(QStringLiteral("functions"));
 
     show(MainWindow::PageLab);
     auto* function = window.toolWidget("lab")->findChild<QLineEdit*>("LabFunction");
@@ -2464,8 +3003,16 @@ static bool testDebugPage(MainWindow& window)
         return ok;
     };
     auto lit = [&](const char* name) { return registers->findChild<QLabel*>(QStringLiteral("flag%1").arg(name))->property("on").toBool(); };
+    // La calculatrice suit les changements sans que l'utilisateur ait à ressaisir la formule.
+    auto* calc = window.toolWidget("calculator");
+    if (calc) calc->findChild<QLineEdit*>("calcExpression")->setText("rflags & 1");
     if (!setFlags(0x246) || !lit("ZF") || lit("CF")) return fail("indicateurs : ZF allumé, CF éteint attendus");
+    if (calc && calc->findChild<QLabel*>("calcDecimal")->text() != "0") return fail("calculatrice : CF éteint attendu");
     if (!setFlags(0x203) || lit("ZF") || !lit("CF")) return fail("indicateurs : CF allumé, ZF éteint attendus");
+    if (calc) {
+        if (calc->findChild<QLabel*>("calcDecimal")->text() != "1") return fail("calculatrice : CF allumé attendu");
+        calc->findChild<QLineEdit*>("calcExpression")->clear();
+    }
 
     // Saut dans le vide depuis main, comme un pointeur de fonction nul.
     const auto before = dbg->lastStop();
@@ -2550,6 +3097,159 @@ static bool testRestartAndClose(MainWindow& window)
     ws->closeProcess();
     if (!waitFor([&] { return gone(third); })) return fail("Fermer n'a pas tué le programme lancé");
     return true;
+}
+
+static bool testCalculator(MainWindow& window)
+{
+    auto* panel = window.toolWidget("calculator");
+    if (!panel) return QCoreApplication::arguments().contains("--no-plugins") ||
+                        !QFileInfo::exists(QCoreApplication::applicationDirPath() + "/plugins/dd_calculator.so");
+    auto* input = panel->findChild<QLineEdit*>("calcExpression");
+    auto* width = panel->findChild<QComboBox*>("calcWidth");
+    auto* base = panel->findChild<QComboBox*>("calcBase");
+    auto* count = panel->findChild<QSpinBox*>("calcCount");
+    auto* hex = panel->findChild<QLabel*>("calcHex");
+    auto* signedValue = panel->findChild<QLabel*>("calcSigned");
+    auto* error = panel->findChild<QLabel*>("calcError");
+    auto* high = panel->findChild<QToolButton*>("calcBit7");
+    auto* copy = panel->findChild<QToolButton*>("calcBinaryCopy");
+    auto* history = panel->findChild<QToolButton*>("calcHistory");
+    auto* equal = panel->findChild<QPushButton*>("calcEquals");
+    auto key = [panel](const QString& name) { return panel->findChild<QPushButton*>("calcKey" + name); };
+    if (!input || !width || !base || !count || !hex || !signedValue || !error || !high || !copy || !history || !equal ||
+        !key("XOR") || !key("F") || !key("ROL") || !key("ROR") || !key("2")) return false;
+    width->setCurrentIndex(width->findData(8));
+    input->setText("80");
+    if (hex->text() != "0x80" || signedValue->text() != "-128" || !high->isChecked()) return false;
+    key("XOR")->click();
+    key("F")->click();
+    count->setValue(10);
+    key("ROL")->click();
+    if (hex->text() != "0x3E") return false;
+    key("ROR")->click();
+    if (hex->text() != "0x8F") return false;
+    const auto formula = input->text();
+    copy->click();
+    if (QApplication::clipboard()->text() != "10001111") return false;
+    high->click();
+    if (hex->text() != "0x0F") return false;
+    input->undo();
+    if (input->text() != formula || hex->text() != "0x8F") return false;
+    equal->click();
+    if (!history->isEnabled() || input->selectedText() != formula) return false;
+    key("2")->click();
+    if (input->text() != "2") return false;
+    base->setCurrentIndex(base->findData(2));
+    if (key("2")->isEnabled() || !hex->text().isEmpty() || error->text().isEmpty()) return false;
+    width->setCurrentIndex(width->findData(64));
+    input->setText("1010");
+    if (hex->text() != "0x000000000000000A") return false;
+    history->menu()->aboutToShow();
+    if (history->menu()->actions().size() < 3) return false;
+    history->menu()->actions().first()->trigger();
+    if (width->currentData().toInt() != 8 || base->currentData().toInt() != 16 || input->text() != formula) return false;
+    history->menu()->actions().last()->trigger();
+    width->setCurrentIndex(width->findData(64));
+    input->setText("1/0");
+    if (history->isEnabled() || error->text().isEmpty() || !hex->text().isEmpty()) return false;
+    input->clear();
+    count->setValue(1);
+    return true;
+}
+
+static bool testLuaConsole(MainWindow& window)
+{
+    auto* panel = window.toolWidget("console");
+    if (!panel) return false;
+    auto* run = panel->findChild<QToolButton*>("runLua");
+    auto* clear = panel->findChild<QToolButton*>("clearLuaOutput");
+    auto* input = panel->findChild<QPlainTextEdit*>("luaInput");
+    auto* output = panel->findChild<QPlainTextEdit*>("luaOutput");
+    if (!input || !output || !run || !clear) return false;
+    auto key = [input](Qt::Key k, Qt::KeyboardModifiers mods = Qt::NoModifier) {
+        QKeyEvent press(QEvent::KeyPress, k, mods);
+        QApplication::sendEvent(input, &press);
+    };
+
+    const QString script = QStringLiteral("local n = 6\nprint(n * 7)");
+    input->setPlainText(script);
+    auto cursor = input->document()->find("6");
+    input->setTextCursor(cursor);
+    run->click();
+    if (input->toPlainText() != script || input->textCursor().selectedText() != "6" || output->toPlainText() != "42") return false;
+
+    input->insertPlainText("5");
+    key(Qt::Key_Up); // Première ligne en cours de modification.
+    key(Qt::Key_Return, Qt::ControlModifier);
+    if (input->toPlainText() != "local n = 5\nprint(n * 7)" || output->toPlainText() != "42\n35") return false;
+    input->undo();
+    if (input->toPlainText() != script) return false;
+
+    const QString bad = QStringLiteral("error('test Lua', 0)");
+    input->setPlainText(bad);
+    key(Qt::Key_Return);
+    if (input->toPlainText() != bad || output->toPlainText() != "42\n35\ntest Lua") return false;
+    clear->click();
+    if (!output->toPlainText().isEmpty() || input->toPlainText() != bad) return false;
+    input->clear();
+    key(Qt::Key_Up);
+    if (input->toPlainText() != bad) return false;
+    input->clear();
+    return true;
+}
+
+static bool testLuaFiles(MainWindow& window)
+{
+    auto* panel = qobject_cast<ConsoleTool*>(window.toolWidget("console"));
+    if (!panel) return false;
+    auto* create = panel->findChild<QToolButton*>("newLua");
+    auto* open = panel->findChild<QToolButton*>("openLua");
+    auto* save = panel->findChild<QToolButton*>("saveLua");
+    auto* run = panel->findChild<QToolButton*>("runLua");
+    auto* input = panel->findChild<QPlainTextEdit*>("luaInput");
+    auto* output = panel->findChild<QPlainTextEdit*>("luaOutput");
+    QTemporaryDir dir;
+    if (!dir.isValid() || !create || !open || !save || !run || !input || !output) return false;
+    const bool nativeDisabled = QApplication::testAttribute(Qt::AA_DontUseNativeDialogs);
+    QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
+    const auto restore = qScopeGuard([&] {
+        QApplication::setAttribute(Qt::AA_DontUseNativeDialogs, nativeDisabled);
+        // Hors écran, Qt ne rend pas toujours le focus à la fenêtre après la fermeture d'une boîte modale.
+        window.activateWindow();
+        QApplication::processEvents();
+    });
+    auto choose = [](const QString& name) {
+        QTimer::singleShot(0, [name] {
+            if (auto* dialog = qobject_cast<QFileDialog*>(QApplication::activeModalWidget())) {
+                dialog->setDirectory(QFileInfo(name).absolutePath());
+                dialog->selectFile(QFileInfo(name).fileName());
+                static_cast<QDialog*>(dialog)->accept();
+            }
+        });
+    };
+    const QString script = QStringLiteral("-- essai\nprint('été')");
+    const QString path = dir.filePath("essai.lua");
+    input->setPlainText(script);
+    choose(dir.filePath("essai"));
+    save->click();
+    QFile file(path);
+    if (input->document()->isModified() || !file.open(QIODevice::ReadOnly) || file.readAll() != script.toUtf8()) return false;
+    file.close();
+    create->click();
+    if (!input->toPlainText().isEmpty()) return false;
+    choose(path);
+    open->click();
+    if (input->toPlainText() != script || !output->toPlainText().isEmpty()) return false;
+    input->appendPlainText("print(123)");
+    run->click();
+    if (!input->document()->isModified() || output->toPlainText() != QStringLiteral("été\n123")) return false;
+    QTimer::singleShot(0, [] {
+        if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) box->button(QMessageBox::Cancel)->click();
+    });
+    if (panel->confirmClose() || !input->toPlainText().endsWith("print(123)")) return false;
+    QKeyEvent key(QEvent::KeyPress, Qt::Key_S, Qt::ControlModifier);
+    QApplication::sendEvent(input, &key);
+    return !input->document()->isModified() && file.open(QIODevice::ReadOnly) && file.readAll() == input->toPlainText().toUtf8();
 }
 
 // Assistant piloté par un script (faux serveur Ollama) : ai.ask sans personne pour confirmer reçoit sa réponse au lieu
@@ -4538,6 +5238,9 @@ int runUiAppearanceTest(QApplication& app, const QString& elfPath)
             {"testAppearance", [&] { return testAppearance(window); }},
             {"testCenterTools", [&] { return testCenterTools(window); }},
             {"testKeyboardAccess", [&] { return testKeyboardAccess(window); }},
+            {"testCalculator", [&] { return testCalculator(window); }},
+            {"testLuaConsole", [&] { return testLuaConsole(window); }},
+            {"testLuaFiles", [&] { return testLuaFiles(window); }},
             {"testSaveShortcut", [&] { return testSaveShortcut(window); }},
             {"testPngEncoder", [&] { return testPngEncoder(); }},
             {"testStubPaths", [&] { return testStubPaths(); }},
@@ -4557,7 +5260,11 @@ int runUiAppearanceTest(QApplication& app, const QString& elfPath)
             {"testDebugPage", [&] { return testDebugPage(window); }},
             {"testOtherPages", [&] { return testOtherPages(window); }},
             {"testReadingAids", [&] { return testReadingAids(window); }},
+            {"testClassDetails", [&] { return testClassDetails(window); }},
+            {"testDelphiClasses", [&] { return testDelphiClasses(window); }},
+            {"testDelayedImport", [&] { return testDelayedImport(window); }},
             {"testProgramPanels", [&] { return testProgramPanels(window); }},
+            {"testProgramStudy", [&] { return testProgramStudy(window); }},
             {"testDecompiler", [&] { return testDecompiler(window); }},
             {"testRestartAndClose", [&] { return testRestartAndClose(window); }},
             {"testLab", [&] { return testLab(window); }},

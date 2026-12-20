@@ -52,7 +52,8 @@ DecompiledFunction decompiledFunction(const QJsonObject& o, uint64_t base)
         for (const QJsonValue& v : l.toObject().value("tokens").toArray()) {
             const QJsonObject t = v.toObject();
             line.tokens.append({t.value("s").toString(), t.value("k").toInt(DecompiledToken::Default), offset(t, "a"), offset(t, "to"),
-                                t.value("f").toBool(), t.value("v").toBool(), t.value("t").toString(), t.value("p").toString(), t.value("arg").toInt(-1)});
+                                t.value("f").toBool(), t.value("v").toBool(), t.value("t").toString(), t.value("p").toString(), t.value("arg").toInt(-1),
+                                static_cast<uint32_t>(std::max(0, t.value("size").toInt())), t.value("reg").toString()});
         }
         f.lines.append(line);
     }

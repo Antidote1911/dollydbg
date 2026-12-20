@@ -2,6 +2,7 @@
 //   ELF : DWARF .debug_line, dans le fichier ou dans un fichier séparé trouvé par son identifiant de build
 //         (/usr/lib/debug/.build-id/xx/yyyy.debug). Linux, avec libdw (elfutils).
 //   PE  : fichier PDB (voir pdb.hpp), sous Windows et pour les programmes lancés sous Wine.
+//         Sous Linux, DWARF de MinGW embarqué ou séparé (.gnu_debuglink).
 #pragma once
 
 #include "debugtypes.hpp"
@@ -34,7 +35,7 @@ struct SourceVariable {
     // Computed : valeur calculée par 'expr' (petit calcul sur des registres et constantes, voir evaluateExpr).
     // EntryValue : la valeur qu'avait le registre 'reg' à l'entrée de la fonction (DW_OP_entry_value), retrouvée au
     // site d'appel de l'appelant (callSiteValue).
-    enum class Where : uint8_t { FrameBase, Register, Static, Unknown, RegisterMemory, RegisterValue, Constant, Computed, EntryValue };
+    enum class Where : uint8_t { FrameBase, Register, Static, Unknown, RegisterMemory, RegisterValue, Constant, Computed, EntryValue, Pieces };
     std::string name, type; // type écrit comme en C (« const char* », « int[3] »)
     bool parameter = false;
     Kind kind = Kind::Other;
@@ -45,14 +46,24 @@ struct SourceVariable {
     int reg = -1;           // Register : numéro DWARF (0 rax, 1 rdx, 2 rcx, 3 rbx, 4 rsi, 5 rdi, 6 rbp, 7 rsp, 8-15 r8-r15)
     uint64_t address = 0;   // Static : adresse dans le processus
     // Structure ou union : ses membres (un niveau ; un membre structure a le genre Other et ses propres membres
-    // non relevés). Les champs de bits sont omis.
+    // non relevés).
+    using Enumerators = std::vector<std::pair<uint64_t, std::string>>;
+    Enumerators enumerators{}; // valeurs du type exact de cette variable, y compris derrière un typedef
     struct Field {
         std::string name, type;
         uint32_t offset = 0;
         Kind kind = Kind::Other;
         uint32_t size = 0, count = 0;
+        BitField bits{};
+        Enumerators enumerators{};
     };
     std::vector<Field> fields;
+    struct Piece {
+        uint32_t at, size; // octets dans la variable
+        int reg;           // numéro DWARF normalisé, 17 à 32 pour XMM
+        std::optional<int32_t> displacement{}; // si présent, lire en mémoire à registre + déplacement
+    };
+    std::vector<Piece> pieces;
     std::vector<std::pair<uint8_t, uint64_t>> expr; // Computed : opérations DWARF (code, opérande)
 };
 
@@ -67,6 +78,7 @@ struct FrameVariables {
     // Base du cadre : CFA (adresse de la pile avant l'appel) si frameBaseReg vaut -1, sinon registre + décalage.
     int frameBaseReg = -1;
     int64_t frameBaseOffset = 0;
+    uint32_t frameBaseAlignment = 1; // aligner la base vers le bas après l’addition (VFRAME x86)
     std::vector<SourceVariable> variables; // arguments d'abord, puis variables du bloc le plus intérieur vers l'extérieur
 };
 

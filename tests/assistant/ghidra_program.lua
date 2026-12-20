@@ -24,6 +24,12 @@ dbg.onStop(function()
     assert(named:find('"cache_hit":true', 1, true) and named:find('"match_count":1', 1, true))
     assert(named:find('"name":"weightedScore"', 1, true))
     assert(named:find('"body_location":"in this binary"', 1, true) and named:find('"generated_name":false', 1, true))
+    local offset = tonumber(assert(named:match('"module_offset":(%d+)')))
+    local base
+    for _, m in ipairs(modules()) do
+      if m.name == "signature_dwarf" then base = m.base end
+    end
+    assert(base and base + offset == address("weightedScore"), "adresse Ghidra incorrecte")
     local absent = ai.tool("ghidra_program", {["function"] = "absentFromTestFixture"})
     assert(absent:find('"match_count":0', 1, true))
     switched = true

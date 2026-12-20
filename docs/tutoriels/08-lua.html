@@ -47,10 +47,16 @@ note chaque point gagné dans le Journal, puis on range le tout dans un script q
 
 <h2 id="console"><span class="n">1</span>La console Lua</h2>
 <p>La console est un panneau : sur la page <span class="ui">Triche</span>, c'est l'onglet <span class="ui">Console
-Lua</span> à côté du <span class="ui">Journal</span>, en bas à droite. En haut du panneau :
-<span class="ui">Exécuter</span>, un dossier (<span class="ui">Exécuter un fichier .lua…</span>), le menu
-<span class="ui">Démarrage</span>, le nombre de minuteurs actifs, <span class="ui">Effacer</span> et
-<span class="ui">Réinitialiser</span> (repart d'un état Lua vide).</p>
+Lua</span> à côté du <span class="ui">Journal</span>, en bas à droite.</p>
+<p>Écrivez le code dans la zone du haut et cliquez sur <span class="ui">Exécuter</span> juste sous le code.
+Les résultats et les erreurs apparaissent en bas. Le code reste modifiable. Faites glisser la séparation sous
+les boutons pour ajuster la hauteur des deux zones.</p>
+<p><span class="ui">Effacer</span> vide uniquement la sortie. <span class="ui">Réinitialiser</span> arrête les
+minuteurs et relance l’interpréteur Lua.</p>
+<p>Dans l’éditeur, <span class="ui">Ouvrir</span> (<kbd>Ctrl</kbd>+<kbd>O</kbd>) charge un script sans l’exécuter.
+<span class="ui">Enregistrer</span> (<kbd>Ctrl</kbd>+<kbd>S</kbd>) demande un nom la première fois. Utilisez la flèche
+à droite du bouton pour <span class="ui">Enregistrer sous…</span>. Une étoile signale les modifications à enregistrer.
+Le bouton <span class="ui">Nouveau script</span> ouvre un éditeur vide.</p>
 <ul>
   <li><kbd>Entrée</kbd> exécute la ligne ; <kbd>Maj</kbd>+<kbd>Entrée</kbd> ajoute une ligne. Dès que le code fait
       plusieurs lignes, <kbd>Entrée</kbd> ajoute aussi une ligne : exécutez avec <kbd>Ctrl</kbd>+<kbd>Entrée</kbd>.</li>
@@ -58,7 +64,8 @@ Lua</span> à côté du <span class="ui">Journal</span>, en bas à droite. En ha
       commencent ainsi s'affiche.</li>
   <li><code>help()</code> affiche toute l'API, rangée par thème : Mémoire, Adresses, Processus, Table, Débogueur,
       Analyse, Assistant, Interface, Minuteurs…</li>
-  <li>Les flèches ↑ et ↓ rappellent les commandes précédentes.</li>
+  <li>Dans un éditeur vide, ↑ rappelle la dernière commande. Les flèches ↑ et ↓ parcourent ensuite l’historique.
+      Dans un fichier ouvert, elles déplacent le curseur.</li>
 </ul>
 <figure><a href="img/08-console.webp" target="_blank"><img src="img/08-console.webp" alt="Console Lua : fin de help() et complétion de dbg.r"></a>
 <figcaption>La fin de <code>help()</code>, et la complétion de <code>dbg.r</code> : <code>registers</code>,
@@ -74,8 +81,8 @@ vies = <span class="k">address</span>("[p_13BFBD]+190")
 <span class="k">writeInteger</span>(vies, 9)                      <span class="c">-- neuf vies</span>
 <span class="k">print</span>(getValue("Vies"))                    <span class="c">-- la ligne « Vies » de la table : 9</span></pre>
 <figure><a href="img/08-memoire.webp" target="_blank"><img src="img/08-memoire.webp" alt="Lecture et écriture des vies dans la console"></a>
-<figcaption>Chaque commande est rappelée en orange, suivie de son résultat. Les fonctions qui ne renvoient rien d'utile
-affichent <code>true</code>.</figcaption></figure>
+<figcaption>Comparez les valeurs avant et après l’écriture. Les anciennes versions de la console recopiaient aussi
+les commandes en orange.</figcaption></figure>
 <p>Les lignes de la table se désignent par leur description exacte ou leur numéro : <code>setActive(e[, on])</code>,
 <code>getValue(e)</code>, <code>setValue(e, v)</code>, et <code>addValue(desc, adr[, type])</code> pour en ajouter une.
 Pour les autres tailles : <code>readByte</code>, <code>readShort</code>, <code>readQword</code>,
@@ -96,8 +103,8 @@ end)
 gel = <span class="k">every</span>(100, function()
   if readInteger(vies) &lt; 3 then writeInteger(vies, 3) end
 end)</pre>
-<p><code>log()</code> écrit dans le panneau <span class="ui">Journal</span>, <code>print()</code> dans la console. Le
-haut de la console indique combien de minuteurs tournent. Pour en arrêter un : <code>stopTimer(gel)</code>.</p>
+<p><code>log()</code> écrit dans le panneau <span class="ui">Journal</span>, <code>print()</code> dans la console.
+La barre sous le code indique combien de minuteurs tournent. Utilisez <code>stopTimer(gel)</code> pour arrêter ce minuteur.</p>
 <div class="card tip"><h4>Geler, c'est réécrire</h4>
 <p>Un gel par minuteur réécrit la valeur après coup : pendant un dixième de seconde, le jeu voit 2 vies. Pour que le
 compteur ne baisse jamais, le script « Vies infinies » du tutoriel 02 modifie le code ; le gel, lui, ne touche à rien
@@ -185,7 +192,8 @@ les points d'arrêt, puis relance le jeu une seule fois. Il y a deux façons de 
       <code>~/.local/share/DollyDbg/autorun</code>). <span class="ui">Démarrage › Exécuter les scripts de
       démarrage maintenant</span> les relance sans redémarrer.</li>
 </ul>
-<p>Pour un fichier ponctuel, le bouton dossier de la console (<span class="ui">Exécuter un fichier .lua…</span>) suffit.</p>
+<p>Pour un fichier ponctuel, utilisez l’icône <span class="ui">&lt;/&gt;</span> de la console
+(<span class="ui">Exécuter un fichier .lua…</span>). Le script en cours d’édition reste ouvert.</p>
 <figure><a href="img/08-demarrage.webp" target="_blank"><img src="img/08-demarrage.webp" alt="Le Journal après un lancement avec --script"></a>
 <figcaption>Lancé avec <code>--script chenille.lua</code> : le jeu repart seul après l'analyse, et la première mort de
 la partie est comptée (« Mort n° 1 »). La ligne « Chenille Néon prêt… » est plus haut, avant le chargement des
@@ -203,6 +211,10 @@ ces outils directement et renvoie son texte. Aucun modèle n'est nécessaire :</
 <figure><a href="img/08-ai.webp" target="_blank"><img src="img/08-ai.webp" alt="ai.tool list_functions : les fonctions Game:: du jeu"></a>
 <figcaption>Les fonctions dont le nom contient <code>Game::</code>, avec leur adresse, leur taille et le nombre
 d'appelants : <code>Game::update</code> fait 35 173 octets.</figcaption></figure>
+<p>Pour relire la fonction de la touche Entrée vue dans le <a href="04-analyse-statique.html#f6">tutoriel 04</a>,
+appelez le décompilateur intégré depuis la console. Si la décompilation échoue, le deuxième résultat indique la raison.</p>
+<pre>local c, nom = decompile(address("Game::primary_action"))
+<span class="k">print</span>(c or nom)</pre>
 <p><code>ai.ask(question, function(réponse, erreur) … end)</code>, lui, pose une question au modèle local configuré pour
 l'assistant ; la réponse arrive plus tard, dans la fonction.</p>
 

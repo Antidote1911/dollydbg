@@ -240,6 +240,9 @@ public:
     // appel ou un saut qui en sort est franchi d'un coup, jusqu'à son retour dans la plage.
     void trace(int count, bool overCalls, uint64_t rangeStart = 0, uint64_t rangeEnd = 0);
     std::vector<TraceEntry> traceLog() const;
+    // Pour la coloration des vues : adresses ajoutées depuis la dernière relève, sans recopier les registres.
+    // Ne modifie pas la trace elle-même, y compris si un point d'arrêt a interrompu son enregistrement.
+    std::vector<uint64_t> takeTraceAddresses();
 
     // Signaux et exceptions : réglage par code (les codes absents de knownSignals() suivent 'otherSignals').
     static const std::vector<SignalInfo>& knownSignals();

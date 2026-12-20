@@ -9,6 +9,7 @@
 #include "debuggerpanels.h"
 #include "disasmtools.h"
 #include "disasmview.h"
+#include "modulebar.h"
 #include "expression.hpp"
 #include "process.hpp"
 #include "sourcelines.hpp"
@@ -183,6 +184,7 @@ CpuTool::CpuTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws)
     connect(launch, &QPushButton::clicked, &ws, &Workspace::launchProgramRequested);
     connect(open, &QPushButton::clicked, &ws, &Workspace::openProcessRequested);
 
+    lay->addWidget(new ModuleBar(ws, *view_));
     pages_ = new QStackedWidget;
     pages_->addWidget(view_);
     pages_->addWidget(welcome);
@@ -196,6 +198,7 @@ CpuTool::CpuTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws)
     connect(&ws, &Workspace::stopStateChanged, this, forgetCall);
     connect(&ws, &Workspace::analysisFinished, this, forgetCall);
     connect(view_, &DisasmView::analyzeRequested, &ws, [&ws](uint64_t a) { ws.analyze(a); });
+    connect(view_, &DisasmView::callTreeRequested, &ws, &Workspace::callTreeRequested);
     connect(view_, &DisasmView::graphRequested, &ws, &Workspace::graphRequested);
     connect(view_, &DisasmView::labRequested, &ws, &Workspace::labRequested);
     connect(view_, &DisasmView::labStopRequested, &ws, &Workspace::labStopRequested);
@@ -205,6 +208,9 @@ CpuTool::CpuTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws)
         if (f) ws_.findHiddenTexts(a, f->start);
         else needAnalysis(a);
     });
+    view_->setVisitedCode(&ws.visitedCode());
+    connect(view_, &DisasmView::clearVisitedCodeRequested, &ws, &Workspace::clearVisitedCode);
+    connect(&ws, &Workspace::visitedCodeChanged, view_->viewport(), qOverload<>(&QWidget::update));
     view_->setLabMarks(&ws.labMarks());
     connect(view_, &DisasmView::clearLabMarksRequested, &ws, [&ws] { ws.setLabMarks({}); });
     connect(&ws, &Workspace::labMarksChanged, view_->viewport(), qOverload<>(&QWidget::update));

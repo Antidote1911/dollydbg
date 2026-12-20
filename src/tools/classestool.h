@@ -29,12 +29,19 @@ private:
     void activate(QTreeWidgetItem* item);
     void showMenu(const QPoint& pos);
     void select(const QString& name);
+    void showItem(QTreeWidgetItem* item);
+    void findDelphiObject();
+    void showHierarchy(QTreeWidgetItem* item);
 
     Workspace& ws_;
     QComboBox* module_;
     QLineEdit* filter_;
+    QWidget* lookupBar_;
+    QLineEdit* object_;
+    QLabel* hierarchy_;
     QToolButton* library_; // visible quand le module contient des classes de bibliothèque
     QLabel* count_;
     QTreeWidget* tree_;
     QHash<QString, QTreeWidgetItem*> byName_;
+    QHash<qulonglong, QTreeWidgetItem*> byVmt_;
 };

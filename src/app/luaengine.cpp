@@ -33,7 +33,6 @@
 
 #include <algorithm>
 #include <cctype>
-#include <csignal>
 #include <cstdio>
 #include <set>
 #include <utility>
@@ -171,21 +170,7 @@ int l_launch(lua_State* L)
 // quit([code]) : ferme DollyDbg une fois le script rendu (fin d'un script lancé avec --headless).
 int l_quit(lua_State* L)
 {
-    const int code = int(luaL_optinteger(L, 1, 0));
-    Workspace* w = &ws(L);
-    QTimer::singleShot(0, qApp, [code, w] {
-        if (consoleEcho()) {
-            // Sans interface : le débogueur est détaché, puis la boucle d'événements rend la main à main(), qui
-            // termine le processus (voir main.cpp). Pas std::exit ici : destructeurs statiques pendant que d'autres
-            // fils tournent. Pas closeAllWindows : une table modifiée ouvrirait un dialogue que personne ne fermerait.
-            w->closeProcess();
-            std::fflush(nullptr);
-            QCoreApplication::exit(code);
-            return;
-        }
-        QApplication::closeAllWindows(); // enregistre la disposition, détache le débogueur
-        QCoreApplication::exit(code);
-    });
+    engine(L).requestQuit(int(luaL_optinteger(L, 1, 0)));
     return 0;
 }
 
@@ -729,11 +714,7 @@ int l_dbgUnwatch(lua_State* L)
 // dbg.kill() : tue le programme débogué.
 int l_dbgKill(lua_State* L)
 {
-#ifndef _WIN32
-    lua_pushboolean(L, ws(L).isOpen() && ::kill(static_cast<pid_t>(ws(L).process().pid()), SIGKILL) == 0);
-#else
-    lua_pushboolean(L, false);
-#endif
+    lua_pushboolean(L, ws(L).killProgram());
     return 1;
 }
 int l_dbgRemoveBreakpoint(lua_State* L)
@@ -950,13 +931,13 @@ int l_functions(lua_State* L)
     return 1;
 }
 
-// Classe en table Lua : {name, size, abstract, library, bases = {{name, offset, virtual}…}, tables = {{address, offset, methods = {{address, name}…}}…}}.
+// Classe en table Lua : nom, taille, bases, champs déduits, constructeurs et tables virtuelles.
 void pushClass(lua_State* L, const CppClass& c)
 {
     auto text = [L](const char* key, const std::string& v) { lua_pushstring(L, v.c_str()), lua_setfield(L, -2, key); };
     auto number = [L](const char* key, uint64_t v) { lua_pushinteger(L, lua_Integer(v)), lua_setfield(L, -2, key); };
     auto flag = [L](const char* key, bool v) { lua_pushboolean(L, v), lua_setfield(L, -2, key); };
-    lua_createtable(L, 0, 7);
+    lua_createtable(L, 0, 10);
     text("name", c.name);
     number("typeinfo", c.typeInfo);
     if (c.size) number("size", c.size);
@@ -971,6 +952,26 @@ void pushClass(lua_State* L, const CppClass& c)
         lua_rawseti(L, -2, lua_Integer(i + 1));
     }
     lua_setfield(L, -2, "bases");
+    lua_createtable(L, int(c.fields.size()), 0);
+    for (size_t i = 0; i < c.fields.size(); ++i) {
+        const auto& f = c.fields[i];
+        lua_createtable(L, 0, 5);
+        text("name", f.name());
+        number("offset", f.offset);
+        number("size", f.size);
+        number("methods", f.methods);
+        number("firstUse", f.firstUse);
+        lua_rawseti(L, -2, lua_Integer(i + 1));
+    }
+    lua_setfield(L, -2, "fields");
+    lua_createtable(L, int(c.constructors.size()), 0);
+    for (size_t i = 0; i < c.constructors.size(); ++i) {
+        lua_createtable(L, 0, 2);
+        text("name", c.constructors[i].name);
+        number("address", c.constructors[i].address);
+        lua_rawseti(L, -2, lua_Integer(i + 1));
+    }
+    lua_setfield(L, -2, "constructors");
     lua_createtable(L, int(c.tables.size()), 0);
     for (size_t i = 0; i < c.tables.size(); ++i) {
         const CppClass::Table& t = c.tables[i];
@@ -1003,18 +1004,21 @@ int l_classes(lua_State* L)
     return 1;
 }
 
-// imports([a]) → {{name, library, slot, address}…} : ce que le module de 'a' prend aux autres ; address est lue dans la case.
+// imports([a]) → {{name, library, slot, address, delayed, pending}…} : ce que le module de 'a' prend aux autres ; address est lue dans la case.
 int l_imports(lua_State* L)
 {
     openProcess(L);
     const auto list = ws(L).symbols()->moduleImports(lua_isnoneornil(L, 1) ? ws(L).defaultCodeAddress() : checkAddress(L, 1));
     lua_createtable(L, int(list.size()), 0);
     for (size_t i = 0; i < list.size(); ++i) {
-        lua_createtable(L, 0, 4);
+        const auto binding = list[i].binding(ws(L).process());
+        lua_createtable(L, 0, 6);
         lua_pushstring(L, list[i].name.c_str()), lua_setfield(L, -2, "name");
         if (!list[i].library.empty()) lua_pushstring(L, list[i].library.c_str()), lua_setfield(L, -2, "library");
         lua_pushinteger(L, lua_Integer(list[i].slot)), lua_setfield(L, -2, "slot");
-        lua_pushinteger(L, lua_Integer(ws(L).process().readPointer(list[i].slot).value_or(0))), lua_setfield(L, -2, "address");
+        lua_pushinteger(L, lua_Integer(binding.address)), lua_setfield(L, -2, "address");
+        lua_pushboolean(L, list[i].delayed), lua_setfield(L, -2, "delayed");
+        lua_pushboolean(L, binding.pending), lua_setfield(L, -2, "pending");
         lua_rawseti(L, -2, lua_Integer(i + 1));
     }
     return 1;
@@ -1901,6 +1905,26 @@ QString display(lua_State* L, int i, int depth = 0)
 
 } // namespace
 
+// Plusieurs rappels peuvent demander la sortie au même tour de la boucle Qt.
+// Le premier fixe le code. L'espace de travail est le contexte du rappel différé.
+void LuaEngine::requestQuit(int code)
+{
+    if (std::exchange(quitRequested_, true)) return;
+    QTimer::singleShot(0, &ws_, [code, w = &ws_] {
+        if (consoleEcho()) {
+            // Sans interface : le débogueur est détaché, puis la boucle d'événements rend la main à main(), qui
+            // termine le processus (voir main.cpp). Pas std::exit ici : destructeurs statiques pendant que d'autres
+            // fils tournent. Pas closeAllWindows : une table modifiée ouvrirait un dialogue que personne ne fermerait.
+            w->closeProcess();
+            std::fflush(nullptr);
+            QCoreApplication::exit(code);
+            return;
+        }
+        QApplication::closeAllWindows(); // enregistre la disposition, détache le débogueur
+        QCoreApplication::exit(code);
+    });
+}
+
 LuaEngine::LuaEngine(Workspace& ws, QObject* parent) : QObject(parent), ws_(ws)
 {
     open();
@@ -1930,7 +1954,7 @@ LuaEngine::LuaEngine(Workspace& ws, QObject* parent) : QObject(parent), ws_(ws)
     // Arrêt sur point d'arrêt : appelle dbg.onBreak(regs) ; vrai en retour = reprendre aussitôt.
     // Arrêt sur appel système : dbg.onSyscall(appel, regs), même convention.
     ws_.setBreakHandler(this, [this](const StopEvent& ev) {
-        if (!L_) return false;
+        if (!L_ || quitRequested_) return false;
         const auto session = ws_.debugger()->sessionId();
         auto sameSession = [&] { return ws_.attached() && ws_.debugger()->sessionId() == session; };
         const bool sys = ev.reason == StopReason::Syscall;
@@ -2015,7 +2039,7 @@ LuaEngine::LuaEngine(Workspace& ws, QObject* parent) : QObject(parent), ws_(ws)
     });
     // Tout arrêt signalé : dbg.onStop(événement).
     connect(&ws_, &Workspace::debugEvent, this, [this](const StopEvent& ev) {
-        if (!L_) return;
+        if (!L_ || quitRequested_) return;
         lua_getfield(L_, LUA_REGISTRYINDEX, "dollydbg.onStop");
         if (!lua_isfunction(L_, -1)) {
             lua_pop(L_, 1);
@@ -2431,7 +2455,7 @@ int LuaEngine::addTimer(int ms, int callbackRef)
     t->setInterval(ms);
     connect(t, &QTimer::timeout, this, [this, id] {
         auto it = timers_.find(id);
-        if (it == timers_.end() || !L_) return;
+        if (it == timers_.end() || !L_ || quitRequested_) return;
         lua_rawgeti(L_, LUA_REGISTRYINDEX, it->second.second);
         lua_pushinteger(L_, id);
         // Une erreur arrête le minuteur (sinon le message se répéterait sans fin).

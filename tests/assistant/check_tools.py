@@ -45,25 +45,74 @@ def check_study(text):
     print("ÉTUDE PASS — vue d’ensemble et taille de entry vérifiées")
 
 
+def check_fields(answer, expected):
+    """Chaque champ demandé doit apparaître une seule fois, avec sa valeur complète."""
+    for name, pattern in expected.items():
+        fields = re.findall(rf"(?im)^[ \t]*(?:[-•*][ \t]+)?{re.escape(name)}[ \t]*:[ \t]*(.*)$", answer)
+        if len(fields) != 1 or not re.fullmatch(pattern, fields[0].strip().removesuffix(".").strip()):
+            raise ValueError(f"champ {name} absent, répété ou incorrect : {fields}")
+
+
+def check_average(results, answer):
+    frames = re.split(r"(?m)^  #\d+ ", results)[1:]
+    for variable, function in (("n", "average"), ("kept", "main")):
+        values = [value for frame in frames if re.match(rf"{function}(?:\(.*?\))?:\n", frame)
+                  for value in re.findall(rf"(?m)^    (?:argument )?{variable} \((?:const )?int\) = (.*)$", frame)]
+        if set(values) != {"0"}:
+            raise ValueError(f"{variable} dans le cadre {function} : {values}, zéro attendu")
+    check_fields(answer, {"fonction": r"average(?:\(\))?", "calcul": r"(?:return\s+)?sum\s*/\s*n\s*;?",
+                          "n": "0", "kept": "0"})
+
+
+def check_waiting_worker(trace, calls, answer):
+    if re.findall(r"(?m)^G_READY (.*)$", trace) != ["0"]:
+        raise ValueError("g_ready non mesuré ou différent de zéro")
+    # Une requête limitée à un seul thread ne prouve pas qu'il est le seul.
+    stacks = [c["result"] for c in calls if c["arguments"] == {} and not c["result"].startswith("error:")]
+    if not stacks:
+        raise ValueError("inventaire complet des threads absent")
+    for result in stacks:
+        ids = re.match(r"thread IDs: (\d+); selected: \1\n", result)
+        if not ids or re.findall(r"(?m)^thread (\d+)\b", result) != [ids[1]]:
+            raise ValueError("un seul thread vivant attendu")
+        if not re.search(r"(?m)^  #\d+ 0x[\da-fA-F]+ main\b", result):
+            raise ValueError("main absent de la pile")
+    check_fields(answer, {"threads": "1", "g_ready": r"(?i:false|faux|0)",
+                          "worker démarré": r"(?i:non|no)", "WORKER définie": r"(?i:non|no)"})
+
+
 def check(tool, log):
     text = log.read_text(errors="replace")
     if tool == "ghidra_program":
         check_study(text)
         return
-    matches = [json.loads(line.removeprefix("[ai-tool] ")) for line in text.splitlines()
+    structured = tool in ("frame_variables", "waiting_worker")
+    marker = r"^RÉPONSE\n" if structured else r"^RESULT [^\n]*\n"
+    final = re.search(marker + r"(.*)", text, re.MULTILINE | re.DOTALL)
+    if not final:
+        raise ValueError("réponse finale absente")
+    trace = text[:final.start()]
+    # Le texte de la réponse ne constitue jamais une preuve d'appel d'outil.
+    matches = [json.loads(line.removeprefix("[ai-tool] ")) for line in trace.splitlines()
                if line.startswith("[ai-tool] ")]
-    calls = [call for call in matches if call["tool"] == tool]
+    name = "thread_stacks" if tool == "waiting_worker" else tool
+    calls = [call for call in matches if call["tool"] == name]
     baseline = ((tool == "source_location" and "DOLLYDBG_AI_NOSYMBOLIZER" in os.environ) or
                 (tool == "ghidra_signature" and "DOLLYDBG_AI_NOGHIDRA" in os.environ))
     if baseline and calls:
         raise ValueError(f"{tool} appelé malgré sa désactivation")
     if not calls and not baseline:
-        raise ValueError(f"{tool} jamais appelé")
+        raise ValueError(f"{name} jamais appelé")
     results = "\n".join(call["result"] for call in calls if not call["result"].startswith("error:"))
-    final = re.search(r"^RESULT [^\n]*\n(.*)", text, re.MULTILINE | re.DOTALL)
-    if not final:
-        raise ValueError("réponse finale absente")
-    answer = final[1].replace("*", "").replace("`", "")
+    answer = final[1].replace("**", "").replace("`", "")
+    if structured:
+        if tool == "frame_variables":
+            check_average(results, answer)
+        else:
+            check_waiting_worker(trace, calls, answer)
+        print(f"DIAGNOSTIC PASS — {len(calls)} appel(s) à {name}, quatre champs vérifiés")
+        return
+    answer = answer.replace("*", "")
 
     if tool == "ghidra_signature":
         declarations = [json.loads(call["result"].split("\n", 1)[1]) for call in calls
@@ -86,14 +135,7 @@ def check(tool, log):
                 raise ValueError(f"{name} : c11_inline.cpp:{line} attendu, lignes reçues {fields}")
         print(f"LIGNES PASS — deux fonctions et leurs lignes exactes, {len(calls)} appel(s) à {tool}")
         return
-    if tool == "frame_variables":
-        expected = {"n": 0, "kept": 0}
-        for variable, function in (("n", "average"), ("kept", "main")):
-            frames = re.split(r"(?m)^  #\d+ ", results)[1:]
-            if not any(frame.startswith(function) and
-                       re.search(rf"(?m)^    (?:argument )?{variable} \((?:const )?int\) = 0$", frame) for frame in frames):
-                raise ValueError(f"{variable} = 0 absent du cadre {function} dans le résultat")
-    elif tool == "thread_stacks":
+    if tool == "thread_stacks":
         expected = {}
         for tid, stack in re.findall(r"(?ms)^thread (\d+)[^\n]*\n(.*?)(?=^thread |\Z)", results):
             for function in ("transfer", "audit"):

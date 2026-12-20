@@ -12,6 +12,7 @@
 #include <cstring>
 #include <fstream>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <tuple>
 
@@ -470,12 +471,18 @@ struct SymbolTable::Module {
         uint64_t end = 0;     // fin de la plage nommée par le symbole (calculée au chargement)
         bool exactEnd = false; // taille inconnue mais fin sûre (dernier de sa section, entrée de .pdata)
     };
+    struct Section {
+        uint64_t start, size;
+        std::string name;
+    };
+    std::vector<Section> sections;
     std::vector<Sym> syms;                     // triés par adresse
     std::vector<Sym> vars;                     // variables (symboles de données) : résolues par leur nom seulement
     std::vector<Sym> aliases;                  // autres noms d'une adresse déjà nommée : résolus par leur nom seulement
     std::map<uint64_t, std::string> imports;   // emplacement GOT / IAT → fonction
     std::map<uint64_t, std::string> libraries; // emplacement IAT → DLL
     std::map<uint64_t, std::string> numbered;  // emplacement IAT → « #12 » (import par numéro, sans nom)
+    std::set<uint64_t> delayed;                // cases de l’IAT des imports différés
     std::vector<ExportedSymbol> exports;       // noms bruts
     std::vector<DelphiClass> delphiClasses;    // RTTI Delphi / C++Builder, triées par VMT
     std::vector<std::pair<uint64_t, uint64_t>> unwind; // PE 64 bits : fonctions de .pdata [début, fin), triées
@@ -780,6 +787,8 @@ void loadElf(const ReadFileBytes& read, uint64_t fileSize, SymbolTable::Module* 
     for (size_t i = 0; i < secs.size(); ++i) {
         const Sec& s = secs[i];
         const std::string name = sectionName(i);
+        if ((s.flags & 2) && s.addr >= minVaddr && s.size && !name.empty() && name.size() <= 256)
+            module->sections.push_back({toAddr(s.addr), s.size, name});
         if (s.type != 1 || !(s.flags & 4) || (name != ".plt" && name != ".plt.sec" && name != ".plt.got")) continue;
         const uint64_t step = s.entsize == 8 || s.entsize == 16 ? s.entsize : 16;
         const auto data = block(s.offset, s.size);
@@ -860,6 +869,8 @@ void loadPe(const Process& proc, SymbolTable::Module& m)
             for (uint64_t i = 0; i < count; ++i) {
                 const uint64_t sec = opt + optSize + 40 * i;
                 const uint64_t vsize = u(sec + 8, 4), va = u(sec + 12, 4), flags = u(sec + 36, 4);
+                char name[9] = {};
+                if (vsize && proc.readExact(sec, name, 8) && *name) m.sections.push_back({b + va, vsize, name});
                 if ((flags & 0x20000000) || (flags & 0x20)) m.code.emplace_back(b + va, b + va + std::max<uint64_t>(vsize, 1));
             }
             for (ExportedSymbol& e : m.exports)
@@ -897,25 +908,50 @@ void loadPe(const Process& proc, SymbolTable::Module& m)
                 else if (!m.unwindRoots.empty() && m.unwindRoots.back().second == b + e.start) m.unwindRoots.back().second = b + e.end;
             }
         }
-        const uint64_t impRva = u(dirs + 8, 4);
-        if (impRva)
-            for (uint64_t d = b + impRva;; d += 20) {
-                const uint64_t names = u(d, 4), iat = u(d + 16, 4);
-                if (!names && !iat) break;
-                if (!names) continue;
-                const std::string library = str(b + u(d + 12, 4));
-                for (uint64_t k = 0; k < 100000; ++k) {
-                    const uint64_t t = u(b + names + k * static_cast<uint64_t>(ptr), ptr);
+        // Descripteurs ordinaires (20 octets) et différés (32). Les anciens descripteurs
+        // différés de PE32 emploient des adresses virtuelles au lieu de RVA.
+        const uint64_t imageSize = std::min(m.end - b, u(opt + 56, 4));
+        const uint64_t directories = u(dirs - 4, 4), optSize = u(nt + 20, 2);
+        auto imports = [&](unsigned index, bool delayed) {
+            if (index >= directories || dirs - opt + (index + 1) * 8 > optSize) return;
+            const uint64_t rva = u(dirs + index * 8, 4);
+            if (!rva || rva >= imageSize) return;
+            const uint64_t stride = delayed ? 32 : 20;
+            const uint64_t length = std::min(u(dirs + index * 8 + 4, 4), imageSize - rva);
+            const uint64_t count = std::min<uint64_t>(length / stride, 4096);
+            uint64_t remaining = 200000;
+            for (uint64_t i = 0; i < count && remaining; ++i) {
+                const uint64_t d = b + rva + i * stride;
+                const uint64_t attributes = delayed ? u(d, 4) : 1;
+                if (attributes > 1 || (!attributes && pe64)) continue;
+                auto offset = [&](uint64_t field) { return attributes || !field ? field : field - b; };
+                const auto names = offset(u(d + (delayed ? 16 : 0), 4));
+                const auto iat = offset(u(d + (delayed ? 12 : 16), 4));
+                const auto dll = offset(u(d + (delayed ? 4 : 12), 4));
+                if (!names && !iat && !dll) break;
+                if (!names || !iat || !dll || std::max({names, iat, dll}) >= imageSize) continue;
+                const std::string library = str(b + dll);
+                const auto slots = std::min(remaining, (imageSize - std::max(names, iat)) / ptr);
+                for (uint64_t k = 0; k < slots; ++k) {
+                    const uint64_t t = u(b + names + k * ptr, ptr);
                     if (!t) break;
-                    const uint64_t slot = b + iat + k * static_cast<uint64_t>(ptr);
-                    m.libraries[slot] = library;
-                    if (t >> (ptr * 8 - 1)) { // import par numéro
-                        m.numbered[slot] = "#" + std::to_string(t & 0xFFFF);
-                        continue;
+                    --remaining;
+                    const uint64_t slot = b + iat + k * ptr;
+                    if (t >> (ptr * 8 - 1)) m.numbered[slot] = "#" + std::to_string(t & 0xFFFF);
+                    else {
+                        const auto name = offset(t);
+                        if (!name || name >= imageSize || imageSize - name < 3) continue;
+                        const auto symbol = str(b + name + 2);
+                        if (symbol.empty()) continue;
+                        m.imports[slot] = symbol;
                     }
-                    m.imports[slot] = str(b + (t & 0x7FFFFFFF) + 2);
+                    m.libraries[slot] = library;
+                    if (delayed) m.delayed.insert(slot);
                 }
             }
+        };
+        imports(1, false);
+        imports(13, true);
     } catch (const std::runtime_error&) {
     }
 }
@@ -1497,6 +1533,22 @@ std::optional<DelphiClass> SymbolTable::delphiClassAt(uint64_t vmt)
     return *it;
 }
 
+SymbolTable::DelphiObject SymbolTable::delphiObjectAt(uint64_t address)
+{
+    DelphiObject result;
+    auto c = delphiClassAt(address);
+    if (!c) {
+        result.pointer = proc_.readPointer(address); // taille du programme, y compris les PE32 sous WoW64
+        if (result.pointer && *result.pointer) c = delphiClassAt(*result.pointer);
+    }
+    std::set<uint64_t> visited;
+    while (c && visited.size() < 64 && visited.insert(c->vmt).second) {
+        result.hierarchy.push_back(*c);
+        c = c->parentVmt ? delphiClassAt(c->parentVmt) : std::nullopt;
+    }
+    return result;
+}
+
 std::optional<SymbolHit> SymbolTable::variableAt(uint64_t address)
 {
     std::lock_guard lock(mtx_);
@@ -1566,6 +1618,27 @@ std::optional<std::string> SymbolTable::importAt(uint64_t slot)
     return shortSymbolName(demangle(it->second));
 }
 
+std::string SymbolTable::sectionAt(uint64_t address)
+{
+    std::lock_guard lock(mtx_);
+    if (const Module* m = moduleFor(address))
+        for (const auto& s : m->sections)
+            if (address >= s.start && address - s.start < s.size) return s.name;
+    return {};
+}
+
+ImportedSymbol::Binding ImportedSymbol::binding(const Process& proc) const
+{
+    // L'IAT peut changer entre deux arrêts. Sa largeur est celle du module, même sous WoW64.
+    Binding value;
+    if (!proc.readExact(slot, &value.address, proc.codeIs64(slot) ? 8 : 4)) return {};
+    if (delayed || stub) {
+        const auto module = proc.moduleAt(slot);
+        value.pending = module && value.address >= module->base && value.address < module->end();
+    }
+    return value;
+}
+
 std::vector<ImportedSymbol> SymbolTable::moduleImports(uint64_t address)
 {
     std::lock_guard lock(mtx_);
@@ -1579,7 +1652,7 @@ std::vector<ImportedSymbol> SymbolTable::moduleImports(uint64_t address)
         for (const auto& [slot, raw] : *list) {
             const auto stub = stubs.find(raw);
             const auto library = m->libraries.find(slot);
-            out.push_back({slot, stub == stubs.end() ? 0 : stub->second, demangle(raw), library == m->libraries.end() ? std::string() : library->second});
+            out.push_back({slot, stub == stubs.end() ? 0 : stub->second, demangle(raw), library == m->libraries.end() ? std::string() : library->second, m->delayed.contains(slot)});
         }
     std::sort(out.begin(), out.end(), [](const auto& a, const auto& b) { return std::tie(a.library, a.name, a.slot) < std::tie(b.library, b.name, b.slot); });
     return out;

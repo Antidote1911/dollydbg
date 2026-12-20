@@ -30,6 +30,7 @@ struct GraphMarks {
     std::shared_ptr<const cm::LabPaths> paths;
     uint64_t ip = 0, selected = 0;
     std::map<uint64_t, bool> breakpoints;           // adresse → activé
+    std::function<bool(uint64_t)> visited;
     std::function<int(uint64_t, size_t)> patchKind; // 0 : intact, 1 : modifié à la main, 2 : par un script actif
 };
 struct GraphCallbacks {

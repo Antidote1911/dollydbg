@@ -278,15 +278,16 @@ local function bigDock()
     xdo("mousemove 1260 502 mousedown 1"); sleep(0.2); xdo("mousemove 1260 300"); sleep(0.2)
     xdo("mousemove 1260 150"); sleep(0.2); xdo("mouseup 1"); sleep(0.5)
 end
-local function console() inner('ui.show("console"); return 1'); raiseMain(); click(1260, 800) end
+local function console() inner('ui.show("console"); return 1'); raiseMain(); click(1260, 350) end
 local function journal() inner('ui.show("log"); return 1'); raiseMain() end
 local function journalEnd()
     journal(); click(1260, 500)
     xdo("click --repeat 60 --delay 15 5"); sleep(0.6) -- molette : Ctrl+Fin est sans effet dans le Journal
 end
-local function clearConsole() click(EN and 1520 or 1478, 243); click(1260, 800) end -- Effacer / Clear
+local function clearConsole() click(EN and 1520 or 1478, 598); click(1260, 350) end -- Effacer / Clear
 -- Une ligne de code : tapée puis Entrée. Plusieurs lignes : Maj+Entrée entre elles, Ctrl+Entrée pour exécuter.
 local function run(lines)
+    key("ctrl+a") -- le script précédent reste dans l'éditeur après exécution
     for i, line in ipairs(lines) do
         type_(line)
         if i < #lines then key("shift+Return") end
@@ -324,7 +325,7 @@ local function phaseA()
     console()
     -- help() et la complétion.
     run({"help()"})
-    type_("dbg.r"); key("Tab"); sleep(0.6)
+    key("ctrl+a"); type_("dbg.r"); key("Tab"); sleep(0.6)
     shotScreen("08-console", DOCK)
     key("Escape"); key("ctrl+a"); key("BackSpace")
     -- Lire et écrire : le pointeur de la table du tutoriel 02.

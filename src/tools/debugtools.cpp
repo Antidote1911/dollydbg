@@ -369,7 +369,7 @@ QWidget* createLocalsTool(Workspace& ws)
         auto r = dbg->registers(dbg->currentThread());
         if (!r) return;
         const auto frames = callStack(ws.process(), ws.symbols(), *r);
-        const auto list = readFrameVariables(ws.process(), ws.sources(), frames, *r, 8);
+        const auto list = readFrameVariables(ws.process(), ws.sources(), frames, *r, dbg->xmm(dbg->currentThread()), 8);
         if (list.empty()) {
             info->setText(SourceLines::available() ? QObject::tr("Aucune variable : pas d'informations de débogage (DWARF ou PDB) pour ces fonctions.")
                                                    : QObject::tr("DollyDbg a été compilé sans la lecture DWARF."));

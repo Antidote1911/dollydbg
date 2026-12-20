@@ -22,6 +22,16 @@ struct CppClass {
         int64_t offset = 0; // place de l'objet de base dans l'objet ; -1 : base virtuelle, connue à l'exécution
         bool isVirtual = false;
     };
+    struct Field {
+        uint32_t offset = 0, size = 0;
+        uint32_t methods = 0; // nombre de méthodes distinctes qui accèdent à cet emplacement
+        uint64_t firstUse = 0;
+        std::string name() const;
+    };
+    struct Constructor {
+        uint64_t address;
+        std::string name; // nom qualifié et signature, pour distinguer les surcharges
+    };
     struct Table { // table des méthodes virtuelles
         uint64_t address = 0; // première méthode : la valeur du pointeur que porte l'objet
         int64_t offset = 0;   // place de ce pointeur dans l'objet
@@ -32,6 +42,8 @@ struct CppClass {
     uint64_t typeInfo = 0; // type_info (Itanium) ou descripteur de type (Visual C++)
     std::vector<Base> bases;   // directes
     std::vector<Table> tables; // la principale d'abord ; vide si la table est dans un autre module
+    std::vector<Constructor> constructors;
+    std::vector<Field> fields; // indices tirés des accès à this, sans type supposé
     uint64_t size = 0;     // taille d'un objet, lue dans son destructeur ; 0 : inconnue
     bool microsoft = false; // classe de Visual C++ : un destructeur n'y occupe qu'une case
     bool abstract = false; // a des méthodes virtuelles pures

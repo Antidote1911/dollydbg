@@ -279,6 +279,8 @@ std::string hexOffset(uint64_t v)
 }
 } // namespace
 
+std::string CppClass::Field::name() const { return "field_" + hexOffset(offset); }
+
 bool CppClass::library() const
 {
     for (const std::string_view prefix : {"std::", "__cxxabiv1::", "__gnu_cxx::", "__crt_", "stdext::", "Concurrency::", "__scrt_"})
@@ -304,6 +306,84 @@ std::vector<CppClass> readCppClasses(const Process& proc, uint64_t base, uint64_
 {
     return Reader(proc, base, end, is64, data).read();
 }
+
+namespace {
+// Accès directs à l’objet dans le premier bloc de chaque méthode. Un registre réaffecté
+// cesse de désigner this. Aucune hypothèse au-delà d’un appel ou d’une bifurcation.
+void inferFields(const Process& proc, ModuleAnalysis& a, bool is64, bool windows)
+{
+    const int pointer = is64 ? 8 : 4;
+    struct Access {
+        CppClass::Field field;
+        uint64_t lastMethod = 0;
+        bool conflict = false;
+    };
+    std::unordered_map<size_t, std::map<uint32_t, Access>> offsets;
+    for (auto& c : a.classes) c.fields.clear();
+    for (const auto& f : a.functions) {
+        const auto method = a.methods.find(f.start);
+        if (method == a.methods.end() || !f.size) continue;
+        const auto& c = a.classes[method->second];
+        if (c.library() || a.classOfMethod(f.start) != &c) continue;
+        uint8_t bytes[384];
+        const size_t count = proc.read(f.start, bytes, std::min<uint64_t>(f.size, sizeof bytes));
+        if (!count) continue;
+        // x64 : rdi (System V) ou rcx (Windows). x86 : ecx sous Windows, [esp+4] sous Linux.
+        uint64_t aliases = windows ? 1u << 2 : is64 ? 1u << 5 : 0;
+        int stack = !windows && !is64 ? 4 : -1;
+        int frame = -1;
+        for (const auto& i : disassemble(bytes, count, f.start, is64, 96)) {
+            if (i.isRet || i.isJump || i.isCall || i.mnemonic == "db") break;
+            const auto& m = i.mem;
+            const auto regs = registerAccess(i.bytes.data(), i.bytes.size(), i.address, is64);
+            const bool fixed = m.present && !m.segment && m.index == kNoReg && m.base < 16;
+            if (fixed && (aliases & (1ull << m.base)) && (regs.memRead || regs.memWritten) && m.disp >= pointer &&
+                (m.size == 1 || m.size == 2 || m.size == 4 || m.size == 8) &&
+                uint64_t(m.disp) + m.size <= (c.size ? c.size : 0x1000)) {
+                const auto at = static_cast<uint32_t>(m.disp);
+                const bool table = std::any_of(c.tables.begin(), c.tables.end(), [&](const CppClass::Table& t) {
+                    return t.offset < m.disp + m.size && m.disp < t.offset + pointer;
+                });
+                if (!table) {
+                    auto& hit = offsets[method->second][at];
+                    if (!hit.field.size) hit.field = {at, m.size, 0, i.address};
+                    if (hit.field.size != m.size) {
+                        hit.conflict = true;
+                        hit.field.size = std::max<uint32_t>(hit.field.size, m.size);
+                    }
+                    if (hit.lastMethod != f.start) ++hit.field.methods;
+                    hit.lastMethod = f.start;
+                }
+            }
+            uint64_t copy = 0;
+            int newFrame = -1;
+            if (regs.pointerMove) {
+                const bool arg = fixed && m.size == pointer &&
+                                 ((stack >= 0 && m.base == 7 && m.disp == stack) || (frame >= 0 && m.base == 6 && m.disp == frame));
+                if (arg || (!m.present && (regs.read & aliases))) copy = regs.written & 0xFFFF;
+                if (!m.present && (regs.written & (1u << 6)) && (regs.read & (1u << 7))) newFrame = stack;
+            }
+            aliases = (aliases & ~regs.written) | copy;
+            if (regs.written & (1u << 6)) frame = newFrame;
+            if (stack >= 0 && (regs.written & (1u << 7))) {
+                if (i.mnemonic == "push") stack += pointer;
+                else stack = -1;
+            }
+            if (!aliases && stack < 0 && frame < 0) break;
+        }
+    }
+    for (auto& [index, fields] : offsets) {
+        // Si deux lectures se recouvrent, le code seul ne permet pas de trancher
+        // entre un champ, plusieurs champs contigus et une union.
+        for (auto it = fields.begin(); it != fields.end(); ++it) {
+            auto& current = it->second;
+            for (auto next = std::next(it); next != fields.end() && next->first < it->first + current.field.size; ++next)
+                current.conflict = next->second.conflict = true;
+            if (!current.conflict) a.classes[index].fields.push_back(current.field);
+        }
+    }
+}
+} // namespace
 
 int nameCppMethods(const Process& proc, SymbolTable* symbols, ModuleAnalysis& a)
 {
@@ -570,6 +650,27 @@ int nameCppMethods(const Process& proc, SymbolTable* symbols, ModuleAnalysis& a)
         f->deduced = true;
         ++named;
     }
+    // Une écriture de la vtable ne distingue pas un constructeur d'un destructeur.
+    // Les symboles décodés donnent à la fois la classe exacte et la surcharge.
+    std::unordered_map<std::string, size_t> constructors;
+    for (size_t i = 0; i < a.classes.size(); ++i) {
+        auto& c = a.classes[i];
+        c.constructors.clear();
+        constructors.emplace(c.name + "::" + c.shortName(), i);
+    }
+    for (const auto& f : a.functions) {
+        if (!f.named() || f.deduced || !f.name.ends_with(')') || f.name.find("::") == std::string::npos) continue;
+        for (auto open = f.name.find('('); open != std::string::npos; open = f.name.find('(', open + 1)) {
+            const auto match = constructors.find(f.name.substr(0, open));
+            if (match == constructors.end()) continue;
+            auto& list = a.classes[match->second].constructors;
+            // Les variantes complète et de base peuvent partager la même adresse.
+            if (list.empty() || list.back().address != f.start) list.push_back({f.start, f.name});
+            a.methods.emplace(f.start, match->second);
+            break;
+        }
+    }
+    inferFields(proc, a, is64, windows);
     return named;
 }
 

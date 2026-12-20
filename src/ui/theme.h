@@ -33,6 +33,8 @@ inline const QColor Comment{0x86, 0xb0, 0x95};
 
 // Couleurs du code (désassembleur, hexa, registres), accordées à la palette.
 namespace code {
+inline const QColor Visited{0x30, 0xbc, 0xb4};
+inline const QColor VisitedBackground{0x30, 0xbc, 0xb4, 0x24};
 inline const QColor Address = Good;                    // adresse dans un module (statique)
 inline const QColor Changed = Bad;                     // valeur ou registre modifié
 inline const QColor Jump = Accent;                     // sauts
