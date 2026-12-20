@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(DollyDbg VERSION 0.5.22 LANGUAGES C CXX)
+project(DollyDbg VERSION 0.5.23 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -1054,6 +1054,11 @@ if(DOLLYDBG_BUILD_TESTS)
                         target_link_libraries(crack_${name}${form} PRIVATE Qt6::Widgets)
                         target_compile_options(crack_${name}${form} PRIVATE -O${form} -w -fno-sanitize=all)
                         target_link_options(crack_${name}${form} PRIVATE -fno-sanitize=all)
+                        if(name STREQUAL "window_serial")
+                            # Garder les mêmes dépendances Qt directes sur les distributions qui
+                            # activent --as-needed par défaut (Ubuntu) et celles qui ne le font pas.
+                            target_link_options(crack_${name}${form} PRIVATE "LINKER:--no-as-needed")
+                        endif()
                         set_target_properties(crack_${name}${form} PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
                         add_test(NAME crack_${name}${form}
                                  COMMAND ${CMAKE_COMMAND} -E env QT_QPA_PLATFORM=offscreen TARGET=$<TARGET_FILE:crack_${name}${form}> EXPECT=${expect}

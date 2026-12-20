@@ -211,10 +211,20 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            gcc-14 g++-14 ninja-build pkg-config file \
-            libcapstone-dev libdw-dev libelf-dev libz3-dev libgl1-mesa-dev libegl1 libxkbcommon-dev libxkbcommon-x11-0 \
+            gcc-14 g++-14 ninja-build pkg-config file unzip \
+            libcapstone-dev libdw-dev libelf-dev libgl1-mesa-dev libegl1 libxkbcommon-dev libxkbcommon-x11-0 \
             libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 \
             libxcb-shape0 libxcb-xinerama0 libxcb-xkb1
+
+      # Z3 4.8.12 d'Ubuntu 24.04 peut épuiser le délai de crack_number0.
+      # La liaison statique garantit que l'AppImage utilise la version testée.
+      - name: Install Z3
+        run: |
+          z3=z3-4.16.0-x64-glibc-2.39
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$z3.zip" "https://github.com/Z3Prover/z3/releases/download/z3-4.16.0/$z3.zip"
+          echo "7288c49a5bd6dbafd7b0b0d1f65956b91672da24b08f09242919af159be3418e  $RUNNER_TEMP/$z3.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/$z3.zip" "$z3/include/*" "$z3/bin/libz3.a" "$z3/LICENSE.txt" -d "$RUNNER_TEMP"
+          echo "Z3_ROOT=$RUNNER_TEMP/$z3" >> "$GITHUB_ENV"
 
       - name: Check translations
         run: python3 scripts/check_i18n.py
@@ -223,6 +233,7 @@ jobs:
         run: >
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
           -DDOLLYDBG_WINDOWS_STUB=OFF -DDOLLYDBG_BUNDLED_LUA=ON
+          -DCMAKE_DISABLE_FIND_PACKAGE_Z3=ON -DDD_Z3_INCLUDE="$Z3_ROOT/include" -DDD_Z3_LIBRARY="$Z3_ROOT/bin/libz3.a"
 
       - name: Build
         run: cmake --build build
@@ -238,6 +249,7 @@ jobs:
       - name: AppImage
         run: |
           DESTDIR="$PWD/AppDir" cmake --install build
+          install -Dm 644 "$Z3_ROOT/LICENSE.txt" AppDir/usr/share/licenses/dollydbg/z3/LICENSE.txt
           # Modèles de trainers et speedhack : copiés tels quels (fichiers statiques ou chargés dans le jeu),
           # sans passer par linuxdeploy qui modifierait leur RPATH.
           mkdir -p keep
