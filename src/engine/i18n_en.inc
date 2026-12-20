@@ -2312,6 +2312,7 @@
 {"Copier en Lua", "Copy as Lua"},
 {"Copier l'appel dans le presse-papiers pour le rejouer dans la console Lua.", "Copy the call to the clipboard to run it again in the Lua console."},
 {"Appel Lua copié.", "Lua call copied."},
+{"Copie impossible. Presse-papiers inchangé.", "Could not copy. Clipboard unchanged."},
 {"Nombre d'arguments", "Number of arguments"},
 {"Retour :", "Return:"},
 {"Entier signé 32 bits", "Signed 32-bit integer"},

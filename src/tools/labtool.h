@@ -63,6 +63,7 @@ private:
     QWidget* callForm();
     void suggestCall();
     void resetCalls();
+    void clearCallResult();
     void refreshCallControls();
     static constexpr int kCallSeconds = 3;
     static QString bytesText(const std::vector<uint8_t>& bytes);
@@ -90,6 +91,7 @@ private:
     void finished();
     QString idleLabel() const; // texte du bouton au repos
     void refreshState();
+    void showIdleState();
     void proposeFunction(); // champ vide ou jamais touché : la fonction montrée par le CPU
     void refreshStackOnly();
     void refreshRows(); // lignes communes : fonction, arrêt, pile
@@ -120,6 +122,7 @@ private:
     static int formOf(Question question) { return question == Compare ? Influence : question - (question > Compare); }
     void refreshModules();
     void clearAnswer();
+    void clearTable();
     void answer(const QString& verdict, const QString& detail, bool good);
     void setColumns(const QStringList& headers);
     void addRow(const QStringList& cells, const std::vector<uint64_t>& addresses, const QColor& color = {});
@@ -189,6 +192,7 @@ private:
     uint64_t suggestedAddress_ = 0;
     QString suggestedType_, suggestedDeclarations_;
     std::optional<CallSpec> lastCall_, reference_;
+    bool callInputError_ = false; // effacer l'erreur si l'appel corrigé est simplement copié
 
     QPushButton* run_;
     QProgressBar* progress_;
@@ -198,6 +202,7 @@ private:
 
     Question question_ = Formula;
     bool running_ = false;
+    bool discardResult_ = false; // le programme a changé avant la notification de fin
     std::atomic<bool> cancel_{false};
     std::atomic<int> permille_{0};
     std::atomic<size_t> runs_{0};

@@ -1620,8 +1620,23 @@ static bool testLab(MainWindow& window)
     const auto counter = ws->resolve("normalCounter");
     if (!counter || !ask(LabTool::Call, nullptr, "normalCounter") || !texts().contains("03 43 03") || !replay("r.buffers[2]:byte() == 65") ||
         ws->process().readValue<int>(*counter) != 0 || rip() != *ready) return fail("adresse de variable, original intact");
+    const QString copied = labText("Appel Lua copié.");
+    const QString invalidHex = labText("Octets illisibles");
+    const QString previous = QApplication::clipboard()->text();
+    if (!texts().contains(copied) || !table->isVisible()) return fail("résultat perdu après une copie réussie");
     edit("LabCallValue1")->setText("0G");
-    if (!ask(LabTool::Call, nullptr, QApplication::translate("LabTool", "Octets illisibles")) || table->rowCount()) return fail("octets invalides");
+    copy->click();
+    if (texts().contains(copied) || !texts().contains(invalidHex) || !texts().contains(labText("Copie impossible. Presse-papiers inchangé.")) ||
+        QApplication::clipboard()->text() != previous || table->rowCount() || keep->isEnabled()) return fail("copie invalide après une réussite");
+    edit("LabCallValue1")->setText("41 00 44");
+    copy->click();
+    if (!texts().contains(copied) || texts().contains(invalidHex) || QApplication::clipboard()->text() == previous)
+        return fail("erreur de copie encore affichée après correction");
+    edit("LabCallValue1")->setText("0G");
+    if (!ask(LabTool::Call, nullptr, invalidHex) || table->rowCount() || texts().contains(copied)) return fail("octets invalides");
+    edit("LabCallValue1")->setText("41 00 43");
+    copy->click();
+    if (texts().contains(invalidHex) || QApplication::clipboard()->text() != previous) return fail("erreur d'appel après correction et copie");
     edit("LabCallValue0")->setText("aucune_adresse");
     if (!ask(LabTool::Call, nullptr, QApplication::translate("LabTool", "Adresse introuvable"))) return fail("adresse inconnue");
     select(first, "Tampon de sortie");
@@ -1673,6 +1688,8 @@ static bool testLab(MainWindow& window)
     if (!waitFor([&] { return !ws->isOpen() && !lab->running(); }) || run->isEnabled()) return fail("fermeture pendant une expérience");
     if (!waitFor([&] { return ::kill(static_cast<pid_t>(pid), 0) != 0; })) return fail("programme encore là");
     if (!ws->labMarks().empty()) return fail("marques gardées après la fermeture");
+    if (!table->isHidden() || table->rowCount() || texts().contains(labText("Expérience arrêtée")))
+        return fail("résultat tardif après la fermeture du programme");
     // Textes de Qt et de std::string : objet reconnu à l'arrêt, ou construit pour l'appel ; comparaison dans une fonction appelée.
     if (const QString text = qEnvironmentVariable("LABTEXT"); !text.isEmpty()) {
         if (!ws->launch(text, &err) || !waitFor([&] { return ws->stopped(); })) return fail("lancement, textes : " + err);
@@ -1692,6 +1709,8 @@ static bool testLab(MainWindow& window)
         order->setCurrentIndex(0);
         ws->terminateProgram();
         if (!waitFor([&] { return !ws->isOpen() && !lab->running(); })) return fail("fermeture, textes");
+        if (!edit("LabAddress")->text().isEmpty() || !table->isHidden() || table->rowCount() || texts().contains("un moulin sans ses ailes"))
+            return fail("adresse ou réponse de l'ancien programme encore présente");
     }
     // Programme 32 bits : fonction fastcall, reconnue ; le réglage de la page force la pile.
     auto* stackOnly = lab->findChild<QCheckBox*>("LabStackOnly");
@@ -1723,6 +1742,7 @@ static bool testLab(MainWindow& window)
     stackOnly->setChecked(false);
     ws->terminateProgram();
     if (!waitFor([&] { return !ws->isOpen() && !lab->running(); }) || !stackOnly->isHidden()) return fail("fermeture 32 bits");
+    if (texts().contains("f(x, y)")) return fail("formule de l'ancien programme encore affichée");
     return true;
 }
 

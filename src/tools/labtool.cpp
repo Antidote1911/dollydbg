@@ -381,9 +381,16 @@ LabTool::LabTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws)
     bar->addWidget(copyLua_);
     connect(copyLua_, &QPushButton::clicked, this, [this] {
         if (const auto call = readCall()) {
+            if (callInputError_) clearAnswer();
             QApplication::clipboard()->setText(call->lua);
             state_->setText(tr("Appel Lua copié."));
-        } else table_->hide();
+        } else {
+            // readCall a déjà affiché le champ à corriger. Ne pas lui associer le résultat précédent.
+            callInputError_ = true;
+            clearTable();
+            clearCallResult();
+            state_->setText(tr("Copie impossible. Presse-papiers inchangé."));
+        }
     });
     progress_ = new QProgressBar;
     progress_->setRange(0, 1000);
@@ -484,6 +491,11 @@ LabTool::LabTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws)
     connect(&ws, &Workspace::debugStateChanged, this, &LabTool::proposeFunction, Qt::QueuedConnection);
     connect(&ws, &Workspace::analysisFinished, this, &LabTool::proposeFunction, Qt::QueuedConnection);
     connect(&ws, &Workspace::processChanged, this, [this] {
+        if (running_) {
+            cancel_ = true;
+            discardResult_ = true;
+        }
+        clearAnswer();
         resetCalls();
         suggestedAddress_ = 0;
         prototype_->hide();
@@ -491,6 +503,7 @@ LabTool::LabTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws)
         proposed_.clear();
         // Adresses de l'ancien programme.
         stop_->clear();
+        influenceAddress_->clear();
         for (const ChangeRow& row : changes_) {
             row.place->clear();
             row.value->clear();
@@ -691,6 +704,11 @@ void LabTool::resetCalls()
 {
     if (question_ == Call && (reference_ || lastCall_)) clearAnswer();
     reference_.reset();
+    clearCallResult();
+}
+
+void LabTool::clearCallResult()
+{
     lastCall_.reset();
     ws_.setLabPaths({});
     refreshCallControls();
@@ -1031,6 +1049,13 @@ void LabTool::finished()
     poll_.stop();
     progress_->hide();
     run_->setText(idleLabel());
+    if (discardResult_) {
+        // Des messages de progression pouvaient encore être dans la file de l'interface.
+        discardResult_ = false;
+        clearAnswer();
+        refreshState();
+        return;
+    }
     const Result r = watcher_.result();
     const qint64 ms = clock_.elapsed();
     if (!r.error.isEmpty()) answer(tr("Le Labo n'a pas pu démarrer"), r.error, false);
@@ -1062,7 +1087,12 @@ void LabTool::refreshState()
     run_->setEnabled(ready);
     copyLua_->setEnabled(ready);
     refreshCallControls();
-    state_->setText(ready              ? tr("Programme arrêté : prêt.")
+    showIdleState();
+}
+
+void LabTool::showIdleState()
+{
+    state_->setText(ws_.stopped()      ? tr("Programme arrêté : prêt.")
                     : ws_.attached()   ? tr("Mettez le programme en pause : les expériences partent de son état arrêté.")
                     : ws_.isOpen()     ? tr("Attachez le débogueur et mettez le programme en pause.")
                                        : tr("Ouvrez un programme : les expériences partent de son état arrêté."));
@@ -1082,9 +1112,16 @@ void LabTool::refreshModules()
 
 void LabTool::clearAnswer()
 {
+    callInputError_ = false;
+    if (!running_) showIdleState();
     verdict_->clear();
     detail_->clear();
     detail_->hide();
+    clearTable();
+}
+
+void LabTool::clearTable()
+{
     table_->clear();
     table_->setRowCount(0);
     table_->setColumnCount(0);
@@ -1305,11 +1342,12 @@ void LabTool::showMemoryChanges(const std::vector<LabDifference>& differences, b
 
 LabTool::Job LabTool::callJob()
 {
-    lastCall_.reset();
-    ws_.setLabPaths({});
-    refreshCallControls();
+    clearCallResult();
     auto call = readCall();
-    if (!call) return {};
+    if (!call) {
+        callInputError_ = true;
+        return {};
+    }
     if (reference_) return compareCallsJob(*reference_, std::move(*call));
     const int kind = callReturn_->currentData().toInt();
     return [this, call = std::move(*call), kind](Lab& lab, const LabProgress&) -> Answer {

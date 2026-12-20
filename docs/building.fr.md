@@ -53,7 +53,7 @@ Pour compiler uniquement le moteur et ses tests sans Qt :
 ## Releases
 
 Les releases sont produites par le [workflow](../.github/workflows/build.yml) : pousser une étiquette `v*`
-(`git tag v0.5.20 && git push origin v0.5.20`) compile Windows et Linux et publie une release avec l'AppImage et
+(`git tag v0.5.21 && git push origin v0.5.21`) compile Windows et Linux et publie une release avec l'AppImage et
 l'installateur et l'archive Windows. Il peut aussi être lancé à la main depuis l'onglet Actions (compilation seule, sans release).
 
 ## Évaluation de l'assistant

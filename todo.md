@@ -212,6 +212,9 @@ résultat est comparé. Le programme d'origine n'est jamais touché. Linux, prog
 - [x] **Moteur de clones** (`src/engine/lab`) : clone modèle, appels système extérieurs bloqués, mémoire partagée
       protégée, durée limitée, trace facultative ; tests.
 - [x] **Page Labo** : outil central, disposition, « Envoyer au Labo » depuis le désassembleur et la liste des fonctions.
+- [x] **Résultats du Labo**. Le changement de programme efface le tableau, la réponse et l'adresse des octets étudiés,
+      même si un essai se termine après la fermeture. En cas de saisie incorrecte, « Copier en Lua » indique que le
+      presse-papiers est inchangé. La copie de l'appel corrigé efface l'erreur. Cas couverts par `testLab`.
 - [x] **Que donne cet appel ?** Appel isolé avec 0 à 12 arguments (entiers, adresses, textes UTF-8, octets et un
       tampon de sortie), retour en décimal et en hexa, texte à l'adresse renvoyée et mémoire avant/après.
       « Copier en Lua » produit un appel `lab.call` rejouable. Test `testLab` en 64 et 32 bits.
