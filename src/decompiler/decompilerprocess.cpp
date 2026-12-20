@@ -1508,6 +1508,10 @@ private:
 QJsonArray rangesOf(const Funcdata& fd, const Translate& code)
 {
     std::map<uint64_t, uint64_t> covered; // début → dernier octet
+    // Ghidra peut supprimer l'instruction ENDBR qui précède le premier bloc. L'entrée reste dans
+    // la fonction, notamment à l'arrêt où les registres des paramètres sont encore valides.
+    const uint64_t entry = fd.getAddress().getOffset();
+    covered.emplace(entry, entry);
     const BlockGraph& blocks = fd.getBasicBlocks();
     for (int4 i = 0; i < blocks.getSize(); ++i) {
         const auto* b = static_cast<const BlockBasic*>(blocks.getBlock(i));
