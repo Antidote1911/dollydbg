@@ -41,7 +41,11 @@ progrès : une échelle de défis écrits exprès (`tests/assistant`), jamais la
       la machine disparaît, il reste le calcul). Dépendance : Z3 (licence MIT).
       Fait : `lab.solve` (exécution simulée de l'émulateur, recherche par générations), échelle `tests/solver/ladder.c`
       (XOR, équations, table de substitution, FNV, machine virtuelle, décalage + `strcmp`, comptage) résolue en -O0, -O2
-      et 32 bits. Reste : Z3 dans les CI (Ubuntu, MSYS2) pour que les versions officielles l'incluent.
+      et 32 bits. Recherche guidée quand la décision finale ne peut pas basculer : le noyau insatisfiable de Z3 désigne
+      les décisions en cause (classe d'un caractère : chiffre ou lettre), celles du même octet sont basculées en gardant
+      les autres, et la bascule finale possible passe en tête (3 fois par saut). Les octets dont aucune condition ne parle
+      restent ceux du parent. Numéro de série hexadécimal à séparateurs : 16 essais au lieu d'un échec.
+      Reste : Z3 dans les CI (Ubuntu, MSYS2) pour que les versions officielles l'incluent.
 - [ ] **2. Machine virtuelle** : premier objectif du solveur, sur une petite machine virtuelle écrite pour l'occasion ;
       enregistrement nettoyé de ce qui ne dépend pas de l'entrée.
 - [ ] **3. Code chiffré ou qui se modifie** : enregistrer le code réellement exécuté, donc déjà déchiffré, au lieu du code
@@ -79,6 +83,10 @@ progrès : une échelle de défis écrits exprès (`tests/assistant`), jamais la
       Fait (solveur) : la simulation vit dans un environnement sans débogueur : `ptrace(PTRACE_TRACEME)` réussit, `getenv`
       ne trouve rien (ni `LD_PRELOAD`, ni `LINES`/`COLUMNS` de gdb), `IsDebuggerPresent` et `CheckRemoteDebuggerPresent`
       disent non, PEB factice à zéro, appels système d'identité (getpid, getppid, getuid…) rendus (défi `crack_ptrace`).
+      `/proc/self/status` simulé (`TracerPid: 0`, par `open`/`openat`, `read`, `pread64`, `close`), horloges
+      (`clock_gettime`, `gettimeofday`, `time`) à une nanoseconde par instruction : une boucle chronométrée paraît rapide
+      et la page vvar du vDSO n'est plus lue (défi `crack_window_serial`). Reste : fichier lu par `fopen`/`fgets`
+      (le modèle de `fgets` lit toujours l'entrée).
 - [ ] **8. Nom et numéro de série** : générateur de clés à partir de l'équation trouvée par le solveur.
 - [ ] **10. Fuzzing en complément** (idée reprise d'une discussion avec ChatGPT) : quand les équations deviennent trop
       grosses pour le solveur, essayer très vite beaucoup d'entrées dans les doubles du Labo ou l'émulateur, guidé par la

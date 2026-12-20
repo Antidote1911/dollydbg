@@ -26,6 +26,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #ifdef DOLLYDBG_SOLVER
@@ -229,6 +230,9 @@ constexpr Builtin kBuiltins[] = {
     {"isxdigit", 0}, {"isprint", 0}, {"ispunct", 0},
     {"ptrace", 0}, {"getenv", 0}, {"secure_getenv", 0}, {"getpid", 0}, {"getppid", 0}, {"prctl", 0},
     {"IsDebuggerPresent", 0}, {"CheckRemoteDebuggerPresent", 8},
+    // Horloges : une nanoseconde par instruction simulée, comme rdtsc. Une boucle chronométrée paraît donc aussi rapide
+    // que sans débogueur, et la page vvar du vDSO, que le solveur n'a pas, n'est jamais lue.
+    {"clock_gettime", 0}, {"clock_gettime64", 0}, {"gettimeofday", 0}, {"time", 0},
 };
 
 const Builtin* builtinNamed(std::string_view name)
@@ -314,6 +318,7 @@ private:
         memory_.restart();
         registers_.fill(0);
         heap_ = arena_ + kHeap;
+        files_.clear();
         steps_ = 0;
         pc_ = jsonUnsigned(job.value("function"));
         function_ = job.contains("call") ? 0 : pc_;
@@ -465,6 +470,7 @@ private:
         memory_.restart();
         registers_.fill(0);
         heap_ = arena_ + kHeap;
+        files_.clear();
         steps_ = 0;
         function_ = 0;
         unsigned n = strangers();
@@ -841,6 +847,21 @@ private:
         const auto number = static_cast<uint64_t>(value(named("RAX")));
         uint64_t r = 0;
         switch (number) {
+        case 2:   // open
+        case 257: // openat
+            r = openFile(argument(number == 2 ? 0 : 1), argument(number == 2 ? 1 : 2));
+            break;
+        case 0:  // read
+        case 17: // pread64
+            r = readFile(argument(0), argument(1), argument(2), number == 17 ? std::optional<uint64_t>(argument(3)) : std::nullopt);
+            break;
+        case 3: // close
+            if (!files_.erase(argument(0))) throw Stop{"syscall", pc_, "close"};
+            r = 0;
+            break;
+        case 228: r = clock(argument(1), false); break;    // clock_gettime
+        case 96: r = clock(argument(0), true); break;      // gettimeofday
+        case 201: r = clock(0, false, argument(0)); break; // time
         case 101: // ptrace : PTRACE_TRACEME réussit
         case 157: // prctl
             r = 0;
@@ -854,6 +875,65 @@ private:
         default: throw Stop{"syscall", pc_, "syscall " + std::to_string(number)};
         }
         set(named("RAX"), r);
+    }
+
+    // Horloge simulée : 'to' reçoit un timespec (ou un timeval) ; 'seconds' reçoit le résultat de time().
+    uint64_t clock(uint64_t to, bool micro, uint64_t seconds = 0, unsigned field = 0)
+    {
+        constexpr uint64_t kEpoch = 1'700'000'000; // date fixe : deux essais voient la même heure
+        const uint64_t ns = steps_, s = kEpoch + ns / 1'000'000'000, part = micro ? ns % 1'000'000'000 / 1000 : ns % 1'000'000'000;
+        if (!field) field = word_;
+        if (to) {
+            memory_.write(to, reinterpret_cast<const uint8_t*>(&s), field);
+            memory_.write(to + field, reinterpret_cast<const uint8_t*>(&part), field);
+            symbolicForget(to, 2 * field);
+        }
+        if (seconds) {
+            memory_.write(seconds, reinterpret_cast<const uint8_t*>(&s), word_);
+            symbolicForget(seconds, word_);
+        }
+        return to ? 0 : s; // clock_gettime, gettimeofday : 0 ; time : les secondes
+    }
+
+    // Fichiers que lit l'anti-débogage, tels que les voit un programme lancé sans débogueur. Les autres arrêtent l'essai.
+    struct File {
+        std::string data;
+        size_t pos = 0;
+    };
+    std::map<uint64_t, File> files_; // descripteur → contenu
+    uint64_t openFile(uint64_t pathAt, uint64_t flags)
+    {
+        std::string path;
+        for (uint8_t c; path.size() < 4096 && (c = byteAt(pathAt + path.size()));) path.push_back(static_cast<char>(c));
+        const std::string self = "/proc/" + std::to_string(kPid) + "/";
+        std::string_view name = path;
+        if (name.starts_with("/proc/self/")) name.remove_prefix(11);
+        else if (name.starts_with("/proc/thread-self/")) name.remove_prefix(18);
+        else if (name.starts_with(self)) name.remove_prefix(self.size());
+        else name = {};
+        if ((flags & 3) != 0 || name != "status") throw Stop{"syscall", pc_, "open " + path}; // 3 : O_ACCMODE
+        const std::string pid = std::to_string(kPid);
+        File f{"Name:\tprogramme\nUmask:\t0022\nState:\tR (running)\nTgid:\t" + pid + "\nNgid:\t0\nPid:\t" + pid + "\nPPid:\t" +
+                   std::to_string(kPid - 1) + "\nTracerPid:\t0\nUid:\t1000\t1000\t1000\t1000\nGid:\t1000\t1000\t1000\t1000\n"
+                   "FDSize:\t64\nThreads:\t1\nSeccomp:\t0\n",
+               0};
+        uint64_t fd = 3;
+        while (files_.count(fd)) ++fd;
+        files_[fd] = std::move(f);
+        return fd;
+    }
+    bool isFile(uint64_t fd) const { return files_.count(fd) != 0; }
+    uint64_t readFile(uint64_t fd, uint64_t to, uint64_t most, std::optional<uint64_t> at)
+    {
+        const auto it = files_.find(fd);
+        if (it == files_.end()) throw Stop{"syscall", pc_, "read"};
+        File& f = it->second;
+        const size_t from = at ? static_cast<size_t>(std::min<uint64_t>(*at, f.data.size())) : f.pos;
+        const size_t n = static_cast<size_t>(std::min<uint64_t>(most, f.data.size() - from));
+        memory_.write(to, reinterpret_cast<const uint8_t*>(f.data.data() + from), n);
+        symbolicForget(to, n);
+        if (!at) f.pos = from + n;
+        return n;
     }
 
     // Instructions que Ghidra nomme sans les décrire.
@@ -1318,7 +1398,9 @@ private:
         const std::string_view n = b.name;
         uint64_t r = 0;
         watchOutput(n);
-        if (n == "fgets" || n == "gets" || n == "read" || n == "scanf" || n == "isoc99_scanf" || n == "isoc23_scanf" || n == "getchar" || n == "fgetc" || n == "getc" ||
+        if (n == "read" && isFile(argument(0)))
+            r = readFile(argument(0), argument(1), argument(2), std::nullopt);
+        else if (n == "fgets" || n == "gets" || n == "read" || n == "scanf" || n == "isoc99_scanf" || n == "isoc23_scanf" || n == "getchar" || n == "fgetc" || n == "getc" ||
             n == "IO_getc")
             r = typed(n);
         else if (n == "QLineEdit::text" || n == "QString::toStdString" || n == "QLabel::setText" || n == "QString::fromUtf8" ||
@@ -1343,6 +1425,9 @@ private:
         }
         else if (n == "exit") throw Stop{"exit", pc_, {}};
         else if (n == "ptrace" || n == "getenv" || n == "secure_getenv" || n == "prctl" || n == "IsDebuggerPresent") r = 0;
+        else if (n == "clock_gettime" || n == "clock_gettime64") r = clock(argument(1), false, 0, n == "clock_gettime64" ? 8 : 0);
+        else if (n == "gettimeofday") r = clock(argument(0), true);
+        else if (n == "time") r = clock(0, false, argument(0));
         else if (n == "getpid") r = kPid;
         else if (n == "getppid") r = kPid - 1;
         else if (n == "CheckRemoteDebuggerPresent") {
@@ -1443,6 +1528,7 @@ private:
         uint64_t at;
         uint32_t occurrence; // passages précédents par ce saut, sur ce chemin
         bool flippable, taken;
+        bool jump = false;   // vrai saut du code (pas une décision du modèle d'une fonction rendue, comme scanf)
     };
     struct Symbolic {
         explicit Symbolic(z3::context& context) : c(context) {}
@@ -1551,11 +1637,11 @@ private:
         if (!map->empty())
             for (uint32_t j = 0; j < p.size; ++j) map->erase(key(p, p.offset + j));
     }
-    void record(const z3::expr& condition, bool flippable, bool taken)
+    void record(const z3::expr& condition, bool flippable, bool taken, bool jump = false)
     {
         const z3::expr s = condition.simplify();
         if (s.is_true()) return;
-        sym_->path.push_back({s, pc_, flippable ? sym_->seen[pc_]++ : 0, flippable, taken});
+        sym_->path.push_back({s, pc_, flippable ? sym_->seen[pc_]++ : 0, flippable, taken, jump});
     }
 
     // Crochets de l'exécution.
@@ -1577,7 +1663,7 @@ private:
     void symbolicBranch(const Place& condition, bool taken)
     {
         if (!sym_ || sym_->none()) return;
-        if (const auto e = symbolic(condition)) record(taken ? e->extract(0, 0) == 1 : e->extract(0, 0) == 0, true, taken);
+        if (const auto e = symbolic(condition)) record(taken ? e->extract(0, 0) == 1 : e->extract(0, 0) == 0, true, taken, true);
     }
     // Saut interne qui ne fait que sauter la fin d'une instruction (cmov) : ce n'est pas un choix de chemin, mais de valeur.
     // Les copies sautées deviennent « si la condition, l'ancienne valeur, sinon la nouvelle », sans rien ajouter au chemin :
@@ -2278,6 +2364,7 @@ private:
         memory_.restart();
         registers_.fill(0);
         heap_ = arena_ + kHeap;
+        files_.clear();
         steps_ = 0;
         sizes_.clear();
         variant_ = 0;
@@ -2407,22 +2494,69 @@ public:
         std::set<std::vector<uint8_t>> queued{first};
         std::set<std::pair<uint64_t, uint64_t>> tried; // début de chemin, saut retourné : déjà demandé
         std::set<std::pair<uint64_t, bool>> covered;
+        std::map<uint64_t, int> promoted; // saut de la décision finale : bascules mises en tête de file
         uint64_t order = 0;
         queue.push({first, 0, 0, order++});
         const unsigned patience = static_cast<unsigned>(std::clamp<qint64>(ms / 3, 500, 20000));
         // Une question, un solveur neuf : en mode incrémental, Z3 est bien plus lent sur ces équations.
         std::optional<z3::model> model;
-        auto ask = [&](const std::vector<z3::expr>& conditions) {
-            z3::solver solver(c);
+        std::vector<bool> used(s.size); // octets dont parlent les conditions de la dernière question
+        auto inputsOf = [&](const std::vector<z3::expr>& conditions) {
+            std::vector<bool> used(s.size);
+            std::unordered_set<unsigned> seen;
+            std::vector<z3::expr> todo(conditions.begin(), conditions.end());
+            while (!todo.empty()) {
+                const z3::expr e = todo.back();
+                todo.pop_back();
+                if (!e.is_app() || !seen.insert(e.id()).second) continue;
+                if (e.num_args() == 0) {
+                    const std::string name = e.decl().name().str();
+                    if (name.size() > 1 && name[0] == 'b' && std::all_of(name.begin() + 1, name.end(), [](char ch) { return ch >= '0' && ch <= '9'; }))
+                        if (const size_t i = std::stoul(name.substr(1)); i < used.size()) used[i] = true;
+                }
+                for (unsigned k = 0; k < e.num_args(); ++k) todo.push_back(e.arg(k));
+            }
+            return used;
+        };
+        auto prepared = [&](z3::solver& solver, const std::vector<z3::expr>& conditions) {
             z3::params p(c);
             p.set("timeout", std::min<unsigned>(patience, static_cast<unsigned>(std::max<qint64>(200, ms - clock.elapsed()))));
             solver.set(p);
+            used = inputsOf(conditions);
             if (printable)
-                for (const z3::expr& v : vars) solver.add(v == 0 || (z3::uge(v, 0x20) && z3::ule(v, 0x7e)));
+                for (size_t i = 0; i < vars.size(); ++i)
+                    solver.add(vars[i] == 0 || (z3::uge(vars[i], 0x20) && z3::ule(vars[i], 0x7e)));
+        };
+        auto ask = [&](const std::vector<z3::expr>& conditions) {
+            z3::solver solver(c);
+            prepared(solver, conditions);
             for (const z3::expr& e : conditions) solver.add(e);
             const auto verdict = solver.check();
             if (verdict == z3::sat) model = solver.get_model();
             return verdict;
+        };
+        // La décision finale ne peut pas basculer : quelles décisions précédentes l'en empêchent ? (noyau insatisfiable)
+        auto blocking = [&](const std::vector<z3::expr>& before, const z3::expr& wanted, bool impossible) {
+            std::vector<z3::expr> all(before);
+            all.push_back(wanted);
+            // D'abord la question simple (les hypothèses passent Z3 en mode incrémental, bien plus lent quand c'est possible).
+            if (const auto verdict = impossible ? z3::unsat : ask(all); verdict != z3::unsat) return std::pair<z3::check_result, std::vector<size_t>>{verdict, {}};
+            z3::solver solver(c);
+            prepared(solver, all);
+            solver.add(wanted);
+            z3::expr_vector marks(c);
+            for (size_t i = 0; i < before.size(); ++i) {
+                const z3::expr mark = c.bool_const(("keep" + std::to_string(i)).c_str());
+                solver.add(z3::implies(mark, before[i]));
+                marks.push_back(mark);
+            }
+            // Impossible : les décisions en cause.
+            std::pair<z3::check_result, std::vector<size_t>> out{z3::unsat, {}};
+            if (solver.check(marks) != z3::unsat) return out; // délai dépassé : pas de noyau
+            const z3::expr_vector core = solver.unsat_core();
+            for (unsigned k = 0; k < core.size(); ++k) out.second.push_back(std::stoul(core[k].decl().name().str().substr(4)));
+            std::sort(out.second.begin(), out.second.end());
+            return out;
         };
         QJsonObject stops;
         int runs = 0;
@@ -2443,20 +2577,26 @@ public:
             }
             if (!sym_) continue;
             const std::vector<Branch> path = sym_->path;
-if (const char* t = getenv("DDSOLVE")) if (FILE* f = fopen(t, "a")) { std::string in(next.bytes.begin(), next.bytes.end()); fprintf(f, "run %d [%s] %s res=%lx sym=%d lost=%zu path=%zu\n", runs, in.c_str(), a.status.toUtf8().constData(), a.result, a.symbolicResult ? 1 : 0, sym_->lost, path.size()); for (const Branch& b : path) fprintf(f, "  %lx #%u %s %s %.300s\n", b.at & 0xfff, b.occurrence, b.flippable ? "F" : "-", b.taken ? "T" : "N", b.condition.to_string().c_str()); if (a.symbolicResult) fprintf(f, "  result %.600s\n", a.symbolicResult->to_string().c_str()); fclose(f); }
+if (const char* t = getenv("DDSOLVE")) if (FILE* f = fopen(t, "a")) { std::string in(next.bytes.begin(), next.bytes.end()); fprintf(f, "t=%lld run %d [%s] %s res=%lx sym=%d lost=%zu path=%zu\n", static_cast<long long>(clock.elapsed()), runs, in.c_str(), a.status.toUtf8().constData(), a.result, a.symbolicResult ? 1 : 0, sym_->lost, path.size()); for (const Branch& b : path) fprintf(f, "  %lx #%u %s %s %.300s\n", b.at & 0xfff, b.occurrence, b.flippable ? "F" : "-", b.taken ? "T" : "N", b.condition.to_string().c_str()); if (a.symbolicResult) fprintf(f, "  result %.600s\n", a.symbolicResult->to_string().c_str()); fclose(f); }
             for (const Branch& b : path) covered.emplace(b.at, b.taken);
+            // Les octets dont aucune condition ne parle restent ceux du parent (la suite de l'entrée n'est pas perdue).
             auto child = [&](size_t bound, int priority) {
-                std::vector<uint8_t> bytes(s.size);
-                for (size_t i = 0; i < s.size; ++i) bytes[i] = static_cast<uint8_t>(model->eval(vars[i], true).get_numeral_uint64());
+                std::vector<uint8_t> bytes(next.bytes);
+                for (size_t i = 0; i < s.size; ++i)
+                    if (used[i]) bytes[i] = static_cast<uint8_t>(model->eval(vars[i], true).get_numeral_uint64());
                 if (queued.insert(bytes).second) queue.push({std::move(bytes), bound, priority, order++});
             };
             try {
                 std::vector<z3::expr> prefix;
                 // Le but d'un coup, quand le résultat dépend de l'entrée.
+                bool hoped = false; // le but d'un coup est possible
                 if (sym_->hope) {
                     for (size_t i = 0; i < sym_->hopeAt; ++i) prefix.push_back(path[i].condition);
                     prefix.push_back(*sym_->hope);
-                    if (ask(prefix) == z3::sat) child(sym_->hopeAt, 3);
+                    if (ask(prefix) == z3::sat) {
+                        child(sym_->hopeAt, 3);
+                        hoped = true;
+                    }
                     prefix.clear();
                 }
                 if (a.status == QLatin1String("returned") && a.symbolicResult && !s.goal && s.wins.empty()) {
@@ -2464,6 +2604,79 @@ if (const char* t = getenv("DDSOLVE")) if (FILE* f = fopen(t, "a")) { std::strin
                     prefix.push_back(*a.symbolicResult != 0);
                     if (ask(prefix) == z3::sat) child(path.size(), 3);
                     prefix.clear();
+                }
+                // Échec affiché : la dernière décision qui dépend de l'entrée l'a choisi. Si elle ne peut pas basculer telle quelle,
+                // retourner d'abord les décisions qui l'en empêchent (par exemple la classe d'un caractère : chiffre ou lettre).
+                // Message choisi sans saut (cmov) : la condition de réussite tient lieu de dernière décision.
+                if (a.status == QLatin1String("avoided") && !hoped) {
+                    size_t d = path.size();
+                    while (d && !path[d - 1].flippable) --d;
+                    std::optional<z3::expr> wanted;
+                    if (sym_->hope) {
+                        d = sym_->hopeAt;
+                        wanted = *sym_->hope;
+                    } else if (d) {
+                        // Même empreinte que la boucle suivante : cette bascule n'y sera pas redemandée.
+                        uint64_t shape = 0xcbf29ce484222325;
+                        for (size_t i = 0; i + 1 < d; ++i) shape = (shape ^ path[i].at ^ (uint64_t(path[i].taken) << 63)) * 0x100000001b3;
+                        const Branch& b = path[--d];
+                        if (d >= next.bound && tried.emplace(shape, b.at ^ (uint64_t(!b.taken) << 63)).second) wanted = !b.condition;
+                    }
+                    if (wanted) {
+                        std::vector<z3::expr> before;
+                        for (size_t i = 0; i < d; ++i) before.push_back(path[i].condition);
+                        // Le noyau désigne une décision sur certains octets (« ce caractère est une majuscule »). On bascule
+                        // chacune des décisions prises sur ces mêmes octets jusque-là (« chiffre ? » d'abord, pas seulement
+                        // « majuscule ? »), en gardant celles qui portent sur les autres octets : longueur et suite intactes.
+                        std::vector<std::vector<bool>> inputs;
+                        for (size_t i = 0; i < d; ++i) inputs.push_back(inputsOf({path[i].condition}));
+                        auto within = [&](size_t i, const std::vector<bool>& group) {
+                            bool any = false;
+                            for (size_t k = 0; k < group.size(); ++k) {
+                                if (inputs[i][k] && !group[k]) return false;
+                                any = any || inputs[i][k];
+                            }
+                            return any;
+                        };
+                        std::set<size_t> flipped;
+                        const auto [verdict, core] = blocking(before, *wanted, sym_->hope.has_value()); // condition de réussite déjà jugée impossible
+                        // La décision peut basculer : c'est l'essai le plus prometteur. Trois fois au plus par saut, car un
+                        // modèle approché (sscanf) peut promettre une bascule que l'essai ne confirme pas, et une boucle
+                        // (chiffres lus un à un) en ferait une nouvelle décision à chaque tour.
+                        if (verdict == z3::sat) {
+                            const bool first = sym_->hope || ++promoted[path[d].at] <= 3;
+                            child(d + 1, first ? 3 : covered.count({path[d].at, !path[d].taken}) ? 1 : 2);
+                        }
+if (const char* t = getenv("DDSOLVE")) if (FILE* f = fopen(t, "a")) { fprintf(f, "  t=%lld decision %zu %lx core", static_cast<long long>(clock.elapsed()), d, d < path.size() ? path[d].at & 0xfff : 0); for (size_t j : core) fprintf(f, " %zu:%lx#%u", j, path[j].at & 0xfff, path[j].occurrence); fprintf(f, "\n"); fclose(f); }
+                        // Les décisions sur peu d'octets d'abord : un test de longueur porte sur toute l'entrée.
+                        auto width = [&](size_t j) { return std::count(inputs[j].begin(), inputs[j].end(), true); };
+                        std::ptrdiff_t narrowest = PTRDIFF_MAX;
+                        for (const size_t j : core) narrowest = std::min<std::ptrdiff_t>(narrowest, width(j));
+                        // Seulement les vrais sauts : les décisions d'un modèle (chiffres lus par scanf) ont leur propre recherche.
+                        for (const size_t j : core) {
+                            if (!path[j].jump) continue;
+                            if (width(j) > std::max<std::ptrdiff_t>(narrowest, 4)) continue;
+                            const std::vector<bool>& group = inputs[j];
+                            for (size_t i = j + 1; i-- > 0;) {
+                                if (!within(i, group)) {
+                                    if (i < j) break; // début des décisions sur ces octets
+                                    continue;
+                                }
+                                if (!path[i].flippable || !path[i].jump || !flipped.insert(i).second) continue;
+                                prefix.assign(before.begin(), before.begin() + static_cast<std::ptrdiff_t>(i));
+                                prefix.push_back(!path[i].condition);
+                                const size_t flip = prefix.size();
+                                for (size_t m = i + 1; m < d; ++m)
+                                    if (!within(m, group)) prefix.push_back(path[m].condition);
+                                if (ask(prefix) == z3::sat) child(i + 1, 3);
+                                else if (prefix.size() > flip) { // les décisions suivantes ne tiennent plus : bascule simple
+                                    prefix.erase(prefix.begin() + static_cast<std::ptrdiff_t>(flip), prefix.end());
+                                    if (ask(prefix) == z3::sat) child(i + 1, 3);
+                                }
+                            }
+                        }
+                        prefix.clear();
+                    }
                 }
                 // Empreinte des décisions qui précèdent : le même début de chemin n'est jamais demandé deux fois, mais un même
                 // saut l'est dans un autre contexte (« 9e passage dans la boucle » n'a pas le même sens partout).
@@ -2474,7 +2687,7 @@ if (const char* t = getenv("DDSOLVE")) if (FILE* f = fopen(t, "a")) { std::strin
                     if (b.flippable && i >= next.bound && tried.emplace(before, b.at ^ (uint64_t(!b.taken) << 63)).second) {
                         prefix.push_back(!b.condition);
                         const auto verdict = ask(prefix);
-if (const char* t = getenv("DDSOLVE")) if (FILE* f = fopen(t, "a")) { fprintf(f, "  flip %zu -> %d\n", i, int(verdict)); fclose(f); }
+if (const char* t = getenv("DDSOLVE")) if (FILE* f = fopen(t, "a")) { fprintf(f, "  t=%lld flip %zu -> %d\n", static_cast<long long>(clock.elapsed()), i, int(verdict)); fclose(f); }
                         if (verdict == z3::sat) child(i + 1, covered.count({b.at, !b.taken}) ? 1 : 2);
                         prefix.pop_back();
                     }

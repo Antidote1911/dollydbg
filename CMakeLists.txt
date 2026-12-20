@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(DollyDbg VERSION 0.5.21 LANGUAGES C CXX)
+project(DollyDbg VERSION 0.5.22 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -1043,8 +1043,9 @@ if(DOLLYDBG_BUILD_TESTS)
                     endforeach()
                 endforeach()
                 # Défis à fenêtre (Qt) : texte d'un champ, réussite affichée dans un label (QStringLiteral, puis QString::fromUtf8
-                # et comparaison d'un bloc, mot de passe chiffré par XOR et comparé par ==) ; vérifiés en simulation.
-                foreach(window window:fenetre-42 window_utf8:Qt-utf8-ok!? window_xor:x0r-K3y-Labo)
+                # et comparaison d'un bloc, mot de passe chiffré par XOR et comparé par ==, numéro de série hexadécimal derrière
+                # trois contrôles anti-débogage : /proc/self/status, ptrace, boucle chronométrée) ; vérifiés en simulation.
+                foreach(window window:fenetre-42 window_utf8:Qt-utf8-ok!? window_xor:x0r-K3y-Labo window_serial:6F1BD0A4)
                     string(REPLACE ":" ";" parts "${window}")
                     list(GET parts 0 name)
                     list(GET parts 1 expect)
