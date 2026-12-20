@@ -95,7 +95,7 @@ std::optional<uint64_t> DecompilerFacts::functionStart(uint64_t address) const
     return found;
 }
 
-QJsonObject DecompilerFacts::query(uint64_t start)
+void DecompilerFacts::prepare(uint64_t start)
 {
     Process& proc = ws_.process();
     start_ = start;
@@ -109,6 +109,18 @@ QJsonObject DecompilerFacts::query(uint64_t start)
 #endif
     regions_ = proc.regions();
     std::sort(regions_.begin(), regions_.end(), [](const auto& a, const auto& b) { return a.base < b.base; });
+}
+
+QJsonObject DecompilerFacts::callSignature(uint64_t start)
+{
+    prepare(start);
+    const auto item = symbol(start);
+    return item.value("kind").toString() == QLatin1String("function") ? item : QJsonObject{};
+}
+
+QJsonObject DecompilerFacts::query(uint64_t start)
+{
+    prepare(start);
     QJsonArray constant, locals;
     for (const MemoryRegion& r : regions_)
         if (r.readable && !r.writable) constant.append(QJsonArray{number(r.base), number(r.end())});

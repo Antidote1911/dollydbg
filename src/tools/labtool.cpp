@@ -3,7 +3,9 @@
 
 #include "analysis.hpp"
 #include "debugger.hpp"
+#include "decompilerfacts.h"
 #include "process.hpp"
+#include "quickdecompiler.h"
 #include "symbols.hpp"
 #include "theme.h"
 #include "workspace.h"
@@ -24,6 +26,7 @@
 #include <QProgressBar>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QScrollArea>
 #include <QSet>
 #include <QSpinBox>
 #include <QStackedWidget>
@@ -41,7 +44,7 @@ namespace {
 
 constexpr int AddressRole = Qt::UserRole + 1;
 constexpr int DataRole = Qt::UserRole + 2; // l'adresse désigne des données, pas du code
-enum ValueKind { KindText, KindHex, KindNumber, KindTextZero, KindInt8, KindInt16, KindInt32, KindInt64 };
+enum ValueKind { KindText, KindHex, KindNumber, KindTextZero, KindInt8, KindInt16, KindInt32, KindInt64, KindAddress, KindOutput };
 
 QString hexa(uint64_t v) { return QStringLiteral("0x") + QString::number(v, 16).toUpper(); }
 
@@ -50,18 +53,6 @@ QString byteText(uint8_t b)
 {
     const QString code = QString::number(b, 16).toUpper().rightJustified(2, QLatin1Char('0'));
     return b > 32 && b < 127 ? QStringLiteral("%1  %2").arg(code, QChar::fromLatin1(char(b))) : code;
-}
-
-// « 73 65 73  ses » ; les octets au-delà de 16 sont coupés.
-QString bytesText(const std::vector<uint8_t>& bytes)
-{
-    QString code, text;
-    const size_t n = std::min<size_t>(bytes.size(), 16);
-    for (size_t i = 0; i < n; ++i) {
-        code += (i ? QStringLiteral(" ") : QString()) + QString::number(bytes[i], 16).toUpper().rightJustified(2, QLatin1Char('0'));
-        text += bytes[i] >= 32 && bytes[i] < 127 ? QChar::fromLatin1(char(bytes[i])) : QChar(QLatin1Char('.'));
-    }
-    return code + (bytes.size() > n ? QStringLiteral(" …") : QString()) + QStringLiteral("  ") + text;
 }
 
 QLabel* note(const QString& text)
@@ -106,12 +97,15 @@ LabTool::LabTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws)
          tr("Tout seul : le Labo repère les messages de réussite et d'échec, simule le code qui les affiche avec une entrée inconnue (saisie au clavier, "
             "argument du programme ou de la fonction), et demande au solveur celle qui mène à la réussite. Il lance ensuite le vrai programme avec la "
             "réponse et ne la donne que si la réussite s'affiche. Programmes en console.")},
+        {"function", tr("Que donne cet appel ?"),
+         tr("Choisissez les arguments et appelez la fonction dans un double. Vous verrez le résultat et les changements en mémoire. "
+            "Modifiez une valeur pour refaire l'essai.")},
     };
     questions_ = new QButtonGroup(this);
     questions_->setExclusive(true);
     auto* grid = new QGridLayout;
     grid->setSpacing(6);
-    for (int i = 0; i < 7; ++i) {
+    for (int i = 0; i < int(std::size(questions)); ++i) {
         auto* b = new QToolButton;
         b->setObjectName(QStringLiteral("LabQuestion%1").arg(i));
         b->setCheckable(true);
@@ -123,14 +117,15 @@ LabTool::LabTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws)
         b->setProperty("choice", true);
         b->setProperty("intro", questions[i].intro);
         questions_->addButton(b, i);
-        if (i == Crack) grid->addWidget(b, 0, 0, 1, 2); // la question du débutant, en premier
+        if (i == Crack || i == Call) grid->addWidget(b, 0, i == Call ? 1 : 0);
         else grid->addWidget(b, i / 2 + 1, i % 2);
     }
     lay->addLayout(grid);
     intro_ = note({});
+    intro_->setTextFormat(Qt::PlainText);
     lay->addWidget(intro_);
 
-    // Fonction étudiée (toutes les questions sauf la dernière).
+    // Fonction étudiée.
     functionRow_ = new QWidget;
     auto* fl = new QHBoxLayout(functionRow_);
     fl->setContentsMargins(0, 0, 0, 0);
@@ -331,6 +326,7 @@ LabTool::LabTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws)
         f->addRow(note(tr("Le programme ne bouge pas : son code est simulé. Pour vérifier la réponse, une copie est lancée à part, hors du débogueur.")));
         forms_->addWidget(f->parentWidget());
     }
+    forms_->addWidget(callForm());
     lay->addWidget(forms_);
     // Questions qui partent de l'arrêt actuel.
     stopRow_ = new QWidget;
@@ -362,6 +358,33 @@ LabTool::LabTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws)
     run_ = new QPushButton(tr("Lancer l'expérience"));
     run_->setObjectName("Primary");
     bar->addWidget(run_);
+    keepCall_ = new QPushButton(tr("Garder comme A"));
+    keepCall_->setObjectName("LabKeepCall");
+    bar->addWidget(keepCall_);
+    connect(keepCall_, &QPushButton::clicked, this, [this] {
+        if (reference_) {
+            resetCalls();
+        } else if (lastCall_) {
+            reference_ = lastCall_;
+            refreshCallControls();
+        }
+    });
+    callGraph_ = new QPushButton(theme::icon("graph"), tr("Graphe"));
+    callGraph_->setObjectName("LabCallGraph");
+    bar->addWidget(callGraph_);
+    connect(callGraph_, &QPushButton::clicked, this, [this] {
+        if (const auto& paths = ws_.labPaths()) emit ws_.graphRequested(paths->function);
+    });
+    copyLua_ = new QPushButton(tr("Copier en Lua"));
+    copyLua_->setObjectName("LabCopyLua");
+    copyLua_->setToolTip(tr("Copier l'appel dans le presse-papiers pour le rejouer dans la console Lua."));
+    bar->addWidget(copyLua_);
+    connect(copyLua_, &QPushButton::clicked, this, [this] {
+        if (const auto call = readCall()) {
+            QApplication::clipboard()->setText(call->lua);
+            state_->setText(tr("Appel Lua copié."));
+        } else table_->hide();
+    });
     progress_ = new QProgressBar;
     progress_->setRange(0, 1000);
     progress_->setTextVisible(false);
@@ -380,6 +403,7 @@ LabTool::LabTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws)
     verdict_->setContentsMargins(0, 8, 0, 0);
     lay->addWidget(verdict_);
     detail_ = note({});
+    detail_->setTextFormat(Qt::PlainText);
     detail_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     lay->addWidget(detail_);
     table_ = new QTableWidget;
@@ -402,6 +426,21 @@ LabTool::LabTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws)
         if (ws_.codeCursor()) setFunction(ws_.codeCursor());
     });
     connect(run_, &QPushButton::clicked, this, [this] { running_ ? void(cancel_ = true) : start(); });
+    connect(function_, &QLineEdit::textChanged, this, [this] {
+        if (reference_ || lastCall_) resetCalls();
+        suggestedAddress_ = 0;
+        prototype_->hide();
+    });
+    connect(function_, &QLineEdit::editingFinished, this, &LabTool::suggestCall);
+    connect(function_, &QLineEdit::returnPressed, this, &LabTool::suggestCall);
+    connect(&ws_, &Workspace::labelsChanged, this, [this] {
+        if (suggestedAddress_ && ws_.typeAt(suggestedAddress_) == suggestedType_ && ws_.programTypes() == suggestedDeclarations_) return;
+        suggestedAddress_ = 0;
+        suggestCall();
+    });
+    connect(&ws_, &Workspace::stopStateChanged, this, [this](bool newStop) {
+        if (newStop) resetCalls();
+    });
     for (QLineEdit* e : findChildren<QLineEdit*>())
         if (!qobject_cast<QSpinBox*>(e->parentWidget())) connect(e, &QLineEdit::returnPressed, this, [this] { if (!running_ && run_->isEnabled()) start(); });
     connect(table_, &QTableWidget::cellDoubleClicked, this, [this](int row, int column) {
@@ -445,6 +484,9 @@ LabTool::LabTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws)
     connect(&ws, &Workspace::debugStateChanged, this, &LabTool::proposeFunction, Qt::QueuedConnection);
     connect(&ws, &Workspace::analysisFinished, this, &LabTool::proposeFunction, Qt::QueuedConnection);
     connect(&ws, &Workspace::processChanged, this, [this] {
+        resetCalls();
+        suggestedAddress_ = 0;
+        prototype_->hide();
         if (function_->text() == proposed_) function_->clear();
         proposed_.clear();
         // Adresses de l'ancien programme.
@@ -463,8 +505,12 @@ LabTool::LabTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws)
     connect(&ws, &Workspace::analysisFinished, this, &LabTool::refreshModules);
     connect(&ws, &Workspace::aboutToCloseProcess, this, &LabTool::stop);
     connect(&ws, &Workspace::labRequested, this, [this](uint64_t a) {
+        if (reference_ && a == reference_->function) {
+            ask(Call);
+            return;
+        }
         setFunction(a);
-        if (questions_->checkedId() == Find || questions_->checkedId() == WhatIf) ask(Formula);
+        if (functionRow_->isHidden()) ask(Call);
     });
     connect(&ws, &Workspace::labBytesRequested, this, &LabTool::studyBytes);
     connect(&ws, &Workspace::labChangeRequested, this, &LabTool::proposeChange);
@@ -480,6 +526,190 @@ LabTool::LabTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws)
 
 LabTool::~LabTool() { stop(); }
 
+QWidget* LabTool::callForm()
+{
+    auto* form = new QWidget;
+    auto* layout = new QVBoxLayout(form);
+    layout->setContentsMargins(0, 0, 0, 0);
+    prototype_ = new QLabel;
+    prototype_->setObjectName("LabCallPrototype");
+    prototype_->setFont(theme::monospaceFont());
+    prototype_->setTextFormat(Qt::PlainText);
+    prototype_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    prototype_->setWordWrap(true);
+    prototype_->hide();
+    layout->addWidget(prototype_);
+    auto* header = new QHBoxLayout;
+    header->addWidget(new QLabel(tr("Arguments :")));
+    callCount_ = new QComboBox;
+    callCount_->setObjectName("LabCallCount");
+    callCount_->setAccessibleName(tr("Nombre d'arguments"));
+    for (int i = 0; i <= 12; ++i) callCount_->addItem(QString::number(i));
+    header->addWidget(callCount_);
+    header->addStretch();
+    header->addWidget(new QLabel(tr("Retour :")));
+    callReturn_ = new QComboBox;
+    callReturn_->setObjectName("LabCallReturn");
+    callReturn_->setAccessibleName(tr("Type du résultat"));
+    callReturn_->addItem(tr("Automatique"), AutoReturn);
+    callReturn_->addItem(tr("Entier signé 32 bits"), IntReturn);
+    callReturn_->addItem(tr("Aucun (void)"), VoidReturn);
+    header->addWidget(callReturn_);
+    layout->addLayout(header);
+
+    // Trois lignes visibles, même pour les appels longs, pour laisser la place aux résultats.
+    auto* scroll = new QScrollArea;
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setWidgetResizable(true);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    auto* rows = new QWidget;
+    auto* list = new QVBoxLayout(rows);
+    list->setContentsMargins(0, 0, 0, 0);
+    list->setSpacing(4);
+    for (int i = 0; i < callCount_->count() - 1; ++i) {
+        auto* line = new QWidget;
+        auto* row = new QHBoxLayout(line);
+        row->setContentsMargins(0, 0, 0, 0);
+        auto* number = new QLabel(QString::number(i + 1));
+        number->setMinimumWidth(number->fontMetrics().horizontalAdvance("12"));
+        row->addWidget(number);
+        CallRow arg{new QComboBox, new QLineEdit, new QSpinBox, number};
+        arg.kind->setObjectName(QStringLiteral("LabCallKind%1").arg(i));
+        arg.kind->setAccessibleName(tr("Type de l'argument %1").arg(i + 1));
+        arg.kind->addItem(tr("Entier"), KindNumber);
+        arg.kind->addItem(tr("Adresse"), KindAddress);
+        arg.kind->addItem(tr("Texte (UTF-8)"), KindText);
+        arg.kind->addItem(tr("Octets (hexa)"), KindHex);
+        arg.kind->addItem(tr("Tampon de sortie"), KindOutput);
+        arg.value->setObjectName(QStringLiteral("LabCallValue%1").arg(i));
+        arg.value->setAccessibleName(tr("Argument %1").arg(i + 1));
+        arg.size->setObjectName(QStringLiteral("LabCallSize%1").arg(i));
+        arg.size->setAccessibleName(tr("Nombre d'octets à relire"));
+        arg.size->setRange(1, int(Lab::kBuffer));
+        arg.size->setValue(256);
+        arg.size->setSuffix(tr(" octets"));
+        arg.size->setToolTip(tr("Nombre d'octets à relire après l'appel. Si la fonction attend une longueur, ajoutez-la comme argument entier."));
+        row->addWidget(arg.kind);
+        row->addWidget(arg.value, 1);
+        row->addWidget(arg.size, 1);
+        auto showKind = [arg] {
+            const int kind = arg.kind->currentData().toInt();
+            arg.size->setVisible(kind == KindOutput);
+            arg.value->setVisible(kind != KindOutput);
+            arg.value->setPlaceholderText(kind == KindAddress ? tr("Symbole, registre ou adresse")
+                                          : kind == KindHex   ? QStringLiteral("41 00 FF")
+                                          : kind == KindText  ? tr("Texte sans guillemets")
+                                                              : QStringLiteral("42, -1, 0x2A…"));
+        };
+        connect(arg.kind, &QComboBox::currentIndexChanged, this, showKind);
+        showKind();
+        callRows_.push_back(arg);
+        list->addWidget(line);
+    }
+    scroll->setWidget(rows);
+    layout->addWidget(scroll);
+    connect(callCount_, &QComboBox::currentIndexChanged, this, [this, list, scroll](int count) {
+        for (int i = 0; i < list->count(); ++i) list->itemAt(i)->widget()->setVisible(i < count);
+        const int shown = std::min(count, 3);
+        scroll->setVisible(shown > 0);
+        const auto& first = callRows_.front();
+        const int height = std::max({first.kind->sizeHint().height(), first.value->sizeHint().height(), first.size->sizeHint().height()});
+        if (shown) scroll->setFixedHeight(shown * height + (shown - 1) * list->spacing());
+    });
+    callCount_->setCurrentIndex(2);
+    return form;
+}
+
+void LabTool::suggestCall()
+{
+    if (question_ != Call || running_ || !ws_.isOpen() || !ws_.symbols()) return;
+    const auto at = labquery::resolve(ws_, function_->text());
+    if (at && *at == suggestedAddress_) return; // conserver les corrections manuelles
+    suggestedAddress_ = at.value_or(0);
+    prototype_->clear();
+    prototype_->hide();
+    for (size_t i = 0; i < callRows_.size(); ++i) {
+        callRows_[i].label->setText(QString::number(i + 1));
+        callRows_[i].label->setToolTip({});
+    }
+    if (!at) return;
+    suggestedType_ = ws_.typeAt(*at);
+    suggestedDeclarations_ = ws_.programTypes();
+    const auto item = DecompilerFacts(ws_).callSignature(*at);
+    const QString name = item.value("name").toString(function_->text());
+    auto proto = item.value("proto").toObject();
+    // Employer le même analyseur de déclarations C que le décompilateur.
+    if (proto.contains("c") || (!name.isEmpty() && suggestedDeclarations_.contains(name))) {
+        const auto own = QuickDecompiler(ws_).check(*at, {{"callPrototype", name}, {"prototype", proto.value("c")}});
+        if (own.contains("proto")) proto = own.value("proto").toObject();
+    }
+    if (!proto.contains("args")) return;
+    const auto args = proto.value("args").toArray();
+    const QString ret = proto.value("ret").toString().trimmed();
+    QStringList declarations, names;
+    std::vector<int> kinds;
+    bool output = false;
+    bool supported = args.size() <= qsizetype(callRows_.size()) && ret != "float" && ret != "double" && ret != "long double";
+    const int word = ws_.process().is64Bit() ? 8 : 4;
+    static const QRegularExpression qualifiers(QStringLiteral("\\b(const|volatile|restrict)\\b|\\s+"));
+    static const QRegularExpression destination(QStringLiteral("^(dest|dst|out|output|result)$"), QRegularExpression::CaseInsensitiveOption);
+    for (const auto& arg : args) {
+        const QJsonObject p = arg.toObject();
+        const QString type = p.value("type").toString().trimmed(), label = p.value("name").toString();
+        declarations << (type + QLatin1Char(' ') + label).trimmed();
+        names << label;
+        const QString t = QString(type).remove(qualifiers);
+        const bool pointer = t.endsWith('*') || t.endsWith('&') || t.contains('[');
+        if (!pointer && (p.value("size").toInt() > word || t == "float" || t == "double" || t == "longdouble" ||
+                         type.startsWith("struct ") || type.startsWith("union "))) supported = false;
+        int kind = pointer ? KindAddress : KindNumber;
+        if (pointer && !output && destination.match(label).hasMatch() && !t.endsWith("**") && !type.contains("const")) {
+            output = true;
+            kind = KindOutput;
+        } else if (t == "char*" || t == "char[]") kind = KindText;
+        else if (t == "uint8_t*" || t == "unsignedchar*" || t == "int8_t*") kind = KindHex;
+        kinds.push_back(kind);
+    }
+    if (proto.value("va").toBool()) declarations << QStringLiteral("...");
+    const QString signature = (ret + QLatin1Char(' ') + name).trimmed() + QLatin1Char('(') + declarations.join(", ") + QLatin1Char(')');
+    prototype_->setToolTip(signature);
+    prototype_->setText(prototype_->fontMetrics().elidedText(signature, Qt::ElideRight, std::max(340, width() - 34)) +
+                        (supported ? QString() : QLatin1Char('\n') + tr("Ce prototype ne peut pas être rempli automatiquement.")));
+    prototype_->show();
+    if (!supported) return;
+    callCount_->setCurrentIndex(int(args.size()));
+    callReturn_->setCurrentIndex(ret == "void" ? VoidReturn : ret == "int" || ret == "int32_t" ? IntReturn : AutoReturn);
+    for (size_t i = 0; i < kinds.size(); ++i) {
+        const auto& row = callRows_[i];
+        row.kind->setCurrentIndex(row.kind->findData(kinds[i]));
+        row.label->setToolTip(declarations[i]);
+        if (!names[i].isEmpty()) row.label->setText(row.label->fontMetrics().elidedText(names[i], Qt::ElideRight, 90));
+    }
+}
+
+void LabTool::resetCalls()
+{
+    if (question_ == Call && (reference_ || lastCall_)) clearAnswer();
+    reference_.reset();
+    lastCall_.reset();
+    ws_.setLabPaths({});
+    refreshCallControls();
+}
+
+void LabTool::refreshCallControls()
+{
+    keepCall_->setVisible(question_ == Call);
+    keepCall_->setEnabled(!running_ && (reference_ || lastCall_));
+    keepCall_->setText(reference_ ? tr("Retirer A") : tr("Garder comme A"));
+    keepCall_->setToolTip(reference_ ? tr("Revenir à un appel simple.") : tr("Conserver les arguments du dernier appel pour les comparer à un autre essai."));
+    callGraph_->setVisible(question_ == Call && reference_ && ws_.labPaths());
+    if (question_ != Call) return;
+    if (!running_) run_->setText(idleLabel());
+    const QString title = reference_ ? tr("A = %1").arg(reference_->display) : questions_->button(Call)->property("intro").toString();
+    intro_->setText(reference_ ? intro_->fontMetrics().elidedText(title, Qt::ElideMiddle, std::max(320, width() - 36)) : title);
+    intro_->setToolTip(reference_ ? title : QString());
+}
+
 void LabTool::showEvent(QShowEvent* event)
 {
     QWidget::showEvent(event);
@@ -488,7 +718,7 @@ void LabTool::showEvent(QShowEvent* event)
 
 void LabTool::proposeFunction()
 {
-    if (running_ || !isVisible() || !ws_.stopped() || !ws_.codeCursor()) return;
+    if (running_ || reference_ || !isVisible() || !ws_.stopped() || !ws_.codeCursor()) return;
     if (!function_->text().isEmpty() && function_->text() != proposed_) return; // choisie par l'utilisateur
     setFunction(ws_.codeCursor());
     proposed_ = function_->text();
@@ -517,6 +747,7 @@ void LabTool::ask(Question question)
         forms_->widget(i)->setSizePolicy(QSizePolicy::Preferred, i == formOf(question) ? QSizePolicy::Preferred : QSizePolicy::Ignored);
     forms_->adjustSize();
     refreshRows();
+    if (question == Call) suggestCall();
 }
 
 bool LabTool::fromStop() const
@@ -527,6 +758,8 @@ bool LabTool::fromStop() const
 void LabTool::refreshRows()
 {
     functionRow_->setVisible(question_ != Find && question_ != Crack && !fromStop());
+    copyLua_->setVisible(question_ == Call);
+    refreshCallControls();
     stopRow_->setVisible(fromStop());
     refreshStackOnly();
 }
@@ -588,7 +821,7 @@ std::optional<LabTool::Stop> LabTool::stopAddress()
 
 void LabTool::setFunction(uint64_t address)
 {
-    if (!ws_.isOpen()) return;
+    if (!ws_.isOpen() || running_) return;
     uint64_t start = address;
     if (auto an = ws_.analysis(address)) {
         if (const AnalyzedFunction* f = an->functionAt(address)) start = f->start;
@@ -601,9 +834,10 @@ void LabTool::setFunction(uint64_t address)
         if (auto hit = sym->lookup(start); hit && hit->start == start && sym->addressOf(hit->shortName) == start) text = QString::fromStdString(hit->shortName);
     proposed_.clear();
     function_->setText(text);
+    suggestCall();
 }
 
-std::optional<LabTool::Target> LabTool::target()
+std::optional<uint64_t> LabTool::functionAddress()
 {
     const QString text = function_->text().trimmed();
     if (text.isEmpty()) {
@@ -611,12 +845,18 @@ std::optional<LabTool::Target> LabTool::target()
         function_->setFocus();
         return std::nullopt;
     }
-    const auto a = ws_.resolve(text);
+    const auto a = labquery::resolve(ws_, text);
     if (!a) {
         answer(tr("Fonction introuvable"), tr("« %1 » n'est ni un nom connu ni une adresse.").arg(text), false);
         return std::nullopt;
     }
-    return labquery::target(ws_, *a);
+    return a;
+}
+
+std::optional<LabTool::Target> LabTool::target()
+{
+    const auto a = functionAddress();
+    return a ? std::optional(labquery::target(ws_, *a)) : std::nullopt;
 }
 
 std::optional<LabValue> LabTool::value(const QComboBox* kind, const QLineEdit* field)
@@ -672,6 +912,7 @@ void LabTool::start()
     case Climb: job = climbJob(); break;
     case WhatIf: job = whatIfJob(); break;
     case Compare: job = compareJob(); break;
+    case Call: job = callJob(); break;
     case Crack: return launchCrack();
     default: job = findJob(); break;
     }
@@ -693,6 +934,13 @@ void LabTool::launch(Job job)
     progress_->setValue(0);
     progress_->show();
     run_->setText(tr("Arrêter"));
+    copyLua_->setEnabled(false);
+    keepCall_->setEnabled(false);
+    if (question_ == Call) {
+        functionRow_->setEnabled(false);
+        forms_->currentWidget()->setEnabled(false);
+        stackOnly_->setEnabled(false);
+    }
     poll_.start();
     watcher_.setFuture(QtConcurrent::run([this, dbg, job = std::move(job), stackOnly = !stackOnly_->isHidden() && stackOnly_->isChecked()]() -> Result {
         std::string error;
@@ -768,11 +1016,18 @@ void LabTool::launchCrack()
     }));
 }
 
-QString LabTool::idleLabel() const { return question_ == Crack ? tr("Trouver le mot de passe") : tr("Lancer l'expérience"); }
+QString LabTool::idleLabel() const
+{
+    if (question_ == Call) return reference_ ? tr("Comparer A et B") : tr("Appeler la fonction");
+    return question_ == Crack ? tr("Trouver le mot de passe") : tr("Lancer l'expérience");
+}
 
 void LabTool::finished()
 {
     running_ = false;
+    functionRow_->setEnabled(true);
+    forms_->currentWidget()->setEnabled(true);
+    stackOnly_->setEnabled(true);
     poll_.stop();
     progress_->hide();
     run_->setText(idleLabel());
@@ -803,7 +1058,10 @@ void LabTool::refreshState()
     refreshStackOnly();
     if (running_) return;
     const bool ready = ws_.stopped();
+    if (!ready) resetCalls();
     run_->setEnabled(ready);
+    copyLua_->setEnabled(ready);
+    refreshCallControls();
     state_->setText(ready              ? tr("Programme arrêté : prêt.")
                     : ws_.attached()   ? tr("Mettez le programme en pause : les expériences partent de son état arrêté.")
                     : ws_.isOpen()     ? tr("Attachez le débogueur et mettez le programme en pause.")
@@ -902,6 +1160,219 @@ QString LabTool::describe(const LabOutcome& o, uint64_t until) const
     case LabEnd::Lost: break;
     }
     return tr("n'a pas pu être dupliquée");
+}
+
+// ---------------------------------------------------------------- que donne cet appel ?
+
+namespace {
+
+// Un littéral Lua, y compris si le texte contient des guillemets, une barre oblique ou un zéro.
+QString luaLiteral(const QString& text)
+{
+    QString out = QStringLiteral("\"");
+    for (QChar c : text) {
+        if (c.unicode() < 32 || c.unicode() == 127) {
+            out += QStringLiteral("\\x%1").arg(int(c.unicode()), 2, 16, QLatin1Char('0'));
+        } else {
+            if (c == '"' || c == '\\') out += QLatin1Char('\\');
+            out += c;
+        }
+    }
+    return out + QLatin1Char('"');
+}
+
+} // namespace
+
+// « 73 65 73  ses » ; les octets au-delà de 16 sont coupés.
+QString LabTool::bytesText(const std::vector<uint8_t>& bytes)
+{
+    QString code, text;
+    const size_t n = std::min<size_t>(bytes.size(), 16);
+    for (size_t i = 0; i < n; ++i) {
+        code += (i ? QStringLiteral(" ") : QString()) + QString::number(bytes[i], 16).toUpper().rightJustified(2, QLatin1Char('0'));
+        text += bytes[i] >= 32 && bytes[i] < 127 ? QChar::fromLatin1(char(bytes[i])) : QChar(QLatin1Char('.'));
+    }
+    return code + (bytes.size() > n ? QStringLiteral(" …") : QString()) + QStringLiteral("  ") + text;
+}
+
+// N'afficher comme texte qu'une chaîne UTF-8 lisible, terminée dans la zone relevée.
+QString LabTool::returnedText(const std::vector<uint8_t>& memory)
+{
+    const auto end = std::find(memory.begin(), memory.end(), 0);
+    if (end == memory.begin() || end == memory.end()) return {};
+    const QByteArray raw(reinterpret_cast<const char*>(memory.data()), end - memory.begin());
+    const QString text = QString::fromUtf8(raw);
+    if (text.toUtf8() != raw) return {};
+    for (QChar c : text)
+        if (!c.isPrint() && !c.isSurrogate() && c != '\n' && c != '\t' && c != '\r') return {};
+    return text;
+}
+
+std::optional<LabTool::CallSpec> LabTool::readCall()
+{
+    const auto at = functionAddress();
+    if (!at) return std::nullopt;
+    CallSpec call;
+    call.function = *at;
+    call.abi = labquery::abiAt(ws_, *at);
+    QStringList args, options{QStringLiteral("timeout = %1").arg(kCallSeconds)};
+    call.stackOnly = !stackOnly_->isHidden() && stackOnly_->isChecked();
+    if (call.stackOnly) options << QStringLiteral("stack = true");
+    for (int i = 0; i < callCount_->currentIndex(); ++i) {
+        const auto& row = callRows_[size_t(i)];
+        const int kind = row.kind->currentData().toInt();
+        const QString text = row.value->text().trimmed();
+        auto& a = call.args.emplace_back();
+        if (kind == KindOutput) {
+            if (call.outputSize) {
+                answer(tr("Un seul tampon de sortie"), tr("Choisissez un autre type pour l'argument %1.").arg(i + 1), false);
+                row.kind->setFocus();
+                return std::nullopt;
+            }
+            a.kind = labquery::CallArgument::Output;
+            call.outputSize = size_t(row.size->value());
+            args << QStringLiteral("lab.output");
+            options << QStringLiteral("out = %1").arg(call.outputSize);
+        } else if (kind == KindAddress) {
+            const auto address = labquery::resolve(ws_, text);
+            if (!address) {
+                answer(tr("Adresse introuvable"), tr("Argument %1 : donnez un symbole, un registre ou une adresse.").arg(i + 1), false);
+                row.value->setFocus();
+                return std::nullopt;
+            }
+            a.value = *address;
+            // address() connaît les symboles et modules, mais pas les registres de l'arrêt.
+            args << (ws_.resolve(text) == address ? QStringLiteral("address(%1)").arg(luaLiteral(text)) : hexa(*address));
+        } else if (kind == KindNumber) {
+            bool ok = false;
+            const bool negative = text.startsWith('-');
+            const int base = text.mid(negative ? 1 : 0).startsWith("0x", Qt::CaseInsensitive) ? 16 : 10;
+            a.value = negative ? uint64_t(text.toLongLong(&ok, base)) : text.toULongLong(&ok, base);
+            if (!ok) {
+                answer(tr("Nombre illisible"), tr("« %1 » : un nombre décimal, ou hexadécimal précédé de 0x, est attendu.").arg(text), false);
+                row.value->setFocus();
+                return std::nullopt;
+            }
+            // Au-delà de INT64_MAX, un littéral décimal Lua deviendrait un flottant.
+            args << (negative && int64_t(a.value) != INT64_MIN ? QString::number(int64_t(a.value))
+                     : base == 16 || a.value > INT64_MAX ? hexa(a.value) : QString::number(a.value));
+        } else {
+            a.kind = labquery::CallArgument::Bytes;
+            if (kind == KindText) {
+                const QByteArray raw = row.value->text().toUtf8();
+                a.bytes.assign(raw.begin(), raw.end());
+                args << luaLiteral(row.value->text());
+            } else {
+                auto bytes = value(row.kind, row.value);
+                if (!bytes) {
+                    row.value->setFocus();
+                    return std::nullopt;
+                }
+                a.bytes = std::move(bytes->bytes);
+                QString literal = QStringLiteral("\"");
+                for (uint8_t b : a.bytes) literal += QStringLiteral("\\x%1").arg(b, 2, 16, QLatin1Char('0'));
+                args << literal + QLatin1Char('"');
+            }
+        }
+        call.values << (kind == KindOutput ? tr("Sortie de %1 octets").arg(call.outputSize)
+                        : kind == KindText ? args.last() : text);
+        call.text.push_back(kind == KindText);
+        if (!ws_.process().is64Bit() && a.kind == labquery::CallArgument::Number &&
+            a.value > UINT32_MAX && (kind == KindAddress || !text.startsWith('-') || int64_t(a.value) < INT32_MIN)) {
+            answer(tr("Nombre trop grand"), tr("L'argument %1 ne tient pas sur 32 bits.").arg(i + 1), false);
+            row.value->setFocus();
+            return std::nullopt;
+        }
+    }
+    call.display = function_->text().trimmed() + QLatin1Char('(') + call.values.join(", ") + QLatin1Char(')');
+    call.lua = QStringLiteral("return lab.call(%1, {%2}, {%3})").arg(luaLiteral(function_->text().trimmed()), args.join(", "), options.join(", "));
+    return call;
+}
+
+void LabTool::showMemoryChanges(const std::vector<LabDifference>& differences, bool& cut)
+{
+    const uint64_t mask = ws_.process().is64Bit() ? 7 : 3;
+    for (const auto& d : differences) {
+        if (auto* sym = ws_.symbols(); sym && sym->importAt(d.address & ~mask)) continue;
+        for (size_t pos = 0; pos < d.with.size(); pos += 16) {
+            if (table_->rowCount() >= 500) { cut = true; break; }
+            const size_t end = std::min(pos + 16, d.with.size());
+            addMemoryRow(tr("Mémoire"), d.address + pos, bytesText({d.without.begin() + pos, d.without.begin() + end}),
+                         bytesText({d.with.begin() + pos, d.with.begin() + end}));
+        }
+    }
+}
+
+LabTool::Job LabTool::callJob()
+{
+    lastCall_.reset();
+    ws_.setLabPaths({});
+    refreshCallControls();
+    auto call = readCall();
+    if (!call) return {};
+    if (reference_) return compareCallsJob(*reference_, std::move(*call));
+    const int kind = callReturn_->currentData().toInt();
+    return [this, call = std::move(*call), kind](Lab& lab, const LabProgress&) -> Answer {
+        labquery::CallSetup setup(lab, call.function, call.abi, call.outputSize);
+        for (const auto& a : call.args)
+            if (!setup.append(a)) return [this] { answer(tr("Arguments trop volumineux"), tr("Réduisez la taille des textes ou des blocs d'octets."), false); };
+        setup.run.limits.milliseconds = kCallSeconds * 1000;
+        setup.run.readResult = kind == AutoReturn ? 256 : 0;
+        setup.run.changes = true;
+        auto out = lab.run(setup.run);
+        // Les copies des arguments sont présentées séparément, sans liens vers ces adresses temporaires.
+        std::erase_if(out.pages, [&](const LabPage& p) { return p.address >= lab.input() && p.address < lab.output() + Lab::kBuffer; });
+        auto differences = labDifferences({}, out, 501);
+        out.pages.clear();
+        out.mapped.clear();
+        return [this, kind, call, out = std::move(out), buffers = std::move(setup.buffers), differences = std::move(differences)] {
+            if (out.end != LabEnd::Lost) lastCall_ = call;
+            const bool returned = out.end == LabEnd::Returned;
+            QString verdict, detail;
+            if (!returned) {
+                verdict = tr("La fonction %1").arg(describe(out));
+                if (out.pc) detail = tr("Arrêt dans %1.").arg(place(out.pc));
+            } else if (kind == VoidReturn) {
+                verdict = tr("Appel terminé");
+            } else {
+                const QString decimal = kind == IntReturn ? QString::number(int32_t(out.result)) : QString::number(out.result);
+                verdict = tr("Retour : %1 (%2)").arg(decimal, hexa(kind == IntReturn ? uint32_t(out.result) : out.result));
+                if (const QString text = returnedText(out.resultMemory); !text.isEmpty())
+                    detail = tr("Texte à l'adresse renvoyée : « %1 »").arg(text.left(120) + (text.size() > 120 ? QStringLiteral("…") : QString()));
+            }
+            setColumns({tr("Quoi"), tr("Où"), tr("Avant"), tr("Après")});
+            bool cut = out.pagesCut;
+            for (size_t k = 0; k < buffers.size() && k < out.memory.size(); ++k) {
+                const size_t index = buffers[k];
+                const auto& a = call.args[index];
+                const bool output = a.kind == labquery::CallArgument::Output;
+                const auto& now = out.memory[k];
+                const QString name = tr("Argument %1").arg(index + 1);
+                const QString what = output ? tr("Tampon de sortie") : tr("Entrée");
+                if (now.empty() && (output || !a.bytes.empty())) {
+                    addRow({what, name, QStringLiteral("—"), tr("Illisible")}, {});
+                    continue;
+                }
+                // Même une modification au-delà des premiers octets doit être visible.
+                const int start = table_->rowCount();
+                for (size_t pos = 0; pos < now.size(); pos += 16) {
+                    const size_t n = std::min<size_t>(16, now.size() - pos);
+                    const auto first = now.begin() + pos;
+                    if (output ? std::all_of(first, first + n, [](uint8_t b) { return !b; }) : std::equal(first, first + n, a.bytes.begin() + pos)) continue;
+                    if (table_->rowCount() >= 500) { cut = true; break; }
+                    const auto before = output ? std::vector<uint8_t>(n) : std::vector<uint8_t>(a.bytes.begin() + pos, a.bytes.begin() + pos + n);
+                    addRow({what, pos ? name + QStringLiteral("+") + hexa(pos) : name, bytesText(before), bytesText({first, first + n})}, {}, theme::Accent);
+                }
+                if (output && start == table_->rowCount() && !cut)
+                    addRow({what, name, tr("Tout à zéro"), tr("Tout à zéro")}, {});
+            }
+            showMemoryChanges(differences, cut);
+            if (cut) detail += QStringLiteral(" ") + tr("Le relevé de mémoire est incomplet.");
+            if (!table_->rowCount()) table_->hide();
+            else table_->resizeColumnsToContents();
+            answer(verdict, detail.trimmed(), returned);
+        };
+    };
 }
 
 // ---------------------------------------------------------------- que calcule cette fonction ?

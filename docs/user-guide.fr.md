@@ -139,6 +139,40 @@ n'avance pas et sa mémoire ne change pas. Clic droit › « Étudier cette fonc
   code qui les affiche simulé avec une entrée inconnue, réponse demandée au solveur, puis vérifiée en lançant une copie
   du programme hors du débogueur. Les étapes s'affichent au fil de la recherche ; la réponse n'est donnée que si la
   réussite s'est affichée. Détails : `lab.crack` plus bas.
+- **Que donne cet appel ?** Sélectionnez une fonction, réglez le nombre d'arguments (0 à 12) et choisissez le type de
+  chacun. Un **entier** se saisit en décimal ou en hexadécimal (`0x2A`). Une **adresse** peut aussi être un symbole ou
+  un registre de l'arrêt. Le double reçoit une copie des **textes** (UTF-8 terminé par un zéro) et des **octets**
+  (par exemple `41 00 FF`). Pour une sortie, choisissez **Tampon de sortie** et indiquez combien d'octets relire.
+  Si la fonction attend une longueur, ajoutez-la séparément comme entier.
+
+  Quand un prototype est disponible dans les informations de débogage, les déclarations C du décompilateur ou
+  les fonctions de bibliothèque reconnues, le Labo affiche la signature et propose les arguments et le retour.
+  Vérifiez les types proposés, en particulier le rôle des pointeurs. Vous pouvez tout corriger à la main.
+  Pour une fonction à nombre variable d'arguments, ajoutez vous-même les arguments facultatifs.
+
+  Pour essayer `upper` dans `examples/labtarget.c`, choisissez un seul argument **Texte** et tapez `bonjour` sans
+  guillemets. Choisissez **Aucun (void)** comme retour, puis **Appeler la fonction**. Le tableau montre `bonjour`
+  avant l'appel et `BONJOUR` après. Changez le texte et relancez l'appel pour refaire l'essai depuis le même arrêt.
+
+  **Automatique** affiche le registre de retour en décimal et en hexadécimal, ainsi que le texte s'il pointe vers
+  une chaîne UTF-8 lisible. Pour un `int` qui peut être négatif, choisissez **Entier signé 32 bits**. Le tableau
+  compare les tampons et la mémoire modifiée dans le double. L'appel dure trois secondes au plus.
+  **Copier en Lua** copie l'appel dans le presse-papiers pour le rejouer dans la console. Une adresse tirée d'un
+  registre garde sa valeur au moment de la copie. Le résultat Lua contient la valeur brute dans `result`, les
+  arguments relus dans `buffers` (par numéro d'argument) et le tampon de sortie éventuel dans `output`.
+
+  Pour comparer deux essais, cliquez sur **Garder comme A** après l'appel de `upper("bonjour")`. Remplacez le
+  texte par `Bonjour`, puis cliquez sur **Comparer A et B**. Le Labo rejoue les deux appels sur deux copies du
+  même arrêt. Tous deux produisent `BONJOUR`. A modifie sept octets, B en modifie six. Le tableau indique le
+  premier écart observé dans les registres, les drapeaux ou une écriture en mémoire, puis le premier saut
+  différent. Un double-clic sur le saut ou sur une destination ouvre le CPU à cette adresse. Les écarts de
+  mémoire du programme s'ouvrent dans l'éditeur hexadécimal.
+
+  **Graphe** colore les instructions et les flèches empruntées par A, par B ou par les deux. Une boucle peut
+  emprunter une même flèche à des tours différents. Le suivi se limite à 50 000 instructions par appel dans la
+  fonction étudiée. Le Labo signale une trace incomplète. **Retour au Labo** retrouve le tableau et les deux
+  appels. La référence et les couleurs disparaissent si vous cliquez sur **Retirer A**, changez de fonction
+  ou reprenez l'exécution.
 - **Que calcule cette fonction ?** Pour une fonction à un, deux ou trois arguments entiers : la formule la plus courte
   qui donne les mêmes résultats (`f(x, y) = x + y`), même si le code est déguisé. Sans formule courte, le Labo dit si le
   résultat est un mélange de bits par XOR (CRC, xorshift) ou s'il ressemble à un hachage. La formule est vérifiée sur
@@ -176,7 +210,7 @@ On remplit ces champs d'un clic droit : « Essayer une autre valeur dans le Labo
 
 ```lua
 lab.call("fnv1a", {"hello", 5}).result            -- appelle la fonction dans un double
-lab.call("encode", {lab.output, "ABC", 3}).output -- lab.output : tampon de sortie
+lab.call("encode", {lab.output, "ABC", 3}, {out = 3}).output -- relit 3 octets du tampon de sortie
 lab.whatIf({registers = {rdi = 0}})               -- continue depuis l'arrêt avec rdi = 0 : plante-t-elle encore ?
 lab.whatIf({memory = {counter = string.pack("<i4", 5)}})
 lab.whatIf({stop = 0x401234, texts = true}).texts -- textes écrits d'ici là : {{address, text, wide}…}
@@ -405,6 +439,15 @@ les octets actualisés.
 ## Assistant
 
 Le panneau Assistant relie DollyDbg à un modèle de langage, sur ta machine ou chez un service en ligne. Les actions qui modifient le programme demandent d'abord confirmation.
+
+Sous Linux, si tu as configuré l'assistant avec ton compte, `sudo ./dollydbg` reprend ton serveur, ton modèle et
+les clés associées aux adresses enregistrées. Les changements de réglages de l'assistant restent limités à cette
+séance. Les modèles déjà installés tournent avec les droits de ton compte. Pour installer ou supprimer un modèle
+ou enregistrer de nouveaux réglages, lance DollyDbg sans `sudo`. L'option `--clean-settings` ignore aussi ce profil.
+
+Si tu as compilé DollyDbg, place-toi dans `build` et garde le `./` dans `sudo ./dollydbg`. La commande
+`sudo dollydbg` cherche dans le `PATH` de `sudo` et peut ouvrir une autre version. Tu peux comparer les deux
+avec `./dollydbg --version` et `sudo dollydbg --version`.
 
 ### Un modèle gratuit, sans rien d'autre à installer
 

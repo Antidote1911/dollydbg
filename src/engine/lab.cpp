@@ -196,7 +196,7 @@ uint64_t roomBelow4G(pid_t pid, uint64_t size)
 }
 
 // Pages modifiées par le double 'pid' : celles que la copie sur écriture lui a données en propre, comparées au modèle.
-void changedPages(pid_t pid, pid_t model, const LabRun& run, const std::vector<uint64_t>& traps, LabOutcome& out)
+void changedPages(pid_t pid, pid_t model, const LabRun& run, const std::vector<uint64_t>& traps, uint64_t callStackTop, LabOutcome& out)
 {
     constexpr uint64_t kPage = 4096, kLargest = 16ull << 30; // au-delà : réserve presque vide, trop longue à parcourir
     constexpr uint64_t kPresent = 1ull << 63, kSwapped = 1ull << 62, kExclusive = 1ull << 56;
@@ -222,7 +222,8 @@ void changedPages(pid_t pid, pid_t model, const LabRun& run, const std::vector<u
         if (std::sscanf(line.c_str(), "%llx-%llx %4s", &b, &e, perms) != 3) continue;
         out.mapped.push_back({b, e});
         if (out.pages.size() >= kMost || perms[1] != 'w' || perms[3] != 'p') continue;
-        const uint64_t sp = out.registers[7];
+        // Lors d'un appel isolé, toute la pile de l'appel est jetable, arguments et adresse de retour compris.
+        const uint64_t sp = callStackTop ? callStackTop : out.registers[7];
         if (sp >= b && sp < e) {
             out.freedBegin = b;
             out.freedEnd = sp;
@@ -245,8 +246,13 @@ void changedPages(pid_t pid, pid_t model, const LabRun& run, const std::vector<u
                 auto overlay = [&](uint64_t a, uint8_t v) {
                     if (a >= page.address && a < page.address + kPage) page.before[a - page.address] = v;
                 };
-                for (const auto& w : run.writes)
-                    for (size_t k = 0; k < w.bytes.size(); ++k) overlay(w.address + k, w.bytes[k]);
+                // Un texte peut occuper plusieurs pages. Ne parcourir que sa partie sur cette page.
+                for (const auto& w : run.writes) {
+                    const uint64_t start = std::max(w.address, page.address);
+                    const size_t src = start - w.address, dst = start - page.address;
+                    if (src < w.bytes.size() && dst < kPage)
+                        std::copy_n(w.bytes.begin() + src, std::min(w.bytes.size() - src, page.before.size() - dst), page.before.begin() + dst);
+                }
                 for (const uint64_t t : traps) overlay(t, 0xCC);
                 for (uint64_t k = 0; rseq.address && k < rseq.size; ++k)
                     if (const uint64_t own = rseq.address + k; own >= page.address && own < page.address + kPage) page.before[own - page.address] = page.after[own - page.address];
@@ -377,11 +383,13 @@ LabOutcome Lab::run(const LabRun& run)
             return true;
         };
         const size_t word = is64_ ? 8 : 4;
+        uint64_t callStackTop = 0;
         if (run.call) {
             const auto& args = run.call->args;
             const bool win = run.call->abi == LabAbi::Windows;
             // Pile à part pour Linux ; sous Windows, __chkstk la compare aux limites du thread : la vraie sert.
             uint64_t sp = win ? (r.rsp - 0x2000) & ~0xFull : arena_ + kArena - 0x100;
+            callStackTop = sp;
             unsigned long long* const sysv[] = {&r.rdi, &r.rsi, &r.rdx, &r.rcx, &r.r8, &r.r9};
             unsigned long long* const ms[] = {&r.rcx, &r.rdx, &r.r8, &r.r9};
             std::vector<uint8_t> known; // 32 bits : registres que la fonction lit d'emblée
@@ -449,7 +457,7 @@ LabOutcome Lab::run(const LabRun& run)
                 }
                 if (w == 0) {
                     out.end = LabEnd::Timeout;
-                    if (run.changes) changedPages(c, static_cast<pid_t>(pid_), run, traps, out);
+                    if (run.changes) changedPages(c, static_cast<pid_t>(pid_), run, traps, callStackTop, out);
                     return;
                 }
             }
@@ -534,7 +542,7 @@ LabOutcome Lab::run(const LabRun& run)
         out.result = is64_ ? r.rax : static_cast<uint32_t>(r.rax);
         out.pc = r.rip;
         for (uint8_t f = 0; f < 16; ++f) out.registers[f] = is64_ ? *generalRegister(r, f) : static_cast<uint32_t>(*generalRegister(r, f));
-        if (run.changes) changedPages(c, static_cast<pid_t>(pid_), run, traps, out);
+        if (run.changes) changedPages(c, static_cast<pid_t>(pid_), run, traps, callStackTop, out);
         for (const auto& [address, size] : run.read) {
             out.memory.emplace_back(size);
             if (!readMemory(c, address, out.memory.back().data(), size)) out.memory.back().clear();
@@ -727,6 +735,104 @@ std::vector<LabMatch> labFindFunctions(Lab& lab, const std::vector<uint64_t>& fu
             out.push_back(std::move(m));
         }
     return out;
+}
+
+// ====================================================================== deux appels
+
+std::optional<LabCallComparison> labCompareCalls(Lab& lab, LabRun a, LabRun b, const LabProgress& progress)
+{
+    if (!a.call || !b.call || a.call->function != b.call->function) return std::nullopt;
+    LabCallComparison result;
+    result.paths.function = a.call->function;
+    // On garde le détail de A seulement. Dès que les chemins se séparent, la comparaison instruction par
+    // instruction s'arrête, mais on continue à relever le chemin de B jusqu'au retour.
+    struct Step {
+        CpuRegisters regs;
+        uint64_t store = 0, value = 0;
+        bool written = false;
+    };
+    std::vector<Step> reference;
+    std::unordered_map<uint64_t, Instruction> code;
+    auto decode = [&](const CpuRegisters& regs) -> const Instruction& {
+        const uint64_t at = regs.rip;
+        auto [it, fresh] = code.try_emplace(at);
+        if (fresh) {
+            uint8_t bytes[15];
+            size_t n = sizeof bytes;
+            while (n && !lab.read(at, bytes, n)) --n;
+            if (n)
+                if (auto list = disassemble(bytes, n, at, regs.cs != 0x23, 1); !list.empty()) it->second = std::move(list.front());
+        }
+        return it->second;
+    };
+    auto effect = [&](const Step& prevA, const Step& prevB, const CpuRegisters& nowA, const CpuRegisters& nowB) {
+        if (result.effectAt) return;
+        if (prevA.written && prevB.written && (prevA.store != prevB.store || prevA.value != prevB.value)) {
+            result.effectAt = prevA.regs.rip;
+            result.effectA = prevA.store != prevB.store ? prevA.store : prevA.value;
+            result.effectB = prevA.store != prevB.store ? prevB.store : prevB.value;
+            return;
+        }
+        for (uint8_t f = 0; f <= 16; ++f) {
+            if (!lab.is64() && f >= 8 && f < 16) continue;
+            auto value = [f](const CpuRegisters& r) { return f == 16 ? r.rflags & uint64_t(0x8D5) : registerValue(r, f); }; // CF PF AF ZF SF OF
+            const uint64_t x = value(nowA), y = value(nowB);
+            if (x == y || (x == value(prevA.regs) && y == value(prevB.regs))) continue;
+            result.effectAt = prevA.regs.rip;
+            result.effectRegister = f;
+            result.effectA = x;
+            result.effectB = y;
+            return;
+        }
+    };
+    constexpr size_t limit = 50000;
+    for (size_t side = 0; side < 2; ++side) {
+        if (progress && !progress(side * 0.5)) return std::nullopt;
+        auto& run = side ? b : a;
+        auto& count = result.paths.steps[side];
+        const uint8_t mask = side ? 2 : 1;
+        Step previous;
+        bool cancelled = false;
+        run.onStep = [&](const CpuRegisters& r) {
+            if (progress && count % 256 == 0) cancelled = !progress((side + double(count) / limit) * 0.5);
+            if (count == limit || cancelled) {
+                result.paths.truncated = true;
+                return false; // terminer l'appel sans trace
+            }
+            result.paths.instructions[r.rip] |= mask;
+            if (count) result.paths.edges[{previous.regs.rip, r.rip}] |= mask;
+            if (count && !result.branchAt && !result.effectAt) {
+                const auto& ins = decode(previous.regs);
+                if (ins.mem.write && ins.mem.size && ins.mem.size <= 8)
+                    if (const auto dest = effectiveAddress(ins, previous.regs, previous.regs.cs != 0x23)) {
+                        previous.store = *dest;
+                        previous.written = lab.readStep(*dest, &previous.value, ins.mem.size);
+                    }
+            }
+            if (!side) {
+                if (count) reference.back() = previous;
+                reference.push_back({r});
+            } else if (count && count < reference.size() && !result.branchAt) {
+                const auto& before = reference[count - 1];
+                const auto& now = reference[count].regs;
+                effect(before, previous, now, r);
+                if (now.rip != r.rip) {
+                    result.branchAt = before.regs.rip;
+                    result.goesA = now.rip;
+                    result.goesB = r.rip;
+                }
+            }
+            previous = {r};
+            ++count;
+            return true;
+        };
+        auto& out = side ? result.b : result.a;
+        out = lab.run(run);
+        if (cancelled || out.end == LabEnd::Lost) return std::nullopt;
+        if (out.end != LabEnd::Returned) result.paths.truncated = true;
+    }
+    if (!result.branchAt && result.paths.steps[0] != result.paths.steps[1]) result.paths.truncated = true;
+    return result;
 }
 
 // ====================================================================== et si… ?

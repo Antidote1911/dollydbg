@@ -1,6 +1,7 @@
 #include "localmodels.h"
 
 #include "assistant.h"
+#include "assistantsettings.h"
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -134,7 +135,9 @@ void bindToParent(QProcess* process)
     process->setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments* args) { args->flags |= CREATE_NO_WINDOW; });
 #elif defined(__linux__)
     const pid_t parent = getpid();
-    process->setChildProcessModifier([parent] {
+    process->setChildProcessModifier([parent, sudoProfile = assistantSettings::usingSudoProfile()] {
+        // Le moteur et ses bibliothèques appartiennent à l'utilisateur. setuid efface PDEATHSIG.
+        if (sudoProfile && !assistantSettings::dropPrivileges()) _exit(126);
         prctl(PR_SET_PDEATHSIG, SIGKILL);
         if (getppid() != parent) _exit(1);
     });
@@ -212,14 +215,14 @@ bool LocalModels::selected() { return Assistant::serverUrl() == address(); }
 QString LocalModels::directory()
 {
     if (const QString forced = qEnvironmentVariable("DOLLYDBG_MODELS_DIR"); !forced.isEmpty()) return QDir::cleanPath(forced);
-    if (const QString chosen = QSettings().value(QStringLiteral("assistant/modelsDir")).toString(); !chosen.isEmpty()) return chosen;
+    if (const QString chosen = assistantSettings::value("modelsDir").toString(); !chosen.isEmpty()) return chosen;
     return QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + QStringLiteral("/DollyDbg/models");
 }
 
 void LocalModels::setDirectory(const QString& path)
 {
     instance().stopServer();
-    QSettings().setValue(QStringLiteral("assistant/modelsDir"), path.isEmpty() ? QString() : QDir::cleanPath(path));
+    assistantSettings::setValue("modelsDir", path.isEmpty() ? QString() : QDir::cleanPath(path));
     emit instance().changed();
 }
 
@@ -240,7 +243,7 @@ QStringList LocalModels::installedIds()
 
 LocalModels::Engine LocalModels::engine()
 {
-    const QString name = QSettings().value(QStringLiteral("assistant/engine")).toString();
+    const QString name = assistantSettings::value("engine").toString();
     return name == QLatin1String("cuda") ? Engine::Cuda : name == QLatin1String("cpu") ? Engine::Cpu : Engine::Vulkan;
 }
 
@@ -248,7 +251,7 @@ void LocalModels::setEngine(Engine engine)
 {
     if (engine == LocalModels::engine()) return;
     instance().stopServer();
-    QSettings().setValue(QStringLiteral("assistant/engine"), engine == Engine::Cuda ? "cuda" : engine == Engine::Cpu ? "cpu" : "vulkan");
+    assistantSettings::setValue("engine", engine == Engine::Cuda ? "cuda" : engine == Engine::Cpu ? "cpu" : "vulkan");
     emit instance().changed();
 }
 
@@ -368,6 +371,10 @@ LocalModels::~LocalModels()
 
 void LocalModels::install(const QString& id)
 {
+    if (assistantSettings::usingSudoProfile()) {
+        emit installFailed(tr("Lancez DollyDbg sans sudo pour installer ou supprimer un modèle."));
+        return;
+    }
     const Model* model = find(id);
     if (!model || !installing_.isEmpty()) return;
     installing_ = id;
@@ -587,6 +594,10 @@ void LocalModels::cancelInstall()
 
 bool LocalModels::remove(const QString& id, QString* error)
 {
+    if (assistantSettings::usingSudoProfile()) {
+        if (error) *error = tr("Lancez DollyDbg sans sudo pour installer ou supprimer un modèle.");
+        return false;
+    }
     if (!find(id) || installing_ == id) return false;
     if (serverModel_ == id) stopServer();
     if (QDir folder(modelDirectory(id)); folder.exists() && !folder.removeRecursively()) {
@@ -640,7 +651,16 @@ void LocalModels::prepare(const QString& id, int contextTokens)
     if (engine() == Engine::Cpu) args << QStringLiteral("--device") << QStringLiteral("none");
     server_ = new QProcess(this);
     bindToParent(server_);
-    QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+    const bool sudoProfile = assistantSettings::usingSudoProfile();
+    QProcessEnvironment environment;
+    if (sudoProfile) {
+        environment.insert("HOME", assistantSettings::value("home").toString());
+        environment.insert("USER", qEnvironmentVariable("SUDO_USER"));
+        environment.insert("PATH", "/usr/bin:/bin");
+        environment.insert("XDG_RUNTIME_DIR", "/run/user/" + qEnvironmentVariable("SUDO_UID"));
+    } else {
+        environment = QProcessEnvironment::systemEnvironment();
+    }
     // Des réglages de l'utilisateur pour son propre llama.cpp ne doivent pas changer celui-ci.
     for (const QString& name : environment.keys())
         if (name.startsWith(QLatin1String("LLAMA_"))) environment.remove(name);
@@ -648,13 +668,23 @@ void LocalModels::prepare(const QString& id, int contextTokens)
     server_->setProcessEnvironment(environment);
     server_->setWorkingDirectory(engineDirectory(engine()));
     server_->setProcessChannelMode(QProcess::MergedChannels);
-    server_->setStandardOutputFile(directory() + QStringLiteral("/server.log"));
     auto* process = server_;
-    auto ended = [this, process] {
+    // QProcess ouvre les redirections avant de perdre les privilèges. Ne jamais ouvrir un journal de
+    // l'utilisateur en écriture en tant que root, même si server.log est un lien symbolique.
+    if (sudoProfile) {
+        connect(process, &QProcess::readyReadStandardOutput, this, [process] {
+            process->setProperty("logTail", (process->property("logTail").toByteArray() + process->readAllStandardOutput()).right(600));
+        });
+    } else {
+        process->setStandardOutputFile(directory() + QStringLiteral("/server.log"));
+    }
+    auto ended = [this, process, sudoProfile] {
         if (server_ != process) return;
         const bool loading = !ready_;
         QString why = process->error() == QProcess::FailedToStart ? process->errorString() : QString();
-        if (why.isEmpty())
+        if (why.isEmpty() && sudoProfile)
+            why = QString::fromUtf8(process->property("logTail").toByteArray()).trimmed().section(QLatin1Char('\n'), -3);
+        if (why.isEmpty() && !sudoProfile)
             if (QFile log(directory() + QStringLiteral("/server.log")); log.open(QIODevice::ReadOnly)) {
                 log.seek(std::max<qint64>(0, log.size() - 600));
                 why = QString::fromUtf8(log.readAll()).trimmed().section(QLatin1Char('\n'), -3);

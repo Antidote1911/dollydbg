@@ -1,4 +1,4 @@
-// Page Labo : six questions posées au programme arrêté, auxquelles des milliers de doubles jetables répondent
+// Page Labo : questions posées au programme arrêté, auxquelles des milliers de doubles jetables répondent
 // (lab.hpp). Le programme lui-même n'avance pas.
 #pragma once
 
@@ -33,7 +33,7 @@ class Workspace;
 class LabTool : public QWidget {
     Q_OBJECT
 public:
-    enum Question { Formula, Influence, Climb, Find, WhatIf, Compare, Crack };
+    enum Question { Formula, Influence, Climb, Find, WhatIf, Compare, Crack, Call };
     explicit LabTool(Workspace& ws, QWidget* parent = nullptr);
     ~LabTool() override;
 
@@ -51,7 +51,8 @@ private:
     using Answer = std::function<void()>;
     using Job = std::function<Answer(cm::Lab&, const cm::LabProgress&)>;
     using Target = labquery::Target;
-    std::optional<Target> target(); // fonction saisie ; sinon affiche pourquoi
+    std::optional<uint64_t> functionAddress(); // adresse saisie ; sinon affiche pourquoi
+    std::optional<Target> target(); // fonction contenant cette adresse
     std::optional<cm::LabValue> value(const QComboBox* kind, const QLineEdit* field);
     Job formulaJob();
     Job influenceJob();
@@ -59,6 +60,30 @@ private:
     Job findJob();
     Job whatIfJob();
     Job compareJob();
+    QWidget* callForm();
+    void suggestCall();
+    void resetCalls();
+    void refreshCallControls();
+    static constexpr int kCallSeconds = 3;
+    static QString bytesText(const std::vector<uint8_t>& bytes);
+    static QString returnedText(const std::vector<uint8_t>& memory);
+    enum ReturnKind { AutoReturn, IntReturn, VoidReturn };
+    struct CallSpec {
+        uint64_t function;
+        cm::LabAbi abi;
+        std::vector<labquery::CallArgument> args;
+        size_t outputSize = 0;
+        QString lua, display;
+        QStringList values;
+        std::vector<bool> text;
+        bool stackOnly = false;
+    };
+    std::optional<CallSpec> readCall();
+    Job callJob();
+    Job compareCallsJob(CallSpec a, CallSpec b);
+    void showCallComparison(const CallSpec& a, const CallSpec& b, int kind, const cm::LabCallComparison& comparison,
+                            const std::vector<cm::LabDifference>& differences);
+    void showMemoryChanges(const std::vector<cm::LabDifference>& differences, bool& cut);
     void showComparisons(const cm::LabComparisons& found, uint64_t chosen, const QString& note = {});
     void launch(Job job);
     void launchCrack(); // « Quel est le mot de passe ? » : le solveur, sans les doubles (crack.h)
@@ -91,7 +116,8 @@ private:
         cm::CpuRegisters registers{}; // à l'arrêt
     };
     std::optional<Entry> entry();
-    static int formOf(Question question) { return question == Compare ? Influence : question == Crack ? 5 : question; }
+    // Compare réutilise le formulaire d'Influence, les suivants sont décalés d'une place.
+    static int formOf(Question question) { return question == Compare ? Influence : question - (question > Compare); }
     void refreshModules();
     void clearAnswer();
     void answer(const QString& verdict, const QString& detail, bool good);
@@ -146,6 +172,23 @@ private:
     // Quel est le mot de passe ?
     QSpinBox* crackTime_;
     QSpinBox* crackSize_;
+    // Que donne cet appel ?
+    struct CallRow {
+        QComboBox* kind;
+        QLineEdit* value;
+        QSpinBox* size;
+        QLabel* label;
+    };
+    std::vector<CallRow> callRows_;
+    QComboBox* callCount_;
+    QComboBox* callReturn_;
+    QPushButton* copyLua_;
+    QPushButton* keepCall_;
+    QPushButton* callGraph_;
+    QLabel* prototype_;
+    uint64_t suggestedAddress_ = 0;
+    QString suggestedType_, suggestedDeclarations_;
+    std::optional<CallSpec> lastCall_, reference_;
 
     QPushButton* run_;
     QProgressBar* progress_;

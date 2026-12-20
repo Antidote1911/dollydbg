@@ -29,6 +29,24 @@ struct Target {
 // Programme Windows sous Wine : image PE, convention d'appel de Microsoft.
 cm::LabAbi abiAt(Workspace& ws, uint64_t address);
 Target target(Workspace& ws, uint64_t address);
+// Même disposition des arguments dans le double pour la page Labo, lab.call et l'assistant.
+struct CallArgument {
+    enum { Number, Bytes, Output } kind = Number;
+    uint64_t value = 0;
+    std::vector<uint8_t> bytes;
+    size_t inputSpace() const { return kind == Bytes ? bytes.size() + 0x100 : 0; }
+};
+struct CallSetup {
+    CallSetup(const cm::Lab& lab, uint64_t function, cm::LabAbi abi, size_t outputSize = 256);
+    bool append(const CallArgument& argument, size_t reserve = 0); // réserve commune à deux appels comparés
+    cm::LabRun run;
+    std::vector<size_t> buffers; // indice de l'argument (à partir de 0) pour chaque zone de run.read
+
+private:
+    uint64_t next_, output_;
+    size_t outputSize_;
+};
+
 // Fonctions à essayer dans un module (sans les souches @plt).
 std::vector<uint64_t> candidates(const cm::ModuleAnalysis& analysis);
 // Adresse où revient la fonction en cours ; nullopt : pas d'arrêt, ou pile illisible.

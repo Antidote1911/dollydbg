@@ -1,4 +1,5 @@
 #include "assistant.h"
+#include "assistantsettings.h"
 #include "mazeroute.h"
 #include "framevariables.h"
 #include "framelookup.h"
@@ -42,7 +43,6 @@
 #include <QStandardPaths>
 #include <QTime>
 #include <QHostAddress>
-#include <QSettings>
 #include <QUrl>
 #include <QtConcurrent>
 
@@ -482,38 +482,23 @@ Assistant::Assistant(Workspace& ws, QObject* parent)
 
 Assistant::~Assistant() { stop(); }
 
-QString Assistant::serverUrl() { return QSettings().value("assistant/url", QStringLiteral("http://localhost:11434")).toString(); }
-void Assistant::setServerUrl(const QString& url) { QSettings().setValue("assistant/url", url.trimmed()); }
-QString Assistant::model() { return QSettings().value("assistant/model").toString(); }
-void Assistant::setModel(const QString& name) { QSettings().setValue("assistant/model", name.trimmed()); }
-namespace {
-QSettings keyStore()
-{
-    return QSettings(QSettings::IniFormat, QSettings::UserScope, QCoreApplication::organizationName(), QStringLiteral("DollyDbg-keys"));
-}
-QString keyName(const QString& server)
-{
-    return QStringLiteral("keys/") + QString::fromLatin1(server.toUtf8().toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals));
-}
-} // namespace
-
+QString Assistant::serverUrl() { return assistantSettings::value("url", QStringLiteral("http://localhost:11434")).toString(); }
+void Assistant::setServerUrl(const QString& url) { assistantSettings::setValue("url", url.trimmed()); }
+QString Assistant::model() { return assistantSettings::value("model").toString(); }
+void Assistant::setModel(const QString& name) { assistantSettings::setValue("model", name.trimmed()); }
 bool Assistant::apiKeyFromEnvironment() { return !qEnvironmentVariable("DOLLYDBG_API_KEY").trimmed().isEmpty(); }
 QString Assistant::apiKey(const QString& server)
 {
     if (apiKeyFromEnvironment()) return qEnvironmentVariable("DOLLYDBG_API_KEY").trimmed();
-    return keyStore().value(keyName(server.trimmed())).toString();
+    return assistantSettings::apiKey(server);
 }
 void Assistant::setApiKey(const QString& key, const QString& server)
 {
-    QSettings store = keyStore();
-    if (key.trimmed().isEmpty()) store.remove(keyName(server.trimmed()));
-    else store.setValue(keyName(server.trimmed()), key.trimmed());
-    store.sync();
-    QFile::setPermissions(store.fileName(), QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    assistantSettings::setApiKey(server, key);
 }
 QStringList Assistant::knownServers()
 {
-    QStringList servers = QSettings().value("assistant/servers").toStringList();
+    QStringList servers = assistantSettings::value("servers").toStringList();
     for (const char* preset : {"dollydbg:local", "http://localhost:11434", "https://openrouter.ai/api", "https://api.openai.com",
                                "https://api.anthropic.com", "https://api.deepseek.com"})
         if (!servers.contains(QLatin1String(preset))) servers << QLatin1String(preset);
@@ -521,13 +506,13 @@ QStringList Assistant::knownServers()
 }
 void Assistant::rememberServer(const QString& url)
 {
-    QStringList servers = QSettings().value("assistant/servers").toStringList();
+    QStringList servers = assistantSettings::value("servers").toStringList();
     servers.removeAll(url.trimmed());
     servers.prepend(url.trimmed());
-    QSettings().setValue("assistant/servers", servers.mid(0, 10));
+    assistantSettings::setValue("servers", servers.mid(0, 10));
 }
-int Assistant::contextTokens() { return std::clamp(QSettings().value("assistant/context", 16384).toInt(), 4096, 262144); }
-void Assistant::setContextTokens(int tokens) { QSettings().setValue("assistant/context", tokens); }
+int Assistant::contextTokens() { return std::clamp(assistantSettings::value("context", 16384).toInt(), 4096, 262144); }
+void Assistant::setContextTokens(int tokens) { assistantSettings::setValue("context", tokens); }
 
 namespace {
 
@@ -658,9 +643,9 @@ QString Assistant::observationLogPath()
     return QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + QStringLiteral("/DollyDbg/assistant-session.log");
 }
 
-int Assistant::maxRoundsSetting() { return QSettings().value(QStringLiteral("assistant/maxRounds"), 0).toInt(); }
+int Assistant::maxRoundsSetting() { return assistantSettings::value("maxRounds", 0).toInt(); }
 
-void Assistant::setMaxRoundsSetting(int rounds) { QSettings().setValue(QStringLiteral("assistant/maxRounds"), std::clamp(rounds, 0, 500)); }
+void Assistant::setMaxRoundsSetting(int rounds) { assistantSettings::setValue("maxRounds", std::clamp(rounds, 0, 500)); }
 
 int Assistant::maxRounds()
 {
@@ -668,9 +653,9 @@ int Assistant::maxRounds()
     return chosen > 0 ? chosen : onlineServer() ? kMaxRoundsOnline : kMaxRounds;
 }
 
-bool Assistant::observationLog() { return QSettings().value(QStringLiteral("assistant/observationLog"), false).toBool(); }
+bool Assistant::observationLog() { return assistantSettings::value("observationLog", false).toBool(); }
 
-void Assistant::setObservationLog(bool on) { QSettings().setValue(QStringLiteral("assistant/observationLog"), on); }
+void Assistant::setObservationLog(bool on) { assistantSettings::setValue("observationLog", on); }
 
 void Assistant::logWrite(int part, const QString& header, const QString& text)
 {

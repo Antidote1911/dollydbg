@@ -1,4 +1,5 @@
 #include "accessibility.h"
+#include "assistantsettings.h"
 #include "decompilerprocess.h"
 #include "i18n.hpp"
 #include "luaengine.h"
@@ -123,11 +124,13 @@ int main(int argc, char** argv)
 {
     if (argc == 2 && std::strcmp(argv[1], kDecompilerEngineOption) == 0) return runDecompilerProcess();
     // Sans interface : la fenêtre est construite hors écran, les scripts pilotent tout et finissent par quit().
-    bool headless = false, clean = false;
+    bool headless = false, clean = false, selfTesting = false;
     for (int i = 1; i < argc; ++i) {
         headless = headless || std::strcmp(argv[i], "--headless") == 0;
+        selfTesting = selfTesting || std::strcmp(argv[i], "--self-test") == 0;
         clean = clean || std::strcmp(argv[i], "--clean-settings") == 0;
     }
+    if (!clean && !selfTesting) assistantSettings::loadSudoProfile();
     // Valeur d'origine gardée : elle est rendue après la création de l'application, pour que les programmes
     // lancés depuis DollyDbg (débogués, trainers, second DollyDbg) aient une fenêtre.
     const bool hadPlatform = qEnvironmentVariableIsSet("QT_QPA_PLATFORM");
@@ -151,7 +154,8 @@ int main(int argc, char** argv)
             const QString user = (xdg.isEmpty() ? QDir::homePath() + QStringLiteral("/.config") : QString::fromLocal8Bit(xdg)) + QStringLiteral("/DollyDbg/");
             QFile::copy(user + QStringLiteral("DollyDbg.conf"), config + QStringLiteral("/DollyDbg/DollyDbg.conf"));
             // Clés d'API de l'assistant (copie lisible par l'utilisateur seul, comme l'original).
-            QFile::copy(user + QStringLiteral("DollyDbg-keys.ini"), config + QStringLiteral("/DollyDbg/DollyDbg-keys.ini"));
+            if (!assistantSettings::usingSudoProfile())
+                QFile::copy(user + QStringLiteral("DollyDbg-keys.ini"), config + QStringLiteral("/DollyDbg/DollyDbg-keys.ini"));
         }
         QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, config);
         QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, config);
@@ -235,8 +239,8 @@ int main(int argc, char** argv)
     cli.process(app);
     // Serveur et modèle de l'assistant : enregistrés comme un choix fait dans le panneau (avec --headless ou
     // --clean-settings, dans les réglages temporaires seulement).
-    if (cli.isSet(aiUrlOpt)) QSettings().setValue(QStringLiteral("assistant/url"), cli.value(aiUrlOpt).trimmed());
-    if (cli.isSet(aiModelOpt)) QSettings().setValue(QStringLiteral("assistant/model"), cli.value(aiModelOpt).trimmed());
+    if (cli.isSet(aiUrlOpt)) assistantSettings::setValue("url", cli.value(aiUrlOpt).trimmed());
+    if (cli.isSet(aiModelOpt)) assistantSettings::setValue("model", cli.value(aiModelOpt).trimmed());
 
     plugins::setEnabled(!cli.isSet(noPlugins));
     accessibility::install(app);

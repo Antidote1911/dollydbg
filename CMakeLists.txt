@@ -87,14 +87,18 @@ set(QT_VERSION_MAJOR 6)
 set(BUILD_STATIC ON CACHE BOOL "" FORCE)
 set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(FETCHCONTENT_UPDATES_DISCONNECTED ON)
+# Relancer aussi les correctifs sur les arbres de compilation où ADS est déjà téléchargé.
+set(qtads_patch "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patch-qtads.cmake")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${qtads_patch}")
+file(SHA256 "${qtads_patch}" qtads_patch_hash)
 FetchContent_Declare(qtads
     GIT_REPOSITORY https://github.com/githubuser0xFFFF/Qt-Advanced-Docking-System.git
     GIT_TAG        v5.1.1
     GIT_SHALLOW    TRUE
     SYSTEM
     EXCLUDE_FROM_ALL
-    # Fenêtres flottantes sans parent (fenêtres natives orphelines avec Qt 6.12) : voir le script
-    PATCH_COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/patch-qtads.cmake
+    # Correctifs d'ADS (fenêtres flottantes sans parent, etc.) : voir le script
+    PATCH_COMMAND ${CMAKE_COMMAND} -DPATCH_VERSION=${qtads_patch_hash} -P "${qtads_patch}"
 )
 FetchContent_MakeAvailable(qtads)
 target_compile_options(qtadvanceddocking-qt6 PRIVATE -w)
@@ -175,13 +179,14 @@ qt_add_executable(dollydbg WIN32
     src/app/watchexpression.cpp src/app/watchexpression.h
     src/tools/historytool.cpp src/tools/historytool.h
     src/tools/graphtool.cpp src/tools/graphtool.h
-    src/tools/labtool.cpp src/tools/labtool.h
+    src/tools/labtool.cpp src/tools/labtool.h src/tools/labcomparison.cpp
     src/tools/consoletool.cpp src/tools/consoletool.h
     src/app/luaengine.cpp src/app/luaengine.h
     src/app/lualab.cpp src/app/lualab.h
     src/app/crack.cpp src/app/crack.h
     src/app/labquery.cpp src/app/labquery.h
     src/app/assistant.cpp src/app/assistant.h
+    src/app/assistantsettings.cpp src/app/assistantsettings.h
     src/app/localmodels.cpp src/app/localmodels.h
     src/app/packer.cpp src/app/packer.h src/app/upx.cpp src/app/upx.h
     src/app/scriptsandbox.cpp src/app/scriptsandbox.h
@@ -450,6 +455,9 @@ if(DOLLYDBG_BUILD_TESTS)
                 add_test(NAME assistant_folder_session
                          COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/assistant/folder_session.py $<TARGET_FILE:dollydbg>)
                 set_tests_properties(assistant_folder_session PROPERTIES TIMEOUT 60)
+                add_test(NAME assistant_sudo_profile
+                         COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/assistant/sudo_profile.py $<TARGET_FILE:dollydbg>)
+                set_tests_properties(assistant_sudo_profile PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)
             endif()
             if(GDB_EXECUTABLE AND Python3_Interpreter_FOUND)
                 add_test(NAME gdb_core_summary
@@ -797,7 +805,7 @@ if(DOLLYDBG_BUILD_TESTS)
         if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
             enable_language(C)
             add_executable(labtarget examples/labtarget.c)
-            target_compile_options(labtarget PRIVATE -O1 -fno-sanitize=all)
+            target_compile_options(labtarget PRIVATE -g -O1 -fno-sanitize=all)
             target_link_options(labtarget PRIVATE -fno-sanitize=all)
             add_executable(lab_test tests/lab_test.cpp)
             target_link_libraries(lab_test PRIVATE cmcore cmdisasm)
@@ -903,7 +911,7 @@ if(DOLLYDBG_BUILD_TESTS)
             unset(CMAKE_REQUIRED_FLAGS)
             if(DD_HAS_M32)
                 add_executable(labtarget32 examples/labtarget.c)
-                target_compile_options(labtarget32 PRIVATE -m32 -O1 -fno-sanitize=all)
+                target_compile_options(labtarget32 PRIVATE -g -m32 -O1 -fno-sanitize=all)
                 target_link_options(labtarget32 PRIVATE -m32 -fno-sanitize=all)
                 set_property(TEST ui_plugins APPEND PROPERTY ENVIRONMENT "LABTARGET32=$<TARGET_FILE:labtarget32>")
                 add_test(NAME lab_lua32

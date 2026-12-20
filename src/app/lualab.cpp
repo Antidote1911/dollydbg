@@ -197,40 +197,31 @@ int call(lua_State* L, Workspace& ws, std::string& error)
     Limit limit(L, 3);
     const auto lab = open(L, 3, ws, error);
     if (!lab) return 0;
-    LabRun run;
-    run.call = LabCall{*f, {}, labquery::abiAt(ws, *f)};
-    run.limits.milliseconds = limit.milliseconds(3600000);
     const size_t outSize = size_t(std::clamp(numberField(L, 3, "out", 256), 1.0, double(Lab::kBuffer)));
-    uint64_t at = lab->input();
-    std::vector<std::pair<int, size_t>> buffers; // argument (0 : sortie), rang dans run.read
+    labquery::CallSetup setup(*lab, *f, labquery::abiAt(ws, *f), outSize);
+    setup.run.limits.milliseconds = limit.milliseconds(3600000);
     const lua_Integer n = lua_istable(L, 2) ? lua_Integer(lua_rawlen(L, 2)) : 0;
     for (lua_Integer i = 1; i <= n; ++i) {
         lua_rawgeti(L, 2, i);
         bool ok = true;
-        if (lua_isinteger(L, -1)) run.call->args.push_back(uint64_t(lua_tointeger(L, -1)));
-        else if (lua_isboolean(L, -1)) run.call->args.push_back(lua_toboolean(L, -1));
-        else if (isMark(L, -1, kOutput)) {
-            run.call->args.push_back(lab->output());
-            buffers.push_back({0, run.read.size()});
-            run.read.push_back({lab->output(), outSize});
-        } else if (const auto b = bytesAt(L, -1); b && at + b->size() + 0x100 < lab->output()) {
-            run.call->args.push_back(at);
-            run.writes.push_back({at, *b});
-            buffers.push_back({int(i), run.read.size()});
-            run.read.push_back({at, b->size()});
-            at += (b->size() + 0x100) & ~size_t(0xF);
+        labquery::CallArgument a;
+        if (lua_isinteger(L, -1)) a.value = uint64_t(lua_tointeger(L, -1));
+        else if (lua_isboolean(L, -1)) a.value = lua_toboolean(L, -1);
+        else if (isMark(L, -1, kOutput)) a.kind = labquery::CallArgument::Output;
+        else if (auto b = bytesAt(L, -1)) {
+            a.kind = labquery::CallArgument::Bytes;
+            a.bytes = std::move(*b);
         } else ok = false;
         lua_pop(L, 1);
-        if (!ok) return error = filled(T("lab.call : argument %s : entier, texte, table d'octets ou lab.output attendu"), std::to_string(i)), 0;
+        if (!ok || !setup.append(a)) return error = filled(T("lab.call : argument %s : entier, texte, table d'octets ou lab.output attendu"), std::to_string(i)), 0;
     }
-    const LabOutcome o = lab->run(run);
+    const LabOutcome o = lab->run(setup.run);
     pushOutcome(L, o);
     lua_newtable(L); // buffers[i] : contenu final du texte passé en i-ième argument
-    for (const auto& [arg, k] : buffers) {
-        if (k >= o.memory.size()) continue;
-        if (arg) {
+    for (size_t k = 0; k < setup.buffers.size() && k < o.memory.size(); ++k) {
+        if (setup.run.read[k].first != lab->output()) {
             lua_pushlstring(L, reinterpret_cast<const char*>(o.memory[k].data()), o.memory[k].size());
-            lua_rawseti(L, -2, arg);
+            lua_rawseti(L, -2, lua_Integer(setup.buffers[k] + 1));
         } else {
             lua_pushvalue(L, -2);
             setBytes(L, "output", o.memory[k]);

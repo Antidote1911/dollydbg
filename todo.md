@@ -186,6 +186,12 @@ résultat est comparé. Le programme d'origine n'est jamais touché. Linux, prog
 - [x] **Moteur de clones** (`src/engine/lab`) : clone modèle, appels système extérieurs bloqués, mémoire partagée
       protégée, durée limitée, trace facultative ; tests.
 - [x] **Page Labo** : outil central, disposition, « Envoyer au Labo » depuis le désassembleur et la liste des fonctions.
+- [x] **Que donne cet appel ?** Appel isolé avec 0 à 12 arguments (entiers, adresses, textes UTF-8, octets et un
+      tampon de sortie), retour en décimal et en hexa, texte à l'adresse renvoyée et mémoire avant/après.
+      « Copier en Lua » produit un appel `lab.call` rejouable. Test `testLab` en 64 et 32 bits.
+- [x] **Prototypes des appels**. Reprise des signatures du décompilateur et suggestions modifiables dans le Labo.
+- [x] **Comparer A et B**. Deux doubles du même arrêt, premier écart et premier saut différent, tampons, registres,
+      mémoire et chemins colorés dans le graphe. Tests dans `lab_test` et `testLab`.
 - [x] **Quelle fonction transforme ceci en cela ?** : un ou plusieurs exemples entrée → sortie, toutes les fonctions
       d'un module essayées, résultats qui ne dépendent pas de l'entrée écartés.
 - [x] **Où agit chaque octet ?** : première instruction touchée, premier saut qui bascule, effet sur le résultat.

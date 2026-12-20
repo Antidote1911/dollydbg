@@ -225,6 +225,40 @@ int main(int argc, char** argv)
         CHECK(o.end == LabEnd::Returned && o.result == 6);
     }
 
+    std::printf("== comparaison de deux appels\n");
+    {
+        LabRun a;
+        a.call = LabCall{upper, {lab->input()}, LabAbi::SystemV};
+        a.writes = {{lab->input(), text("bonjour")}};
+        a.read = {{lab->input(), 7}};
+        LabRun b = a;
+        b.writes = {{lab->input(), text("Bonjour")}};
+        const auto different = labCompareCalls(*lab, a, b);
+        CHECK(different && different->a.end == LabEnd::Returned && different->b.end == LabEnd::Returned);
+        if (different) {
+            const auto& c = *different;
+            CHECK(c.a.memory == c.b.memory && c.a.memory.at(0) == text("BONJOUR"));
+            CHECK(c.effectAt && c.effectA != c.effectB && c.branchAt && c.goesA != c.goesB);
+            CHECK(c.paths.function == upper && !c.paths.truncated && c.paths.instructions.at(upper) == 3);
+            CHECK(c.paths.steps[0] > c.paths.steps[1]);
+            CHECK(c.paths.edges.at({c.branchAt, c.goesA}) == 3 && c.paths.edges.at({c.branchAt, c.goesB}) == 2);
+        }
+        const auto same = labCompareCalls(*lab, a, a);
+        CHECK(same && !same->effectAt && !same->branchAt && same->paths.steps[0] == same->paths.steps[1]);
+        CHECK(!labCompareCalls(*lab, a, b, [](double) { return false; }));
+        a.call = LabCall{at("touches_memory"), {21}, LabAbi::SystemV};
+        CHECK(!labCompareCalls(*lab, a, b));
+        a.changes = true;
+        b = a;
+        b.call->args[0] = 42;
+        const auto stores = labCompareCalls(*lab, a, b);
+        CHECK(stores && stores->effectAt && !stores->branchAt && stores->a.result == 21 && stores->b.result == 42);
+        CHECK(stores && !labDifferences(stores->a, stores->b).empty());
+        b.call = a.call = LabCall{at("crashes"), {16}, LabAbi::SystemV};
+        const auto failed = labCompareCalls(*lab, a, b);
+        CHECK(failed && failed->paths.truncated && failed->a.end == LabEnd::Crashed && failed->b.end == LabEnd::Crashed);
+    }
+
     std::printf("== fonction par l'exemple\n");
     std::vector<uint64_t> functions;
     for (const auto& mod : proc.modules())

@@ -24,10 +24,12 @@ public:
     // Début de la fonction qui contient l'adresse ; rien si DollyDbg n'en connaît pas là.
     std::optional<uint64_t> functionStart(uint64_t address) const;
     QJsonObject query(uint64_t start); // demande de la fonction qui commence là
+    QJsonObject callSignature(uint64_t start); // nom et prototype, sans décompiler
     QJsonObject answer(const QJsonObject& question);
     void clear() { imports_.clear(); }
 
 private:
+    void prepare(uint64_t start);
     QJsonObject bytes(uint64_t at, uint64_t size) const;
     QJsonObject symbol(uint64_t at);
     QJsonObject function(uint64_t at, const QString& name, const QString& raw, bool imported, bool library = false);

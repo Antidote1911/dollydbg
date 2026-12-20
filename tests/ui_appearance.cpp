@@ -77,6 +77,7 @@
 #include <QHeaderView>
 #include <QProgressBar>
 #include <QScrollArea>
+#include <QSpinBox>
 #include <QPlainTextEdit>
 #include <QProcess>
 #include <QScopeGuard>
@@ -1498,6 +1499,122 @@ static bool testLab(MainWindow& window)
     if (!waitFor([&] { return rip() == *ready; })) return fail(QStringLiteral("arrêt dans ready(), rip %1").arg(rip(), 0, 16));
     if (!ask(LabTool::Formula, "mba_add", "f(x, y) = x + y")) return fail("formule");
     if (!ask(LabTool::Formula, "touches_file", "write")) return fail("appel système non signalé");
+    // Appels libres : arguments conservés entre deux essais, et même appel rejouable en Lua.
+    auto* count = lab->findChild<QComboBox*>("LabCallCount");
+    auto* result = lab->findChild<QComboBox*>("LabCallReturn");
+    auto* copy = lab->findChild<QPushButton*>("LabCopyLua");
+    auto* size = lab->findChild<QSpinBox*>("LabCallSize0");
+    auto* first = lab->findChild<QComboBox*>("LabCallKind0");
+    auto* second = lab->findChild<QComboBox*>("LabCallKind1");
+    if (!count || !result || !copy || !size || !first || !second || copy->isVisible()) return fail("formulaire d'appel");
+    auto select = [](QComboBox* box, const char* text) { box->setCurrentText(QApplication::translate("LabTool", text)); };
+    auto replay = [&](const QString& check) {
+        copy->click();
+        const QString script = QApplication::clipboard()->text();
+        LuaEngine lua(*ws);
+        lua.output = [](const QString& msg, bool error) { if (error) std::fprintf(stderr, "%s\n", qPrintable(msg)); };
+        return script.contains("lab.call(") && lua.run("local r = (function() " + script + " end)()\nassert(r.status == 'returned' and " + check + ")");
+    };
+    count->setCurrentIndex(0);
+    if (!ask(LabTool::Call, "greeting", "Bonjour, Labo !") || !copy->isVisible() || edit("LabCallValue0")->isVisible()) return fail("retour texte");
+    count->setCurrentIndex(2);
+    edit("LabCallValue0")->setText("40");
+    edit("LabCallValue1")->setText("0x2");
+    if (!ask(LabTool::Call, "mba_add", "42 (0x2A)") || !replay("r.result == 42")) return fail("appel de mba_add");
+    edit("LabCallValue0")->setText("-3");
+    select(result, "Entier signé 32 bits");
+    if (!ask(LabTool::Call, nullptr, "-1 (0xFFFFFFFF)") || !replay("r.result == -1")) return fail("entier signé");
+    const auto upper = ws->resolve("upper");
+    auto* prototype = lab->findChild<QLabel*>("LabCallPrototype");
+    auto* keep = lab->findChild<QPushButton*>("LabKeepCall");
+    auto* graph = lab->findChild<QPushButton*>("LabCallGraph");
+    if (!upper || !prototype || !keep || !graph) return fail("commandes de comparaison");
+    auto labText = [](const char* s) { return QApplication::translate("LabTool", s); };
+    auto upperForm = [&] {
+        return prototype->isVisible() && prototype->text().contains("upper") && count->currentIndex() == 1 &&
+               first->currentText() == labText("Texte (UTF-8)") && result->currentText() == labText("Aucun (void)");
+    };
+    emit ws->labRequested(*upper);
+    if (ws->sources()->functionInfo(*upper) && !upperForm()) return fail("prototype de débogage : " + prototype->text());
+    ws->setTypeAt(*upper, "void upper(char *word)");
+    if (!upperForm() || !prototype->text().contains("word")) return fail("prototype C : " + prototype->text());
+    select(first, "Adresse");
+    lab->ask(LabTool::Call);
+    if (first->currentText() != labText("Adresse")) return fail("correction du prototype perdue");
+    ws->setTypeAt(*upper, {});
+    select(first, "Texte (UTF-8)");
+    select(result, "Aucun (void)");
+    edit("LabCallValue0")->setText("bonjour");
+    if (!ask(LabTool::Call, "upper", "BONJOUR") || !texts().contains("bonjour") || table->rowCount() != 1) return fail("texte modifié sur place");
+    keep->click();
+    edit("LabCallValue0")->setText("Bonjour");
+    if (!ask(LabTool::Call, nullptr, "BONJOUR") || !ws->labPaths() || ws->labPaths()->function != *upper || !graph->isVisible())
+        return fail("comparaison de deux appels");
+    auto rowOf = [&](const char* what) {
+        for (int i = 0; i < table->rowCount(); ++i)
+            if (table->item(i, 0)->text() == labText(what)) return i;
+        return -1;
+    };
+    const int changed = rowOf("Octets modifiés"), branch = rowOf("Premier saut différent");
+    if (changed < 0 || table->item(changed, 2)->text() != "7" || table->item(changed, 3)->text() != "6" ||
+        branch < 0 || table->item(branch, 2)->text() == table->item(branch, 3)->text()) return fail("chemins ou octets modifiés");
+    emit table->cellDoubleClicked(branch, 1);
+    if (!waitFor([&] { return ws->codeCursor() > *upper && ws->codeCursor() < *upper + 0x80; })) return fail("saut dans le CPU");
+    graph->click();
+    auto* graphTool = window.toolWidget("graph");
+    auto* legend = graphTool ? graphTool->findChild<QWidget*>("LabPathLegend") : nullptr;
+    if (!legend || !waitFor([&] { return legend->isVisible(); })) return fail("chemins sur le graphe");
+    if (const QByteArray dir = qgetenv("DOLLYDBG_GRAB"); !dir.isEmpty())
+        window.grab().save(QString::fromLocal8Bit(dir) + QStringLiteral("/labgraph.png"));
+    auto* backToLab = legend->findChild<QToolButton*>("LabGraphBack");
+    if (!backToLab) return fail("retour au Labo absent");
+    backToLab->click();
+    if (!lab->isVisible() || !ws->labPaths() || rowOf("Premier saut différent") != branch) return fail("retour du graphe au Labo");
+    edit("LabCallValue0")->setText("bonjour");
+    if (!ask(LabTool::Call, nullptr, labText("Même chemin dans la fonction")) || rowOf("Premier saut différent") >= 0)
+        return fail("deux appels identiques");
+    keep->click();
+    if (ws->labPaths() || !legend->isHidden() || graph->isVisible() || rip() != *ready) return fail("fin de la comparaison");
+    edit("LabCallValue0")->setText(" é\"\\abc ");
+    if (!replay(QStringLiteral(R"(r.buffers[1] == ' é"\\ABC ')"))) return fail("guillemets et UTF-8 en Lua");
+    if (!ask(LabTool::Call, "touches_file", "write")) return fail("appel bloqué");
+    count->setCurrentIndex(3);
+    select(first, "Tampon de sortie");
+    size->setValue(3);
+    select(second, "Octets (hexa)");
+    edit("LabCallValue1")->setText("41 00 43");
+    edit("LabCallValue2")->setText("3");
+    if (!ask(LabTool::Call, "encode", "03 43 03") || !size->isVisible() || edit("LabCallValue0")->isVisible() ||
+        !replay("r.output == string.char(3, 67, 3) and r.buffers[2] == string.char(65, 0, 67)")) return fail("tampon de sortie et octet nul");
+    select(first, "Adresse");
+    edit("LabCallValue0")->setText("normalCounter");
+    const auto counter = ws->resolve("normalCounter");
+    if (!counter || !ask(LabTool::Call, nullptr, "normalCounter") || !texts().contains("03 43 03") || !replay("r.buffers[2]:byte() == 65") ||
+        ws->process().readValue<int>(*counter) != 0 || rip() != *ready) return fail("adresse de variable, original intact");
+    edit("LabCallValue1")->setText("0G");
+    if (!ask(LabTool::Call, nullptr, QApplication::translate("LabTool", "Octets illisibles")) || table->rowCount()) return fail("octets invalides");
+    edit("LabCallValue0")->setText("aucune_adresse");
+    if (!ask(LabTool::Call, nullptr, QApplication::translate("LabTool", "Adresse introuvable"))) return fail("adresse inconnue");
+    select(first, "Tampon de sortie");
+    select(second, "Tampon de sortie");
+    if (!ask(LabTool::Call, nullptr, QApplication::translate("LabTool", "Un seul tampon de sortie"))) return fail("sortie en double");
+    select(first, "Entier");
+    select(second, "Entier");
+    select(result, "Automatique");
+    count->setCurrentIndex(1);
+    edit("LabCallValue0")->setText("16");
+    if (!ask(LabTool::Call, "crashes", "SIGSEGV") || rip() != *ready) return fail("plantage dans le double");
+    if (!ask(LabTool::Call, "touches_memory", "normalCounter")) return fail("écriture en mémoire");
+    keep->click();
+    edit("LabCallValue0")->setText("42");
+    if (!ask(LabTool::Call, nullptr, "normalCounter") || rowOf("Registre final") < 0 || ws->process().readValue<int>(*counter) != 0)
+        return fail("comparaison des registres et de la mémoire");
+    emit ws->labRequested(*upper);
+    if (ws->labPaths() || keep->isEnabled()) return fail("changement de fonction");
+    select(first, "Entier");
+    count->setCurrentIndex(3);
+    edit("LabCallValue0")->setText("1");
+    edit("LabCallValue1")->setText("2");
     lab->findChild<QLineEdit*>("LabInput")->setText("Labo!7");
     if (!ask(LabTool::Influence, "check", "check+") || table->rowCount() != 6) return fail("influence");
     // Instructions touchées : marquées dans le CPU, toutes dans check(), jusqu'à la fermeture du programme.
@@ -1558,6 +1675,18 @@ static bool testLab(MainWindow& window)
     if (!entry32 || !ready32 || !waitFor([&] { return rip() == *entry32; })) return fail("point d'entrée 32 bits");
     ws->debugger()->runTo(*ready32);
     if (!waitFor([&] { return rip() == *ready32; })) return fail("arrêt dans ready() en 32 bits");
+    if (!ask(LabTool::Call, "fast_sum", "321 (0x141)") || !replay("r.result == 321") || table->rowCount()) return fail("appel en fastcall");
+    stackOnly->setChecked(true);
+    if (!ask(LabTool::Call, "stack_sum", "21 (0x15)") || !replay("r.result == 21") || !QApplication::clipboard()->text().contains("stack = true") || table->rowCount())
+        return fail("appel par la pile en 32 bits");
+    keep->click();
+    edit("LabCallValue0")->setText("5");
+    if (!ask(LabTool::Call, nullptr, labText("Même chemin dans la fonction")) || !table->item(0, 3)->text().startsWith("25"))
+        return fail("comparaison 32 bits");
+    keep->click();
+    edit("LabCallValue0")->setText("0x100000000");
+    if (!ask(LabTool::Call, nullptr, QApplication::translate("LabTool", "Nombre trop grand"))) return fail("dépassement en 32 bits");
+    stackOnly->setChecked(false);
     const QString sum = QStringLiteral("f(x, y) = x + 0xA * y");
     if (!ask(LabTool::Formula, "fast_sum", sum) || stackOnly->isHidden()) return fail("formule en fastcall");
     stackOnly->setChecked(true);

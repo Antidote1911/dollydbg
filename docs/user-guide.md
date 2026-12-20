@@ -136,6 +136,37 @@ function list.
   them simulated with an unknown input, the answer asked from the solver, then checked by running a copy of the program
   outside the debugger. The steps show up as the search goes; the answer is only given if success was printed. Details:
   `lab.crack` below.
+- **What does this call do?** Select a function, set the argument count (0 to 12) and choose a type for each argument.
+  Enter an **integer** in decimal or hexadecimal (`0x2A`). An **address** can also be a symbol or a register at the
+  current stop. The copy of the program receives its own **text** (zero-terminated UTF-8) and **bytes** (such as
+  `41 00 FF`). For output, choose **Output buffer** and set how many bytes to read back. If the function expects a
+  length, pass it separately as an integer.
+
+  When debug information, C declarations in the decompiler or a recognized library function provide a prototype,
+  the Lab shows the signature and suggests argument and return types. Review the suggestions, especially how
+  pointers are used. You can edit all fields. For variadic functions, add the optional arguments yourself.
+
+  To try `upper` in `examples/labtarget.c`, choose one **Text** argument and enter `hello` without quotes. Select
+  **None (void)** for the return type and click **Call function**. The table shows `hello` before the call and
+  `HELLO` afterwards. Edit the text and run the call again to try another value from the same stop.
+
+  **Automatic** shows the return register in decimal and hexadecimal and displays the text if it points to a readable
+  UTF-8 string. Choose **Signed 32-bit integer** for an `int` that may be negative. The table compares buffers and
+  memory changes in the copy. Calls time out after three seconds. **Copy as Lua** copies the call to the clipboard
+  so you can run it again in the console. Addresses taken from registers keep their values at the time of copying.
+  The Lua result contains the raw value in `result`, input buffers indexed by argument number in `buffers` and the
+  optional output buffer in `output`.
+
+  To compare two runs, click **Keep as A** after calling `upper("hello")`. Change the text to `Hello`, then click
+  **Compare A and B**. The Lab replays both calls in separate copies of the same paused program. Both produce
+  `HELLO`. A changes five bytes and B changes four. The table shows the first observed difference in a register,
+  flags or a memory write, and the first divergent branch. Double-click the branch or either destination to
+  open that address in the CPU. Double-click a program memory difference to open it in the hex editor.
+
+  **Graph** highlights instructions and edges taken by A, B or both. A loop can take the same edge on different
+  iterations. The Lab traces up to 50,000 instructions per call in the selected function and flags incomplete
+  traces. **Back to the Lab** returns to the table and both calls. To clear the reference and the highlighting,
+  click **Clear A**, switch functions or resume execution.
 - **What does this function compute?** For a function with one, two or three integer arguments: the shortest formula that
   gives the same results (`f(x, y) = x + y`), even if the code is disguised. When there is no short formula, the Lab tells
   whether the result is a XOR mix of bits (CRC, xorshift) or looks like a hash. The formula is checked on dozens of
@@ -173,7 +204,7 @@ these bytes in the Lab" in the hex editor, "What happens until here?" in the CPU
 
 ```lua
 lab.call("fnv1a", {"hello", 5}).result            -- calls the function in a copy
-lab.call("encode", {lab.output, "ABC", 3}).output -- lab.output: output buffer
+lab.call("encode", {lab.output, "ABC", 3}, {out = 3}).output -- reads 3 bytes from the output buffer
 lab.whatIf({registers = {rdi = 0}})               -- goes on from the stop with rdi = 0: does it still crash?
 lab.whatIf({memory = {counter = string.pack("<i4", 5)}})
 lab.whatIf({stop = 0x401234, texts = true}).texts -- texts written until then: {{address, text, wide}…}
@@ -389,6 +420,15 @@ Click **Explain instruction** again to use the updated bytes.
 ## Assistant
 
 The Assistant panel connects DollyDbg to a language model, on your machine or at an online service. Actions that change the program ask for confirmation first.
+
+On Linux, if you've set up the assistant under your own account, `sudo ./dollydbg` uses your server, model and the
+API keys for your saved addresses. Changes to the assistant settings last only for that session. Installed models
+run under your account. To install or remove a model or save new settings, run DollyDbg without `sudo`.
+The `--clean-settings` option also skips this profile.
+
+If you built DollyDbg yourself, go to `build` and keep the `./` in `sudo ./dollydbg`. The command
+`sudo dollydbg` searches the `PATH` used by `sudo` and may open a different version. Compare the two
+with `./dollydbg --version` and `sudo dollydbg --version`.
 
 ### A free model, with nothing else to install
 

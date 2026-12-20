@@ -23,9 +23,11 @@ class QLineEdit;
 class QPoint;
 class QToolButton;
 class Workspace;
+namespace cm { struct LabPaths; }
 
 // État dessiné par les blocs, partagé avec eux.
 struct GraphMarks {
+    std::shared_ptr<const cm::LabPaths> paths;
     uint64_t ip = 0, selected = 0;
     std::map<uint64_t, bool> breakpoints;           // adresse → activé
     std::function<int(uint64_t, size_t)> patchKind; // 0 : intact, 1 : modifié à la main, 2 : par un script actif
@@ -59,6 +61,7 @@ private:
     void rebuildKeepingView();
     void fit();
     void updateMarks();
+    void updatePaths();
     void select(uint64_t address);
     void contextMenu(uint64_t address, const QPoint& screenPos);
     void editInstruction(uint64_t address);
@@ -70,6 +73,8 @@ private:
     QGraphicsView* view_ = nullptr;
     QLineEdit* address_;
     QLabel* info_;
+    QWidget* legend_;
+    QLabel* partial_;
     QToolButton* follow_;
     QToolButton* reset_;
     std::vector<QGraphicsItem*> blocks_; // blocs du graphe affiché (BlockItem), dans l'ordre du graphe

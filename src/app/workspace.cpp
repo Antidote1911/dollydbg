@@ -99,7 +99,7 @@ Workspace::Workspace(QObject* parent)
     connect(identity, &QTimer::timeout, this, &Workspace::refreshProgramIdentity);
     identity->start(1000);
 
-    connect(this, &Workspace::aboutToCloseProcess, this, [this] { setLabMarks({}); });
+    connect(this, &Workspace::aboutToCloseProcess, this, [this] { setLabMarks({}); setLabPaths({}); });
 
     // Le moteur peut repartir avant le prochain tick, même si l'arrêt a déjà été affiché.
     connect(this, &Workspace::debugStateChanged, this, [this] {

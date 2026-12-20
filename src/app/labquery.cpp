@@ -75,6 +75,31 @@ Target target(Workspace& ws, uint64_t address)
     return t;
 }
 
+CallSetup::CallSetup(const Lab& lab, uint64_t function, LabAbi abi, size_t outputSize)
+    : next_(lab.input()), output_(lab.output()), outputSize_(outputSize)
+{
+    run.call = LabCall{function, {}, abi};
+}
+
+bool CallSetup::append(const CallArgument& a, size_t reserve)
+{
+    auto& args = run.call->args;
+    const size_t space = std::max(reserve, a.inputSpace());
+    if (space && space >= output_ - next_) return false;
+    if (a.kind == CallArgument::Number) args.push_back(a.value);
+    else if (a.kind == CallArgument::Output) {
+        args.push_back(output_);
+        run.read.push_back({output_, outputSize_});
+    } else {
+        args.push_back(next_);
+        run.writes.push_back({next_, a.bytes});
+        run.read.push_back({next_, a.bytes.size()});
+    }
+    next_ += space & ~size_t(0xF); // alignement et zéros après chaque texte
+    if (a.kind != CallArgument::Number) buffers.push_back(args.size() - 1);
+    return true;
+}
+
 std::vector<uint64_t> candidates(const ModuleAnalysis& analysis)
 {
     std::vector<uint64_t> out;
@@ -619,19 +644,14 @@ QString LabExperiment::prepareCall(Workspace& ws, const QJsonObject& args)
 {
     uint64_t function = 0;
     if (const QString e = functionArgument(ws, args, function); !e.isEmpty()) return e;
-    struct Argument {
-        enum { Number, Bytes, Output } kind = Number;
-        uint64_t value = 0;
-        std::vector<uint8_t> bytes;
-    };
-    std::vector<Argument> list;
+    std::vector<CallArgument> list;
     for (const QString& text : pieces(textArgument(args, "args"))) {
         QString error;
-        Argument a;
+        CallArgument a;
         if (const auto n = number(text)) a.value = *n;
-        else if (text.compare(QLatin1String("out"), Qt::CaseInsensitive) == 0) a.kind = Argument::Output;
+        else if (text.compare(QLatin1String("out"), Qt::CaseInsensitive) == 0) a.kind = CallArgument::Output;
         else if (const auto b = bytesOf(text, error)) {
-            a.kind = Argument::Bytes;
+            a.kind = CallArgument::Bytes;
             a.bytes = *b;
             if (a.bytes.size() > kMaxInput) return QStringLiteral("error: a buffer may hold %1 bytes at most").arg(kMaxInput);
         } else if (!error.isEmpty()) return error;
@@ -642,35 +662,17 @@ QString LabExperiment::prepareCall(Workspace& ws, const QJsonObject& args)
     if (list.size() > 12) return QStringLiteral("error: 12 arguments at most");
     const LabAbi abi = abiAt(ws, function);
     job_ = [&ws, function, abi, list](Lab& lab, const LabProgress&) -> Report {
-        LabRun run;
-        run.call = LabCall{function, {}, abi};
-        run.limits.milliseconds = 2000;
-        uint64_t at = lab.input();
-        std::vector<size_t> buffers; // argument de chaque zone relue
-        for (size_t i = 0; i < list.size(); ++i) {
-            const Argument& a = list[i];
-            if (a.kind == Argument::Number) run.call->args.push_back(a.value);
-            else if (a.kind == Argument::Output) {
-                run.call->args.push_back(lab.output());
-                run.read.push_back({lab.output(), 256});
-                buffers.push_back(i);
-            } else {
-                run.call->args.push_back(at);
-                run.writes.push_back({at, a.bytes});
-                if (!a.bytes.empty()) {
-                    run.read.push_back({at, a.bytes.size()});
-                    buffers.push_back(i);
-                }
-                at += (a.bytes.size() + 0x100) & ~size_t(0xF); // zéros après chaque texte
-            }
-        }
-        const LabOutcome o = lab.run(run);
-        return [&ws, function, o, list, buffers] {
+        CallSetup setup(lab, function, abi);
+        setup.run.limits.milliseconds = 2000;
+        for (const auto& a : list)
+            if (!setup.append(a)) return [] { return QStringLiteral("error: arguments too large"); };
+        const LabOutcome o = lab.run(setup.run);
+        return [&ws, function, o, list, buffers = std::move(setup.buffers)] {
             QStringList out{QStringLiteral("%1 %2").arg(place(ws, function), describe(ws, o))};
             for (size_t k = 0; k < buffers.size() && k < o.memory.size(); ++k) {
                 std::vector<uint8_t> now = o.memory[k];
-                const Argument& a = list[buffers[k]];
-                if (a.kind == Argument::Output) {
+                const CallArgument& a = list[buffers[k]];
+                if (a.kind == CallArgument::Output) {
                     while (!now.empty() && !now.back()) now.pop_back();
                     out << (now.empty() ? QStringLiteral("output buffer (argument %1): still all zeros").arg(buffers[k] + 1)
                                         : QStringLiteral("output buffer (argument %1), up to its last nonzero byte: %2").arg(buffers[k] + 1).arg(quoted(now)));

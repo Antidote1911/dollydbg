@@ -1,6 +1,7 @@
 #include "assistanttool.h"
 
 #include "assistant.h"
+#include "assistantsettings.h"
 #include "corereport.h"
 #include "hextools.h"
 #include "localmodels.h"
@@ -17,7 +18,6 @@
 #include <QComboBox>
 #include <QCompleter>
 #include <QLineEdit>
-#include <QSettings>
 #include <QSpinBox>
 #include <QPainter>
 #include <QStandardItemModel>
@@ -129,10 +129,10 @@ AssistantTool::AssistantTool(Workspace& ws, QWidget* parent) : QWidget(parent), 
     order_->setAccessibleName(tr("Classement des modèles"));
     order_->setToolTip(tr("Classement des modèles. Prix annoncés par le service, en dollars par million de jetons : entrée / sortie"));
     order_->addItems({tr("Par fournisseur"), tr("Gratuits seulement"), tr("Moins chers d'abord"), tr("Plus chers d'abord")});
-    order_->setCurrentIndex(std::clamp(QSettings().value(QStringLiteral("assistant/modelOrder")).toInt(), 0, 3));
+    order_->setCurrentIndex(std::clamp(assistantSettings::value("modelOrder").toInt(), 0, 3));
     order_->setVisible(false);
     connect(order_, &QComboBox::activated, this, [this](int index) {
-        QSettings().setValue(QStringLiteral("assistant/modelOrder"), index);
+        assistantSettings::setValue("modelOrder", index);
         fillModels(listed_);
         if (const int at = models_->findData(Assistant::model()); at >= 0) {
             models_->blockSignals(true);
@@ -176,7 +176,9 @@ AssistantTool::AssistantTool(Workspace& ws, QWidget* parent) : QWidget(parent), 
     auto* localBtn = new QToolButton;
     localBtn->setText(tr("Modèles gratuits…"));
     localBtn->setObjectName("AssistantLocalModels");
-    localBtn->setToolTip(tr("Installer sur cet ordinateur un modèle gratuit (Qwen4…), lancé par DollyDbg : rien d'autre à installer"));
+    localBtn->setToolTip(assistantSettings::usingSudoProfile()
+                             ? tr("Lancez DollyDbg sans sudo pour installer ou supprimer un modèle.")
+                             : tr("Installer sur cet ordinateur un modèle gratuit (Qwen4…), lancé par DollyDbg : rien d'autre à installer"));
     connect(localBtn, &QToolButton::clicked, this, &AssistantTool::showLocalModels);
     auto* explainBtn = new QToolButton;
     explainBtn->setText(tr("Expliquer la fonction"));
@@ -430,13 +432,19 @@ AssistantTool::AssistantTool(Workspace& ws, QWidget* parent) : QWidget(parent), 
     append((Assistant::onlineServer() ? onlineNotice() : tr("Assistant local : le modèle tourne sur cette machine (serveur Ollama ou llama.cpp, ou modèle gratuit installé par DollyDbg), "
                                                                 "rien n'est envoyé ailleurs.")) + QLatin1Char(' ') + reads,
            theme::surfaces().TextDim);
+    if (assistantSettings::usingSudoProfile())
+        append(tr("Avec sudo, les réglages de votre assistant sont repris pour cette séance. Les changements ne seront pas enregistrés."),
+               theme::surfaces().TextDim);
 
     connect(assistant_, &Assistant::modelsListed, this, [this](const QStringList& names) {
         fillModels(names);
         if (names.isEmpty()) {
             status_->setText(tr("aucun modèle installé"));
             if (!LocalModels::selected()) append(tr("Le serveur répond mais n'a aucun modèle."), theme::Bad);
-            append(tr("Installer un modèle gratuit sur cet ordinateur…"), theme::Accent, true, QStringLiteral("install:models"));
+            if (assistantSettings::usingSudoProfile())
+                append(tr("Lancez DollyDbg sans sudo pour installer ou supprimer un modèle."), theme::surfaces().TextDim);
+            else
+                append(tr("Installer un modèle gratuit sur cet ordinateur…"), theme::Accent, true, QStringLiteral("install:models"));
             return;
         }
         // Sans choix enregistré : un modèle spécialisé dans le code s'il y en a un, sinon le premier.
@@ -605,7 +613,7 @@ AssistantTool::AssistantTool(Workspace& ws, QWidget* parent) : QWidget(parent), 
         append(error, theme::Bad);
         setBusy(false);
         // Rien ne répond (Ollama absent, modèle supprimé…) : la solution sans rien d'autre à installer, dite une fois.
-        if (!offerShown_ && !Assistant::onlineServer() && LocalModels::installedIds().isEmpty()) {
+        if (!offerShown_ && !assistantSettings::usingSudoProfile() && !Assistant::onlineServer() && LocalModels::installedIds().isEmpty()) {
             offerShown_ = true;
             append(tr("Installer un modèle gratuit sur cet ordinateur…"), theme::Accent, true, QStringLiteral("install:models"));
         }
@@ -819,7 +827,7 @@ void insertMarkdown(QTextCursor& cursor, const QString& markdown)
 void AssistantTool::fillModels(const QStringList& names)
 {
     QStringList recent;
-    for (const QString& name : QSettings().value(QStringLiteral("assistant/recentModels")).toStringList())
+    for (const QString& name : assistantSettings::value("recentModels").toStringList())
         if (names.contains(name)) recent << name;
     models_->blockSignals(true);
     models_->clear();
@@ -910,10 +918,10 @@ void AssistantTool::chooseModel(int index)
     models_->setCurrentIndex(index);
     models_->blockSignals(false);
     Assistant::setModel(name);
-    QStringList recent = QSettings().value(QStringLiteral("assistant/recentModels")).toStringList();
+    QStringList recent = assistantSettings::value("recentModels").toStringList();
     recent.removeAll(name);
     recent.prepend(name);
-    QSettings().setValue(QStringLiteral("assistant/recentModels"), recent.mid(0, 6));
+    assistantSettings::setValue("recentModels", recent.mid(0, 6));
 }
 
 QString AssistantTool::onlineNotice()

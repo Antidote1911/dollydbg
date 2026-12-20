@@ -5,6 +5,7 @@
 #include "debugger.hpp"
 #include "patchdialog.h"
 #include "expression.hpp"
+#include "lab.hpp"
 #include "process.hpp"
 #include "symbols.hpp"
 #include "theme.h"
@@ -40,6 +41,11 @@ namespace {
 
 constexpr qreal PadX = 8, PadY = 6, Gutter = 12, LayerGap = 56, NodeGap = 36;
 constexpr int MaxLineChars = 64;
+
+QColor pathColor(int mask)
+{
+    return mask == 1 ? theme::code::Call : mask == 2 ? theme::Accent : theme::Good;
+}
 
 QColor edgeColor(EdgeKind k)
 {
@@ -114,6 +120,11 @@ public:
         p->drawText(QRectF(PadX, PadY / 2, r.width() - 2 * PadX, lineH_), Qt::AlignLeft | Qt::AlignVCenter, title_);
         qreal y = PadY + 4 + lineH_;
         for (const Line& l : lines_) {
+            int path = 0;
+            if (marks_->paths) {
+                const auto& trace = marks_->paths->instructions;
+                if (auto it = trace.find(l.address); it != trace.end()) path = it->second;
+            }
             // Code modifié : à la main (rouge) ou par un script actif de la table (orange), comme dans le CPU.
             const int patch = marks_->patchKind ? marks_->patchKind(l.address, l.size) : 0;
             const QColor patchColor = patch == 1 ? theme::code::Changed : theme::code::Patch;
@@ -127,6 +138,12 @@ public:
                 c.setAlpha(40);
                 p->fillRect(QRectF(1, y, r.width() - 2, lineH_), c);
             } else if (l.address == hover_) p->fillRect(QRectF(1, y, r.width() - 2, lineH_), theme::surfaces().PanelAlt);
+            else if (path) {
+                QColor c = pathColor(path);
+                c.setAlpha(path == 3 ? 26 : 48);
+                p->fillRect(QRectF(1, y, r.width() - 2, lineH_), c);
+            }
+            if (path) p->fillRect(QRectF(r.right() - 5, y, 4, lineH_), pathColor(path));
             if (patch) p->fillRect(QRectF(1, y, 3, lineH_), patchColor);
             // Point d'arrêt (pastille) et instruction courante (triangle).
             const QPointF mark(PadX + Gutter / 2 - 2, y + lineH_ / 2);
@@ -284,6 +301,7 @@ protected:
 // Flèche entre deux blocs, retracée quand l'un d'eux est déplacé.
 struct GraphTool::Edge {
     size_t from = 0, to = 0;
+    uint64_t origin = 0;
     EdgeKind kind = EdgeKind::Jump;
     size_t outIndex = 0, outCount = 1; // point de sortie sous le bloc source
     bool back = false;                  // boucle : remonte par la gauche
@@ -347,7 +365,33 @@ GraphTool::GraphTool(Workspace& ws, QWidget* parent) : QWidget(parent), ws_(ws),
     bar->addWidget(follow_);
     bar->addWidget(info_);
     lay->addLayout(bar);
+    legend_ = new QWidget;
+    legend_->setObjectName("LabPathLegend");
+    auto* legend = new QHBoxLayout(legend_);
+    legend->setContentsMargins(0, 0, 0, 0);
+    legend->addWidget(new QLabel(tr("Labo")));
+    const QStringList labels{tr("Appel A"), tr("Appel B"), tr("A et B")};
+    for (int i = 0; i < labels.size(); ++i) {
+        auto* label = new QLabel(QStringLiteral("  ■  ") + labels[i]);
+        label->setStyleSheet(QStringLiteral("color: %1; font-weight: 600").arg(pathColor(i + 1).name()));
+        legend->addWidget(label);
+    }
+    partial_ = new QLabel(tr("Trace partielle"));
+    legend->addWidget(partial_);
+    legend->addStretch();
+    auto* back = new QToolButton;
+    back->setObjectName("LabGraphBack");
+    back->setText(tr("Retour au Labo"));
+    back->setIcon(theme::icon("lab"));
+    back->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    connect(back, &QToolButton::clicked, this, [this] {
+        if (marks_->paths) emit ws_.labRequested(marks_->paths->function);
+    });
+    legend->addWidget(back);
+    legend_->hide();
+    lay->addWidget(legend_);
     scene_ = new QGraphicsScene(this);
+    connect(&ws_, &Workspace::labPathsChanged, this, &GraphTool::updatePaths);
     auto* gv = new GraphView(scene_);
     gv->keys = [this](QKeyEvent* e) {
         const uint64_t a = marks_->selected;
@@ -489,6 +533,8 @@ void GraphTool::showFunction(uint64_t address)
 
 void GraphTool::clearScene()
 {
+    marks_->paths.reset();
+    legend_->hide();
     scene_->clear();
     blocks_.clear();
     blockStart_.clear();
@@ -704,6 +750,8 @@ void GraphTool::rebuild()
         Edge e;
         e.from = l.from;
         e.to = l.to;
+        const auto& instructions = g->blocks[e.from].instructions;
+        if (!instructions.empty()) e.origin = instructions.back().address;
         e.kind = l.kind;
         e.outIndex = l.outIndex;
         e.outCount = l.outCount;
@@ -738,6 +786,7 @@ void GraphTool::rebuild()
     for (size_t i = 0; i < n; ++i)
         if (const QPointF d = ws_.graphBlockOffset(entry_, blockStart_[i]); !d.isNull()) items[i]->setPos(autoPos_[i] + d);
     for (Edge& e : edges_) routeEdge(e);
+    updatePaths();
     reset_->setEnabled(ws_.hasGraphLayout(entry_));
     const QRectF bounds = scene_->itemsBoundingRect().adjusted(-60, -40, 60, 60);
     scene_->setSceneRect(bounds);
@@ -745,6 +794,29 @@ void GraphTool::rebuild()
     for (auto& b : g->blocks) ins += b.instructions.size();
     info_->setText(tr("%1 blocs · %2 instructions%3").arg(n).arg(ins).arg(g->truncated ? tr(" · tronqué") : QString()) +
                    (an ? QString() : tr(" · module non analysé : switchs non suivis")));
+}
+
+void GraphTool::updatePaths()
+{
+    const auto& paths = ws_.labPaths();
+    marks_->paths = paths && !blocks_.empty() && (entry_ == paths->function || containsAddress(paths->function)) ? paths : nullptr;
+    legend_->setVisible(bool(marks_->paths));
+    partial_->setVisible(marks_->paths && marks_->paths->truncated);
+    for (auto& e : edges_) {
+        int mask = 0;
+        if (marks_->paths) {
+            const auto& edges = marks_->paths->edges;
+            if (auto it = edges.find({e.origin, blockStart_[e.to]}); it != edges.end()) mask = it->second;
+        }
+        QColor color = mask ? pathColor(mask) : edgeColor(e.kind);
+        if (marks_->paths && !mask) {
+            color = theme::surfaces().TextDim;
+            color.setAlpha(100);
+        }
+        e.line->setPen(QPen(color, mask ? 2.8 : 1.4));
+        e.head->setBrush(color);
+    }
+    scene_->update();
 }
 
 void GraphTool::routeEdge(Edge& e)

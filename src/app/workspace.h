@@ -26,6 +26,7 @@
 namespace cm {
 class ModuleAnalysis;
 struct CppClass;
+struct LabPaths;
 class SymbolTable;
 } // namespace cm
 class CheatTableModel;
@@ -266,9 +267,17 @@ public:
         labMarks_ = std::move(marks);
         emit labMarksChanged();
     }
+    const std::shared_ptr<const cm::LabPaths>& labPaths() const { return labPaths_; }
+    void setLabPaths(std::shared_ptr<const cm::LabPaths> paths)
+    {
+        if (labPaths_ == paths) return;
+        labPaths_ = std::move(paths);
+        emit labPathsChanged();
+    }
 
 signals:
     void labMarksChanged();
+    void labPathsChanged();
     void codeCursorChanged(uint64_t address);
     void codeRevealRequested(uint64_t address); // sélectionner cette adresse dans le CPU sans lui donner le focus
     void processChanged();       // ouvert, fermé ou terminé
@@ -384,6 +393,7 @@ private:
     std::map<uint64_t, std::vector<uint8_t>> patchedBytes_;
     uint64_t codeCursor_ = 0;
     LabMarks labMarks_;
+    std::shared_ptr<const cm::LabPaths> labPaths_;
     // État vu au dernier relevé : les commandes (continuer, pas…) sont asynchrones et un départ en
     // exécution n'est pas un événement du moteur. Un minuteur signale chaque changement.
     bool seenAttached_ = false, seenStopped_ = false;

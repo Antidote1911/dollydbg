@@ -1,6 +1,7 @@
 #include "localmodelsdialog.h"
 
 #include "assistant.h"
+#include "assistantsettings.h"
 #include "localmodels.h"
 #include "theme.h"
 
@@ -110,7 +111,7 @@ LocalModelsDialog::LocalModelsDialog(QWidget* parent) : QDialog(parent)
     folderRow->addWidget(folder_, 1);
     changeFolder_ = new QPushButton(tr("Dossier…"));
     changeFolder_->setToolTip(tr("Choisir où ranger les modèles, par exemple sur un autre disque. Ceux déjà installés ne sont pas déplacés."));
-    changeFolder_->setVisible(!qEnvironmentVariableIsSet("DOLLYDBG_MODELS_DIR"));
+    changeFolder_->setVisible(!assistantSettings::usingSudoProfile() && !qEnvironmentVariableIsSet("DOLLYDBG_MODELS_DIR"));
     folderRow->addWidget(changeFolder_);
     lay->addLayout(folderRow);
     connect(changeFolder_, &QPushButton::clicked, this, [this] {
@@ -179,8 +180,8 @@ void LocalModelsDialog::refresh()
                           : usable             ? tr("Utiliser")
                                                : tr("Installer (%1)").arg(sizeText(LocalModels::missingBytes(model))));
         row.main->setAccessibleName(QStringLiteral("%1 : %2").arg(model.title, row.main->text()));
-        row.main->setEnabled(!used && (usable || installing.isEmpty()));
-        row.remove->setVisible(present);
+        row.main->setEnabled(!used && (usable || (!assistantSettings::usingSudoProfile() && installing.isEmpty())));
+        row.remove->setVisible(present && !assistantSettings::usingSudoProfile());
         row.remove->setEnabled(installing != row.id);
     }
     const bool busy = !installing.isEmpty();
@@ -195,7 +196,8 @@ void LocalModelsDialog::refresh()
     folder_->setText(tr("Rangés dans %1").arg(QDir::toNativeSeparators(LocalModels::directory())));
     progress_->setVisible(busy);
     cancel_->setVisible(busy);
-    if (!busy) state_->clear();
+    if (assistantSettings::usingSudoProfile()) state_->setText(tr("Lancez DollyDbg sans sudo pour installer ou supprimer un modèle."));
+    else if (!busy) state_->clear();
 }
 
 void LocalModelsDialog::showProgress(const QString& what, qint64 done, qint64 total)

@@ -29,6 +29,7 @@ NI uint32_t scramble(uint32_t x) { for (int i = 0; i < 4; i++) { x ^= x << 13; x
 NI uint32_t xorshift(uint32_t x) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; return x; }
 
 // Transformations.
+NI const char* greeting(void) { return "Bonjour, Labo !"; }
 NI uint32_t fnv1a(const uint8_t* s, size_t n) { uint32_t h = 0x811C9DC5; for (size_t i = 0; i < n; i++) h = (h ^ s[i]) * 0x01000193; return h; }
 NI void upper(char* s) { for (; *s; ++s) if (*s >= 'a' && *s <= 'z') *s -= 32; }
 NI void encode(uint8_t* out, const uint8_t* in, size_t n) { for (size_t i = 0; i < n; i++) out[i] = (uint8_t)((in[i] ^ 0x42) + i); }

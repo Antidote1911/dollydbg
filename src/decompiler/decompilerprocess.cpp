@@ -1426,7 +1426,16 @@ QJsonObject checked(const QJsonObject& q, LiveArchitecture& arch, const std::opt
     QJsonArray defined;
     for (const Datatype* t : arch.declared()) defined.append(QJsonArray{QString::fromStdString(t->getDisplayName()), t->getSize()});
     answer.insert("defined", defined);
-    if (const QString text = q.value("prototype").toString(); !text.isEmpty()) {
+    if (q.contains(QLatin1String("callPrototype"))) {
+        const QString text = arch.prototypes.value(q.value("callPrototype").toString(), q.value("prototype").toString());
+        if (text.isEmpty()) return answer;
+        const PrototypePieces p = arch.readPrototype(text);
+        QJsonArray args;
+        for (size_t i = 0; i < p.intypes.size(); ++i)
+            args.append(QJsonObject{{"name", i < p.innames.size() ? QString::fromStdString(p.innames[i]) : QString()},
+                                    {"type", QString::fromStdString(arch.textOf(p.intypes[i]))}, {"size", p.intypes[i]->getSize()}});
+        answer.insert("proto", QJsonObject{{"args", args}, {"ret", QString::fromStdString(arch.textOf(p.outtype))}, {"va", p.firstVarArgSlot >= 0}});
+    } else if (const QString text = q.value("prototype").toString(); !text.isEmpty()) {
         arch.readPrototype(text);
     } else if (const QString type = q.value("type").toString(); !type.isEmpty()) {
         const int4 size = arch.readType(type)->getSize(), wanted = q.value("size").toInt();

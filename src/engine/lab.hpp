@@ -144,6 +144,25 @@ std::vector<uint8_t> labRegisterArguments(const Lab& lab, uint64_t function);
 // Avancement de 0 à 1 ; faux : arrêter.
 using LabProgress = std::function<bool(double)>;
 
+// Deux appels de la même fonction, depuis le même modèle. Une instruction ou une transition
+// appartient à A (1), à B (2) ou aux deux (3), même si elle est empruntée plusieurs fois.
+struct LabPaths {
+    uint64_t function = 0;
+    std::map<uint64_t, uint8_t> instructions;
+    std::map<std::pair<uint64_t, uint64_t>, uint8_t> edges;
+    std::array<size_t, 2> steps{};
+    bool truncated = false;
+};
+struct LabCallComparison {
+    LabOutcome a, b;
+    LabPaths paths;
+    uint64_t effectAt = 0; // premier effet différent, hors écarts déjà présents à l'entrée
+    int effectRegister = -1; // 0..15, 16 pour les drapeaux, -1 pour la mémoire
+    uint64_t effectA = 0, effectB = 0;
+    uint64_t branchAt = 0, goesA = 0, goesB = 0;
+};
+std::optional<LabCallComparison> labCompareCalls(Lab& lab, LabRun a, LabRun b, const LabProgress& progress = {});
+
 // ---------------------------------------------------------------- quelle fonction transforme ceci en cela ?
 
 struct LabValue {
