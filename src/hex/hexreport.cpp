@@ -129,8 +129,10 @@ std::optional<Candidate> Locator::evaluate(const std::vector<uint8_t>& c, size_t
     // Un octet courant sans aucun indice autour ne situe rien.
     if (!manual && context > 0 && matching * 3 < context && len < 4 && matching + len < 6) return std::nullopt;
     State state = State::Conflict;
-    if (len == newLen_ && !std::memcmp(window, new_, len)) state = State::Applied;
-    else if (len == oldLen_ && !std::memcmp(window, old_, len)) state = State::Original;
+    // Plage vide : rien à comparer (et memcmp n'accepte pas le pointeur nul d'un fichier vide).
+    auto same = [&](const uint8_t* bytes) { return len == 0 || !std::memcmp(window, bytes, len); };
+    if (len == newLen_ && same(new_)) state = State::Applied;
+    else if (len == oldLen_ && same(old_)) state = State::Original;
     if (!manual && state == State::Conflict && (context == 0 || matching * 2 < context)) return std::nullopt;
     if (!manual && context == 0 && len == 0 && !c.empty()) return std::nullopt;
     const bool exact = state != State::Conflict;

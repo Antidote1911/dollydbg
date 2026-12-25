@@ -53,7 +53,7 @@ To build only the engine and its tests without Qt, use:
 ## Releases
 
 Releases are built by the [workflow](../.github/workflows/build.yml): pushing a `v*` tag
-(`git tag v0.5.24 && git push origin v0.5.24`) builds Windows and Linux and publishes a release with the AppImage and
+(`git tag v0.5.25 && git push origin v0.5.25`) builds Windows and Linux and publishes a release with the AppImage and
 the Windows installer and archive. It can also be started by hand from the Actions tab (build only, no release).
 
 ## Assistant evaluation
