@@ -457,14 +457,97 @@ accepte.
 - **Modèles** dans un langage proche du C qui réunit le meilleur de 010 Editor et d'ImHex : struct, union, enum,
   champs de bits, tableaux, placement `@`, conditions et boucles, attributs (`[[color]]`, `[[comment]]`…). Les
   champs sont colorés dans l'éditeur et modifiables depuis l'arbre ; exemples ELF, PE, PNG, BMP et WAV.
-- Recherche : hexa avec jokers `??`, texte, UTF-16, nombres ; tout trouver, remplacer.
+- Recherche : hexa avec jokers `??`, texte, UTF-16, nombres ; tout trouver, remplacer. Avec **Similitude** sous
+  100 %, **Tout trouver** liste aussi les suites qui ressemblent au motif, et **Tous les fichiers ouverts** cherche
+  dans chacun d'eux (voir plus bas).
 - Graphe d'entropie, histogramme des octets, type de fichier, sommes CRC32 / MD5 / SHA ; comparaison de deux
-  fichiers côte à côte, et **patcher autonome** Linux ou Windows créé à partir de leurs différences (vérifie le
+  ou trois fichiers côte à côte, **report des changements** d'un fichier vers un autre (voir plus bas), et
+  **patcher autonome** Linux ou Windows créé à partir de leurs différences (vérifie le
   fichier, garde une copie .bak, sait rétablir l'original ; `--apply` et `--restore` sans fenêtre).
 - Opérations sur la sélection (remplir, XOR / AND / OR, addition, rotation, permutation), copie en C, Python,
   Rust, Java ou Base64.
 
 ![Éditeur hexa : modèle ELF, inspecteur de données et recherche](screenshot-hex-fr.webp)
+
+### Comparer deux ou trois fichiers
+
+Dans **Comparer**, choisis A et B, et si tu veux un troisième fichier C. Les vues défilent ensemble et les octets
+différents à la même adresse sont surlignés. Avec trois fichiers, seul l'octet minoritaire l'est : celui qui diffère
+des deux autres. Si les trois diffèrent, tous sont surlignés. Un octet absent (fichier plus court) compte comme une
+différence.
+
+La ligne sous la barre donne le nombre de plages et d'octets différents, puis le taux de **similitude** de chaque
+paire (A/B, A/C, B/C) : les octets identiques à la même adresse, divisés par la taille du plus grand des deux
+fichiers. **Recopier la sélection** écrit les octets sélectionnés dans un autre des fichiers comparés, à la même
+adresse. Rien n'est écrit si la plage dépasse la fin du fichier d'arrivée. **Générer un patcher…** porte toujours sur
+A et B.
+
+### Recherche par similitude et blocs communs
+
+Dans **Rechercher (hexa)**, trois réglages servent à rapprocher des fichiers :
+
+- **Similitude** (50 à 100 %) : la part des octets du motif qui doivent être présents. Les jokers `??` ne comptent
+  pas. À 75 %, un motif de quatre octets est trouvé là où trois concordent. **Tout trouver** classe les résultats par
+  score, puis par adresse, et garde les 4 096 meilleurs par fichier. Une suite décalée est retrouvée, mais un octet
+  inséré au milieu du motif ne provoque pas de réalignement.
+- **Tous les fichiers ouverts** : le motif est cherché dans chaque fichier ouvert dans l'éditeur hexa. Pour chercher
+  une plage ailleurs, sélectionne-la, fais **Ctrl+F** (le motif est rempli), puis coche la case.
+- Type **Blocs communs aux fichiers ouverts** : tape une longueur minimale en octets (16 si le champ est vide).
+  **Tout trouver** liste les suites identiques à la même adresse dans tous les fichiers ouverts. Un clic sur une
+  ligne sélectionne le bloc dans chacun.
+
+Avec l'un de ces réglages, **Suivant** et **Précédent** parcourent la liste des résultats. Ces deux réglages ne sont
+pas mémorisés d'une session à l'autre.
+
+### Reporter des changements dans un autre fichier
+
+Tu as un fichier original, le même fichier modifié (un patch, un réglage), et une autre version de ce fichier où tu
+veux refaire les mêmes modifications. Les adresses ne sont plus les mêmes. **Reporter des changements** (page Hexa,
+ou menu Affichage) retrouve les bons endroits d'après les octets voisins.
+
+| Fichier | Rôle |
+| --- | --- |
+| **A · original** | Avant modification, en lecture seule dans cet outil |
+| **B · modifié** | Le même fichier après modification, en lecture seule dans cet outil |
+| **C · cible** | Le fichier à adapter : lui seul est modifié |
+
+Pour essayer, clique sur **Exemple** : trois petits fichiers s'ouvrent en mémoire, avec cinq changements entre A et
+B. Le premier, à l'adresse `0x30` dans A, est proposé en `0x48` dans C : les octets à remplacer sont ceux de A et 31
+des 32 octets voisins concordent. Clique sur **Appliquer à C**, puis **Ctrl+Z** dans la vue C pour annuler. Le
+troisième est déjà présent dans C, le quatrième porte sur une valeur différente, et le cinquième a deux emplacements
+de même score.
+
+La liste de gauche montre chaque changement de A vers B avec la meilleure position trouvée dans C. Celle de droite
+donne les emplacements proposés pour le changement choisi, jusqu'à douze. Les trois vues montrent chacune sa propre
+zone. **Contexte ±** règle le nombre d'octets voisins examinés de chaque côté, de 4 à 128 (16 par défaut) : augmente-le
+pour départager des suites répétées, réduis-le si les alentours du changement sont très différents dans C. Les
+voisins qui changent eux-mêmes entre A et B ne comptent pas.
+
+| État | Sens |
+| --- | --- |
+| Conforme à A | Les octets à remplacer sont ceux de A et le contexte concorde assez. |
+| Déjà modifié | Le contenu de B est déjà à cette adresse. Il n'y a rien à appliquer. |
+| Valeur différente | Le contexte désigne cet endroit, mais les octets ne sont ni ceux de A ni ceux de B. |
+| Ambigu | Les deux meilleurs scores sont à cinq points ou moins l'un de l'autre. Compare les deux adresses. |
+| À vérifier | Le contexte est court ou le score est faible. |
+| Non localisé | Les indices ne suffisent pas. Essaie un autre contexte ou choisis l'adresse à la main. |
+
+Pour choisir l'adresse toi-même, place le curseur dans la vue C et clique sur **Utiliser le curseur de C**.
+**Appliquer à C** reporte un seul changement. Une confirmation est demandée pour une adresse choisie à la main, un
+emplacement ambigu, incertain ou qui n'est pas le premier proposé, et quand la taille de C va changer (insertion ou
+suppression, notée `∅` quand la plage est vide). Les positions sont recalculées après chaque modification de C. Le
+fichier sur le disque ne change qu'à l'enregistrement.
+
+Le score mesure une ressemblance d'octets : les voisins identiques comptent pour 80 points, la présence exacte des
+octets de A ou de B pour 20. **Un score de 100 % ne garantit pas que la modification aura le même effet.** L'outil ne
+connaît pas le format du fichier et ne recalcule ni longueurs, ni références internes, ni sommes de contrôle. Vérifie
+la copie dans le programme qui l'utilise.
+
+Limites : les trois fichiers doivent tenir en mémoire (256 Mio au plus chacun). Les 100 000 premiers changements sont
+gardés. Quand A et B n'ont pas la même taille, la comparaison reprend à la première suite commune trouvée dans les
+4 096 octets suivants ; une réorganisation complexe peut donc apparaître comme un seul gros changement. Au-delà de
+64 Kio, la recherche dans C part de courts motifs exacts pris autour du changement, et certaines correspondances
+approximatives peuvent lui échapper.
 
 ### Explorer un fichier ELF hors ligne
 

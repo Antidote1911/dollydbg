@@ -123,8 +123,9 @@ public:
     void setByteColors(bool on);
     bool readOnly() const { return readOnly_; }
     void setReadOnly(bool on);
-    // Comparaison : octets différents de ceux de 'other' (au même décalage relatif au début) surlignés.
-    void setCompareWith(HexEditor* other);
+    // Comparaison : octets différents de ceux de 'other' (au même décalage relatif au début) surlignés. Avec un
+    // troisième document, seuls les octets minoritaires le sont : celui qui diffère des deux autres.
+    void setCompareWith(HexEditor* other, HexEditor* third = nullptr);
     // Mémoire : le programme vient de s'arrêter. Les octets montrés à un arrêt précédent et changés depuis restent
     // colorés jusqu'à ce qu'il reparte ('running').
     void programStopped();
@@ -208,7 +209,7 @@ private:
     QColor byteColor(uint8_t b) const;
 
     HexDocument* doc_;
-    QPointer<HexEditor> compare_;
+    QPointer<HexEditor> compare_, compareThird_;
     uint64_t top_ = 0, cursor_ = 0, anchor_ = 0;
     bool selecting_ = false, dragging_ = false;
     bool textColumn_ = false, lowNibble_ = false;

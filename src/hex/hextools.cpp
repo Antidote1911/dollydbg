@@ -3,6 +3,7 @@
 #include "expression.hpp"
 #include "hexcore.hpp"
 #include "hexeditor.h"
+#include "hexreport.hpp"
 #include "icons.h"
 #include "patcherdialog.h"
 #include "process.hpp"
@@ -33,6 +34,7 @@
 #include <QLineEdit>
 #include <QListView>
 #include <QSortFilterProxyModel>
+#include <QSpinBox>
 #include <QStringListModel>
 #include <QMenu>
 #include <QMessageBox>
@@ -58,6 +60,7 @@
 #include <array>
 #include <atomic>
 #include <functional>
+#include <climits>
 #include <cmath>
 #include <cstring>
 #include <type_traits>
@@ -340,6 +343,8 @@ private:
 };
 
 } // namespace
+
+QWidget* createHexPane(Workspace& ws, HexDocument* doc) { return new EditorPane(ws, doc, false); }
 
 // ====================================================================== HexHub
 
@@ -1340,7 +1345,7 @@ public:
         kind_ = new QComboBox;
         kind_->setAccessibleName(tr("Type de recherche"));
         kind_->addItems({tr("Hexa (?? = joker)"), tr("Texte (UTF-8)"), tr("Texte UTF-16"), tr("Entier 8 bits"), tr("Entier 16 bits"),
-                         tr("Entier 32 bits"), tr("Entier 64 bits"), tr("float"), tr("double")});
+                         tr("Entier 32 bits"), tr("Entier 64 bits"), tr("float"), tr("double"), tr("Blocs communs aux fichiers ouverts")});
         findRow->addWidget(query_, 1);
         findRow->addWidget(kind_);
         auto* queryLabel = new QLabel(tr("Rechercher :"));
@@ -1372,6 +1377,24 @@ public:
         optRow->addWidget(caseB_);
         optRow->addWidget(bigB_);
         optRow->addWidget(selB_);
+        // Non mémorisés : une recherche approchée laissée active par mégarde rendrait la suivante bien plus lente.
+        allB_ = new QCheckBox(tr("Tous les fichiers ouverts"));
+        allB_->setObjectName("hexSearchAllFiles");
+        allB_->setToolTip(tr("Cherche le motif dans chaque fichier ouvert dans l'éditeur hexa, à toutes les adresses"));
+        similar_ = new QSpinBox;
+        similar_->setObjectName("hexSearchSimilarity");
+        similar_->setRange(50, 100);
+        similar_->setValue(100);
+        similar_->setSuffix(tr(" %"));
+        similar_->setToolTip(tr("Part des octets du motif qui doivent être présents (les jokers ne comptent pas). En dessous de 100 %, "
+                                "« Tout trouver » liste aussi les suites qui ressemblent au motif, des plus proches aux plus lointaines."));
+        auto* similarLabel = new QLabel(tr("Similitude :"));
+        similarLabel->setBuddy(similar_);
+        // Le champ de saisie interne du compteur n'hérite pas du nom donné par l'étiquette.
+        if (auto* field = similar_->findChild<QLineEdit*>()) field->setAccessibleName(similarLabel->text());
+        optRow->addWidget(allB_);
+        optRow->addWidget(similarLabel);
+        optRow->addWidget(similar_);
         optRow->addStretch(1);
         auto* prevB = new QPushButton(tr("◀ Précédent"));
         auto* nextB = new QPushButton(tr("Suivant ▶"));
@@ -1394,7 +1417,7 @@ public:
         lay->addLayout(infoRow);
         results_ = new QTreeWidget;
         results_->setAccessibleName(tr("Résultats de la recherche"));
-        results_->setHeaderLabels({tr("Position"), tr("Octets")});
+        results_->setHeaderLabels({tr("Position"), tr("Octets"), tr("Score")});
         results_->setRootIsDecorated(false);
         results_->setUniformRowHeights(true);
         results_->header()->resizeSection(0, 220);
@@ -1413,6 +1436,11 @@ public:
         connect(query_, &QLineEdit::textChanged, this, saveSearch);
         connect(replace_, &QLineEdit::textChanged, this, saveSearch);
         connect(kind_, &QComboBox::currentIndexChanged, this, saveSearch);
+        auto placeholder = [this] {
+            query_->setPlaceholderText(commonKind() ? tr("Longueur minimale en octets (16 par défaut)") : tr("DE AD ?? EF, texte, nombre…"));
+        };
+        connect(kind_, &QComboBox::currentIndexChanged, this, placeholder);
+        placeholder();
         connect(caseB_, &QCheckBox::toggled, this, saveSearch);
         connect(bigB_, &QCheckBox::toggled, this, saveSearch);
         connect(selB_, &QCheckBox::toggled, this, saveSearch);
@@ -1424,12 +1452,7 @@ public:
         connect(cancelB_, &QPushButton::clicked, this, [this] {
             if (cancel_) *cancel_ = true;
         });
-        connect(results_, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem* it) {
-            if (HexEditor* e = hub_->editorFor(searched_)) {
-                const uint64_t a = it->data(0, Qt::UserRole).toULongLong();
-                e->selectRange(a, a + std::max<uint64_t>(1, hitLen_));
-            }
-        });
+        connect(results_, &QTreeWidget::itemClicked, this, &SearchTool::showResult);
         connect(hub_, &HexHub::findRequested, this, [this](const QString& pattern) {
             if (!pattern.isEmpty()) {
                 kind_->setCurrentIndex(0);
@@ -1445,8 +1468,50 @@ public:
     }
 
 private:
+    // Rôles des lignes de résultats : adresse, document (nul : celui de la recherche), longueur, tous les fichiers.
+    enum { OffsetRole = Qt::UserRole, DocumentRole, LengthRole, EveryFileRole };
+
+    bool commonKind() const { return kind_->currentIndex() == kCommonKind; }
+    // Recherche approchée ou dans plusieurs fichiers : ses résultats sont classés, pas parcourus depuis le curseur.
+    bool ranked() const { return commonKind() || allB_->isChecked() || similar_->value() < 100; }
+
+    void showResult(QTreeWidgetItem* it)
+    {
+        if (!it) return;
+        const uint64_t a = it->data(0, OffsetRole).toULongLong();
+        const uint64_t length = it->data(0, LengthRole).isValid() ? it->data(0, LengthRole).toULongLong() : hitLen_;
+        auto select = [&](HexDocument* doc) {
+            if (HexEditor* e = hub_->editorFor(doc)) e->selectRange(a, a + std::max<uint64_t>(1, length));
+        };
+        if (it->data(0, EveryFileRole).toBool()) {
+            for (HexDocument* doc : hub_->files()) select(doc);
+            return;
+        }
+        // Le document de la ligne peut avoir été fermé depuis la recherche.
+        auto* listed = static_cast<HexDocument*>(it->data(0, DocumentRole).value<QObject*>());
+        if (!listed) return select(searched_);
+        if (!hub_->documents().contains(listed)) return;
+        if (!hub_->active() || hub_->active()->document() != listed) hub_->showDocument(listed);
+        select(listed);
+    }
+
+    // Résultat suivant ou précédent de la liste (elle est d'abord remplie s'il le faut).
+    void stepResults(bool backward)
+    {
+        const int count = results_->topLevelItemCount();
+        if (!count) return findAll();
+        const int current = results_->indexOfTopLevelItem(results_->currentItem());
+        const int next = current < 0 ? (backward ? count - 1 : 0) : (current + (backward ? count - 1 : 1)) % count;
+        results_->setCurrentItem(results_->topLevelItem(next));
+        showResult(results_->topLevelItem(next));
+    }
+
     std::optional<Pattern> pattern(const QString& text, QString* error) const
     {
+        if (commonKind()) {
+            if (error) *error = tr("Les blocs communs se listent avec « Tout trouver » ; ils ne se remplacent pas.");
+            return std::nullopt;
+        }
         SearchQuery q;
         static const SearchKind kinds[] = {SearchKind::Hex, SearchKind::Text, SearchKind::TextUtf16, SearchKind::Integer, SearchKind::Integer,
                                            SearchKind::Integer, SearchKind::Integer, SearchKind::Float, SearchKind::Double};
@@ -1499,8 +1564,10 @@ private:
 
     void find(bool backward)
     {
+        if (busy()) return;
+        if (ranked()) return stepResults(backward);
         HexEditor* e = hub_->active();
-        if (!e || busy()) return;
+        if (!e) return;
         QString err;
         auto p = pattern(query_->text(), &err);
         if (!p) return info_->setText(err);
@@ -1520,8 +1587,11 @@ private:
 
     void findAll()
     {
+        if (busy()) return;
+        if (commonKind()) return findCommon();
+        if (ranked()) return findSimilar();
         HexEditor* e = hub_->active();
-        if (!e || busy()) return;
+        if (!e) return;
         QString err;
         auto p = pattern(query_->text(), &err);
         if (!p) return info_->setText(err);
@@ -1538,6 +1608,159 @@ private:
         inBackground(doc, doc->isMemory() ? tr("Recherche dans la mémoire…") : tr("Recherche…"),
                      [pat = *p, b, end](const ByteSource& src, const std::function<bool()>& cancel) { return hex::findAll(src, pat, b, end, kMaxHits, cancel); },
                      done);
+    }
+
+    // Instantané d'un document, lisible depuis un autre fil.
+    static std::shared_ptr<const ByteSource> frozen(HexDocument* doc)
+    {
+        if (doc->isMemory()) return std::shared_ptr<const ByteSource>(std::shared_ptr<void>(), &doc->source());
+        return doc->file()->snapshot();
+    }
+
+    struct Scope {
+        QPointer<HexDocument> doc;
+        std::shared_ptr<const ByteSource> source;
+        uint64_t begin = 0, end = 0, revision = 0;
+        bool changed() const { return !doc || (!doc->isMemory() && doc->history().contentRevision() != revision); }
+    };
+
+    // 'work(sources, cancel)' en arrière-plan sur des instantanés, puis 'done(résultat)' si rien n'a changé.
+    template <class Work, class Done> void onSnapshots(const std::vector<Scope>& scopes, Work work, Done done)
+    {
+        cancel_ = std::make_shared<std::atomic<bool>>(false);
+        setBusy(true, tr("Recherche…"));
+        using Result = std::invoke_result_t<Work, const std::vector<Scope>&, const std::function<bool()>&>;
+        auto* w = new QFutureWatcher<Result>(this);
+        connect(w, &QFutureWatcher<Result>::finished, this, [this, w, done, scopes, cancel = cancel_] {
+            w->deleteLater();
+            setBusy(false);
+            if (cancel->load()) return info_->setText(tr("Recherche arrêtée."));
+            for (const auto& scope : scopes)
+                if (scope.changed()) return info_->setText(tr("Le document a changé pendant la recherche : relancez-la."));
+            done(w->result());
+        });
+        w->setFuture(QtConcurrent::run([scopes, work, cancel = cancel_] { return work(scopes, std::function<bool()>([cancel] { return cancel->load(); })); }));
+    }
+
+    void clearHits()
+    {
+        for (HexDocument* doc : hub_->documents())
+            if (!doc->hits().empty()) doc->setHits({}, 0);
+    }
+
+    // Motif cherché avec un seuil de similitude, dans le document actif ou dans tous les fichiers ouverts.
+    void findSimilar()
+    {
+        QString err;
+        auto p = pattern(query_->text(), &err);
+        if (!p) return info_->setText(err);
+        HexEditor* e = hub_->active();
+        std::vector<Scope> scopes;
+        if (allB_->isChecked()) {
+            for (HexDocument* doc : hub_->files()) scopes.push_back({doc, frozen(doc), 0, doc->source().size(), doc->history().contentRevision()});
+        } else if (e) {
+            HexDocument* doc = e->document();
+            Scope scope{doc, frozen(doc), doc->source().base(), doc->source().end(), doc->history().contentRevision()};
+            if (selB_->isChecked()) {
+                scope.begin = e->selectionBegin();
+                scope.end = e->selectionEnd();
+            }
+            scopes.push_back(scope);
+        }
+        if (scopes.empty()) return info_->setText(tr("Aucun fichier ouvert dans l'éditeur hexa."));
+        searched_ = scopes.size() == 1 ? scopes[0].doc.data() : nullptr;
+        hitLen_ = p->bytes.size();
+        const int percent = similar_->value();
+        onSnapshots(scopes, [pat = *p, percent](const std::vector<Scope>& all, const std::function<bool()>& cancel) {
+            std::vector<report::SimilarResult> found;
+            for (const auto& scope : all) found.push_back(report::findSimilar(*scope.source, pat, scope.begin, scope.end, percent, kMaxRanked, cancel));
+            return found;
+        }, [this, scopes](const std::vector<report::SimilarResult>& found) {
+            // Tous fichiers confondus, par score décroissant ; à score égal, l'ordre des fichiers puis des adresses.
+            struct Row {
+                size_t scope;
+                report::SimilarHit hit;
+            };
+            std::vector<Row> rows;
+            uint64_t total = 0;
+            size_t compared = 1;
+            clearHits();
+            for (size_t i = 0; i < found.size(); ++i) {
+                total += found[i].total;
+                compared = std::max<size_t>(1, found[i].compared);
+                std::vector<uint64_t> offsets;
+                for (const auto& hit : found[i].hits) {
+                    rows.push_back({i, hit});
+                    offsets.push_back(hit.offset);
+                }
+                std::sort(offsets.begin(), offsets.end());
+                scopes[i].doc->setHits(std::move(offsets), hitLen_);
+            }
+            std::stable_sort(rows.begin(), rows.end(), [](const Row& x, const Row& y) { return x.hit.matching > y.hit.matching; });
+            if (rows.size() > kMaxRanked) rows.resize(kMaxRanked);
+            results_->clear();
+            QList<QTreeWidgetItem*> items;
+            for (const auto& row : rows) {
+                HexDocument* doc = scopes[row.scope].doc;
+                auto* it = new QTreeWidgetItem;
+                it->setText(0, scopes.size() > 1 ? QStringLiteral("%1 · %2").arg(doc->name(), where(doc, row.hit.offset)) : where(doc, row.hit.offset));
+                it->setData(0, OffsetRole, QVariant::fromValue<qulonglong>(row.hit.offset));
+                it->setData(0, DocumentRole, QVariant::fromValue<QObject*>(doc));
+                const auto bytes = doc->read(row.hit.offset, static_cast<size_t>(std::min<uint64_t>(std::max<uint64_t>(hitLen_, 8), 24)));
+                it->setText(1, QString::fromStdString(formatBytes(bytes, CopyFormat::HexSpaced)));
+                it->setFont(1, monospaceFont());
+                it->setText(2, tr("%1 %").arg(row.hit.matching * 100 / compared));
+                items << it;
+            }
+            results_->addTopLevelItems(items);
+            info_->setText(tr("%n résultat(s) à %1 % ou plus.", nullptr, static_cast<int>(std::min<uint64_t>(total, INT_MAX))).arg(similar_->value()) +
+                           (total > rows.size() ? tr(" Les %1 meilleurs sont listés.").arg(rows.size()) : QString()));
+        });
+    }
+
+    // Suites d'octets identiques à la même adresse dans tous les fichiers ouverts.
+    void findCommon()
+    {
+        const QString typed = query_->text().trimmed();
+        bool ok = true;
+        const qulonglong minimum = typed.isEmpty() ? 16 : typed.toULongLong(&ok);
+        if (!ok || !minimum) return info_->setText(tr("Indiquez la longueur minimale des blocs, en octets."));
+        std::vector<Scope> scopes;
+        for (HexDocument* doc : hub_->files()) scopes.push_back({doc, frozen(doc), 0, doc->source().size(), doc->history().contentRevision()});
+        if (scopes.size() < 2) return info_->setText(tr("Ouvrez au moins deux fichiers pour chercher leurs blocs communs."));
+        searched_ = nullptr;
+        struct Found {
+            std::vector<report::Block> blocks;
+            uint64_t total = 0;
+        };
+        onSnapshots(scopes, [minimum](const std::vector<Scope>& all, const std::function<bool()>& cancel) {
+            std::vector<const ByteSource*> sources;
+            for (const auto& scope : all) sources.push_back(scope.source.get());
+            Found found;
+            found.blocks = report::commonBlocks(sources, minimum, kMaxRanked, &found.total, cancel);
+            return found;
+        }, [this, scopes, minimum](const Found& found) {
+            clearHits();
+            results_->clear();
+            QList<QTreeWidgetItem*> items;
+            for (const auto& block : found.blocks) {
+                auto* it = new QTreeWidgetItem;
+                it->setText(0, QStringLiteral("%1 – %2").arg(hexNum(block.offset), hexNum(block.offset + block.length - 1)));
+                it->setData(0, OffsetRole, QVariant::fromValue<qulonglong>(block.offset));
+                it->setData(0, LengthRole, QVariant::fromValue<qulonglong>(block.length));
+                it->setData(0, EveryFileRole, true);
+                const auto bytes = scopes[0].doc->read(block.offset, static_cast<size_t>(std::min<uint64_t>(block.length, 24)));
+                it->setText(1, QString::fromStdString(formatBytes(bytes, CopyFormat::HexSpaced)) + (block.length > 24 ? QStringLiteral(" …") : QString()));
+                it->setFont(1, monospaceFont());
+                it->setText(2, tr("%1 octets").arg(block.length));
+                items << it;
+            }
+            results_->addTopLevelItems(items);
+            info_->setText(tr("%n bloc(s) commun(s) d'au moins %1 octet(s) dans %2 fichiers.", nullptr, static_cast<int>(std::min<uint64_t>(found.total, INT_MAX)))
+                               .arg(minimum)
+                               .arg(scopes.size()) +
+                           (found.total > found.blocks.size() ? tr(" Les %1 premiers sont listés.").arg(found.blocks.size()) : QString()));
+        });
     }
 
     void showHits(HexDocument* doc, std::vector<uint64_t> hits)
@@ -1651,10 +1874,13 @@ private:
     }
 
     static constexpr size_t kMaxHits = 100000;
+    static constexpr size_t kMaxRanked = 4096; // résultats classés listés (similitude, blocs communs)
+    static constexpr int kCommonKind = 9;      // dernier type de la liste : blocs communs
     HexHub* hub_;
     QLineEdit *query_, *replace_;
     QComboBox* kind_;
-    QCheckBox *caseB_, *bigB_, *selB_;
+    QCheckBox *caseB_, *bigB_, *selB_, *allB_;
+    QSpinBox* similar_;
     QLabel* info_;
     QPushButton* cancelB_;
     QTreeWidget* results_;
@@ -1671,6 +1897,7 @@ QWidget* createHexSearchTool(Workspace& ws) { return new SearchTool(ws); }
 
 namespace {
 
+// Deux ou trois fichiers côte à côte, comparés à la même adresse.
 class CompareTool : public QWidget {
 public:
     explicit CompareTool(Workspace& ws) : ws_(ws), hub_(HexHub::of(ws))
@@ -1682,23 +1909,35 @@ public:
         lay->addWidget(stripWidget(bar));
         a_ = new QComboBox;
         b_ = new QComboBox;
+        c_ = new QComboBox;
+        c_->setObjectName("compareThird");
+        c_->setToolTip(tr("Troisième fichier, facultatif : dans chaque vue, seuls les octets qui diffèrent des deux autres sont surlignés"));
         auto* prev = new QPushButton(tr("◀ Différence précédente"));
         auto* next = new QPushButton(tr("Différence suivante ▶"));
-        auto* aLabel = new QLabel(tr("A :"));
-        aLabel->setBuddy(a_);
-        bar->addWidget(aLabel);
-        bar->addWidget(a_, 1);
-        auto* bLabel = new QLabel(tr("B :"));
-        bLabel->setBuddy(b_);
-        bar->addWidget(bLabel);
-        bar->addWidget(b_, 1);
+        const std::pair<QString, QComboBox*> choices[] = {{tr("A :"), a_}, {tr("B :"), b_}, {tr("C :"), c_}};
+        for (const auto& [text, combo] : choices) {
+            auto* label = new QLabel(text);
+            label->setBuddy(combo);
+            bar->addWidget(label);
+            bar->addWidget(combo, 1);
+        }
         prev->setObjectName("comparePrevious");
         next->setObjectName("compareNext");
+        copy_ = new QToolButton;
+        copy_->setObjectName("compareCopy");
+        copy_->setIcon(icon("copy"));
+        copy_->setText(tr("Recopier la sélection"));
+        copy_->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+        copy_->setToolTip(tr("Écrit les octets sélectionnés dans un autre des fichiers comparés, à la même adresse"));
+        copy_->setPopupMode(QToolButton::InstantPopup);
+        copy_->setMenu(new QMenu(copy_));
+        copy_->setEnabled(false);
         patcher_ = new QPushButton(tr("Générer un patcher…"));
         patcher_->setToolTip(tr("Petit exécutable autonome qui transforme l'un des deux fichiers en l'autre"));
         patcher_->setEnabled(false);
         bar->addWidget(prev);
         bar->addWidget(next);
+        bar->addWidget(copy_);
         bar->addWidget(patcher_);
         summary_ = new QLabel;
         summary_->setContentsMargins(8, 3, 8, 3);
@@ -1712,10 +1951,10 @@ public:
         hint_->setObjectName("Dim");
         lay->addWidget(hint_, 1);
         connect(hub_, &HexHub::documentsChanged, this, &CompareTool::fillCombos);
-        connect(a_, &QComboBox::currentIndexChanged, this, &CompareTool::rebuild);
-        connect(b_, &QComboBox::currentIndexChanged, this, &CompareTool::rebuild);
+        for (QComboBox* combo : {a_, b_, c_}) connect(combo, &QComboBox::currentIndexChanged, this, &CompareTool::rebuild);
         connect(next, &QPushButton::clicked, this, [this] { jump(false); });
         connect(prev, &QPushButton::clicked, this, [this] { jump(true); });
+        connect(copy_->menu(), &QMenu::aboutToShow, this, &CompareTool::fillCopyMenu);
         connect(patcher_, &QPushButton::clicked, this, [this] {
             if (docA() && docB() && docA() != docB()) PatcherDialog(docA(), docB(), this).exec();
         });
@@ -1726,19 +1965,23 @@ public:
     ~CompareTool() override { stopComparing(); }
 
 private:
+    static HexDocument* chosen(const QComboBox* c) { return static_cast<HexDocument*>(c->currentData().value<QObject*>()); }
+
     void fillCombos()
     {
         const auto docs = hub_->files();
-        auto fill = [&](QComboBox* c, int fallback) {
-            QPointer<HexDocument> cur = static_cast<HexDocument*>(c->currentData().value<QObject*>());
+        auto fill = [&](QComboBox* c, int fallback, bool optional) {
+            QPointer<HexDocument> cur = chosen(c);
             QSignalBlocker blk(c);
             c->clear();
+            if (optional) c->addItem(tr("(aucun)"), QVariant::fromValue<QObject*>(nullptr));
             for (auto* d : docs) c->addItem(d->title(), QVariant::fromValue<QObject*>(d));
             int i = cur ? c->findData(QVariant::fromValue<QObject*>(cur.data())) : -1;
             c->setCurrentIndex(i >= 0 ? i : std::min(fallback, c->count() - 1));
         };
-        fill(a_, 0);
-        fill(b_, 1);
+        fill(a_, 0, false);
+        fill(b_, 1, false);
+        fill(c_, 0, true);
         // Un seul document au départ : B avait pris le même que A ; le second ouvert le remplace.
         if (b_->count() > 1 && b_->currentIndex() == a_->currentIndex()) {
             QSignalBlocker blk(b_);
@@ -1747,73 +1990,115 @@ private:
         rebuild();
     }
 
-    HexDocument* docA() const { return static_cast<HexDocument*>(a_->currentData().value<QObject*>()); }
-    HexDocument* docB() const { return static_cast<HexDocument*>(b_->currentData().value<QObject*>()); }
+    HexDocument* docA() const { return chosen(a_); }
+    HexDocument* docB() const { return chosen(b_); }
+    // Documents comparés : A et B, puis C s'il est choisi et distinct ; vide tant qu'il n'y en a pas deux.
+    QList<HexDocument*> compared() const
+    {
+        HexDocument *a = docA(), *b = docB(), *c = chosen(c_);
+        if (!a || !b || a == b) return {};
+        QList<HexDocument*> docs{a, b};
+        if (c && c != a && c != b) docs << c;
+        return docs;
+    }
 
     void rebuild()
     {
-        HexDocument* a = docA();
-        HexDocument* b = docB();
-        const bool ok = a && b && a != b;
+        const auto docs = compared();
+        const bool ok = !docs.isEmpty();
         hint_->setVisible(!ok);
         split_->setVisible(ok);
-        if (ok && paneA_ && paneB_ && paneA_->document() == a && paneB_->document() == b) return computeDiffs();
-        delete paneA_;
-        delete paneB_;
+        copy_->setEnabled(ok);
+        QList<HexDocument*> shown;
+        for (const auto& pane : panes_)
+            if (pane) shown << pane->document();
+        if (ok && shown == docs) return computeDiffs();
+        for (const auto& pane : panes_) delete pane;
+        panes_.clear();
         if (!ok) {
+            stopComparing();
+            diffs_.clear();
             patcher_->setEnabled(false);
             summary_->clear();
             return;
         }
-        paneA_ = new EditorPane(ws_, a, false);
-        paneB_ = new EditorPane(ws_, b, false);
-        split_->addWidget(paneA_);
-        split_->addWidget(paneB_);
-        HexEditor* ea = paneA_->editor();
-        HexEditor* eb = paneB_->editor();
-        ea->setCompareWith(eb);
-        eb->setCompareWith(ea);
-        // Défilement et curseur synchronisés.
-        connect(ea, &HexEditor::topChanged, eb, [eb](uint64_t t) {
-            if (eb->topOffset() != t) eb->setTopOffset(t);
-        });
-        connect(eb, &HexEditor::topChanged, ea, [ea](uint64_t t) {
-            if (ea->topOffset() != t) ea->setTopOffset(t);
-        });
-        for (auto* d : {a, b}) connect(d, &HexDocument::changed, this, &CompareTool::computeDiffs);
+        for (HexDocument* d : docs) {
+            auto* pane = new EditorPane(ws_, d, false);
+            split_->addWidget(pane);
+            panes_ << pane;
+            connect(d, &HexDocument::changed, this, &CompareTool::computeDiffs, Qt::UniqueConnection);
+        }
+        for (int i = 0; i < panes_.size(); ++i) {
+            HexEditor* e = panes_[i]->editor();
+            HexEditor* others[2] = {};
+            int n = 0;
+            for (int j = 0; j < panes_.size(); ++j)
+                if (j != i) others[n++] = panes_[j]->editor();
+            e->setCompareWith(others[0], others[1]);
+            // Défilement synchronisé.
+            for (HexEditor* o : others)
+                if (o)
+                    connect(e, &HexEditor::topChanged, o, [o](uint64_t t) {
+                        if (o->topOffset() != t) o->setTopOffset(t);
+                    });
+        }
         computeDiffs();
     }
 
     struct Differences {
         std::vector<std::pair<uint64_t, uint64_t>> ranges;
-        uint64_t bytes = 0, sizeA = 0, sizeB = 0;
+        uint64_t bytes = 0;
+        std::vector<uint64_t> sizes;
+        uint64_t equal[3] = {}; // octets identiques à la même adresse : A/B, A/C, B/C
         bool unreadable = false;
     };
 
-    static Differences compare(const ByteSource& a, const ByteSource& b, const std::function<bool()>& cancel)
+    static Differences compare(const std::vector<const ByteSource*>& sources, const std::function<bool()>& cancel)
     {
         Differences d;
-        d.sizeA = a.size();
-        d.sizeB = b.size();
-        const uint64_t common = std::min(d.sizeA, d.sizeB);
+        for (const auto* s : sources) d.sizes.push_back(s->size());
+        std::vector<uint64_t> sorted = d.sizes;
+        std::sort(sorted.begin(), sorted.end());
+        const uint64_t common = sorted.front(), longest = sorted.back();
+        // Au-delà du plus court, seules deux sources de trois se comparent encore (taux de similitude).
+        const uint64_t paired = sources.size() == 3 ? sorted[1] : common;
         constexpr size_t kChunk = 1 << 20, kBlock = 4096;
-        std::vector<uint8_t> x(kChunk), y(kChunk);
-        for (uint64_t at = 0; at < common && d.ranges.size() < 100000; at += kChunk) {
+        static constexpr int kPairs[3][2] = {{0, 1}, {0, 2}, {1, 2}};
+        std::vector<std::vector<uint8_t>> bufs(sources.size(), std::vector<uint8_t>(kChunk));
+        std::vector<size_t> got(sources.size());
+        for (uint64_t at = 0; at < paired; at += kChunk) {
             if (cancel && cancel()) return d;
+            for (size_t s = 0; s < sources.size(); ++s) {
+                got[s] = d.sizes[s] > at ? static_cast<size_t>(std::min<uint64_t>(kChunk, d.sizes[s] - at)) : 0;
+                if (got[s] && sources[s]->read(at, bufs[s].data(), got[s]) != got[s]) d.unreadable = true;
+            }
+            if (sources.size() == 3)
+                for (int p = 0; p < 3; ++p) {
+                    const uint8_t *x = bufs[kPairs[p][0]].data(), *y = bufs[kPairs[p][1]].data();
+                    const size_t n = std::min(got[kPairs[p][0]], got[kPairs[p][1]]);
+                    if (n && !std::memcmp(x, y, n)) d.equal[p] += n;
+                    else
+                        for (size_t i = 0; i < n; ++i) d.equal[p] += x[i] == y[i];
+                }
+            if (at >= common) continue;
             const size_t n = static_cast<size_t>(std::min<uint64_t>(kChunk, common - at));
-            if (a.read(at, x.data(), n) != n || b.read(at, y.data(), n) != n) d.unreadable = true;
             for (size_t o = 0; o < n; o += kBlock) {
                 const size_t e = std::min(n, o + kBlock);
-                if (!std::memcmp(x.data() + o, y.data() + o, e - o)) continue;
-                for (size_t i = o; i < e; ++i)
-                    if (x[i] != y[i]) {
-                        ++d.bytes;
-                        if (!d.ranges.empty() && d.ranges.back().second == at + i) ++d.ranges.back().second;
-                        else d.ranges.push_back({at + i, at + i + 1});
-                    }
+                bool same = true;
+                for (size_t s = 1; s < sources.size() && same; ++s) same = !std::memcmp(bufs[0].data() + o, bufs[s].data() + o, e - o);
+                if (same) continue;
+                for (size_t i = o; i < e; ++i) {
+                    bool differs = false;
+                    for (size_t s = 1; s < sources.size() && !differs; ++s) differs = bufs[s][i] != bufs[0][i];
+                    if (!differs) continue;
+                    ++d.bytes;
+                    if (!d.ranges.empty() && d.ranges.back().second == at + i) ++d.ranges.back().second;
+                    else if (d.ranges.size() < 100000) d.ranges.push_back({at + i, at + i + 1});
+                }
             }
         }
-        if (d.sizeA != d.sizeB) d.ranges.push_back({common, std::max(d.sizeA, d.sizeB)});
+        if (sources.size() == 2) d.equal[0] = common - d.bytes;
+        if (common != longest) d.ranges.push_back({common, longest});
         return d;
     }
 
@@ -1829,10 +2114,15 @@ private:
         stopComparing();
         diffs_.clear();
         patcher_->setEnabled(false);
-        HexDocument* a = docA();
-        HexDocument* b = docB();
-        if (!a || !b || a == b) return;
-        if (!a->file()->streamed() && !b->file()->streamed()) return showDiffs(compare(a->source(), b->source(), {}));
+        const auto docs = compared();
+        if (docs.isEmpty()) return;
+        bool streamed = false;
+        std::vector<const ByteSource*> sources;
+        for (HexDocument* d : docs) {
+            streamed = streamed || d->file()->streamed();
+            sources.push_back(&d->source());
+        }
+        if (!streamed) return showDiffs(compare(sources, {}));
         // Gros fichiers : en arrière-plan, quand l'outil est visible et que la saisie marque une pause.
         summary_->setText(tr("Comparaison…"));
         if (isVisible()) delay_.start(300);
@@ -1841,9 +2131,8 @@ private:
 
     void compareInBackground()
     {
-        HexDocument* a = docA();
-        HexDocument* b = docB();
-        if (!a || !b || a == b) return;
+        const auto docs = compared();
+        if (docs.isEmpty()) return;
         cancel_ = std::make_shared<std::atomic<bool>>(false);
         auto* w = new QFutureWatcher<Differences>(this);
         connect(w, &QFutureWatcher<Differences>::finished, this, [this, w, cancel = cancel_] {
@@ -1852,8 +2141,12 @@ private:
             cancel_.reset();
             showDiffs(w->result());
         });
-        w->setFuture(QtConcurrent::run([x = a->file()->snapshot(), y = b->file()->snapshot(), cancel = cancel_] {
-            return compare(*x, *y, [cancel] { return cancel->load(); });
+        std::vector<std::shared_ptr<const ByteSource>> snapshots;
+        for (HexDocument* d : docs) snapshots.push_back(d->file()->snapshot());
+        w->setFuture(QtConcurrent::run([snapshots, cancel = cancel_] {
+            std::vector<const ByteSource*> sources;
+            for (const auto& s : snapshots) sources.push_back(s.get());
+            return compare(sources, [cancel] { return cancel->load(); });
         }));
     }
 
@@ -1876,17 +2169,36 @@ private:
         diffs_ = std::move(d.ranges);
         patcher_->setEnabled(!diffs_.empty() && !d.unreadable);
         if (d.unreadable) return summary_->setText(tr("Un des fichiers n'est plus lisible en entier (modifié par un autre programme ?)."));
-        summary_->setText(diffs_.empty() ? tr("Contenus identiques (%1 octets).").arg(d.sizeA)
-                                         : tr("%1 plage(s) différente(s), %2 octet(s) différent(s)%3.")
-                                               .arg(diffs_.size())
-                                               .arg(d.bytes)
-                                               .arg(d.sizeA != d.sizeB ? tr(" ; tailles différentes : %1 et %2 octets").arg(d.sizeA).arg(d.sizeB) : QString()));
+        const bool sameSizes = std::all_of(d.sizes.begin(), d.sizes.end(), [&](uint64_t s) { return s == d.sizes[0]; });
+        QStringList sizes;
+        for (uint64_t s : d.sizes) sizes << QString::number(s);
+        QString text = diffs_.empty() ? tr("Contenus identiques (%1 octets).").arg(d.sizes[0])
+                                      : tr("%1 plage(s) différente(s), %2 octet(s) différent(s)%3.")
+                                            .arg(diffs_.size())
+                                            .arg(d.bytes)
+                                            .arg(sameSizes ? QString() : tr(" ; tailles différentes : %1 octets").arg(sizes.join(tr(" et "))));
+        if (!diffs_.empty()) {
+            // Octets identiques à la même adresse, rapportés au plus grand fichier de chaque paire.
+            static constexpr int kPairs[3][2] = {{0, 1}, {0, 2}, {1, 2}};
+            QStringList rates;
+            for (int p = 0; p < (d.sizes.size() == 3 ? 3 : 1); ++p) {
+                const uint64_t largest = std::max(d.sizes[kPairs[p][0]], d.sizes[kPairs[p][1]]);
+                const double rate = largest ? static_cast<double>(d.equal[p]) * 100.0 / static_cast<double>(largest) : 100.0;
+                // Arrondi vers le bas : 100 % seulement quand tout est identique.
+                rates << QStringLiteral("%1/%2 %3 %")
+                             .arg(QChar(QLatin1Char("ABC"[kPairs[p][0]])))
+                             .arg(QChar(QLatin1Char("ABC"[kPairs[p][1]])))
+                             .arg(QLocale().toString(std::floor(rate * 10.0) / 10.0, 'f', 1));
+            }
+            text += QStringLiteral("   ·   ") + tr("Similitude : %1").arg(rates.join(QStringLiteral("   ")));
+        }
+        summary_->setText(text);
     }
 
     void jump(bool backward)
     {
-        if (!paneA_ || diffs_.empty()) return;
-        HexEditor* ea = paneA_->editor();
+        if (panes_.isEmpty() || !panes_[0] || diffs_.empty()) return;
+        HexEditor* ea = panes_[0]->editor();
         const uint64_t cur = ea->cursor();
         // En arrière, partir du début de la sélection : après un saut, le curseur est sur le dernier octet
         // de la plage, et la recherche retomberait sur cette même plage.
@@ -1906,17 +2218,60 @@ private:
                 }
         }
         if (!target) return;
-        ea->selectRange(target->first, target->second);
-        paneB_->editor()->selectRange(target->first, target->second);
+        for (const auto& pane : panes_)
+            if (pane) pane->editor()->selectRange(target->first, target->second);
+    }
+
+    // Vue d'où part la copie : celle qui a reçu le focus en dernier, sinon A.
+    EditorPane* sourcePane() const
+    {
+        for (const auto& pane : panes_)
+            if (pane && pane->editor() == hub_->active()) return pane;
+        return panes_.isEmpty() ? nullptr : panes_[0].data();
+    }
+
+    void fillCopyMenu()
+    {
+        QMenu* menu = copy_->menu();
+        menu->clear();
+        EditorPane* from = sourcePane();
+        if (!from) return;
+        const uint64_t begin = from->editor()->selectionBegin(), end = from->editor()->selectionEnd();
+        menu->addSection(tr("%1 : %2 octet(s) à partir de %3").arg(from->document()->name()).arg(end - begin).arg(hexNum(begin)));
+        for (const auto& pane : panes_)
+            if (pane && pane != from)
+                menu->addAction(tr("Vers %1").arg(pane->document()->name()), this,
+                                [this, source = QPointer<EditorPane>(from), target = pane] { copySelection(source, target); });
+    }
+
+    void copySelection(EditorPane* from, EditorPane* to)
+    {
+        if (!from || !to) return;
+        const uint64_t begin = from->editor()->selectionBegin();
+        const auto bytes = from->editor()->selectedBytes();
+        if (bytes.empty()) return;
+        HexDocument* target = to->document();
+        // Rien n'est écrit si la plage ne tient pas en entier dans le fichier d'arrivée.
+        if (begin + bytes.size() > target->source().size()) {
+            QMessageBox::warning(this, tr("Recopier la sélection"), tr("La plage dépasse la fin de « %1 » : rien n'a été copié.").arg(target->name()));
+            return;
+        }
+        QString error;
+        if (!target->overwrite(begin, bytes, &error)) {
+            QMessageBox::warning(this, tr("Recopier la sélection"), error);
+            return;
+        }
+        to->editor()->selectRange(begin, begin + bytes.size());
     }
 
     Workspace& ws_;
     HexHub* hub_;
-    QComboBox *a_, *b_;
+    QComboBox *a_, *b_, *c_;
     QLabel *summary_, *hint_;
     QPushButton* patcher_;
+    QToolButton* copy_;
     QSplitter* split_;
-    QPointer<EditorPane> paneA_, paneB_;
+    QList<QPointer<EditorPane>> panes_;
     std::vector<std::pair<uint64_t, uint64_t>> diffs_;
     QTimer delay_;
     std::shared_ptr<std::atomic<bool>> cancel_; // comparaison en cours

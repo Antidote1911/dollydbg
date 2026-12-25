@@ -42,8 +42,9 @@ gèle-la dans une table de triche, suis les pointeurs, puis fais de tes modifica
 autonome pour Linux ou Windows.
 
 **Éditer des fichiers binaires.** L'éditeur hexa ouvre des fichiers de toute taille et la mémoire du programme
-débogué. Il décode les formats de fichiers avec des modèles, inspecte les données, cherche et remplace, et compare
-deux fichiers côte à côte.
+débogué. Il décode les formats de fichiers avec des modèles, inspecte les données, cherche et remplace, compare
+deux ou trois fichiers côte à côte, et reporte les changements d'un fichier dans une autre version, même quand les
+adresses ont bougé.
 
 **Déboguer des programmes Windows sous Linux.** Ouvre directement un `.exe` : DollyDbg le lance avec Wine et
 s'arrête à son point d'entrée. Sous Windows, le débogage est natif.

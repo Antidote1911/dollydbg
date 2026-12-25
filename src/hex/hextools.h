@@ -82,3 +82,6 @@ QWidget* createTemplatesTool(Workspace& ws);
 QWidget* createHexInfoTool(Workspace& ws);
 QWidget* createHexSearchTool(Workspace& ws);
 QWidget* createHexCompareTool(Workspace& ws);
+QWidget* createHexReportTool(Workspace& ws);
+// Vue hexadécimale d'un document avec sa ligne d'état, sans barre « Aller à » (outils à plusieurs vues).
+QWidget* createHexPane(Workspace& ws, HexDocument* doc);

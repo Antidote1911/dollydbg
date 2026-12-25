@@ -4933,8 +4933,156 @@ static bool testHexCompare(MainWindow& window)
         ok = ok && at(next, 0x100, 0x104) && at(next, 0x400, 0x401) && at(next, 0x800, 0x802) && at(previous, 0x400, 0x401) &&
              at(previous, 0x100, 0x104) && at(next, 0x400, 0x401);
     }
+    // Troisième fichier : une vue de plus, ses différences entrent dans le parcours, les taux par paire s'affichent.
+    QByteArray c = a;
+    c[0x900] = 1;
+    HexDocument* dc = hub->newDocument("compare-c", c);
+    if (ok && combos.size() >= 3) {
+        combos[2]->setCurrentIndex(combos[2]->findText(dc->title()));
+        const auto editors = tool->findChildren<HexEditor*>();
+        bool rates = false;
+        for (auto* label : tool->findChildren<QLabel*>()) rates = rates || (label->text().contains("A/C") && label->text().contains("B/C"));
+        ok = editors.size() == 3 && rates;
+        for (int i = 0; i < 4; ++i) next->click();
+        for (auto* e : editors) ok = ok && e->selectionBegin() == 0x900 && e->selectionEnd() == 0x901;
+        if (const QString grab = qEnvironmentVariable("DOLLYDBG_GRAB"); !grab.isEmpty()) tool->grab().save(grab + "/compare3.png");
+        if (!ok) std::fprintf(stderr, "\nHex compare: troisième fichier (%d vues)", int(editors.size()));
+    } else ok = false;
     tool.reset();
-    for (HexDocument* d : {da, db}) hub->closeDocument(d, &window);
+    for (HexDocument* d : {da, db, dc}) hub->closeDocument(d, &window);
+    return ok;
+}
+
+// Report de changements : l'exemple donne cinq changements, retrouvés 24 octets plus loin dans la cible.
+static bool testHexReport(MainWindow& window)
+{
+    auto fail = [](const char* what) {
+        std::fprintf(stderr, "\nReport hexa : %s\n", what);
+        return false;
+    };
+    auto* ws = window.findChild<Workspace*>();
+    if (!ws) return false;
+    HexHub* hub = HexHub::of(*ws);
+    const auto before = hub->files();
+    auto wait = [](const std::function<bool()>& done) {
+        QElapsedTimer t;
+        t.start();
+        while (!done() && t.elapsed() < 20000) QApplication::processEvents(QEventLoop::AllEvents, 20);
+        return done();
+    };
+    std::unique_ptr<QWidget> tool(createHexReportTool(*ws));
+    tool->resize(1300, 700);
+    tool->show();
+    auto* example = tool->findChild<QPushButton*>("reportExample");
+    auto* apply = tool->findChild<QPushButton*>("reportApply");
+    auto* next = tool->findChild<QPushButton*>("reportNext");
+    auto* manual = tool->findChild<QPushButton*>("reportManual");
+    auto* table = tool->findChild<QTableView*>("reportChanges");
+    auto* candidates = tool->findChild<QTreeWidget*>("reportCandidates");
+    if (!example || !apply || !next || !manual || !table || !candidates) return fail("interface");
+    example->click();
+    QList<HexDocument*> opened;
+    for (HexDocument* d : hub->files())
+        if (!before.contains(d)) opened << d;
+    const auto close = qScopeGuard([&] {
+        tool.reset();
+        for (HexDocument* d : opened) {
+            while (d->dirty() && d->history().canUndo()) d->history().undo(nullptr);
+            hub->closeDocument(d, &window);
+        }
+    });
+    if (opened.size() != 3) return fail("exemple");
+    auto cell = [&](int row, int column) { return table->model()->index(row, column).data().toString(); };
+    const QString waiting = QObject::tr("En attente");
+    if (table->model()->rowCount() != 5) return fail("nombre de changements");
+    if (!wait([&] {
+            for (int row = 0; row < 5; ++row)
+                if (cell(row, 6) == waiting || cell(row, 6).isEmpty()) return false;
+            return true;
+        }))
+        return fail("analyse de la cible");
+    if (cell(0, 4) != "0x00000048" || cell(0, 6) != QObject::tr("Conforme à A") || cell(1, 5) != QObject::tr("%1 %").arg(100) ||
+        cell(2, 6) != QObject::tr("Déjà modifié") || cell(3, 6) != QObject::tr("Valeur différente") || cell(4, 6) != QObject::tr("Ambigu"))
+        return fail("positions ou états");
+    HexEditor* views[3] = {};
+    for (auto* e : tool->findChildren<HexEditor*>())
+        for (int i = 0; i < 3; ++i)
+            if (e->document() == opened[i]) views[i] = e;
+    if (!views[0] || !views[1] || !views[2]) return fail("vues");
+    // Chaque vue montre sa propre adresse ; A et B ne se modifient pas d'ici.
+    if (views[0]->selectionBegin() != 0x30 || views[0]->selectionEnd() != 0x34 || views[2]->selectionBegin() != 0x48 || views[2]->selectionEnd() != 0x4C ||
+        !views[0]->readOnly() || !views[1]->readOnly() || views[2]->readOnly())
+        return fail("sélection des vues");
+    if (const QString grab = qEnvironmentVariable("DOLLYDBG_GRAB"); !grab.isEmpty()) tool->grab().save(grab + "/report.png");
+    if (!apply->isEnabled()) return fail("bouton Appliquer");
+    apply->click(); // emplacement sûr : pas de confirmation
+    if (opened[2]->read(0x48, 4) != std::vector<uint8_t>{'E', 'D', 'I', 'T'} || opened[0]->dirty() || opened[1]->dirty()) return fail("application");
+    if (!wait([&] { return cell(0, 6) == QObject::tr("Déjà modifié"); }) || apply->isEnabled()) return fail("état après application");
+    // Changement ambigu : deux emplacements de même score ; le curseur de C en désigne un troisième, à la main.
+    for (int i = 0; i < 4; ++i) next->click();
+    if (table->currentIndex().row() != 4 || candidates->topLevelItemCount() != 2 || views[2]->selectionBegin() != 24 + 475) return fail("emplacements proposés");
+    views[2]->gotoOffset(0x10);
+    manual->click();
+    if (candidates->topLevelItemCount() != 3 || candidates->currentItem() != candidates->topLevelItem(2) ||
+        candidates->currentItem()->text(0) != "0x00000010")
+        return fail("position manuelle");
+    opened[2]->history().undo(nullptr);
+    if (!wait([&] { return cell(0, 6) == QObject::tr("Conforme à A"); })) return fail("annulation");
+    return true;
+}
+
+// Recherche hexa par similitude : motif approché, classé par score, dans tous les fichiers ouverts.
+static bool testHexSimilarSearch(MainWindow& window)
+{
+    auto* ws = window.findChild<Workspace*>();
+    if (!ws) return false;
+    HexHub* hub = HexHub::of(*ws);
+    HexDocument* first = hub->newDocument("similar-a", QByteArray("....ABXD....ABCD"));
+    HexDocument* second = hub->newDocument("similar-b", QByteArray("ABCDABCD....zzzzzz"));
+    QSettings settings;
+    const QVariant savedKind = settings.value("hex/search/kind"), savedQuery = settings.value("hex/search/query");
+    const auto restore = qScopeGuard([&] {
+        settings.setValue("hex/search/kind", savedKind);
+        settings.setValue("hex/search/query", savedQuery);
+        for (HexDocument* d : {first, second}) hub->closeDocument(d, &window);
+    });
+    auto wait = [](const std::function<bool()>& done) {
+        QElapsedTimer t;
+        t.start();
+        while (!done() && t.elapsed() < 20000) QApplication::processEvents(QEventLoop::AllEvents, 20);
+        return done();
+    };
+    hub->setActive(hub->editorFor(first));
+    std::unique_ptr<QWidget> search(createHexSearchTool(*ws));
+    auto* kind = search->findChild<QComboBox*>();
+    auto* query = search->findChild<QLineEdit*>("hexSearchQuery");
+    auto* similarity = search->findChild<QSpinBox*>("hexSearchSimilarity");
+    auto* everywhere = search->findChild<QCheckBox*>("hexSearchAllFiles");
+    auto* all = search->findChild<QPushButton*>("hexFindAll");
+    auto* results = search->findChild<QTreeWidget*>();
+    if (!kind || !query || !similarity || !everywhere || !all || !results) return false;
+    kind->setCurrentIndex(0);
+    query->setText("41 42 43 44");
+    similarity->setValue(75);
+    all->click();
+    bool ok = wait([&] { return results->topLevelItemCount() == 2; }) && results->topLevelItem(0)->text(2) == QObject::tr("%1 %").arg(100) &&
+              results->topLevelItem(1)->text(2) == QObject::tr("%1 %").arg(75) && first->hits() == std::vector<uint64_t>{4, 12};
+    if (!ok) std::fprintf(stderr, "\nRecherche par similitude : %d résultat(s)\n", results->topLevelItemCount());
+    // Tous les fichiers ouverts : les deux occurrences exactes de l'autre fichier s'ajoutent.
+    everywhere->setChecked(true);
+    all->click();
+    ok = ok && wait([&] { return second->hits() == std::vector<uint64_t>{0, 4}; }) && results->topLevelItemCount() >= 4;
+    if (!ok) std::fprintf(stderr, "\nTous les fichiers : %d résultat(s), %d dans le second\n", results->topLevelItemCount(), int(second->hits().size()));
+    // Blocs communs aux fichiers ouverts, à la même adresse (ces deux-là n'ont que « D.... » en 7).
+    if (hub->files().size() == 2) {
+        kind->setCurrentIndex(kind->count() - 1);
+        query->setText("4");
+        all->click();
+        ok = ok && wait([&] { return results->topLevelItemCount() == 1 && results->topLevelItem(0)->text(0) == QString::fromUtf8("0x7 – 0xB"); });
+        if (!ok)
+            std::fprintf(stderr, "\nBlocs communs : %d bloc(s), « %s »\n", results->topLevelItemCount(),
+                         results->topLevelItemCount() ? qPrintable(results->topLevelItem(0)->text(0)) : "");
+    }
     return ok;
 }
 
@@ -5272,6 +5420,8 @@ int runUiAppearanceTest(QApplication& app, const QString& elfPath)
             {"testUpxCompression", [&] { return testUpxCompression(); }},
             {"testUpxRepair", [&] { return testUpxRepair(); }},
             {"testHexCompare", [&] { return testHexCompare(window); }},
+            {"testHexReport", [&] { return testHexReport(window); }},
+            {"testHexSimilarSearch", [&] { return testHexSimilarSearch(window); }},
             {"testLargeHexFile", [&] { return testLargeHexFile(window); }},
             {"testAssistantOpenAi", [&] { return testAssistantOpenAi(window); }},
             {"testServerDialog", [&] { return testServerDialog(); }},

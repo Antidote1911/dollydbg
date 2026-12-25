@@ -40,7 +40,8 @@ shipped without symbols.
 cheat table, follow pointers, then turn your changes into a standalone trainer or patcher for Linux or Windows.
 
 **Edit binary files.** The hex editor opens files of any size and the memory of the debugged program. It decodes
-file formats with templates, inspects data, searches and replaces, and compares two files side by side.
+file formats with templates, inspects data, searches and replaces, compares two or three files side by side, and
+carries the changes made to one file over into another version, even when the addresses have moved.
 
 **Debug Windows programs on Linux.** Open a `.exe` directly: DollyDbg runs it through Wine and stops at its entry
 point. On Windows, debugging is native.

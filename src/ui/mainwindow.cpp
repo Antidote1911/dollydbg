@@ -891,7 +891,7 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event)
                 }
         }
         static const QSet<QString> documented = {QStringLiteral("cpu"), QStringLiteral("breakpoints"), QStringLiteral("hexsearch"),
-                                                 QStringLiteral("hexcompare"), QStringLiteral("templates"), QStringLiteral("graph"),
+                                                 QStringLiteral("hexcompare"), QStringLiteral("hexreport"), QStringLiteral("templates"), QStringLiteral("graph"),
                                                  QStringLiteral("log"), QStringLiteral("calltrace"), QStringLiteral("decompiler"),
                                                  QStringLiteral("functions"), QStringLiteral("watches"), QStringLiteral("calltree"),
                                                  QStringLiteral("heap"), QStringLiteral("memorydiff"),
@@ -1038,7 +1038,7 @@ void MainWindow::toggleHexFocus(bool enabled)
         if (!enabled) return;
         setPage(PageHex);
     }
-    static const char* const auxiliary[] = {"inspector", "bookmarks", "hexinfo", "templates", "hexsearch", "hexcompare", "log", "console"};
+    static const char* const auxiliary[] = {"inspector", "bookmarks", "hexinfo", "templates", "hexsearch", "hexcompare", "hexreport", "log", "console"};
     if (enabled) {
         hexFocusVisibility_.clear();
         for (const char* id : auxiliary) {
@@ -1237,8 +1237,8 @@ void MainWindow::applyDefaultLayout(Page page)
         tabs(insp, {"bookmarks", "hexinfo"});
         add(ads::BottomDockWidgetArea, "templates", insp);
         ads::CDockAreaWidget* search = add(ads::BottomDockWidgetArea, "hexsearch", center);
-        tabs(search, {"hexcompare", "hex", "log", "console"});
-        visible = {"hex", "inspector", "bookmarks", "hexinfo", "templates", "hexsearch", "hexcompare", "log", "console"};
+        tabs(search, {"hexcompare", "hexreport", "hex", "log", "console"});
+        visible = {"hex", "inspector", "bookmarks", "hexinfo", "templates", "hexsearch", "hexcompare", "hexreport", "log", "console"};
         break;
     }
     case PageAnalysis: {
@@ -1361,7 +1361,8 @@ void MainWindow::showDock(const QString& id)
                                            {"speedhack", PageCheat}, {"calltree", PageAnalysis}, {"functions", PageAnalysis}, {"strings", PageAnalysis}, {"classes", PageAnalysis}, {"imports", PageAnalysis}, {"programstudy", PageAnalysis},
                                            {"results", PageAnalysis}, {"graph", PageAnalysis}, {"lab", PageLab}, {"hexfiles", PageHex},
                                            {"inspector", PageHex},  {"templates", PageHex},   {"bookmarks", PageHex},
-                                           {"hexsearch", PageHex},  {"hexinfo", PageHex},     {"hexcompare", PageHex}};
+                                           {"hexsearch", PageHex},  {"hexinfo", PageHex},     {"hexcompare", PageHex},
+                                           {"hexreport", PageHex}};
     if (id == centerTool_) return; // déjà au centre
     if (d->isClosed())
         if (auto it = home.find(id); it != home.end() && *it != page_) {
@@ -1827,7 +1828,7 @@ bool MainWindow::saveTable(bool saveAs)
 void MainWindow::updateSaveShortcut(QWidget* focus)
 {
     bool hex = false;
-    for (const char* id : {"hexfiles", "inspector", "templates", "bookmarks", "hexsearch", "hexinfo", "hexcompare"}) {
+    for (const char* id : {"hexfiles", "inspector", "templates", "bookmarks", "hexsearch", "hexinfo", "hexcompare", "hexreport"}) {
         const QWidget* w = contents_.value(QString::fromLatin1(id));
         if (focus && w && (w == focus || w->isAncestorOf(focus))) hex = true;
     }

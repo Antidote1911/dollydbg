@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(DollyDbg VERSION 0.5.23 LANGUAGES C CXX)
+project(DollyDbg VERSION 0.5.24 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -233,6 +233,7 @@ qt_add_executable(dollydbg WIN32
     src/tools/processtools.cpp src/tools/processtools.h
     src/hex/hexeditor.cpp src/hex/hexeditor.h
     src/hex/hextools.cpp src/hex/hextools.h
+    src/hex/reporttool.cpp
     src/hex/elfexplorer.cpp
     src/hex/templatetool.cpp
 )

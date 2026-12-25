@@ -69,6 +69,7 @@ void registerBuiltins()
     add({"hexsearch", tr("Rechercher (hexa)"), "search", hexGroup, createHexSearchTool});
     add({"hexinfo", tr("Informations"), "info", hexGroup, createHexInfoTool});
     add({"hexcompare", tr("Comparer"), "compare", hexGroup, createHexCompareTool});
+    add({"hexreport", tr("Reporter des changements"), "patch", hexGroup, createHexReportTool});
 }
 
 } // namespace tools

@@ -19,6 +19,11 @@ défis de rétro-ingénierie, séances de l'assistant, tutoriels).
       et lancés par DollyDbg (llama-server b13338, Vulkan, CUDA ou processeur), reprise, empreintes, conseil selon la machine.
 - [ ] **Modèles gratuits sous Windows** : à essayer sur un vrai Windows (extraction des zip, carte reconnue, arrêt du serveur).
 
+- [x] **Fonctions de HexaTrio dans l'éditeur hexa** : outil « Reporter des changements » (A original, B modifié, C
+      cible : changements de A vers B retrouvés dans C d'après les octets voisins, appliqués un par un), comparaison de
+      trois fichiers (octet minoritaire surligné, taux par paire, recopie de la sélection), recherche par similitude,
+      dans tous les fichiers ouverts, et blocs communs. Cœur : `src/hex/hexreport.cpp` ; tests : `hex_test`,
+      `testHexReport`, `testHexSimilarSearch`.
 - [x] **Pages Mémoire, Triche, Analyse, Hexa et Labo plus lisibles** : carte mémoire et modules tenus à jour (bibliothèques
       chargées après l'ouverture) et triés par valeur, graphe et fonction du Labo proposés dès l'arrivée sur la page,
       colonnes qui tiennent dans le cadre à 1280 px, opérandes et commentaires coupés proprement (texte entier en

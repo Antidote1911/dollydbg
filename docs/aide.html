@@ -43,12 +43,30 @@ registres et la mémoire ; <span class="ui">Journal…</span> continue l'exécut
 <h3 id="outil-hexsearch">Recherche et comparaison hexa</h3>
 <p>La recherche conserve la requête, le type et les options entre les sessions. <span class="ui">Comparer</span>
 surligne les plages différentes et permet de passer à la différence précédente ou suivante.</p>
+<p>Avec <span class="ui">Similitude</span> sous 100 %, <span class="ui">Tout trouver</span> liste aussi les suites
+qui ressemblent au motif, classées par score ; les jokers <code>??</code> ne comptent pas.
+<span class="ui">Tous les fichiers ouverts</span> cherche le motif dans chaque fichier de l'éditeur hexa. Le type
+<span class="ui">Blocs communs aux fichiers ouverts</span> prend une longueur minimale en octets et liste les suites
+identiques à la même adresse dans tous les fichiers.</p>
 <h3 id="outil-templates">Modèles</h3>
 <p>Les modèles peuvent inclure un autre fichier avec <code>#include "fichier.tpl"</code>. L'arbre peut être exporté
 en JSON ou CSV depuis le panneau des modèles.</p>
 <h3 id="outil-hexcompare">Comparaison hexa</h3>
 <p>Choisissez deux documents, puis utilisez les boutons de différence pour synchroniser les deux vues et naviguer
-entre les plages modifiées.</p>
+entre les plages modifiées. Un troisième document, C, est facultatif : dans chaque vue, seul l'octet qui diffère des
+deux autres est alors surligné, et la ligne de résumé donne le taux de similitude de chaque paire.
+<span class="ui">Recopier la sélection</span> écrit les octets sélectionnés dans un autre des fichiers comparés, à la
+même adresse.</p>
+<h3 id="outil-hexreport">Reporter des changements</h3>
+<p>A est un fichier original, B le même fichier modifié, C un autre fichier où refaire les mêmes modifications alors
+que les adresses ont changé. La liste de gauche montre les changements de A vers B et la meilleure position trouvée
+dans C d'après les octets voisins ; celle de droite, les emplacements proposés pour le changement choisi.
+<span class="ui">Exemple</span> ouvre trois fichiers pour essayer.</p>
+<p><span class="ui">Appliquer à C</span> reporte un seul changement et ne modifie que C, en mémoire jusqu'à
+l'enregistrement. <span class="ui">Contexte ±</span> règle le nombre d'octets voisins examinés.
+<span class="ui">Utiliser le curseur de C</span> choisit l'adresse à la main. Un état « Ambigu », « À vérifier » ou
+« Valeur différente » demande une vérification, et une confirmation avant d'appliquer. Un score de 100 % mesure une
+ressemblance d'octets : il ne garantit pas que la modification aura le même effet.</p>
 <h3 id="outil-memorydiff">Comparer la mémoire</h3>
 <p>Indiquez une adresse et une taille en octets, ou reprenez la sélection de l'hexa. Cliquez sur
 <span class="ui">Capturer A</span>, effectuez une action dans le programme, puis cliquez sur

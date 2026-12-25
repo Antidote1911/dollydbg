@@ -496,9 +496,10 @@ void HexEditor::setReadOnly(bool on)
     viewport()->update();
 }
 
-void HexEditor::setCompareWith(HexEditor* other)
+void HexEditor::setCompareWith(HexEditor* other, HexEditor* third)
 {
     compare_ = other;
+    compareThird_ = third;
     viewport()->update();
 }
 
@@ -556,6 +557,13 @@ void HexEditor::paintEvent(QPaintEvent*)
         const uint64_t rel = top_ - src.base();
         compare_->document()->source().read(compare_->document()->source().base() + rel, other.data(), n, &otherOk);
     }
+    std::vector<uint8_t> third;
+    std::vector<bool> thirdOk;
+    if (compare_ && compareThird_) {
+        third.resize(n);
+        const auto& s3 = compareThird_->document()->source();
+        s3.read(s3.base() + top_ - src.base(), third.data(), n, &thirdOk);
+    }
     const uint64_t selB = selectionBegin(), selE = selectionEnd();
     const bool showSel = hasSelection();
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
@@ -585,7 +593,9 @@ void HexEditor::paintEvent(QPaintEvent*)
             } else if (const auto* sp = doc_->spanAt(a)) {
                 b = QColor::fromRgb(sp->color);
                 b.setAlpha(sp->node && sp->node->kind == hex::tpl::Node::Kind::Array ? 45 : 70);
-            } else if (compare_ && i < otherOk.size() && ok[i] && (!otherOk[i] || other[i] != buf[i])) b = diffColor;
+            } else if (compare_ && i < otherOk.size() && ok[i] && (!otherOk[i] || other[i] != buf[i]) &&
+                       (i >= thirdOk.size() || !thirdOk[i] || third[i] != buf[i]))
+                b = diffColor;
         }
         for (int c = 0; c < bpr_; ++c) {
             const QColor& b = bg[static_cast<size_t>(c)];

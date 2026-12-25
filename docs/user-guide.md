@@ -438,13 +438,90 @@ no. The answer given is the shortest start of the solver's answer that the real 
 - **Templates** in a C-like language that mixes the best of 010 Editor and ImHex: structs, unions, enums,
   bitfields, arrays, `@` placement, conditions and loops, attributes (`[[color]]`, `[[comment]]`…). Fields are
   colored in the editor and editable from the tree; ELF, PE, PNG, BMP and WAV examples included.
-- Search: hex with `??` wildcards, text, UTF-16, numbers; find all, replace.
-- Entropy graph, byte histogram, file type, CRC32/MD5/SHA hashes; side-by-side comparison of two files,
-  and a **standalone patcher** for Linux or Windows built from their differences (checks the file, keeps a .bak
+- Search: hex with `??` wildcards, text, UTF-16, numbers; find all, replace. With **Similarity** below 100%,
+  **Find all** also lists the sequences that resemble the pattern, and **All open files** searches each of them
+  (see below).
+- Entropy graph, byte histogram, file type, CRC32/MD5/SHA hashes; side-by-side comparison of two or three
+  files, **carrying changes over** from one file to another (see below), and a **standalone patcher** for Linux or Windows built from their differences (checks the file, keeps a .bak
   copy, can restore the original; `--apply` and `--restore` without a window).
 - Selection operations (fill, XOR/AND/OR, add, rotate, byte swap), copy as C, Python, Rust, Java or Base64.
 
 ![Hex editor: ELF template, data inspector and search](screenshot-hex.webp)
+
+### Comparing two or three files
+
+In **Compare**, choose A and B, and a third file C if you want one. The views scroll together and bytes that differ
+at the same address are highlighted. With three files, only the minority byte is: the one that differs from both
+others. If all three differ, all are highlighted. A missing byte (shorter file) counts as a difference.
+
+The line under the toolbar gives the number of differing ranges and bytes, then the **similarity** of each pair
+(A/B, A/C, B/C): the bytes identical at the same address, divided by the size of the larger of the two files.
+**Copy selection across** writes the selected bytes into another of the compared files, at the same address. Nothing
+is written if the range runs past the end of the destination file. **Generate patcher…** always works on A and B.
+
+### Similarity search and common blocks
+
+In **Find (hex)**, three settings help relate files to each other:
+
+- **Similarity** (50 to 100%): the share of the pattern's bytes that must be present. `??` wildcards do not count.
+  At 75%, a four-byte pattern is found wherever three bytes match. **Find all** ranks the results by score, then by
+  address, and keeps the best 4,096 per file. A shifted sequence is found, but a byte inserted in the middle of the
+  pattern does not trigger a realignment.
+- **All open files**: the pattern is searched in every file open in the hex editor. To look for a range elsewhere,
+  select it, press **Ctrl+F** (the pattern is filled in), then tick the box.
+- **Blocks common to the open files** type: enter a minimum length in bytes (16 if the field is empty). **Find all**
+  lists the sequences identical at the same address in all open files. Clicking a row selects the block in each.
+
+With any of these settings, **Next** and **Previous** step through the result list. The first two settings are not
+remembered between sessions.
+
+### Carrying changes over into another file
+
+You have an original file, the same file once changed (a patch, a tweak), and another version of that file where
+you want to redo the same changes. The addresses are no longer the same. **Carry changes over** (Hex page, or the
+View menu) finds the right places from the neighbouring bytes.
+
+| File | Role |
+| --- | --- |
+| **A · original** | Before the change, read-only in this tool |
+| **B · changed** | The same file after the change, read-only in this tool |
+| **C · target** | The file to adapt: the only one that is modified |
+
+To try it, click **Example**: three small files open in memory, with five changes between A and B. The first one,
+at address `0x30` in A, is proposed at `0x48` in C: the bytes to replace are those of A and 31 of the 32 neighbouring
+bytes match. Click **Apply to C**, then press **Ctrl+Z** in view C to undo. The third change is already present in
+C, the fourth is on a different value, and the fifth has two locations with the same score.
+
+The list on the left shows each change from A to B with the best position found in C. The one on the right gives
+the proposed locations for the chosen change, up to twelve. Each of the three views shows its own area. **Context ±**
+sets how many neighbouring bytes are examined on each side, from 4 to 128 (16 by default): raise it to tell
+repeated sequences apart, lower it if the surroundings of the change are very different in C. Neighbours that
+themselves change between A and B do not count.
+
+| State | Meaning |
+| --- | --- |
+| Matches A | The bytes to replace are those of A and the context matches well enough. |
+| Already changed | The content of B is already at this address. There is nothing to apply. |
+| Different value | The context points to this place, but the bytes are neither those of A nor those of B. |
+| Ambiguous | The two best scores are within five points of each other. Compare the two addresses. |
+| Needs checking | The context is short or the score is low. |
+| Not located | There is not enough evidence. Try another context size or choose the address by hand. |
+
+To choose the address yourself, place the cursor in view C and click **Use C's cursor**. **Apply to C** carries
+over a single change. You are asked to confirm for an address chosen by hand, for a location that is ambiguous,
+uncertain or not the first one proposed, and when the size of C is about to change (insertion or deletion, shown as
+`∅` when the range is empty). Positions are recomputed after every change to C. The file on disk only changes when
+you save.
+
+The score measures how alike the bytes are: identical neighbours count for 80 points, the exact presence of the
+bytes of A or B for 20. **A score of 100% does not guarantee that the change will have the same effect.** The tool
+does not know the file format and recomputes no lengths, internal references or checksums. Check the copy in the
+program that uses it.
+
+Limits: all three files must fit in memory (256 MiB each at most). The first 100,000 changes are kept. When A and B
+differ in size, the comparison resumes at the first common sequence found in the next 4,096 bytes, so a complex
+reorganisation may show up as one large change. Above 64 KiB, the search in C starts from short exact patterns
+taken around the change, and some approximate matches may be missed.
 
 ### Exploring an ELF file offline
 

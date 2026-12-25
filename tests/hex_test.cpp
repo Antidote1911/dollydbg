@@ -2,12 +2,14 @@
 // sommes de contrôle, types de fichiers et modèles de données.
 #include "hexcore.hpp"
 #include "hexpattern.hpp"
+#include "hexreport.hpp"
 #include "symbols.hpp"
 
 #ifdef __linux__
 #include <elf.h>
 #endif
 
+#include <atomic>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -353,8 +355,191 @@ static void testLargeFileRandom()
     CHECK(h.undo(&err) && content(*many) == std::vector<uint8_t>(1 << 20, 'x') && !h.dirty());
 }
 
+// Report de changements : changements de A vers B, emplacements dans C, similitude et blocs communs.
+static std::vector<uint8_t> text(const char* s) { return std::vector<uint8_t>(s, s + std::strlen(s)); }
+
+static std::vector<report::Candidate> locateOnly(const char* a, const char* b, const std::vector<uint8_t>& c)
+{
+    static const std::atomic<bool> run{false};
+    const auto va = text(a), vb = text(b);
+    const auto edits = report::changes(va, vb);
+    CHECK(edits.size() == 1);
+    if (edits.size() != 1) return {};
+    return report::Locator(va, vb, edits[0], 16).locate(c, run);
+}
+
+// Les trois fichiers de l'exemple proposé par l'outil (mêmes octets que dans reporttool.cpp).
+static void reportSample(std::vector<uint8_t>& a, std::vector<uint8_t>& b, std::vector<uint8_t>& c)
+{
+    a.assign(1024, 0);
+    uint32_t n = 0x14acc3e2u;
+    for (auto& v : a) {
+        n ^= n << 13;
+        n ^= n >> 17;
+        n ^= n << 5;
+        v = static_cast<uint8_t>(n);
+    }
+    std::memcpy(a.data(), "DOLLYDBG\0\x01\0\0DATA", 16);
+    std::memcpy(a.data() + 48, "REPORT-HEXA-2026", 16);
+    b = a;
+    std::memcpy(b.data() + 48, "EDIT", 4);
+    b[105] = 0xAA;
+    b[106] = 0xBB;
+    b[207] = 0x42;
+    std::memcpy(b.data() + 333, "NEW", 3);
+    b[475] = 0x76;
+    c = text("DOLLYDBG VERSION 2......");
+    c.insert(c.end(), a.begin(), a.end());
+    c[24 + 43] ^= 0x40;
+    c[24 + 207] = 0x42;
+    c[24 + 334] ^= 0xFF;
+    c.insert(c.end(), c.begin() + 24 + 440, c.begin() + 24 + 512);
+}
+
+static void testReport()
+{
+    using namespace report;
+    std::printf("== report de changements\n");
+    static const std::atomic<bool> run{false};
+    {
+        const auto edits = changes(text("12a45bcd90"), text("12A45BCD90"));
+        CHECK((edits == std::vector<Change>{{{2, 3}, {2, 3}}, {{5, 8}, {5, 8}}}));
+        CHECK(changes(text("same"), text("same")).empty() && changes({}, {}).empty());
+    }
+    {
+        // Le contexte, décalé dans C, l'emporte sur un leurre placé à la même adresse.
+        const auto hits = locateOnly("abcdefgh-OLD-ijklmnop", "abcdefgh-NEW-ijklmnop", text("aaaaaaaa-OLD-aaaaaaaa|abcXefgh-OLD-ijklmnop"));
+        CHECK(!hits.empty() && hits[0].pos == 31 && hits[0].state == State::Original && hits[0].matching == 17 && hits[0].score >= 90);
+    }
+    {
+        const char *a = "abcdefgh-1234-ijklmnop", *b = "abcdefgh-ABCD-ijklmnop";
+        auto hits = locateOnly(a, b, text("xxabcdefgh-WXYZ-ijklmnop"));
+        CHECK(!hits.empty() && hits[0].pos == 11 && hits[0].state == State::Conflict && hits[0].score == 80 && hits[0].weak());
+        hits = locateOnly(a, b, text(b));
+        CHECK(!hits.empty() && hits[0].state == State::Applied);
+        CHECK(locateOnly(a, b, text("completely unrelated bytes")).empty() && locateOnly(a, b, {}).empty());
+    }
+    {
+        const auto hits = locateOnly("prefix-1-suffix", "prefix-2-suffix", text("prefix-1-suffix!prefix-1-suffix"));
+        CHECK(hits.size() >= 2 && hits[0].pos == 7 && hits[1].pos == 23 && hits[0].score == hits[1].score && ambiguous(hits));
+    }
+    {
+        // Les voisins qui changent eux aussi entre A et B ne comptent pas.
+        const auto a = text("0123456789abcdefgh"), b = text("012X4Y6789abcdefgh");
+        const auto edits = changes(a, b);
+        CHECK(edits.size() == 2);
+        const auto hits = Locator(a, b, edits[1], 16).locate(text("---012X456789abcdefgh"), run);
+        CHECK(!hits.empty() && hits[0].pos == 8 && hits[0].score == 100);
+    }
+    {
+        // Insertion et suppression, à faire ou déjà présentes dans C.
+        const char *a = "left--right", *b = "left-HELLO-right";
+        for (const auto& [src, dst] : {std::pair{a, b}, std::pair{b, a}}) {
+            auto c = text("...");
+            const auto s = text(src), d = text(dst);
+            c.insert(c.end(), s.begin(), s.end());
+            auto hits = locateOnly(src, dst, c);
+            CHECK(!hits.empty() && hits[0].pos == 8 && hits[0].state == State::Original);
+            c = text("...");
+            c.insert(c.end(), d.begin(), d.end());
+            hits = locateOnly(src, dst, c);
+            CHECK(!hits.empty() && hits[0].pos == 8 && hits[0].state == State::Applied);
+        }
+        auto hits = locateOnly("", "abc", {});
+        CHECK(!hits.empty() && hits[0].state == State::Original);
+        hits = locateOnly("abc", "", {});
+        CHECK(!hits.empty() && hits[0].state == State::Applied);
+    }
+    {
+        const auto a = text("abc|abcdefghijklm|123|end"), b = text("abcXY|abcdefghijklm|XYZ|end");
+        const auto edits = changes(a, b);
+        CHECK(edits.size() == 2);
+        if (edits.size() == 2) {
+            CHECK((edits[0].before == Span{3, 3}) && edits[0].after.size() == 2 && !std::memcmp(b.data() + edits[0].after.begin, "XY", 2));
+            CHECK(edits[1].before.size() == 3 && !std::memcmp(a.data() + edits[1].before.begin, "123", 3));
+            CHECK(edits[1].after.size() == 3 && !std::memcmp(b.data() + edits[1].after.begin, "XYZ", 3));
+        }
+    }
+    {
+        // Gros fichier (recherche par motifs) : position non alignée, valeur différente de A et de B.
+        const char* a = "abcdefghijklmnop!qrstuvwxyz012345";
+        std::vector<uint8_t> c(220000, 0);
+        const size_t pos = 178331;
+        std::memcpy(c.data() + pos, a, std::strlen(a));
+        c[pos + 16] = '%';
+        c[pos + 14] = 0;
+        c[pos + 19] = 0;
+        const auto hits = locateOnly(a, "abcdefghijklmnop?qrstuvwxyz012345", c);
+        CHECK(hits.size() == 1 && hits[0].pos == pos + 16 && hits[0].state == State::Conflict && hits[0].matching == 30);
+    }
+    {
+        // L'exemple : cinq changements, retrouvés 24 octets plus loin dans C.
+        std::vector<uint8_t> a, b, c;
+        reportSample(a, b, c);
+        const auto edits = changes(a, b);
+        CHECK(edits.size() == 5);
+        if (edits.size() == 5) {
+            std::vector<std::vector<Candidate>> found;
+            for (const auto& e : edits) found.push_back(Locator(a, b, e, 16).locate(c, run));
+            CHECK((edits[0].before == Span{48, 52}));
+            CHECK(!found[0].empty() && found[0][0].pos == 0x48 && found[0][0].state == State::Original && !found[0][0].weak() && !ambiguous(found[0]));
+            CHECK(found[0][0].matching + 1 == found[0][0].context); // un voisin propre à C
+            CHECK(!found[1].empty() && found[1][0].pos == 24 + 105 && found[1][0].score == 100);
+            CHECK(!found[2].empty() && found[2][0].pos == 24 + 207 && found[2][0].state == State::Applied);
+            CHECK(!found[3].empty() && found[3][0].pos == 24 + 333 && found[3][0].state == State::Conflict);
+            CHECK(found[4].size() >= 2 && ambiguous(found[4]) && found[4][0].pos == 24 + 475 && found[4][1].pos == 24 + 1024 + 35);
+            const auto chosen = Locator(a, b, edits[0], 16).at(c, 0, true);
+            CHECK(chosen && chosen->state == State::Conflict && chosen->weak());
+        }
+    }
+    {
+        // Similitude : les jokers ne comptent pas, le seuil arrondit vers le bas le nombre d'écarts tolérés.
+        std::string err;
+        SearchQuery q;
+        q.text = "41 ?? 43 44";
+        const auto pattern = compilePattern(q, &err);
+        CHECK(pattern.has_value());
+        const auto first = FileSource::fromBytes("a", text("ABXD")), second = FileSource::fromBytes("b", text("__ABCD"));
+        auto r = findSimilar(*first, *pattern, 0, first->size(), 66);
+        CHECK(r.compared == 3 && r.total == 1 && r.hits.size() == 1 && r.hits[0].offset == 0 && r.hits[0].matching == 2);
+        CHECK(findSimilar(*first, *pattern, 0, first->size(), 67).total == 0);
+        r = findSimilar(*second, *pattern, 0, second->size(), 66);
+        CHECK(r.total == 1 && r.hits[0].offset == 2 && r.hits[0].matching == 3);
+        CHECK(findSimilar(*second, *pattern, 0, second->size(), 100).hits.size() == 1);
+        // Un meilleur résultat arrivé après la limite prend la place d'un moins bon.
+        std::vector<uint8_t> data(4096 + 5, 1);
+        data.push_back(2);
+        q.text = "01 02";
+        const auto many = FileSource::fromBytes("c", data);
+        r = findSimilar(*many, *compilePattern(q, &err), 0, many->size(), 50);
+        CHECK(r.hits.size() == 4096 && r.total == 4096 + 5 && r.hits[0].offset == 4096 + 4 && r.hits[0].matching == 2);
+        // À cheval sur deux blocs de lecture (1 Mio).
+        std::vector<uint8_t> big((1 << 20) + 64, 0);
+        std::memcpy(big.data() + (1 << 20) - 3, "needle", 6);
+        q.kind = SearchKind::Text;
+        q.text = "nEEdle";
+        q.caseSensitive = true;
+        const auto large = FileSource::fromBytes("d", big);
+        r = findSimilar(*large, *compilePattern(q, &err), 0, large->size(), 60);
+        CHECK(r.total == 1 && r.hits[0].offset == (1 << 20) - 3 && r.hits[0].matching == 4);
+        bool stop = true;
+        CHECK(findSimilar(*large, *compilePattern(q, &err), 0, large->size(), 60, 4096, [&] { return stop; }).hits.empty());
+    }
+    {
+        const auto x = FileSource::fromBytes("x", text("abc_efff")), y = FileSource::fromBytes("y", text("abc9efffg")),
+                   z = FileSource::fromBytes("z", text("abc0efff"));
+        uint64_t total = 0;
+        auto blocks = commonBlocks({x.get(), y.get(), z.get()}, 3, 4096, &total);
+        CHECK(total == 2 && blocks.size() == 2 && blocks[0].offset == 0 && blocks[0].length == 3 && blocks[1].offset == 4 && blocks[1].length == 4);
+        blocks = commonBlocks({x.get(), y.get(), z.get()}, 4, 4096, &total);
+        CHECK(total == 1 && blocks.size() == 1 && blocks[0].offset == 4);
+        CHECK(commonBlocks({x.get()}, 1).empty());
+    }
+}
+
 int main()
 {
+    testReport();
 #ifdef __linux__
     testElfFileSymbols();
     testOfflineCode();
